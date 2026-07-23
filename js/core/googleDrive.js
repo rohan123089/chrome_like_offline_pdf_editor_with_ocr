@@ -1,0 +1,555 @@
+/**
+ * Bring-your-own Google Drive sync (no server database).
+ * Uses Google Identity Services OAuth token client + Drive API from the browser.
+ * Scope: drive.file — only files this app creates/opens.
+ */
+
+const TOKEN_KEY = "chromeLikePdf.drive.token";
+const FOLDER_KEY = "chromeLikePdf.drive.folderId";
+const ACCOUNT_KEY = "chromeLikePdf.account";
+const LINK_MAP_KEY = "chromeLikePdf.drive.links";
+const APP_FOLDER_NAME = "Offline PDF Editor";
+const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email";
+
+let memoryToken = null;
+
+function readJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJson(key, value) {
+  localStorage.setItem(key, JSON.stringify(value));
+}
+
+export function getDriveAccount() {
+  return readJson(ACCOUNT_KEY, null);
+}
+
+export function clearDriveSession() {
+  memoryToken = null;
+  sessionStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(ACCOUNT_KEY);
+}
+
+function getStoredToken() {
+  if (memoryToken?.access_token && memoryToken.expires_at > Date.now() + 30_000) {
+    return memoryToken;
+  }
+  const stored = readJson(TOKEN_KEY, null);
+  if (stored?.access_token && stored.expires_at > Date.now() + 30_000) {
+    memoryToken = stored;
+    return stored;
+  }
+  return null;
+}
+
+function setStoredToken(tokenResponse) {
+  const expiresIn = Number(tokenResponse.expires_in || 3600) * 1000;
+  memoryToken = {
+    access_token: tokenResponse.access_token,
+    expires_at: Date.now() + expiresIn,
+    scope: tokenResponse.scope || DRIVE_SCOPE,
+  };
+  sessionStorage.setItem(TOKEN_KEY, JSON.stringify(memoryToken));
+}
+
+export function isDriveConnected() {
+  return Boolean(getStoredToken() && getDriveAccount());
+}
+
+export function canUseGoogleDrive() {
+  return location.protocol === "http:" || location.protocol === "https:";
+}
+
+export async function ensureGisScript() {
+  if (window.google?.accounts?.oauth2) return;
+  await new Promise((resolve, reject) => {
+    const existing = document.querySelector('script[data-gis="1"]');
+    if (existing) {
+      if (window.google?.accounts?.oauth2) return resolve();
+      existing.addEventListener("load", resolve, { once: true });
+      existing.addEventListener("error", () => reject(new Error("Failed to load Google Identity script")), { once: true });
+      return;
+    }
+    const script = document.createElement("script");
+    script.src = "https://accounts.google.com/gsi/client";
+    script.async = true;
+    script.defer = true;
+    script.dataset.gis = "1";
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error("Failed to load Google Identity script"));
+    document.head.append(script);
+  });
+}
+
+async function requestAccessToken(clientId, { interactive = true } = {}) {
+  await ensureGisScript();
+  if (!window.google?.accounts?.oauth2) {
+    throw new Error("Google Identity Services is not available.");
+  }
+  return new Promise((resolve, reject) => {
+    const tokenClient = window.google.accounts.oauth2.initTokenClient({
+      client_id: clientId,
+      scope: DRIVE_SCOPE,
+      callback: (response) => {
+        if (response?.error) {
+          reject(new Error(response.error_description || response.error));
+          return;
+        }
+        if (!response?.access_token) {
+          reject(new Error("Google Drive authorization returned no access token."));
+          return;
+        }
+        setStoredToken(response);
+        resolve(response);
+      },
+      error_callback: (err) => {
+        reject(new Error(err?.message || "Google Drive authorization cancelled."));
+      },
+    });
+    tokenClient.requestAccessToken({ prompt: interactive ? "consent" : "" });
+  });
+}
+
+async function driveFetch(path, { method = "GET", headers = {}, body, raw = false } = {}) {
+  const token = getStoredToken();
+  if (!token?.access_token) throw new Error("Not connected to Google Drive.");
+  const res = await fetch(path.startsWith("http") ? path : `https://www.googleapis.com${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${token.access_token}`,
+      ...headers,
+    },
+    body,
+  });
+  if (res.status === 401) {
+    clearDriveSession();
+    throw new Error("Google Drive session expired. Connect again.");
+  }
+  if (!res.ok) {
+    let detail = "";
+    try {
+      const err = await res.json();
+      detail = err?.error?.message || JSON.stringify(err);
+    } catch {
+      detail = await res.text().catch(() => "");
+    }
+    throw new Error(`Drive API ${res.status}: ${detail || res.statusText}`);
+  }
+  if (raw) return res;
+  if (res.status === 204) return null;
+  const contentType = res.headers.get("content-type") || "";
+  if (contentType.includes("application/json")) return res.json();
+  return res.arrayBuffer();
+}
+
+async function fetchUserEmail() {
+  const data = await driveFetch("https://www.googleapis.com/oauth2/v3/userinfo");
+  return data?.email || "google-user";
+}
+
+export async function connectGoogleDrive(clientId) {
+  if (!clientId) throw new Error("Paste a Google OAuth Client ID first, then Save.");
+  if (!canUseGoogleDrive()) {
+    throw new Error("Google Drive needs the web app at http://localhost (use Start-Web.bat) or a hosted HTTPS URL — not the desktop file:// app.");
+  }
+  await requestAccessToken(clientId, { interactive: true });
+  const email = await fetchUserEmail();
+  const account = {
+    id: `drive-${email}`,
+    email,
+    provider: "google-drive",
+    signedInAt: new Date().toISOString(),
+  };
+  writeJson(ACCOUNT_KEY, account);
+  await ensureAppFolder();
+  return account;
+}
+
+export async function ensureAccessToken(clientId) {
+  if (getStoredToken()) return getStoredToken();
+  if (!clientId) throw new Error("googleClientId is not configured.");
+  await requestAccessToken(clientId, { interactive: true });
+  return getStoredToken();
+}
+
+async function ensureAppFolder() {
+  const cached = localStorage.getItem(FOLDER_KEY);
+  if (cached) {
+    try {
+      await driveFetch(`/drive/v3/files/${cached}?fields=id,name,trashed`);
+      return cached;
+    } catch {
+      localStorage.removeItem(FOLDER_KEY);
+    }
+  }
+  const q = encodeURIComponent(
+    `name='${APP_FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder' and trashed=false`
+  );
+  const listed = await driveFetch(`/drive/v3/files?q=${q}&spaces=drive&fields=files(id,name)`);
+  const existing = listed?.files?.[0];
+  if (existing?.id) {
+    localStorage.setItem(FOLDER_KEY, existing.id);
+    return existing.id;
+  }
+  const created = await driveFetch("/drive/v3/files", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: APP_FOLDER_NAME,
+      mimeType: "application/vnd.google-apps.folder",
+    }),
+  });
+  localStorage.setItem(FOLDER_KEY, created.id);
+  return created.id;
+}
+
+function getLinkMap() {
+  return readJson(LINK_MAP_KEY, {});
+}
+
+function setLink(fingerprint, link) {
+  const map = getLinkMap();
+  map[fingerprint] = { ...map[fingerprint], ...link, updatedAt: new Date().toISOString() };
+  writeJson(LINK_MAP_KEY, map);
+}
+
+export function getLinkForFingerprint(fingerprint) {
+  if (!fingerprint) return null;
+  return getLinkMap()[fingerprint] || null;
+}
+
+function safeFileName(name) {
+  return String(name || "document.pdf").replace(/[\\/:*?"<>|]/g, "_");
+}
+
+function projectSidecarName(pdfName) {
+  const base = safeFileName(pdfName).replace(/\.pdf$/i, "");
+  return `${base}.edit.json`;
+}
+
+async function findChildByName(folderId, name) {
+  const q = encodeURIComponent(`'${folderId}' in parents and name='${name.replace(/'/g, "\\'")}' and trashed=false`);
+  const listed = await driveFetch(`/drive/v3/files?q=${q}&fields=files(id,name,mimeType,modifiedTime,size)`);
+  return listed?.files?.[0] || null;
+}
+
+async function uploadOrUpdateBinary({ folderId, fileId, name, mimeType, bytes, appProperties }) {
+  const dataBlob = bytes instanceof Blob ? bytes : new Blob([bytes], { type: mimeType });
+
+  // Content-only update when the file already exists
+  if (fileId) {
+    await driveFetch(
+      `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": mimeType },
+        body: dataBlob,
+        raw: true,
+      }
+    );
+    if (appProperties || name) {
+      return driveFetch(`/drive/v3/files/${fileId}?fields=id,name,modifiedTime,size`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(name ? { name } : {}),
+          ...(appProperties ? { appProperties } : {}),
+        }),
+      });
+    }
+    return driveFetch(`/drive/v3/files/${fileId}?fields=id,name,modifiedTime,size`);
+  }
+
+  const metadata = {
+    name,
+    mimeType,
+    parents: [folderId],
+    ...(appProperties ? { appProperties } : {}),
+  };
+  const metaBlob = new Blob([JSON.stringify(metadata)], { type: "application/json" });
+  const form = new FormData();
+  form.append("metadata", metaBlob);
+  form.append("file", dataBlob);
+  return driveFetch(
+    "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,modifiedTime,size",
+    { method: "POST", body: form }
+  );
+}
+
+export async function listDriveDocuments() {
+  const folderId = await ensureAppFolder();
+  const q = encodeURIComponent(`'${folderId}' in parents and trashed=false`);
+  const listed = await driveFetch(
+    `/drive/v3/files?q=${q}&orderBy=modifiedTime desc&pageSize=100&fields=files(id,name,mimeType,modifiedTime,size,appProperties)`
+  );
+  const files = listed?.files || [];
+  const pdfs = files.filter((f) => f.mimeType === "application/pdf" || /\.pdf$/i.test(f.name));
+  const sidecars = new Map(
+    files
+      .filter((f) => /\.edit\.json$/i.test(f.name))
+      .map((f) => [f.name.toLowerCase(), f])
+  );
+  return pdfs.map((pdf) => {
+    const sideName = projectSidecarName(pdf.name).toLowerCase();
+    return {
+      ...pdf,
+      projectFileId: sidecars.get(sideName)?.id || pdf.appProperties?.projectFileId || null,
+    };
+  });
+}
+
+export async function savePdfBundleToDrive({
+  pdfName,
+  pdfBytes,
+  projectData,
+  fingerprint,
+  existingPdfFileId,
+  existingProjectFileId,
+}) {
+  const folderId = await ensureAppFolder();
+  const name = safeFileName(pdfName.endsWith(".pdf") ? pdfName : `${pdfName}.pdf`);
+  const sideName = projectSidecarName(name);
+
+  let pdfFileId = existingPdfFileId || getLinkForFingerprint(fingerprint)?.pdfFileId || null;
+  let projectFileId = existingProjectFileId || getLinkForFingerprint(fingerprint)?.projectFileId || null;
+
+  if (!pdfFileId) {
+    const found = await findChildByName(folderId, name);
+    if (found) pdfFileId = found.id;
+  }
+  if (!projectFileId) {
+    const found = await findChildByName(folderId, sideName);
+    if (found) projectFileId = found.id;
+  }
+
+  const pdfResult = await uploadOrUpdateBinary({
+    folderId,
+    fileId: pdfFileId,
+    name,
+    mimeType: "application/pdf",
+    bytes: pdfBytes,
+    appProperties: {
+      fingerprint: fingerprint || "",
+      app: "offline-pdf-editor",
+    },
+  });
+
+  const projectPayload = {
+    ...projectData,
+    drive: {
+      pdfFileId: pdfResult.id,
+      pdfName: name,
+      savedAt: new Date().toISOString(),
+    },
+  };
+  const projectBytes = new Blob([JSON.stringify(projectPayload, null, 2)], { type: "application/json" });
+  const projectResult = await uploadOrUpdateBinary({
+    folderId,
+    fileId: projectFileId,
+    name: sideName,
+    mimeType: "application/json",
+    bytes: projectBytes,
+    appProperties: {
+      fingerprint: fingerprint || "",
+      pdfFileId: pdfResult.id,
+      app: "offline-pdf-editor",
+    },
+  });
+
+  if (fingerprint) {
+    setLink(fingerprint, {
+      pdfFileId: pdfResult.id,
+      projectFileId: projectResult.id,
+      pdfName: name,
+    });
+  }
+
+  return {
+    pdfFileId: pdfResult.id,
+    projectFileId: projectResult.id,
+    pdfName: name,
+    modifiedTime: pdfResult.modifiedTime,
+  };
+}
+
+export async function downloadDriveFile(fileId) {
+  const res = await driveFetch(
+    `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`,
+    { raw: true }
+  );
+  return res.arrayBuffer();
+}
+
+/**
+ * Create an "anyone with the link" permission and return webViewLink.
+ * Works for files this app owns (drive.file scope).
+ */
+export async function shareDriveFile(fileId, { role = "reader" } = {}) {
+  if (!fileId) throw new Error("No Drive file id to share. Save to Drive first.");
+  await ensureAccessToken(getDriveAccount()?.clientId || "");
+  try {
+    await driveFetch(`/drive/v3/files/${fileId}/permissions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "anyone", role: role === "writer" ? "writer" : "reader" }),
+    });
+  } catch (error) {
+    // Permission may already exist
+    if (!/already|exists|403/i.test(String(error?.message || error))) throw error;
+  }
+  const meta = await driveFetch(
+    `/drive/v3/files/${fileId}?fields=id,name,webViewLink,webContentLink,shared`
+  );
+  if (!meta?.webViewLink) {
+    throw new Error("Share created but Drive did not return a link. Open the file in Drive to copy the link.");
+  }
+  return meta;
+}
+
+export async function openDriveDocument(doc) {
+  const pdfBytes = await downloadDriveFile(doc.id);
+  let project = null;
+  if (doc.projectFileId) {
+    try {
+      const raw = await downloadDriveFile(doc.projectFileId);
+      const text = new TextDecoder().decode(raw);
+      project = JSON.parse(text);
+    } catch {
+      project = null;
+    }
+  }
+  return { pdfBytes, pdfName: doc.name, project, pdfFileId: doc.id, projectFileId: doc.projectFileId || null };
+}
+
+/** Phone Draw companion — sync a live PNG + meta JSON through the app Drive folder. */
+const PHONE_DRAW_PNG = "phone-draw-live.png";
+const PHONE_DRAW_META = "phone-draw-meta.json";
+const PHONE_DRAW_FILE_KEY = "chromeLikePdf.drive.phoneDrawFiles";
+
+function getPhoneDrawFileIds() {
+  return readJson(PHONE_DRAW_FILE_KEY, {});
+}
+
+function setPhoneDrawFileIds(patch) {
+  writeJson(PHONE_DRAW_FILE_KEY, { ...getPhoneDrawFileIds(), ...patch });
+}
+
+export async function uploadPhoneDrawing({ pngBlob, status = "drawing", sessionId = "" }) {
+  const folderId = await ensureAppFolder();
+  const ids = getPhoneDrawFileIds();
+  let pngFileId = ids.pngFileId || null;
+  let metaFileId = ids.metaFileId || null;
+
+  if (!pngFileId) {
+    const found = await findChildByName(folderId, PHONE_DRAW_PNG);
+    if (found) pngFileId = found.id;
+  }
+  if (!metaFileId) {
+    const found = await findChildByName(folderId, PHONE_DRAW_META);
+    if (found) metaFileId = found.id;
+  }
+
+  const pngResult = await uploadOrUpdateBinary({
+    folderId,
+    fileId: pngFileId,
+    name: PHONE_DRAW_PNG,
+    mimeType: "image/png",
+    bytes: pngBlob,
+    appProperties: { app: "offline-pdf-editor", kind: "phone-draw" },
+  });
+
+  const meta = {
+    status,
+    sessionId: sessionId || "",
+    updatedAt: new Date().toISOString(),
+    app: "offline-pdf-editor",
+  };
+  const metaBlob = new Blob([JSON.stringify(meta)], { type: "application/json" });
+  const metaResult = await uploadOrUpdateBinary({
+    folderId,
+    fileId: metaFileId,
+    name: PHONE_DRAW_META,
+    mimeType: "application/json",
+    bytes: metaBlob,
+    appProperties: { app: "offline-pdf-editor", kind: "phone-draw-meta" },
+  });
+
+  setPhoneDrawFileIds({ pngFileId: pngResult.id, metaFileId: metaResult.id });
+  return { pngFileId: pngResult.id, metaFileId: metaResult.id, meta, modifiedTime: pngResult.modifiedTime };
+}
+
+export async function pullPhoneDrawing() {
+  const folderId = await ensureAppFolder();
+  const ids = getPhoneDrawFileIds();
+  let pngFileId = ids.pngFileId || null;
+  let metaFileId = ids.metaFileId || null;
+
+  if (!pngFileId) {
+    const found = await findChildByName(folderId, PHONE_DRAW_PNG);
+    if (found) pngFileId = found.id;
+  }
+  if (!metaFileId) {
+    const found = await findChildByName(folderId, PHONE_DRAW_META);
+    if (found) metaFileId = found.id;
+  }
+  if (!pngFileId) return null;
+
+  setPhoneDrawFileIds({
+    ...(pngFileId ? { pngFileId } : {}),
+    ...(metaFileId ? { metaFileId } : {}),
+  });
+
+  let meta = { status: "drawing", updatedAt: "", sessionId: "" };
+  let metaModified = "";
+  if (metaFileId) {
+    try {
+      const metaInfo = await driveFetch(`/drive/v3/files/${metaFileId}?fields=id,modifiedTime`);
+      metaModified = metaInfo?.modifiedTime || "";
+      const raw = await downloadDriveFile(metaFileId);
+      meta = { ...meta, ...JSON.parse(new TextDecoder().decode(raw)) };
+    } catch {
+      /* keep defaults */
+    }
+  }
+
+  const pngInfo = await driveFetch(`/drive/v3/files/${pngFileId}?fields=id,modifiedTime,size`);
+  const pngBytes = await downloadDriveFile(pngFileId);
+  return {
+    pngBytes,
+    meta,
+    pngFileId,
+    metaFileId,
+    modifiedTime: pngInfo?.modifiedTime || metaModified || "",
+  };
+}
+
+export async function clearPhoneDrawingInbox() {
+  const folderId = await ensureAppFolder();
+  const ids = getPhoneDrawFileIds();
+  let metaFileId = ids.metaFileId || null;
+  if (!metaFileId) {
+    const found = await findChildByName(folderId, PHONE_DRAW_META);
+    if (found) metaFileId = found.id;
+  }
+  if (!metaFileId) return;
+  const meta = {
+    status: "waiting",
+    sessionId: "",
+    updatedAt: new Date().toISOString(),
+    app: "offline-pdf-editor",
+  };
+  const metaBlob = new Blob([JSON.stringify(meta)], { type: "application/json" });
+  await uploadOrUpdateBinary({
+    folderId,
+    fileId: metaFileId,
+    name: PHONE_DRAW_META,
+    mimeType: "application/json",
+    bytes: metaBlob,
+  });
+}

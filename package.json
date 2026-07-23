@@ -1,0 +1,65 @@
+{
+  "name": "chrome_like_offline_pdf_editor_with_ocr",
+  "version": "1.0.0",
+  "description": "A local/offline PDF editor that tries to match the useful parts of Chrome's built-in PDF viewer while adding editable overlays.",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win --config.win.signAndEditExecutable=false",
+    "dist:portable": "electron-builder --win portable --config.win.signAndEditExecutable=false",
+    "test": "node tests/run-all.cjs",
+    "test:list": "echo Open http://127.0.0.1:8765/tests/ after starting a static server"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "build": {
+    "appId": "com.rohanw.chromepdfeditor",
+    "productName": "Offline PDF Editor",
+    "icon": "build/icon.png",
+    "files": [
+      "chrome_like_offline_pdf_editor.html",
+      "js/**/*",
+      "libs/**/*",
+      "icons/**/*",
+      "docs/**/*",
+      "tests/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "win": {
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false,
+      "target": [
+        "nsis"
+      ],
+      "fileAssociations": [
+        {
+          "ext": "pdf",
+          "name": "PDF Document",
+          "description": "PDF Document",
+          "role": "Editor",
+          "icon": "build/icon.ico"
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "perMachine": false,
+      "menuCategory": "Office",
+      "shortcutName": "Offline PDF Editor"
+    }
+  },
+  "type": "commonjs",
+  "devDependencies": {
+    "electron": "^42.0.0",
+    "electron-builder": "^26.8.1"
+  },
+  "dependencies": {
+    "@pdfsmaller/pdf-encrypt": "^1.0.2"
+  }
+}

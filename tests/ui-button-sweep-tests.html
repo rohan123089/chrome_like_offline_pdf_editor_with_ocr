@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>UI Button Sweep Tests</title>
+  <style>
+    body { font-family: ui-monospace, Consolas, monospace; margin: 16px; background: #0b1220; color: #e5e7eb; }
+    h1 { font-size: 18px; }
+    pre { white-space: pre-wrap; background: #111827; padding: 12px; border-radius: 10px; border: 1px solid #374151; min-height: 160px; }
+    pre[data-status="pass"] { border-color: #16a34a; }
+    pre[data-status="fail"] { border-color: #dc2626; }
+    iframe { width: 100%; height: 520px; border: 1px solid #374151; border-radius: 10px; background: #fff; margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <h1>UI Button Sweep</h1>
+  <p>Inventories every toolbar/modal control, verifies wiring in <code>app.js</code>, boots the editor, and clicks tools + modals.</p>
+  <pre id="out">Starting…\n</pre>
+  <iframe id="editorFrame" title="Editor under test"></iframe>
+  <script type="module" src="./ui-button-sweep-tests.js"></script>
+</body>
+</html>
