@@ -112,6 +112,45 @@ function status(message) {
   statusEl.textContent = message;
 }
 
+function updateFileNameLabel() {
+  const el = $("fileNameLabel");
+  if (!el) return;
+  el.textContent = state.pdfName || "Untitled.pdf";
+  el.title = state.pdfName || "Untitled.pdf";
+}
+
+function syncInkSizeLabel() {
+  const el = $("inkSizeLabel");
+  if (!el || !sizeInput) return;
+  const n = Number(sizeInput.value) || 16;
+  el.textContent = `${n}pt`;
+}
+
+function setMoreMenuOpen(open) {
+  const menu = $("moreMenu");
+  const btn = $("moreBtn");
+  if (!menu || !btn) return;
+  menu.classList.toggle("open", open);
+  btn.setAttribute("aria-expanded", open ? "true" : "false");
+}
+
+function setDocOpsSection(section) {
+  document.querySelectorAll(".docOpsRailBtn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.docopsSection === section);
+  });
+  document.querySelectorAll(".docOpsSection").forEach((panel) => {
+    panel.classList.toggle("active", panel.dataset.docopsPanel === section);
+  });
+}
+
+function updateDocOpsMeta() {
+  const el = $("docOpsMeta");
+  if (!el) return;
+  const name = state.pdfName || "No document";
+  const n = state.pdfDoc?.numPages;
+  el.textContent = n ? `${name} · ${n} page${n === 1 ? "" : "s"}` : name;
+}
+
 function handleError(error, userMessage, details = {}) {
   const extra = Object.keys(details).length ? ` (${JSON.stringify(details)})` : "";
   console.error("[pdf-editor]", userMessage, error, details);
@@ -591,17 +630,57 @@ async function renderThumbnail(pageNumber, page) {
   const wrapper = document.createElement("div");
   wrapper.className = "thumb";
   wrapper.dataset.page = String(pageNumber);
+  const handle = document.createElement("span");
+  handle.className = "thumb-handle";
+  handle.title = "Drag to reorder";
+  handle.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><circle cx="9" cy="7" r="1.5"/><circle cx="15" cy="7" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="9" cy="17" r="1.5"/><circle cx="15" cy="17" r="1.5"/></svg>';
+  handle.draggable = true;
+  handle.addEventListener("dragstart", (e) => {
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("application/x-sidebar-page", String(pageNumber));
+    wrapper.classList.add("dragging");
+  });
+  handle.addEventListener("dragend", () => wrapper.classList.remove("dragging"));
   const canvas = document.createElement("canvas");
   canvas.width = viewport.width;
   canvas.height = viewport.height;
-  wrapper.append(canvas);
   const label = document.createElement("div");
   label.className = "thumbLabel";
   label.textContent = `Page ${pageNumber}`;
-  wrapper.append(label);
-  wrapper.onclick = () => scrollToPage(pageNumber);
+  wrapper.append(handle, canvas, label);
+  wrapper.onclick = (e) => {
+    if (e.target.closest(".thumb-handle")) return;
+    scrollToPage(pageNumber);
+  };
   thumbsEl.append(wrapper);
   await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
+}
+
+function wireSidebarThumbReorder() {
+  if (!thumbsEl || thumbsEl.dataset.dndWired === "1") return;
+  thumbsEl.dataset.dndWired = "1";
+  thumbsEl.addEventListener("dragover", (e) => {
+    if (!e.dataTransfer.types.includes("application/x-sidebar-page")) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+  });
+  thumbsEl.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    const fromPage = Number(e.dataTransfer.getData("application/x-sidebar-page"));
+    const toThumb = e.target.closest?.(".thumb");
+    if (!fromPage || !toThumb || !state.pdfDoc) return;
+    const toPage = Number(toThumb.dataset.page);
+    if (!toPage || fromPage === toPage) return;
+    const order = [...Array(state.pdfDoc.numPages).keys()];
+    const fromIdx = fromPage - 1;
+    const toIdx = toPage - 1;
+    const [moved] = order.splice(fromIdx, 1);
+    order.splice(toIdx, 0, moved);
+    docOpsOrder = order;
+    if (typeof $("docOpsApplyOrderBtn")?.onclick === "function") {
+      await $("docOpsApplyOrderBtn").onclick();
+    }
+  });
 }
 
 async function renderTextLayer(page, textLayer, viewportCss) {
@@ -1181,6 +1260,8 @@ function showSidebarTab(name) {
   $("thumbTab").classList.toggle("active", name === "thumbs");
   $("outlineTab").classList.toggle("active", name === "outline");
   $("resultsTab").classList.toggle("active", name === "results");
+  const hint = $("dragHint");
+  if (hint) hint.classList.toggle("hidden", name !== "thumbs");
 }
 
 function projectStorageKey() {
@@ -1271,6 +1352,7 @@ async function restoreLastSession() {
     if (!(bytes instanceof ArrayBuffer) && !(bytes?.buffer instanceof ArrayBuffer)) return false;
     const arrayBuffer = bytes instanceof ArrayBuffer ? bytes : bytes.buffer;
     state.pdfName = session.pdfName || "Restored PDF";
+    updateFileNameLabel();
     state.pdfBytes = arrayBuffer.slice(0);
     state.pdfFingerprint = await sha256(arrayBuffer);
     if (session.pdfFingerprint && session.pdfFingerprint !== state.pdfFingerprint) return false;
@@ -1627,6 +1709,7 @@ async function openPdfFromFile(file, password = "") {
 
 async function openPdfFromArrayBuffer(fileName, arrayBuffer, password = "") {
   state.pdfName = fileName;
+  updateFileNameLabel();
   state.pdfBytes = arrayBuffer.slice(0);
   state.pdfFingerprint = await sha256(arrayBuffer);
   resetForNewPdf();
@@ -2306,6 +2389,8 @@ $("setDefaultPdfBtn").onclick = async () => {
 };
 $("docOpsBtn").onclick = () => {
   openModal("docOpsModal");
+  setDocOpsSection("reorder");
+  updateDocOpsMeta();
   initDocOpsPanel();
 };
 $("convertBtn").onclick = () => openModal("convertModal");
@@ -3462,10 +3547,40 @@ if (window.electronAPI?.onOpenPdfPath && window.electronAPI?.readPdfFile) {
 }
 
 restoreLastSession().then((restored) => {
+  updateFileNameLabel();
   if (!restored) status("Open a PDF to begin.");
 }).catch(() => {
   status("Open a PDF to begin.");
 });
+
+// Additive UI chrome (More menu, ink label, Doc Ops rail, sidebar DnD)
+syncInkSizeLabel();
+sizeInput?.addEventListener("input", syncInkSizeLabel);
+sizeInput?.addEventListener("change", syncInkSizeLabel);
+$("moreBtn")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const menu = $("moreMenu");
+  setMoreMenuOpen(!menu?.classList.contains("open"));
+});
+document.addEventListener("click", (e) => {
+  const wrap = e.target.closest?.(".more-wrap");
+  if (!wrap) setMoreMenuOpen(false);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") setMoreMenuOpen(false);
+});
+$("moreMenu")?.addEventListener("click", (e) => {
+  const row = e.target.closest?.(".menu-row, button.menu-row, label.menu-row");
+  if (row) setTimeout(() => setMoreMenuOpen(false), 0);
+});
+document.querySelectorAll(".docOpsRailBtn").forEach((btn) => {
+  btn.addEventListener("click", () => setDocOpsSection(btn.dataset.docopsSection || "reorder"));
+});
+$("docOpsInsertBlankCard")?.addEventListener("click", () => {
+  $("docOpsBlankAfterBtn")?.click();
+});
+wireSidebarThumbReorder();
+updateFileNameLabel();
 
 // #region agent log
 window.__pdfEditorBooted = true;

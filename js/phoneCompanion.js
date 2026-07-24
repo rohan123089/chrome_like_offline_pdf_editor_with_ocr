@@ -107,7 +107,7 @@ async function pollOnce() {
     latestDataUrl = arrayBufferToDataUrl(pulled.pngBytes);
     paintPreview(latestDataUrl);
     if (latestStatus === "done") {
-      setBadge("Drawing received — choose how to use it", "done");
+      setBadge("Connected — drawing received from phone", "done");
       $("phoneDrawUseSigBtn")?.removeAttribute("disabled");
       $("phoneDrawPlaceBtn")?.removeAttribute("disabled");
     } else {
