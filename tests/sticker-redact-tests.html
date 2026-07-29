@@ -1,0 +1,68 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8" /><title>sticker-redact-tests</title></head>
+<body>
+<pre id="out"></pre>
+<script type="module">
+import { scaleRedactAnnsForBurn } from "../js/core/secureRedact.js";
+
+const results = [];
+function assert(cond, msg) {
+  if (!cond) throw new Error(msg || "assertion failed");
+}
+async function test(name, fn) {
+  try {
+    await fn();
+    results.push({ name, ok: true });
+  } catch (error) {
+    results.push({ name, ok: false, message: error?.message || String(error) });
+  }
+}
+
+await test("scaleRedactAnnsForBurn only scales redact", async () => {
+  const scaled = scaleRedactAnnsForBurn(
+    [
+      { type: "redact", page: 1, x: 10, y: 20, w: 30, h: 40 },
+      { type: "sticker", page: 1, x: 1, y: 1, w: 2, h: 2 },
+    ],
+    1.5,
+    2
+  );
+  assert(scaled.length === 1);
+  assert(Math.abs(scaled[0]._burnX - (10 * 2) / 1.5) < 0.01);
+});
+
+await test("sticker export filter modes", async () => {
+  const anns = [
+    { type: "text", id: "t1" },
+    { type: "sticker", id: "s1", covered: true },
+    { type: "sticker", id: "s2", covered: false },
+  ];
+  const filter = (stickerExport) =>
+    anns.filter((a) => {
+      if (a.type !== "sticker") return true;
+      if (stickerExport === "omit" || stickerExport === "reveal") return false;
+      if (stickerExport === "covers" && a.covered === false) return false;
+      return true;
+    });
+  assert(filter("omit").length === 1);
+  assert(filter("reveal").length === 1);
+  assert(filter("covers").length === 2);
+  assert(filter("covers").some((a) => a.id === "s1"));
+  assert(!filter("covers").some((a) => a.id === "s2"));
+});
+
+const passed = results.filter((r) => r.ok).length;
+const failed = results.length - passed;
+window.__TEST_REPORT__ = {
+  suite: "sticker-redact",
+  ok: failed === 0,
+  passed,
+  failed,
+  total: results.length,
+  results,
+};
+document.getElementById("out").textContent = JSON.stringify(window.__TEST_REPORT__, null, 2);
+</script>
+</body>
+</html>

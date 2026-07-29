@@ -139,11 +139,12 @@ input[type=number]:focus,input[type=text]:focus,input[type=password]:focus,texta
 .search-wrap{position:relative;flex:1}
 .search-wrap .search-ico{position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--muted);pointer-events:none}
 #searchBtn{border-radius:999px;padding:8px 12px;font-size:12px}
-#sidebarTabs{display:flex;gap:0;padding:3px;background:var(--color-surface);border-radius:999px}
+#sidebarTabs{display:flex;flex-wrap:wrap;gap:0;padding:3px;background:var(--color-surface);border-radius:999px}
 #sidebarTabs button{
-  flex:1;padding:7px 8px;border:0;background:transparent;border-radius:999px;font-size:12.5px;font-weight:600;
+  flex:1 1 auto;padding:6px 7px;border:0;background:transparent;border-radius:999px;font-size:11.5px;font-weight:600;min-width:0;
 }
 #sidebarTabs button.active{background:var(--color-neutral-100);box-shadow:var(--shadow-sm);color:var(--color-accent)}
+#recentSidebarList{padding:8px;overflow:auto;display:flex;flex-direction:column;gap:6px}
 .drag-hint{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);padding:0 2px}
 .drag-hint svg{opacity:.55}
 #thumbs,#outline,#searchResults{padding:0;display:flex;flex-direction:column;gap:8px}
@@ -180,6 +181,10 @@ input[type=number]:focus,input[type=text]:focus,input[type=password]:focus,texta
 .ann.note{padding:8px;border-radius:8px;background:var(--note);color:#111827;box-shadow:var(--shadow-md);white-space:pre-wrap;line-height:1.25;font-size:14px}
 .ann.highlight{border-radius:2px;mix-blend-mode:multiply}
 .ann.redact{background:#111827}
+.ann.sticker{border-radius:10px;display:flex;align-items:center;justify-content:center;user-select:none;cursor:pointer;font-family:var(--font-body);font-size:12px;font-weight:600;letter-spacing:.01em;transition:background .12s,border-color .12s,opacity .12s}
+.ann.sticker.covered{background:var(--color-accent);color:var(--color-bg);border:1px solid var(--color-accent-600);box-shadow:var(--shadow-sm)}
+.ann.sticker.uncovered{background:color-mix(in srgb,var(--color-accent) 12%,transparent);color:var(--color-accent-800);border:1.5px dashed var(--color-accent);opacity:.92}
+.ann.sticker .stickerCue{font-size:11px;opacity:.9;pointer-events:none;text-align:center;padding:4px}
 .ann.changetext{padding:1px 3px;font-family:Arial,Helvetica,sans-serif;white-space:pre-wrap;line-height:1.15;background:#fff;color:#111827;box-shadow:inset 0 0 0 1px rgba(0,0,0,.06)}
 .ann.watermark{display:flex;align-items:center;justify-content:center;pointer-events:none;font-family:Arial,Helvetica,sans-serif;font-weight:700;letter-spacing:.04em;user-select:none;border:0!important;background:transparent!important}
 .ann.watermark.selected{pointer-events:auto;border:1px dashed var(--color-accent)!important}
@@ -189,11 +194,41 @@ input[type=number]:focus,input[type=text]:focus,input[type=password]:focus,texta
 .ann.selected .resize{display:block}
 .ann[contenteditable=true]{cursor:text;user-select:text;outline:none}
 #empty{
-  max-width:760px;margin:10vh auto;background:var(--color-neutral-100);border:1px solid var(--color-divider);
-  border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);padding:32px;text-align:center;
+  max-width:960px;margin:4vh auto 8vh;background:transparent;border:0;
+  border-radius:0;box-shadow:none;padding:16px 20px 32px;text-align:left;
 }
-#empty h1{margin:0 0 8px;font-size:32px}
-#empty p{color:var(--muted);line-height:1.55}
+#empty h1{margin:0 0 6px;font-size:28px;font-family:var(--font-heading)}
+#empty > .lead,#driveLibraryLead{color:var(--muted);line-height:1.5;margin:0 0 16px;max-width:52ch}
+#driveLibraryHome{display:flex;flex-direction:column;gap:14px}
+#driveLibraryToolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#driveLibrarySearch{flex:1;min-width:160px;max-width:280px}
+#driveLibraryStatus{font-size:12.5px;color:var(--muted)}
+#driveLibraryGrid{
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;
+}
+.driveCard{
+  text-align:left;border:1px solid var(--color-divider);border-radius:var(--radius-md);
+  background:var(--color-neutral-100);padding:14px;cursor:pointer;display:flex;flex-direction:column;gap:8px;
+  transition:border-color .12s,background .12s;
+}
+.driveCard:hover{border-color:var(--color-accent);background:var(--color-accent-100)}
+.driveCardIcon{color:var(--color-accent);display:flex;align-items:center;gap:8px}
+.driveCardName{font-weight:700;font-size:13.5px;line-height:1.3;word-break:break-word}
+.driveCardMeta{font-size:11.5px;color:var(--muted)}
+.driveCardBadge{
+  display:inline-block;font-size:10.5px;padding:2px 7px;border-radius:999px;
+  background:var(--color-accent-2-100);color:var(--color-accent-2-600);border:1px solid var(--color-accent-2-300);
+}
+#driveSidebarList{padding:8px;overflow:auto;display:flex;flex-direction:column;gap:6px}
+.driveSideRow{
+  border:1px solid var(--color-divider);border-radius:12px;padding:8px 10px;background:var(--color-neutral-100);
+  cursor:pointer;text-align:left;
+}
+.driveSideRow:hover{border-color:var(--color-accent);background:var(--color-accent-100)}
+.driveSideRow.active{border-color:var(--color-accent);box-shadow:inset 3px 0 0 var(--color-accent)}
+.driveSideName{font-weight:600;font-size:12.5px;word-break:break-word}
+.driveSideMeta{font-size:11px;color:var(--muted);margin-top:2px}
+#driveSidebarEmpty{padding:12px;color:var(--muted);font-size:12.5px;line-height:1.45}
 .hidden{display:none!important}
 #sigModal{position:fixed;inset:0;z-index:60;display:none;align-items:center;justify-content:center;background:rgba(32,30,29,.45);padding:18px;backdrop-filter:blur(2px)}
 #sigCard{width:min(760px,96vw);background:var(--color-neutral-100);color:var(--color-text);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);padding:16px}
@@ -319,7 +354,8 @@ body.presentation .pageShell{box-shadow:none;border-radius:0;margin:0 auto}
     <button data-tool="note" class="tool icon-btn" title="Note" aria-label="Note"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4h8l4 4v12H7z"/><path d="M15 4v4h4"/></svg></button>
     <button data-tool="changetext" class="tool icon-btn" title="Change Text" aria-label="Change Text"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19h14"/><path d="M8 15l2-8h4l2 8"/><path d="M9.5 12h5"/></svg></button>
     <button data-tool="highlight" class="tool icon-btn" title="Highlight" aria-label="Highlight"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 18h14"/><path d="M7 15l3-9h4l3 9"/><path d="M9 11h6"/></svg></button>
-    <button data-tool="redact" class="tool icon-btn" title="Redact" aria-label="Redact"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="7" width="16" height="10" rx="1"/><path d="M4 12h16"/></svg></button>
+    <button data-tool="redact" class="tool icon-btn" title="Secure Redact — flattens page so content is removed on export" aria-label="Secure Redact"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="7" width="16" height="10" rx="1"/><path d="M4 12h16"/></svg></button>
+    <button data-tool="sticker" class="tool icon-btn" title="Study sticker — cover a concept, click to reveal" aria-label="Study sticker"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 12h8M8 9h5"/></svg></button>
     <button data-tool="draw" class="tool icon-btn" title="Draw" aria-label="Draw"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18c4-2 5-8 8-8s3 6 8 8"/></svg></button>
     <button data-tool="erase" class="tool icon-btn" title="Eraser" aria-label="Eraser"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 4l4 4-10 10H6l-2-2z"/><path d="M6 18h12"/></svg></button>
   </div>
@@ -366,13 +402,18 @@ body.presentation .pageShell{box-shadow:none;border-radius:0;margin:0 auto}
       <button type="button" id="docOpsBtn" class="menu-row"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="8" height="14" rx="1"/><rect x="13" y="5" width="8" height="14" rx="1"/></svg> Doc Ops</button>
       <button type="button" id="ocrPageBtn" class="menu-row" title="Run OCR on the current visible page"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6h14M12 6v12M8 18h8"/></svg> OCR Page</button>
       <button type="button" id="ocrAllBtn" class="menu-row" title="Run OCR on every page"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6h14M12 6v12M8 18h8"/></svg> OCR All</button>
+      <div class="menu-row" style="display:flex;align-items:center;gap:8px;cursor:default">
+        <label class="mini" for="ocrLangSelect">OCR lang</label>
+        <select id="ocrLangSelect" title="Add more .traineddata files under libs/tessdata to unlock languages"><option value="eng" selected>English (eng)</option></select>
+        <button type="button" id="ocrCancelBtn" class="danger" style="display:none;padding:4px 8px;font-size:12px">Cancel OCR</button>
+      </div>
       <button type="button" id="convertBtn" class="menu-row"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V6"/><path d="M8 10l4-4 4 4"/><path d="M5 18h14"/></svg> Convert</button>
       <button type="button" id="securityBtn" class="menu-row"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4l7 4v6c0 4-3 7-7 8-4-1-7-4-7-8V8z"/></svg> Security</button>
       <span class="glabel">Insights &amp; share</span>
       <button type="button" id="aiBtn" class="menu-row"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4h8l4 4v12H7z"/><path d="M15 4v4h4"/></svg> AI Assistant</button>
       <button type="button" id="compareBtn" class="menu-row"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="8" height="14" rx="1"/><rect x="13" y="5" width="8" height="14" rx="1"/></svg> Compare PDFs</button>
       <button type="button" id="shareDriveBtn" class="menu-row" title="Save to Drive and create anyone-with-link share"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V6"/><path d="M8 10l4-4 4 4"/><path d="M5 18h14"/></svg> Share via Drive</button>
-      <button type="button" id="exportSignPkgBtn" class="menu-row" title="Export PDF with AcroForm fields + signing request JSON"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17c3-4 5-2 7-5s2-4 5-4 3 2 4 4"/><path d="M4 19h16"/></svg> Export for Signing</button>
+      <button type="button" id="exportSignPkgBtn" class="menu-row" title="Export PDF with AcroForm fields + signing request JSON"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17c3-4 5-2 7-5s2-4 5-4 3 2 4 4"/><path d="M4 19h16"/></svg> Export fillable form + request JSON</button>
       <span class="glabel">Extras</span>
       <button type="button" id="makeSigBtn" class="menu-row"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17c3-4 5-2 7-5s2-4 5-4 3 2 4 4"/><path d="M4 19h16"/></svg> Create Signature</button>
       <input id="imageFileInput" type="file" accept="image/png,image/jpeg,image/webp" />
@@ -383,7 +424,9 @@ body.presentation .pageShell{box-shadow:none;border-radius:0;margin:0 auto}
       <button type="button" id="setDefaultPdfBtn" class="menu-row" title="Register this app and open Windows default-app settings for PDF">Set as Default PDF</button>
     </div>
   </div>
-  <button type="button" id="saveProjectBtn" class="btn-secondary">Save</button>
+  <button type="button" id="libraryBtn" class="btn-secondary" title="Browse Drive library">Library</button>
+  <button type="button" id="saveProjectBtn" class="btn-secondary" title="Save editable project overlays to browser storage">Save project</button>
+  <button type="button" id="saveAsPdfBtn" class="btn-secondary" title="Save annotated PDF to disk (desktop)" style="display:none">Save As…</button>
   <button type="button" id="exportPdfBtn" class="primary">Download</button>
   <button type="button" id="accountBtn" class="account-avatar" title="Account" aria-label="Account">A</button>
 </div>
@@ -403,18 +446,33 @@ body.presentation .pageShell{box-shadow:none;border-radius:0;margin:0 auto}
       <button id="thumbTab" class="active">Pages</button>
       <button id="outlineTab">Outline</button>
       <button id="resultsTab">Results</button>
+      <button id="recentTab" title="Recently opened or edited PDFs">Recent</button>
+      <button id="driveTab" title="Browse Google Drive library">Drive</button>
     </div>
   </div>
   <div class="drag-hint" id="dragHint"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="7" r="1"/><circle cx="15" cy="7" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="17" r="1"/><circle cx="15" cy="17" r="1"/></svg> Drag to reorder</div>
   <div id="thumbs"></div>
   <div id="outline" class="hidden"></div>
   <div id="searchResults" class="hidden"></div>
+  <div id="recentSidebarList" class="hidden"><p id="recentSidebarEmpty" class="mini">Recently opened or edited PDFs will show up here.</p></div>
+  <div id="driveSidebarList" class="hidden"><p id="driveSidebarEmpty" class="mini">Connect Google Drive in Account to browse files here.</p></div>
 </aside>
 <main id="viewer" tabindex="0" aria-label="PDF viewer">
   <div id="empty">
-    <h1>Offline PDF Editor</h1>
-    <p>Open a PDF, then type, highlight, draw, erase, add notes, sign, OCR scanned pages, search, use thumbnails/outline, rotate, fit page/width, two-page view, presentation mode, save editable overlays, and export one annotated PDF.</p>
-    <label class="button primary" for="pdfFile">Open PDF</label>
+    <div id="driveLibraryHome">
+      <div>
+        <h1>My Drive library</h1>
+        <p id="driveLibraryLead" class="lead">Google Drive is your file backend. Connect once, then open and save PDFs here — same files on phone and desktop.</p>
+      </div>
+      <div id="driveLibraryToolbar">
+        <input id="driveLibrarySearch" type="search" placeholder="Search Drive PDFs" aria-label="Search Drive PDFs" />
+        <button type="button" id="driveLibraryRefreshBtn">Refresh</button>
+        <button type="button" id="driveLibraryConnectBtn" class="primary">Connect Drive</button>
+        <label class="button" for="pdfFile">Open local PDF</label>
+      </div>
+      <div id="driveLibraryStatus">Not connected yet.</div>
+      <div id="driveLibraryGrid"></div>
+    </div>
   </div>
   <div id="pages"></div>
 </main>
@@ -527,9 +585,10 @@ body.presentation .pageShell{box-shadow:none;border-radius:0;margin:0 auto}
 </div>
 </div></div>
 <div id="convertModal" class="panelModal"><div class="panelCard docOpsCard"><h2>Conversion Suite</h2><p class="mini docOpsHint">Image and Markdown conversion run fully offline. Office formats need a configured cloud endpoint.</p><div class="panelGrid"><div><h3>PDF → images <span class="capabilityTag local">Offline</span></h3><div class="panelRow"><select id="pdfToImageFormat"><option value="png">PNG</option><option value="jpeg">JPEG</option></select><select id="pdfToImageScale" title="Render scale / quality"><option value="1">1×</option><option value="2" selected>2× (sharp)</option><option value="3">3× (print)</option></select></div><div class="panelRow"><label class="mini">Pages</label><input id="pdfToImageRange" type="text" placeholder="all, or e.g. 1-3,5" style="flex:1;min-width:120px" /></div><button id="pdfToImagesBtn">Convert current PDF</button></div><div><h3>Images → PDF <span class="capabilityTag local">Offline</span></h3><input id="imagesToPdfInput" type="file" accept="image/png,image/jpeg,image/jpg,image/webp" multiple /><p id="imagesToPdfHint" class="mini">No images selected.</p><div class="panelRow"><select id="imagesToPdfPageSize"><option value="original">Original size</option><option value="letter">Fit Letter</option><option value="a4">Fit A4</option></select><label class="mini" style="display:flex;align-items:center;gap:6px"><input id="imagesToPdfSort" type="checkbox" checked /> Sort by name</label></div><div class="panelRow"><button id="imagesToPdfBtn">Build &amp; download</button><button id="imagesToPdfOpenBtn" class="primary">Build &amp; open</button></div></div><div><h3>Markdown → PDF <span class="capabilityTag local">Offline</span></h3><input id="markdownFileInput" type="file" accept=".md,text/markdown,text/plain" /><textarea id="markdownInput" placeholder="Paste Markdown here…" style="width:100%;min-height:120px;margin-top:8px"></textarea><div class="panelRow"><button id="markdownToPdfBtn">Download PDF</button><button id="markdownToPdfOpenBtn" class="primary">Open in editor</button></div></div><div><h3>Office / cloud convert <span class="capabilityTag online">Cloud</span></h3><input id="cloudConvertInput" type="file" accept=".doc,.docx,.xls,.xlsx,.ppt,.pptx,.csv,.pdf" /><div class="panelRow"><select id="cloudConvertTarget"><option value="pdf">→ PDF</option><option value="docx">→ Word (DOCX)</option><option value="xlsx">→ Excel (XLSX)</option><option value="csv">→ CSV</option><option value="pptx">→ PowerPoint</option></select><button id="cloudConvertBtn">Run conversion</button></div><p id="cloudConvertHint" class="mini">Requires conversionApiUrl + online modules in Account → Advanced.</p></div><div style="grid-column:1 / -1"><h3>Task queue</h3><div id="taskList"></div></div></div><div class="panelRow"><button id="convertCloseBtn">Close</button></div></div></div>
-<div id="securityModal" class="panelModal"><div class="panelCard docOpsCard"><h2>Security &amp; Compression <span class="capabilityTag local">Offline</span></h2><div class="panelGrid"><div><h3>Unlock / open encrypted PDF</h3><input id="openEncryptedInput" type="file" accept="application/pdf" /><div class="panelRow"><input id="unlockPasswordInput" type="password" placeholder="PDF password" style="flex:1;min-width:140px" /><button id="openEncryptedBtn">Open</button></div><p class="mini">Wrong password? Fix it and click Open again. After opening, you can export an unlocked copy.</p><button id="exportUnlockedBtn">Export unlocked copy</button></div><div><h3>Compress</h3><p class="mini">Low = structure rewrite. Medium/High = re-render pages as JPEG (smaller, lossy).</p><div class="panelRow"><select id="compressLevel"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select><button id="compressRunBtn">Compress &amp; Download</button></div><p id="compressResultMsg" class="mini"></p></div><div><h3>Password protect <span class="capabilityTag local">AES-256</span></h3><p id="protectSupportMsg" class="mini"></p><div class="panelRow"><input id="protectUserPassword" type="password" placeholder="User password (to open)" style="flex:1;min-width:140px" /></div><div class="panelRow"><input id="protectOwnerPassword" type="password" placeholder="Owner password (optional)" style="flex:1;min-width:140px" /></div><label class="mini" style="display:flex;align-items:center;gap:6px"><input id="protectAllowCopy" type="checkbox" /> Allow copy</label><label class="mini" style="display:flex;align-items:center;gap:6px"><input id="protectAllowModify" type="checkbox" /> Allow modify</label><button id="protectPdfBtn" class="primary">Protect &amp; Download</button></div><div><h3>Bates numbering</h3><p class="mini">Sequential stamped IDs on every page (e.g. CASE-0001).</p><div class="panelRow"><input id="batesPrefix" type="text" placeholder="Prefix" value="BATES-" style="flex:1;min-width:80px" /><input id="batesSuffix" type="text" placeholder="Suffix" style="flex:1;min-width:60px" /></div><div class="panelRow"><label class="mini">Start</label><input id="batesStart" type="number" min="1" value="1" /><label class="mini">Pad</label><input id="batesPad" type="number" min="0" max="12" value="4" /><select id="batesPosition"><option value="bottom-right">Bottom right</option><option value="bottom-left">Bottom left</option><option value="top-right">Top right</option><option value="top-left">Top left</option></select></div><div class="panelRow"><button id="batesExportBtn">Export</button><button id="batesApplyBtn" class="primary">Apply</button></div></div></div><div class="panelRow"><button id="securityCloseBtn">Close</button></div></div></div>
+<div id="securityModal" class="panelModal"><div class="panelCard docOpsCard"><h2>Security &amp; Compression <span class="capabilityTag local">Offline</span></h2><div class="panelGrid"><div><h3>Unlock / open encrypted PDF</h3><input id="openEncryptedInput" type="file" accept="application/pdf" /><div class="panelRow"><input id="unlockPasswordInput" type="password" placeholder="PDF password" style="flex:1;min-width:140px" /><button id="openEncryptedBtn">Open</button></div><p class="mini">Wrong password? Fix it and click Open again. After opening, you can export an unlocked copy.</p><button id="exportUnlockedBtn">Export unlocked copy</button></div><div><h3>Compress</h3><p class="mini">Low = structure rewrite. Medium/High = re-render pages as JPEG (smaller, lossy — text becomes images).</p><div class="panelRow"><select id="compressLevel"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select><button id="compressRunBtn">Compress &amp; Download</button></div><p id="compressResultMsg" class="mini"></p></div><div><h3>Password protect <span class="capabilityTag local">AES-256</span></h3><p id="protectSupportMsg" class="mini"></p><div class="panelRow"><input id="protectUserPassword" type="password" placeholder="User password (to open)" style="flex:1;min-width:140px" /></div><div class="panelRow"><input id="protectOwnerPassword" type="password" placeholder="Owner password (optional)" style="flex:1;min-width:140px" /></div><label class="mini" style="display:flex;align-items:center;gap:6px"><input id="protectAllowCopy" type="checkbox" /> Allow copy</label><label class="mini" style="display:flex;align-items:center;gap:6px"><input id="protectAllowModify" type="checkbox" /> Allow modify</label><button id="protectPdfBtn" class="primary">Protect &amp; Download</button></div><div><h3>Bates numbering</h3><p class="mini">Sequential stamped IDs on every page (e.g. CASE-0001).</p><div class="panelRow"><input id="batesPrefix" type="text" placeholder="Prefix" value="BATES-" style="flex:1;min-width:80px" /><input id="batesSuffix" type="text" placeholder="Suffix" style="flex:1;min-width:60px" /></div><div class="panelRow"><label class="mini">Start</label><input id="batesStart" type="number" min="1" value="1" /><label class="mini">Pad</label><input id="batesPad" type="number" min="0" max="12" value="4" /><select id="batesPosition"><option value="bottom-right">Bottom right</option><option value="bottom-left">Bottom left</option><option value="top-right">Top right</option><option value="top-left">Top left</option></select></div><div class="panelRow"><button id="batesExportBtn">Export</button><button id="batesApplyBtn" class="primary">Apply</button></div></div></div><div class="panelRow"><button id="securityCloseBtn">Close</button></div></div></div>
 <div id="aiModal" class="panelModal"><div class="panelCard docOpsCard"><h2>AI Tools <span class="capabilityTag local">Local-first</span></h2><p class="mini docOpsHint">Works offline on extracted/OCR text. Optional cloud LLM via <code>aiApiUrl</code> (OpenAI-compatible chat completions).</p><div class="panelRow"><label><input id="aiConsent" type="checkbox" /> I consent to processing extracted document text.</label></div><div class="panelRow"><label class="mini" style="display:flex;align-items:center;gap:6px"><input id="aiPreferCloud" type="checkbox" /> Prefer cloud LLM when configured</label><select id="aiScope"><option value="document">Whole document</option><option value="page">Visible page</option><option value="selection">Selection only</option></select></div><div class="panelGrid"><div><h3>Summarize</h3><button id="aiSummarizeBtn">Summarize</button></div><div><h3>Explain</h3><button id="aiExplainBtn">Explain selection / scope</button></div><div><h3>Translate</h3><div class="panelRow"><select id="aiTargetLang"><option value="es">Spanish</option><option value="fr">French</option><option value="de">German</option><option value="en">English</option><option value="pt">Portuguese</option><option value="it">Italian</option></select><button id="aiTranslateBtn">Translate</button></div></div><div><h3>Ask the document</h3><div class="panelRow"><input id="aiQuestionInput" type="text" placeholder="e.g. What is the due date?" style="flex:1;min-width:160px" /><button id="aiAskBtn" class="primary">Ask</button></div></div></div><p id="aiEngineMsg" class="mini">Engine: local</p><textarea id="aiOutput" style="width:100%;min-height:200px"></textarea><div class="panelRow"><button id="aiCloseBtn">Close</button></div></div></div>
-<div id="accountModal" class="panelModal"><div class="panelCard"><h2>Cloud Sync — your Google Drive</h2><p class="mini docOpsHint">PDFs stay in <strong>your</strong> Drive (folder: Offline PDF Editor). No database for us to manage. On phone/tablet: open this web app in the browser, connect the same Google account, and your files appear.</p><p id="accountStatus" class="mini">Not connected.</p><p id="driveHint" class="mini"></p><div class="panelRow"><input id="cfgGoogleClientId" type="text" placeholder="Google OAuth Client ID (from Google Cloud Console)" style="flex:1;min-width:220px" /><button id="saveRuntimeConfigBtn">Save Client ID</button></div><div class="panelRow"><button id="googleDriveConnectBtn" class="primary">Connect Google Drive</button><button id="accountSignOutBtn">Disconnect</button><button id="driveRefreshBtn">Refresh list</button></div><div class="panelRow"><button id="cloudSaveBtn" class="primary">Save current PDF to Drive</button><label class="mini" style="display:flex;align-items:center;gap:6px"><input id="driveAutoSave" type="checkbox" /> Auto-save to Drive after edits</label></div><div id="driveFileList" class="docOpsStripWrap" style="margin-top:10px;max-height:240px;overflow:auto;padding:8px"><p class="mini">Connect Drive to see synced PDFs.</p></div><details class="docOpsMore"><summary>Advanced / custom API (optional)</summary><p class="mini">Only needed if you run your own cloud/auth/conversion servers. Drive sync above does not need these.</p><div class="panelRow"><input id="accountEmailInput" type="text" placeholder="email@example.com" /><button id="accountSignInBtn">Mock Sign In</button><button id="googleSignInBtn">Google ID Token Sign-In</button></div><div class="panelRow"><input id="cfgCloudApiUrl" type="text" placeholder="cloudApiBaseUrl" style="flex:1" /><input id="cfgConversionApiUrl" type="text" placeholder="conversionApiUrl" style="flex:1" /></div><div class="panelRow"><input id="cfgAiApiUrl" type="text" placeholder="aiApiUrl (OpenAI-compatible chat)" style="flex:1" /></div><div class="panelRow"><input id="cfgAuthApiUrl" type="text" placeholder="authApiUrl" style="flex:1" /><input id="cfgAuthToken" type="text" placeholder="authToken (optional)" style="flex:1" /></div><div class="panelRow"><label class="mini" style="display:flex;align-items:center;gap:6px"><input id="cfgEnableOnlineModules" type="checkbox" /> Enable online API modules</label><button id="serviceHealthBtn">Service Health Check</button><button id="cloudFlushBtn">Flush Offline Queue</button></div><pre id="serviceHealthOutput" class="mini" style="white-space:pre-wrap"></pre></details><div class="panelRow" style="margin-top:12px"><button id="accountCloseBtn">Close</button></div></div></div>
+<div id="accountModal" class="panelModal"><div class="panelCard"><h2>Cloud Sync — your Google Drive</h2><p class="mini docOpsHint">PDFs stay in <strong>your</strong> Drive (folder: Offline PDF Editor). No database for us to manage. Connect from the desktop app or a browser hosted URL, then open the same account on phone/tablet.</p><p id="accountStatus" class="mini">Not connected.</p><p id="driveHint" class="mini"></p><div class="panelRow"><input id="cfgGoogleClientId" type="text" placeholder="Google OAuth Client ID (from Google Cloud Console)" style="flex:1;min-width:220px" /><button id="saveRuntimeConfigBtn">Save Client ID</button></div><div class="panelRow"><button id="googleDriveConnectBtn" class="primary">Connect Google Drive</button><button id="accountSignOutBtn">Disconnect</button><button id="driveRefreshBtn">Refresh list</button></div><div class="panelRow"><button id="cloudSaveBtn" class="primary">Save current PDF to Drive</button><label class="mini" style="display:flex;align-items:center;gap:6px"><input id="driveAutoSave" type="checkbox" /> Auto-save to Drive after edits</label></div><div id="driveFileList" class="docOpsStripWrap" style="margin-top:10px;max-height:240px;overflow:auto;padding:8px"><p class="mini">Connect Drive to see synced PDFs.</p></div><details class="docOpsMore"><summary>Advanced / custom API (optional)</summary><p class="mini">Only needed if you run your own cloud/auth/conversion servers. Drive sync above does not need these.</p><div id="devMockSignInRow" class="panelRow" style="display:none"><input id="accountEmailInput" type="text" placeholder="email@example.com" /><button id="accountSignInBtn">Mock Sign In</button><button id="googleSignInBtn">Google ID Token Sign-In</button></div><div class="panelRow"><input id="cfgCloudApiUrl" type="text" placeholder="cloudApiBaseUrl" style="flex:1" /><input id="cfgConversionApiUrl" type="text" placeholder="conversionApiUrl" style="flex:1" /></div><div class="panelRow"><input id="cfgAiApiUrl" type="text" placeholder="aiApiUrl (OpenAI-compatible chat)" style="flex:1" /></div><div class="panelRow"><input id="cfgAuthApiUrl" type="text" placeholder="authApiUrl" style="flex:1" /><input id="cfgAuthToken" type="text" placeholder="authToken (optional)" style="flex:1" /></div><div class="panelRow"><label class="mini" style="display:flex;align-items:center;gap:6px"><input id="cfgEnableOnlineModules" type="checkbox" /> Enable online API modules</label><button id="serviceHealthBtn">Service Health Check</button><button id="cloudFlushBtn">Flush Offline Queue</button></div><pre id="serviceHealthOutput" class="mini" style="white-space:pre-wrap"></pre></details><div class="panelRow" style="margin-top:12px"><button id="accountCloseBtn">Close</button></div></div></div>
+<div id="stickerExportModal" class="panelModal"><div class="panelCard" style="width:min(440px,96vw)"><h2>Study stickers</h2><p class="mini docOpsHint">This document has study stickers. Choose how they appear in the exported PDF. Stickers always remain in your project / Drive sidecar for study later.</p><div class="panelRow" style="flex-direction:column;align-items:stretch;gap:10px"><button type="button" id="stickerExportCoversBtn" class="primary">Include covers</button><button type="button" id="stickerExportRevealBtn">Reveal all (no covers)</button><button type="button" id="stickerExportOmitBtn">Omit stickers</button><button type="button" id="stickerExportCancelBtn">Cancel</button></div></div></div>
 <script src="libs/qrcode.min.js"></script>
 <script src="libs/tesseract.min.js"></script>
 <script>
@@ -542,11 +601,9 @@ function setBootDebugStage(text) {
 }
 window.addEventListener("error", function (event) {
   setBootDebugStage("bootstrap:error:" + (event?.message || "unknown"));
-  fetch('http://127.0.0.1:7847/ingest/27870e67-2647-4301-a8c9-bcd43b4d0c1b',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'09dea0'},body:JSON.stringify({sessionId:'09dea0',runId:'initial',hypothesisId:'H8',location:'chrome_like_offline_pdf_editor.html:bootstrap.error',message:'bootstrap window error',data:{message:event?.message||null,source:event?.filename||null},timestamp:Date.now()})}).catch(function(){});
 });
 window.addEventListener("unhandledrejection", function (event) {
   setBootDebugStage("bootstrap:rejection");
-  fetch('http://127.0.0.1:7847/ingest/27870e67-2647-4301-a8c9-bcd43b4d0c1b',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'09dea0'},body:JSON.stringify({sessionId:'09dea0',runId:'initial',hypothesisId:'H8',location:'chrome_like_offline_pdf_editor.html:bootstrap.unhandledrejection',message:'bootstrap unhandled rejection',data:{reason:String(event?.reason||'unknown')},timestamp:Date.now()})}).catch(function(){});
 });
 window.addEventListener("DOMContentLoaded", function () {
   var isElectronHost = Boolean(window.electronAPI);
@@ -569,7 +626,6 @@ window.addEventListener("DOMContentLoaded", function () {
       window.__appModuleLoadState = "error";
       window.__appModuleErrorMessage = String(error && error.message ? error.message : error);
       setBootDebugStage("module:import-error:" + window.__appModuleErrorMessage);
-      fetch('http://127.0.0.1:7847/ingest/27870e67-2647-4301-a8c9-bcd43b4d0c1b',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'09dea0'},body:JSON.stringify({sessionId:'09dea0',runId:'initial',hypothesisId:'H10',location:'chrome_like_offline_pdf_editor.html:dynamicImport.catch',message:'dynamic module import failed',data:{errorMessage:error?.message||String(error)},timestamp:Date.now()})}).catch(function(){});
     });
 });
 setTimeout(function () {
@@ -582,7 +638,6 @@ setTimeout(function () {
       setBootDebugStage("boot-check:not-booted:module-" + window.__appModuleLoadState);
     }
   }
-  fetch('http://127.0.0.1:7847/ingest/27870e67-2647-4301-a8c9-bcd43b4d0c1b',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'09dea0'},body:JSON.stringify({sessionId:'09dea0',runId:'initial',hypothesisId:'H9',location:'chrome_like_offline_pdf_editor.html:bootstrap.bootCheck',message:'boot check after module load window',data:{booted:Boolean(window.__pdfEditorBooted)},timestamp:Date.now()})}).catch(function(){});
 }, 1200);
 </script>
 

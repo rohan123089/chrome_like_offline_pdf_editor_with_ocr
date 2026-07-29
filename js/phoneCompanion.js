@@ -96,7 +96,7 @@ async function pollOnce() {
   try {
     const cfg = getRuntimeConfig();
     await ensureAccessToken(cfg.googleClientId);
-    const pulled = await pullPhoneDrawing();
+    const pulled = await pullPhoneDrawing(sessionId);
     if (!pulled) {
       setBadge("Waiting for phone…", "waiting");
       return;
@@ -160,7 +160,7 @@ export async function openPhoneDrawSession({ onChange } = {}) {
   }
 
   try {
-    await clearPhoneDrawingInbox();
+    await clearPhoneDrawingInbox(sessionId);
   } catch {
     /* first-time inbox may not exist yet */
   }

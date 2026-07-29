@@ -4,7 +4,7 @@ Users keep PDFs in **their own Google Drive**. You do not host files or run a da
 
 ## What users get
 
-1. Open the web app (phone, tablet, or desktop browser)
+1. Open the app (desktop `.exe`, `Start-Web.bat`, or a hosted URL)
 2. Connect Google Drive once
 3. Save / open PDFs from the app folder **Offline PDF Editor**
 4. Same Google account → same files on every device
@@ -13,7 +13,7 @@ Editable overlays are stored next to each PDF as `Something.edit.json`.
 
 ## What you set up once
 
-### 1) Host the static app (no backend)
+### 1) Host the static app (optional; not required for desktop Drive)
 
 Publish the inner app folder (`chrome_like_offline_pdf_editor_with_ocr/`) to any static host, for example:
 
@@ -24,7 +24,7 @@ Publish the inner app folder (`chrome_like_offline_pdf_editor_with_ocr/`) to any
 
 Local test: double-click `Start-Web.bat` → `http://localhost:8080/...`
 
-> The desktop `.exe` uses `file://`, which Google OAuth does not allow. Use the **browser / hosted** app for Drive sync.
+The desktop app can Connect Drive via **loopback OAuth** (`http://127.0.0.1:<port>/oauth/callback`). Browser / hosted use remains supported.
 
 ### 2) Create a Google OAuth Client ID
 
@@ -34,44 +34,23 @@ Local test: double-click `Start-Web.bat` → `http://localhost:8080/...`
 4. Configure **OAuth consent screen** (External is fine for testing; add test users)
 5. Create credentials → **OAuth client ID** → type **Web application**
 6. Under **Authorized JavaScript origins**, add:
-   - `http://localhost:8080` (local testing)
+   - `http://localhost:8080` (local testing via Start-Web.bat)
    - `https://your-hosted-domain.com` (production)
-7. Copy the **Client ID** (looks like `123456789-abc.apps.googleusercontent.com`)
+7. Under **Authorized redirect URIs**, add:
+   - `http://127.0.0.1:17345/oauth/callback` (desktop Electron loopback)
+8. Copy the **Client ID** (looks like `123456789-abc.apps.googleusercontent.com`)
 
-Scopes used by the app (requested at connect time):
+Paste the Client ID in Account → Save Client ID → Connect Google Drive.
 
-- `drive.file` — only files this app creates/opens
-- `userinfo.email` — show who is connected
+## Desktop vs web
 
-### 3) Paste the Client ID in the app
+| Launcher | Drive |
+|---|---|
+| `Open PDF Editor.bat` / installed `.exe` | Loopback OAuth in Electron |
+| `Start-Web.bat` / hosted HTTPS | Google Identity Services in the browser |
 
-1. Open **Account** in the toolbar
-2. Paste the Client ID → **Save Client ID**
-3. Click **Connect Google Drive**
-4. Open a PDF → **Save current PDF to Drive**
+## Privacy notes
 
-Optional: check **Auto-save to Drive after edits**.
-
-You can also bake the Client ID into a tiny config file so every user does not paste it:
-
-```html
-<script>
-  window.__PDF_EDITOR_CONFIG = {
-    googleClientId: "YOUR_CLIENT_ID.apps.googleusercontent.com"
-  };
-</script>
-```
-
-Put that script tag in `chrome_like_offline_pdf_editor.html` **before** the app module loads.
-
-## Sharing with other people
-
-1. Give them the hosted URL
-2. They sign in with **their** Google account
-3. Their PDFs stay in **their** Drive — not yours
-
-You never manage user accounts or a file database.
-
-## Privacy note
-
-Files live in Google Drive under each user’s account. The app only accesses files it creates (`drive.file`). For stronger privacy later, you can add client-side encryption before upload.
+- Scope is `drive.file` (app-created/opened files) plus email for the account label.
+- Share via Drive creates an **anyone with the link** permission when you use Share.
+- Access tokens are stored in `sessionStorage` for the browser session.

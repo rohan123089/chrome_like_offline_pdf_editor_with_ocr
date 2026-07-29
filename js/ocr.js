@@ -23,8 +23,8 @@ function tesseractLocalOptions() {
   };
 }
 
-async function ocrWithTesseract(canvas, onProgress) {
-  const result = await window.Tesseract.recognize(canvas, "eng", {
+async function ocrWithTesseract(canvas, onProgress, lang = "eng") {
+  const result = await window.Tesseract.recognize(canvas, lang || "eng", {
     ...tesseractLocalOptions(),
     logger: (m) => {
       if (m.status === "recognizing text" && typeof m.progress === "number") {
@@ -38,6 +38,8 @@ async function ocrWithTesseract(canvas, onProgress) {
 export function wireOcrButtons({
   ocrPageBtn,
   ocrAllBtn,
+  ocrCancelBtn,
+  getOcrLang,
   status,
   getPdfLoaded,
   getPdfDoc,
@@ -56,26 +58,45 @@ export function wireOcrButtons({
     ocrAllBtn.disabled = true;
     ocrPageBtn.title = message;
     ocrAllBtn.title = message;
-    return;
+    return { cancel() {} };
   }
 
   let running = false;
+  let cancelled = false;
+
+  const setCancelVisible = (visible) => {
+    if (!ocrCancelBtn) return;
+    ocrCancelBtn.style.display = visible ? "" : "none";
+    ocrCancelBtn.disabled = !visible;
+  };
+
   const runOcr = async (pages) => {
     if (running) return;
     if (!getPdfLoaded()) return status("Open a PDF first.");
     const pdfDoc = getPdfDoc();
     if (!pdfDoc) return status("PDF is not ready.");
     running = true;
+    cancelled = false;
     ocrPageBtn.disabled = true;
     ocrAllBtn.disabled = true;
+    setCancelVisible(true);
     onBeforeRun?.();
+    const lang = (typeof getOcrLang === "function" ? getOcrLang() : "eng") || "eng";
     try {
       for (let i = 0; i < pages.length; i += 1) {
+        if (cancelled) {
+          status("OCR cancelled.");
+          break;
+        }
         const page = pages[i];
         status(`OCR page ${page}/${pdfDoc.numPages}...`);
         const canvas = await renderPageToCanvas(pdfDoc, page, 2);
+        if (cancelled) {
+          status("OCR cancelled.");
+          break;
+        }
         let text = "";
-        if (supportsTextDetector) {
+        if (supportsTextDetector && lang === "eng") {
           try {
             text = await ocrWithTextDetector(canvas);
           } catch {
@@ -83,17 +104,23 @@ export function wireOcrButtons({
           }
         }
         if (!text && supportsTesseract) {
-          text = await ocrWithTesseract(canvas, (p) => status(`OCR page ${page}: ${p}%`));
+          text = await ocrWithTesseract(canvas, (p) => status(`OCR page ${page}: ${p}%`), lang);
+        }
+        if (cancelled) {
+          status("OCR cancelled.");
+          break;
         }
         onOcrResult(page, (text || "").trim());
       }
-      status(`OCR completed for ${pages.length} page(s).`);
+      if (!cancelled) status(`OCR completed for ${pages.length} page(s).`);
     } catch (error) {
       status(`OCR failed: ${error?.message || "Unknown error"}`);
     } finally {
       running = false;
+      cancelled = false;
       ocrPageBtn.disabled = false;
       ocrAllBtn.disabled = false;
+      setCancelVisible(false);
       onAfterRun?.();
     }
   };
@@ -106,5 +133,18 @@ export function wireOcrButtons({
     const total = getPdfDoc()?.numPages || 0;
     const pages = Array.from({ length: total }, (_x, i) => i + 1);
     await runOcr(pages);
+  };
+  if (ocrCancelBtn) {
+    ocrCancelBtn.onclick = () => {
+      if (!running) return;
+      cancelled = true;
+      status("Cancelling OCR…");
+    };
+  }
+
+  return {
+    cancel() {
+      cancelled = true;
+    },
   };
 }

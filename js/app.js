@@ -32,8 +32,17 @@ import {
   savePdfBundleToDrive,
   shareDriveFile,
 } from "./core/googleDrive.js";
+import {
+  listRecentPdfs,
+  upsertRecentPdf,
+  markRecentCached,
+  fingerprintsToEvictFromCache,
+  recentCacheKey,
+  formatRecentWhen,
+} from "./core/recentPdfs.js";
 import { openPhoneDrawSession, closePhoneDrawSession, getImageDataUrl, copyPhoneDrawUrl } from "./phoneCompanion.js";
 import { wireOcrButtons } from "./ocr.js";
+import { burnRedactedPages, scaleRedactAnnsForBurn } from "./core/secureRedact.js";
 
 const state = {
   pdfBytes: null,
@@ -46,6 +55,8 @@ const state = {
   annotations: [],
   selectedId: null,
   tool: "select",
+  dirty: false,
+  redactWarningShown: false,
   zoom: 1.5,
   rotation: 0,
   twoPage: false,
@@ -58,6 +69,9 @@ const state = {
   renderScheduled: false,
   sigHasInk: false,
   pendingFocusAnnId: null,
+  driveDocs: [],
+  driveLibraryQuery: "",
+  libraryVisible: true,
 };
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "libs/pdf.worker.min.js";
@@ -98,15 +112,6 @@ function setDebugStage(stage) {
   if (el) el.textContent = `Debug stage: ${stage}`;
 }
 
-// #region agent log
-fetch('http://127.0.0.1:7847/ingest/27870e67-2647-4301-a8c9-bcd43b4d0c1b',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'09dea0'},body:JSON.stringify({sessionId:'09dea0',runId:'initial',hypothesisId:'H6',location:'js/app.js:startup',message:'app module evaluated',data:{href:location.href,userAgent:navigator.userAgent.slice(0,120)},timestamp:Date.now()})}).catch(()=>{});
-window.addEventListener("error", (event) => {
-  fetch('http://127.0.0.1:7847/ingest/27870e67-2647-4301-a8c9-bcd43b4d0c1b',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'09dea0'},body:JSON.stringify({sessionId:'09dea0',runId:'initial',hypothesisId:'H7',location:'js/app.js:window.error',message:'window error captured',data:{message:event?.message||null,source:event?.filename||null},timestamp:Date.now()})}).catch(()=>{});
-});
-window.addEventListener("unhandledrejection", (event) => {
-  fetch('http://127.0.0.1:7847/ingest/27870e67-2647-4301-a8c9-bcd43b4d0c1b',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'09dea0'},body:JSON.stringify({sessionId:'09dea0',runId:'initial',hypothesisId:'H7',location:'js/app.js:unhandledrejection',message:'promise rejection captured',data:{reason:String(event?.reason||'unknown')},timestamp:Date.now()})}).catch(()=>{});
-});
-// #endregion
 
 function status(message) {
   statusEl.textContent = message;
@@ -165,7 +170,12 @@ function cloneAnnotations(annotations) {
   return JSON.parse(JSON.stringify(annotations));
 }
 
+function markDirty() {
+  state.dirty = true;
+}
+
 function pushHistory() {
+  markDirty();
   state.history.push(cloneAnnotations(state.annotations));
   if (state.history.length > 80) state.history.shift();
   state.redoStack = [];
@@ -198,6 +208,7 @@ function cleanAnnotation(ann) {
     "formtext",
     "formcheck",
     "sigfield",
+    "sticker",
   ]);
   if (!allowedTypes.has(ann.type) || !ann.id || !ann.page) return null;
   const clean = { ...ann };
@@ -208,6 +219,10 @@ function cleanAnnotation(ann) {
   if (clean.type === "formcheck") clean.checked = Boolean(clean.checked);
   if (clean.type === "sigfield" && !clean.label) clean.label = "Sign here";
   if (clean.type === "formtext" && clean.text == null) clean.text = "";
+  if (clean.type === "sticker") {
+    clean.covered = clean.covered !== false;
+    if (clean.label == null) clean.label = "Tap to reveal";
+  }
   return clean;
 }
 
@@ -283,6 +298,7 @@ function resetForNewPdf() {
   state.pageTextCache = [];
   state.pdfPassword = "";
   state.pendingFocusAnnId = null;
+  state.dirty = false;
   docOpsOrder = [];
   docOpsSelected.clear();
   docOpsAnchorSlot = null;
@@ -299,7 +315,14 @@ function setCurrentTool(tool) {
   } else if (tool === "changetext") {
     status("Change Text: select PDF words, then release to cover & edit them.");
   } else if (tool === "redact") {
-    status("Redact: drag a blackout box over content to hide.");
+    if (!state.redactWarningShown) {
+      state.redactWarningShown = true;
+      status("Secure Redact: redacted pages are flattened on export; content is removed.");
+    } else {
+      status("Secure Redact: drag a box over content to remove on export.");
+    }
+  } else if (tool === "sticker") {
+    status("Study sticker: drag a cover over a concept. Click it later to reveal or hide.");
   } else if (tool === "formtext") {
     status("Form Text: drag a box for a fillable text field.");
   } else if (tool === "formcheck") {
@@ -313,7 +336,7 @@ function setCurrentTool(tool) {
 
 function applyPointerMode() {
   const allowTextSelection = state.tool === "highlight" || state.tool === "changetext";
-  const dragRectTools = new Set(["redact", "formtext", "formcheck", "sigfield"]);
+  const dragRectTools = new Set(["redact", "sticker", "formtext", "formcheck", "sigfield"]);
   const blockPan = state.tool === "draw" || state.tool === "erase" || dragRectTools.has(state.tool);
   document.querySelectorAll(".overlay").forEach((overlay) => {
     overlay.style.pointerEvents = allowTextSelection ? "none" : "auto";
@@ -493,6 +516,16 @@ function renderAnnotations() {
     } else if (annotation.type === "redact") {
       el.style.background = annotation.color || "#111827";
       el.style.opacity = String(annotation.opacity ?? 1);
+    } else if (annotation.type === "sticker") {
+      const covered = annotation.covered !== false;
+      el.classList.add(covered ? "covered" : "uncovered");
+      el.title = covered ? "Click to reveal" : "Click to cover again";
+      const cue = document.createElement("div");
+      cue.className = "stickerCue";
+      cue.textContent = covered
+        ? (annotation.label || "Tap to reveal")
+        : "Covered concept — click to hide";
+      el.append(cue);
     } else if (annotation.type === "formtext") {
       el.textContent = annotation.text || "";
       el.style.fontSize = `${annotation.fontSize || 13}px`;
@@ -567,7 +600,17 @@ function beginMoveOrResize(event, annotation, resizeHandle) {
     executeCommand({ type: "removeById", id: annotation.id });
     return;
   }
-  if (state.tool !== "select" && state.tool !== "signature" && state.tool !== "image" && state.tool !== "formtext" && state.tool !== "formcheck" && state.tool !== "sigfield") return;
+  if (
+    state.tool !== "select" &&
+    state.tool !== "signature" &&
+    state.tool !== "image" &&
+    state.tool !== "formtext" &&
+    state.tool !== "formcheck" &&
+    state.tool !== "sigfield" &&
+    state.tool !== "sticker"
+  ) {
+    return;
+  }
   selectAnnotation(annotation.id);
   const resizing = event.target === resizeHandle;
   const startX = event.clientX;
@@ -575,6 +618,7 @@ function beginMoveOrResize(event, annotation, resizeHandle) {
   const start = JSON.parse(JSON.stringify(annotation));
   const el = event.currentTarget;
   const pid = event.pointerId;
+  let moved = false;
   try {
     el.setPointerCapture(pid);
   } catch {
@@ -584,6 +628,7 @@ function beginMoveOrResize(event, annotation, resizeHandle) {
   function move(eventMove) {
     const dx = eventMove.clientX - startX;
     const dy = eventMove.clientY - startY;
+    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) moved = true;
     if (resizing) {
       annotation.w = Math.max(20, start.w + dx);
       annotation.h = Math.max(20, start.h + dy);
@@ -605,6 +650,11 @@ function beginMoveOrResize(event, annotation, resizeHandle) {
     el.removeEventListener("pointermove", move);
     el.removeEventListener("pointerup", stop);
     el.removeEventListener("pointercancel", stop);
+    if (!moved && !resizing && annotation.type === "sticker" && (state.tool === "select" || state.tool === "sticker")) {
+      Object.assign(annotation, start);
+      annotation.covered = !(start.covered !== false);
+      scheduleRenderAnnotations();
+    }
     persistSession().catch(() => {});
   }
   el.addEventListener("pointermove", move);
@@ -1037,6 +1087,14 @@ function handleOverlayDown(event, page, overlay) {
     beginDragRectAnnotation(event, page, overlay, "redact", { color: "#111827", opacity: 1 });
     return;
   }
+  if (state.tool === "sticker") {
+    beginDragRectAnnotation(event, page, overlay, "sticker", {
+      covered: true,
+      label: "Tap to reveal",
+      color: "#c67139",
+    });
+    return;
+  }
   if (state.tool === "formtext") {
     beginDragRectAnnotation(event, page, overlay, "formtext", { text: "", fontSize: 13 });
     return;
@@ -1236,7 +1294,7 @@ async function setZoom(zoom) {
 
 async function loadPdf(arrayBuffer, password = "") {
   setDebugStage("loadPdf:start");
-  emptyEl.classList.add("hidden");
+  hideDriveLibraryView();
   pagesEl.innerHTML = "";
   thumbsEl.innerHTML = "";
   resultsEl.innerHTML = "";
@@ -1257,11 +1315,250 @@ function showSidebarTab(name) {
   thumbsEl.classList.toggle("hidden", name !== "thumbs");
   outlineEl.classList.toggle("hidden", name !== "outline");
   resultsEl.classList.toggle("hidden", name !== "results");
+  $("recentSidebarList")?.classList.toggle("hidden", name !== "recent");
+  $("driveSidebarList")?.classList.toggle("hidden", name !== "drive");
   $("thumbTab").classList.toggle("active", name === "thumbs");
   $("outlineTab").classList.toggle("active", name === "outline");
   $("resultsTab").classList.toggle("active", name === "results");
+  $("recentTab")?.classList.toggle("active", name === "recent");
+  $("driveTab")?.classList.toggle("active", name === "drive");
   const hint = $("dragHint");
   if (hint) hint.classList.toggle("hidden", name !== "thumbs");
+  if (name === "drive") refreshDriveLibraryViews({ quiet: true }).catch(() => {});
+  if (name === "recent") renderRecentSidebarList();
+}
+
+function showDriveLibraryView({ refresh = true } = {}) {
+  state.libraryVisible = true;
+  emptyEl.classList.remove("hidden");
+  pagesEl.classList.add("hidden");
+  updateDriveLibraryChrome();
+  if (refresh) refreshDriveLibraryViews().catch((error) => handleError(error, "Could not load Drive library."));
+  status(isDriveConnected() ? "Drive library — pick a PDF to edit." : "Connect Google Drive to use it as your file backend.");
+}
+
+function hideDriveLibraryView() {
+  state.libraryVisible = false;
+  emptyEl.classList.add("hidden");
+  pagesEl.classList.remove("hidden");
+}
+
+function updateDriveLibraryChrome() {
+  const account = getDriveAccount();
+  const connected = isDriveConnected();
+  const statusEl = $("driveLibraryStatus");
+  const connectBtn = $("driveLibraryConnectBtn");
+  const lead = $("driveLibraryLead");
+  if (connectBtn) {
+    connectBtn.textContent = connected ? "Account settings" : "Connect Drive";
+    connectBtn.classList.toggle("primary", !connected);
+  }
+  if (statusEl) {
+    if (!canUseGoogleDrive() && !window.electronAPI) {
+      statusEl.textContent = "Open via Start-Web.bat or the desktop app to use Drive.";
+    } else if (connected && account) {
+      statusEl.textContent = `Signed in as ${account.email} · folder “Offline PDF Editor”`;
+    } else if (account?.email) {
+      statusEl.textContent = `Session expired for ${account.email}. Connect again.`;
+    } else {
+      statusEl.textContent = "Not connected — Connect Drive to browse your PDFs.";
+    }
+  }
+  if (lead) {
+    lead.textContent = connected
+      ? "Your Google Drive folder is the library. Open a file to edit, or save from the editor to update it."
+      : "Google Drive is your file backend. Connect once, then open and save PDFs here — same files on phone and desktop.";
+  }
+}
+
+function filteredDriveDocs() {
+  const q = String(state.driveLibraryQuery || "").trim().toLowerCase();
+  if (!q) return state.driveDocs || [];
+  return (state.driveDocs || []).filter((doc) => String(doc.name || "").toLowerCase().includes(q));
+}
+
+function driveDocIconSvg() {
+  return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4"/></svg>`;
+}
+
+async function openDriveDocInEditor(doc) {
+  if (!doc?.id) return;
+  return runTask("driveOpen", async () => {
+    const opened = await openDriveDocument(doc);
+    await openPdfFromArrayBuffer(opened.pdfName, opened.pdfBytes);
+    if (opened.project?.annotations) {
+      executeCommand({ type: "replaceAll", annotations: opened.project.annotations || [] });
+    }
+    state._drivePdfFileId = opened.pdfFileId;
+    state._driveProjectFileId = opened.projectFileId;
+    hideDriveLibraryView();
+    showSidebarTab("thumbs");
+    status(`Opened ${opened.pdfName} from Google Drive.`);
+    closeModal("accountModal");
+    renderDriveSidebarList();
+    recordRecentPdf({ edited: false, cacheBytes: true }).catch(() => {});
+  });
+}
+
+function renderDriveLibraryGrid() {
+  const grid = $("driveLibraryGrid");
+  if (!grid) return;
+  const docs = filteredDriveDocs();
+  if (!isDriveConnected()) {
+    grid.innerHTML = `<div class="driveCard" style="cursor:default;grid-column:1/-1">
+      <div class="driveCardName">Connect Google Drive</div>
+      <div class="driveCardMeta">Account → paste Client ID → Connect. Then your PDFs appear here as the app library.</div>
+    </div>`;
+    return;
+  }
+  if (!(state.driveDocs || []).length) {
+    grid.innerHTML = `<div class="driveCard" style="cursor:default;grid-column:1/-1">
+      <div class="driveCardName">No PDFs in Drive yet</div>
+      <div class="driveCardMeta">Open a local PDF, then Save to Drive — it will show up in this library.</div>
+    </div>`;
+    return;
+  }
+  if (!docs.length) {
+    grid.innerHTML = `<div class="driveCard" style="cursor:default;grid-column:1/-1">
+      <div class="driveCardName">No matches</div>
+      <div class="driveCardMeta">Try another search term.</div>
+    </div>`;
+    return;
+  }
+  grid.innerHTML = "";
+  for (const doc of docs) {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "driveCard";
+    card.innerHTML = `
+      <div class="driveCardIcon">${driveDocIconSvg()}${doc.projectFileId ? '<span class="driveCardBadge">editable</span>' : ""}</div>
+      <div class="driveCardName"></div>
+      <div class="driveCardMeta"></div>`;
+    card.querySelector(".driveCardName").textContent = doc.name || "Untitled.pdf";
+    card.querySelector(".driveCardMeta").textContent = `${doc.modifiedTime ? new Date(doc.modifiedTime).toLocaleString() : "Unknown date"} · ${formatDriveBytes(doc.size)}`;
+    card.onclick = () => {
+      openDriveDocInEditor(doc).catch((error) => handleError(error, "Failed to open Drive PDF."));
+    };
+    grid.append(card);
+  }
+}
+
+function renderDriveSidebarList() {
+  const list = $("driveSidebarList");
+  if (!list) return;
+  const docs = filteredDriveDocs();
+  list.innerHTML = "";
+  if (!isDriveConnected()) {
+    list.innerHTML = `<p id="driveSidebarEmpty" class="mini">Connect Google Drive in Account (or Library) to browse files here.</p>`;
+    return;
+  }
+  if (!(state.driveDocs || []).length) {
+    list.innerHTML = `<p id="driveSidebarEmpty" class="mini">No Drive PDFs yet. Save the current document to Drive to start your library.</p>`;
+    return;
+  }
+  if (!docs.length) {
+    list.innerHTML = `<p id="driveSidebarEmpty" class="mini">No matches for “${state.driveLibraryQuery}”.</p>`;
+    return;
+  }
+  for (const doc of docs) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "driveSideRow";
+    if (doc.id && doc.id === state._drivePdfFileId) row.classList.add("active");
+    row.innerHTML = `<div class="driveSideName"></div><div class="driveSideMeta"></div>`;
+    row.querySelector(".driveSideName").textContent = doc.name || "Untitled.pdf";
+    row.querySelector(".driveSideMeta").textContent = `${doc.modifiedTime ? new Date(doc.modifiedTime).toLocaleDateString() : ""} · ${formatDriveBytes(doc.size)}${doc.projectFileId ? " · editable" : ""}`;
+    row.onclick = () => {
+      if (doc.id === state._drivePdfFileId && state.pdfDoc) {
+        status(`${doc.name} is already open.`);
+        return;
+      }
+      openDriveDocInEditor(doc).catch((error) => handleError(error, "Failed to open Drive PDF."));
+    };
+    list.append(row);
+  }
+}
+
+function renderAccountDriveFileList() {
+  const listEl = $("driveFileList");
+  if (!listEl) return;
+  if (!isDriveConnected()) {
+    listEl.innerHTML = `<p class="mini">${canUseGoogleDrive() || window.electronAPI ? "Connect Drive to see synced PDFs." : "Use the desktop app or Start-Web.bat for Drive sync."}</p>`;
+    return;
+  }
+  const docs = state.driveDocs || [];
+  if (!docs.length) {
+    listEl.innerHTML = `<p class="mini">No PDFs in Drive yet. Open a PDF and click “Save current PDF to Drive”.</p>`;
+    return;
+  }
+  listEl.innerHTML = "";
+  docs.forEach((doc) => {
+    const row = document.createElement("div");
+    row.className = "resultItem";
+    row.style.display = "flex";
+    row.style.justifyContent = "space-between";
+    row.style.alignItems = "center";
+    row.style.gap = "8px";
+    const meta = document.createElement("div");
+    meta.innerHTML = `<strong></strong><div class="mini"></div>`;
+    meta.querySelector("strong").textContent = doc.name || "Untitled.pdf";
+    meta.querySelector(".mini").textContent = `${doc.modifiedTime ? new Date(doc.modifiedTime).toLocaleString() : ""} · ${formatDriveBytes(doc.size)}${doc.projectFileId ? " · editable" : ""}`;
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.className = "primary";
+    openBtn.textContent = "Open";
+    openBtn.onclick = () => {
+      openDriveDocInEditor(doc).catch((error) => handleError(error, "Failed to open Drive PDF."));
+    };
+    row.append(meta, openBtn);
+    listEl.append(row);
+  });
+}
+
+async function refreshDriveLibraryViews({ quiet = false } = {}) {
+  updateDriveLibraryChrome();
+  if (!isDriveConnected()) {
+    state.driveDocs = [];
+    renderDriveLibraryGrid();
+    renderDriveSidebarList();
+    renderAccountDriveFileList();
+    return [];
+  }
+  if (!quiet) {
+    const statusEl = $("driveLibraryStatus");
+    if (statusEl) statusEl.textContent = "Loading Drive files…";
+    const listEl = $("driveFileList");
+    if (listEl) listEl.innerHTML = `<p class="mini">Loading Drive files…</p>`;
+  }
+  try {
+    const cfg = getRuntimeConfig();
+    await ensureAccessToken(cfg.googleClientId);
+    const docs = await listDriveDocuments();
+    state.driveDocs = docs;
+    renderDriveLibraryGrid();
+    renderDriveSidebarList();
+    renderAccountDriveFileList();
+    updateDriveLibraryChrome();
+    if (!quiet) {
+      const statusEl = $("driveLibraryStatus");
+      const account = getDriveAccount();
+      if (statusEl && account) {
+        statusEl.textContent = `${docs.length} PDF${docs.length === 1 ? "" : "s"} in Drive · ${account.email}`;
+      }
+    }
+    return docs;
+  } catch (error) {
+    const msg = error?.message || String(error);
+    const statusEl = $("driveLibraryStatus");
+    if (statusEl) statusEl.textContent = `Could not load Drive: ${msg}`;
+    const listEl = $("driveFileList");
+    if (listEl) listEl.innerHTML = `<p class="mini">Could not list Drive files: ${msg}</p>`;
+    throw error;
+  }
+}
+
+async function refreshDriveFileList() {
+  return refreshDriveLibraryViews();
 }
 
 function projectStorageKey() {
@@ -1318,6 +1615,147 @@ async function getDb(key) {
   return value;
 }
 
+async function deleteDb(key) {
+  const db = await openDb();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, "readwrite");
+    tx.objectStore(STORE).delete(key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}
+
+function currentRecentMeta({ edited = false } = {}) {
+  if (!state.pdfFingerprint) return null;
+  const link = getLinkForFingerprint(state.pdfFingerprint) || {};
+  return {
+    fingerprint: state.pdfFingerprint,
+    pdfName: state.pdfName || "Untitled.pdf",
+    drivePdfFileId: state._drivePdfFileId || link.pdfFileId || null,
+    driveProjectFileId: state._driveProjectFileId || link.projectFileId || null,
+    edited,
+  };
+}
+
+async function cacheRecentPdfBytes(fingerprint, bytes) {
+  if (!fingerprint || !bytes) return;
+  const toEvict = fingerprintsToEvictFromCache(fingerprint);
+  for (const fp of toEvict) {
+    try {
+      await deleteDb(recentCacheKey(fp));
+      markRecentCached(fp, false);
+    } catch {
+      /* ignore eviction errors */
+    }
+  }
+  await putDb(recentCacheKey(fingerprint), bytes instanceof ArrayBuffer ? bytes.slice(0) : bytes);
+  markRecentCached(fingerprint, true);
+}
+
+async function recordRecentPdf({ edited = false, cacheBytes = true } = {}) {
+  const meta = currentRecentMeta({ edited });
+  if (!meta) return;
+  upsertRecentPdf(meta, { edited });
+  if (cacheBytes && state.pdfBytes) {
+    try {
+      await cacheRecentPdfBytes(meta.fingerprint, state.pdfBytes);
+      upsertRecentPdf({ ...meta, cached: true }, { edited });
+    } catch {
+      /* cache is best-effort */
+    }
+  }
+  if ($("recentTab")?.classList.contains("active")) renderRecentSidebarList();
+}
+
+function renderRecentSidebarList() {
+  const list = $("recentSidebarList");
+  if (!list) return;
+  const items = listRecentPdfs();
+  list.innerHTML = "";
+  if (!items.length) {
+    list.innerHTML = `<p id="recentSidebarEmpty" class="mini">Recently opened or edited PDFs will show up here.</p>`;
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "driveSideRow";
+    if (item.fingerprint && item.fingerprint === state.pdfFingerprint) row.classList.add("active");
+    const when = formatRecentWhen(item.lastEditedAt || item.lastOpenedAt);
+    const bits = [];
+    if (when) bits.push(when);
+    if (item.drivePdfFileId) bits.push("Drive");
+    if (item.cached) bits.push("offline");
+    row.innerHTML = `<div class="driveSideName"></div><div class="driveSideMeta"></div>`;
+    row.querySelector(".driveSideName").textContent = item.pdfName || "Untitled.pdf";
+    row.querySelector(".driveSideMeta").textContent = bits.join(" · ") || "Recent";
+    row.onclick = () => {
+      openRecentPdf(item).catch((error) => handleError(error, "Could not reopen recent PDF."));
+    };
+    list.append(row);
+  }
+}
+
+async function openRecentPdf(item) {
+  if (!item?.fingerprint) return;
+  if (item.fingerprint === state.pdfFingerprint && state.pdfDoc) {
+    status(`${item.pdfName} is already open.`);
+    hideDriveLibraryView();
+    showSidebarTab("thumbs");
+    return;
+  }
+
+  // Prefer Drive when linked and connected
+  if (item.drivePdfFileId && isDriveConnected()) {
+    await openDriveDocInEditor({
+      id: item.drivePdfFileId,
+      name: item.pdfName,
+      projectFileId: item.driveProjectFileId || null,
+    });
+    return;
+  }
+
+  // Local offline cache (last few PDFs)
+  const cached = await getDb(recentCacheKey(item.fingerprint));
+  if (cached instanceof ArrayBuffer || cached?.buffer instanceof ArrayBuffer) {
+    const arrayBuffer = cached instanceof ArrayBuffer ? cached : cached.buffer;
+    state._drivePdfFileId = item.drivePdfFileId || null;
+    state._driveProjectFileId = item.driveProjectFileId || null;
+    await openPdfFromArrayBuffer(item.pdfName || "Recent.pdf", arrayBuffer.slice(0));
+    hideDriveLibraryView();
+    showSidebarTab("thumbs");
+    status(`Reopened ${item.pdfName} from recent cache.`);
+    return;
+  }
+
+  // Fall back to last-session bytes if fingerprint matches
+  const sessionRaw = localStorage.getItem("chromeLikePdf.lastSession");
+  if (sessionRaw) {
+    try {
+      const session = JSON.parse(sessionRaw);
+      if (session.pdfFingerprint === item.fingerprint) {
+        const bytes = await getDb("lastPdfBytes");
+        if (bytes instanceof ArrayBuffer || bytes?.buffer instanceof ArrayBuffer) {
+          const arrayBuffer = bytes instanceof ArrayBuffer ? bytes : bytes.buffer;
+          await openPdfFromArrayBuffer(item.pdfName || session.pdfName || "Recent.pdf", arrayBuffer.slice(0));
+          hideDriveLibraryView();
+          showSidebarTab("thumbs");
+          status(`Reopened ${item.pdfName} from local session.`);
+          return;
+        }
+      }
+    } catch {
+      /* continue to error */
+    }
+  }
+
+  if (item.drivePdfFileId) {
+    throw new Error("Connect Google Drive to reopen this file, or open it from the Drive tab.");
+  }
+  throw new Error("This recent PDF is no longer cached here. Open it again from disk or Drive.");
+}
+
 async function persistSession() {
   if (!state.pdfBytes || !state.pdfFingerprint) return;
   await putDb("lastPdfBytes", state.pdfBytes.slice(0));
@@ -1330,6 +1768,7 @@ async function persistSession() {
   }));
   localStorage.setItem(projectStorageKey(), JSON.stringify(buildProjectData()));
   scheduleDriveAutoSave();
+  recordRecentPdf({ edited: Boolean(state.dirty), cacheBytes: true }).catch(() => {});
 }
 
 async function autoLoadProject() {
@@ -1364,6 +1803,7 @@ async function restoreLastSession() {
     await loadPdf(arrayBuffer);
     await autoLoadProject();
     status(`Restored ${state.pdfName}.`);
+    recordRecentPdf({ edited: false, cacheBytes: true }).catch(() => {});
     return true;
   } catch {
     return false;
@@ -1489,15 +1929,56 @@ function readFileAsDataUrl(file) {
   });
 }
 
-async function buildAnnotatedPdfBytes() {
+async function chooseStickerExportMode() {
+  const stickers = state.annotations.filter((a) => a.type === "sticker");
+  if (!stickers.length) return "omit";
+  const modal = $("stickerExportModal");
+  if (!modal) return "omit";
+  return new Promise((resolve) => {
+    modal.style.display = "flex";
+    const finish = (mode) => {
+      modal.style.display = "none";
+      $("stickerExportCoversBtn").onclick = null;
+      $("stickerExportRevealBtn").onclick = null;
+      $("stickerExportOmitBtn").onclick = null;
+      $("stickerExportCancelBtn").onclick = null;
+      resolve(mode);
+    };
+    $("stickerExportCoversBtn").onclick = () => finish("covers");
+    $("stickerExportRevealBtn").onclick = () => finish("reveal");
+    $("stickerExportOmitBtn").onclick = () => finish("omit");
+    $("stickerExportCancelBtn").onclick = () => finish(null);
+  });
+}
+
+async function buildAnnotatedPdfBytes({ stickerExport = "omit" } = {}) {
   const { PDFDocument, rgb, StandardFonts } = PDFLib;
-  const output = await PDFDocument.load(state.pdfBytes.slice(0), {
+  let sourceBytes = state.pdfBytes;
+  const hasRedacts = state.annotations.some((a) => a.type === "redact");
+  if (hasRedacts && state.pdfDoc) {
+    status("Secure redacting pages (flattening)…");
+    const scaled = scaleRedactAnnsForBurn(state.annotations, state.zoom, 2);
+    sourceBytes = await burnRedactedPages({
+      pdfBytes: state.pdfBytes,
+      pdfJsDoc: state.pdfDoc,
+      annotations: scaled,
+      scale: 2,
+      rotation: state.rotation,
+      PDFLib,
+    });
+  }
+  const output = await PDFDocument.load(sourceBytes.slice(0), {
     ignoreEncryption: Boolean(state.pdfPassword),
   });
   const font = await output.embedFont(StandardFonts.Helvetica);
   const form = output.getForm();
   let formFieldCount = 0;
   for (const annotation of state.annotations) {
+    if (annotation.type === "redact") continue;
+    if (annotation.type === "sticker") {
+      if (stickerExport === "omit" || stickerExport === "reveal") continue;
+      if (stickerExport === "covers" && annotation.covered === false) continue;
+    }
     const page = output.getPage(annotation.page - 1);
     if (!page || !state.pdfDoc) continue;
     const pdfJsPage = await state.pdfDoc.getPage(annotation.page);
@@ -1537,9 +2018,9 @@ async function buildAnnotatedPdfBytes() {
     } else if (annotation.type === "highlight") {
       const hc = cssColorToRgb(annotation.color || "#fff200", rgb, rgb(1, 0.92, 0));
       page.drawRectangle({ x, y, width: w, height: h, color: hc, opacity: annotation.opacity ?? 0.35 });
-    } else if (annotation.type === "redact") {
-      const rc = cssColorToRgb(annotation.color || "#111827", rgb, rgb(0.07, 0.09, 0.16));
-      page.drawRectangle({ x, y, width: w, height: h, color: rc, opacity: annotation.opacity ?? 1 });
+    } else if (annotation.type === "sticker") {
+      const sc = cssColorToRgb(annotation.color || "#c67139", rgb, rgb(0.78, 0.44, 0.22));
+      page.drawRectangle({ x, y, width: w, height: h, color: sc, opacity: 1 });
     } else if (annotation.type === "watermark") {
       const size = Math.max(10, (annotation.fontSize || 48) * unit);
       const textRgb = cssColorToRgb(annotation.color || "#111827", rgb, rgb(0.07, 0.09, 0.16));
@@ -1664,10 +2145,16 @@ function buildSigningRequestManifest() {
 async function exportPdf() {
   if (!state.pdfBytes) return alert("Open a PDF first.");
   pruneEmptyTextAnnotations({ keepSelected: false });
+  const stickerExport = await chooseStickerExportMode();
+  if (stickerExport == null) {
+    status("Export cancelled.");
+    return;
+  }
   status("Exporting one annotated PDF...");
   try {
-    const { bytes, formFieldCount } = await buildAnnotatedPdfBytes();
+    const { bytes, formFieldCount } = await buildAnnotatedPdfBytes({ stickerExport });
     downloadBlob(new Blob([bytes], { type: "application/pdf" }), state.pdfName.replace(/\.pdf$/i, "") + "-annotated.pdf");
+    state.dirty = false;
     status(
       formFieldCount
         ? `Downloaded annotated PDF with ${formFieldCount} fillable field(s).`
@@ -1675,6 +2162,39 @@ async function exportPdf() {
     );
   } catch (error) {
     handleError(error, "Failed to export PDF.");
+  }
+}
+
+async function saveAnnotatedPdfAs() {
+  if (!state.pdfBytes) return alert("Open a PDF first.");
+  if (!window.electronAPI?.savePdfFile) {
+    return exportPdf();
+  }
+  pruneEmptyTextAnnotations({ keepSelected: false });
+  const stickerExport = await chooseStickerExportMode();
+  if (stickerExport == null) {
+    status("Save cancelled.");
+    return;
+  }
+  status("Saving annotated PDF…");
+  try {
+    const { bytes, formFieldCount } = await buildAnnotatedPdfBytes({ stickerExport });
+    const savedPath = await window.electronAPI.savePdfFile({
+      defaultPath: state.pdfName.replace(/\.pdf$/i, "") + "-annotated.pdf",
+      buffer: bytes,
+    });
+    if (!savedPath) {
+      status("Save cancelled.");
+      return;
+    }
+    state.dirty = false;
+    status(
+      formFieldCount
+        ? `Saved annotated PDF with ${formFieldCount} fillable field(s).`
+        : `Saved annotated PDF to ${savedPath}`
+    );
+  } catch (error) {
+    handleError(error, "Failed to save PDF.");
   }
 }
 
@@ -1694,7 +2214,7 @@ async function exportForSigning() {
       new Blob([JSON.stringify(buildSigningRequestManifest(), null, 2)], { type: "application/json" }),
       `${base}-signing-request.json`
     );
-    status(`Exported signing package: PDF + request JSON (${formFieldCount} AcroForm field(s), ${sigFields.length} signature request(s)).`);
+    status(`Exported fillable form package: PDF + request JSON (${formFieldCount} AcroForm field(s), ${sigFields.length} signature request(s)).`);
   } catch (error) {
     handleError(error, "Failed to export signing package.");
   }
@@ -2003,15 +2523,16 @@ function updateAccountStatus() {
     $("accountStatus").textContent = "Not connected.";
   }
   if (hintEl) {
-    if (!canUseGoogleDrive()) {
-      hintEl.textContent = "Drive sync needs the browser app (Start-Web.bat → http://localhost:8080) or a hosted HTTPS site. The desktop .exe uses file:// and cannot talk to Google OAuth.";
+    if (!canUseGoogleDrive() && !window.electronAPI) {
+      hintEl.textContent = "Drive sync needs Start-Web.bat (http://localhost) or the desktop app.";
     } else {
-      hintEl.textContent = "Tip: host this folder on any static host (GitHub Pages, Netlify, Cloudflare Pages). Users open the URL on phone/tablet and connect their own Drive — you never store their PDFs.";
+      hintEl.textContent = "Drive is your library backend. Browse files from Library or the sidebar Drive tab — files stay in your Google Drive folder “Offline PDF Editor”.";
     }
   }
   if (listEl && !isDriveConnected()) {
-    listEl.innerHTML = `<p class="mini">${canUseGoogleDrive() ? "Connect Drive to see synced PDFs." : "Open via Start-Web.bat to use Drive sync."}</p>`;
+    listEl.innerHTML = `<p class="mini">${canUseGoogleDrive() || window.electronAPI ? "Connect Drive to see synced PDFs." : "Open via Start-Web.bat or the desktop app to use Drive sync."}</p>`;
   }
+  updateDriveLibraryChrome();
 }
 
 function applyOnlineModuleState(runtimeCfg) {
@@ -2031,8 +2552,8 @@ function applyOnlineModuleState(runtimeCfg) {
     if (id === "googleDriveConnectBtn") el.disabled = !hasDriveConfig || !navigator.onLine;
     else el.disabled = !ready;
     if (el.disabled) {
-      el.title = !canUseGoogleDrive()
-        ? "Use Start-Web.bat (localhost) or a hosted HTTPS URL for Drive."
+      el.title = !canUseGoogleDrive() && !window.electronAPI
+        ? "Use Start-Web.bat (localhost) or the desktop app for Drive."
         : "Paste and save a Google Client ID first.";
     } else {
       el.title = "";
@@ -2072,61 +2593,6 @@ function formatDriveBytes(n) {
   return `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-async function refreshDriveFileList() {
-  const listEl = $("driveFileList");
-  if (!listEl) return;
-  if (!isDriveConnected()) {
-    listEl.innerHTML = `<p class="mini">Connect Drive to see synced PDFs.</p>`;
-    return;
-  }
-  listEl.innerHTML = `<p class="mini">Loading Drive files…</p>`;
-  try {
-    const cfg = getRuntimeConfig();
-    await ensureAccessToken(cfg.googleClientId);
-    const docs = await listDriveDocuments();
-    if (!docs.length) {
-      listEl.innerHTML = `<p class="mini">No PDFs in Drive yet. Open a PDF and click “Save current PDF to Drive”.</p>`;
-      return;
-    }
-    listEl.innerHTML = "";
-    docs.forEach((doc) => {
-      const row = document.createElement("div");
-      row.className = "resultItem";
-      row.style.display = "flex";
-      row.style.justifyContent = "space-between";
-      row.style.alignItems = "center";
-      row.style.gap = "8px";
-      const meta = document.createElement("div");
-      meta.innerHTML = `<strong>${doc.name}</strong><div class="mini">${doc.modifiedTime ? new Date(doc.modifiedTime).toLocaleString() : ""} · ${formatDriveBytes(doc.size)}${doc.projectFileId ? " · editable" : ""}</div>`;
-      const openBtn = document.createElement("button");
-      openBtn.type = "button";
-      openBtn.className = "primary";
-      openBtn.textContent = "Open";
-      openBtn.onclick = () => {
-        runTask("driveOpen", async () => {
-          const opened = await openDriveDocument(doc);
-          await openPdfFromArrayBuffer(opened.pdfName, opened.pdfBytes);
-          if (opened.project?.annotations) {
-            executeCommand({ type: "replaceAll", annotations: opened.project.annotations || [] });
-          }
-          if (state.pdfFingerprint) {
-            const link = getLinkForFingerprint(state.pdfFingerprint);
-            // link map updated on next save; seed ids via save path using existing ids
-            state._drivePdfFileId = opened.pdfFileId;
-            state._driveProjectFileId = opened.projectFileId;
-          }
-          status(`Opened ${opened.pdfName} from Google Drive.`);
-          closeModal("accountModal");
-        }).catch((error) => handleError(error, "Failed to open Drive PDF."));
-      };
-      row.append(meta, openBtn);
-      listEl.append(row);
-    });
-  } catch (error) {
-    listEl.innerHTML = `<p class="mini">Could not list Drive files: ${error?.message || error}</p>`;
-  }
-}
-
 let driveAutoSaveTimer = null;
 function scheduleDriveAutoSave() {
   const cfg = getRuntimeConfig();
@@ -2155,6 +2621,7 @@ async function saveCurrentPdfToDrive({ quiet = false } = {}) {
   });
   state._drivePdfFileId = result.pdfFileId;
   state._driveProjectFileId = result.projectFileId;
+  recordRecentPdf({ edited: true, cacheBytes: true }).catch(() => {});
   if (!quiet) {
     status(`Saved “${result.pdfName}” to your Google Drive.`);
     await refreshDriveFileList();
@@ -2242,37 +2709,25 @@ $("deleteBtn").onclick = () => {
 $("pdfFile").onchange = async () => {
   const file = $("pdfFile").files?.[0];
   setDebugStage(`pdfFile:onchange:${file ? "has-file" : "no-file"}`);
-  // #region agent log
-  fetch('http://127.0.0.1:7847/ingest/27870e67-2647-4301-a8c9-bcd43b4d0c1b',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'09dea0'},body:JSON.stringify({sessionId:'09dea0',runId:'initial',hypothesisId:'H2',location:'js/app.js:pdfFile.onchange',message:'pdf file input changed',data:{hasFile:Boolean(file),name:file?.name||null,type:file?.type||null,size:file?.size||0},timestamp:Date.now()})}).catch(()=>{});
-  // #endregion
-  if (!file) return;
+    if (!file) return;
   try {
     await openPdfFromFile(file);
     setDebugStage("pdfFile:onchange:success");
   } catch (error) {
     setDebugStage(`pdfFile:onchange:error:${error?.name || "unknown"}`);
-    // #region agent log
-    fetch('http://127.0.0.1:7847/ingest/27870e67-2647-4301-a8c9-bcd43b4d0c1b',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'09dea0'},body:JSON.stringify({sessionId:'09dea0',runId:'initial',hypothesisId:'H3',location:'js/app.js:pdfFile.onchange.catch',message:'openPdfFromFile failed',data:{errorName:error?.name||null,errorMessage:error?.message||null},timestamp:Date.now()})}).catch(()=>{});
-    // #endregion
-    handleError(error, "Failed to open PDF.");
+        handleError(error, "Failed to open PDF.");
   }
 };
 
 document.querySelector('label[for="pdfFile"]')?.addEventListener("click", async (event) => {
   const canUseDesktopPicker = Boolean(window.electronAPI?.pickPdfFile && window.electronAPI?.readPdfFile);
   setDebugStage(`label:click:${canUseDesktopPicker ? "electron" : "browser"}`);
-  // #region agent log
-  fetch('http://127.0.0.1:7847/ingest/27870e67-2647-4301-a8c9-bcd43b4d0c1b',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'09dea0'},body:JSON.stringify({sessionId:'09dea0',runId:'initial',hypothesisId:'H1',location:'js/app.js:pdfLabel.click',message:'open label clicked',data:{canUseDesktopPicker,hasElectronAPI:Boolean(window.electronAPI),hasPick:Boolean(window.electronAPI?.pickPdfFile),hasRead:Boolean(window.electronAPI?.readPdfFile)},timestamp:Date.now()})}).catch(()=>{});
-  // #endregion
-  if (!canUseDesktopPicker) return;
+    if (!canUseDesktopPicker) return;
   event.preventDefault();
   try {
     const filePath = await window.electronAPI.pickPdfFile();
     setDebugStage(`label:picker:${filePath ? "path" : "cancel"}`);
-    // #region agent log
-    fetch('http://127.0.0.1:7847/ingest/27870e67-2647-4301-a8c9-bcd43b4d0c1b',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'09dea0'},body:JSON.stringify({sessionId:'09dea0',runId:'initial',hypothesisId:'H1',location:'js/app.js:desktopPicker.result',message:'desktop picker returned path',data:{hasPath:Boolean(filePath)},timestamp:Date.now()})}).catch(()=>{});
-    // #endregion
-    if (!filePath) return;
+        if (!filePath) return;
     const read = await window.electronAPI.readPdfFile(filePath);
     if (!read?.buffer) return;
     const bytes = new Uint8Array(read.buffer).buffer;
@@ -2319,6 +2774,7 @@ $("downloadProjectBtn").onclick = () => {
 };
 
 $("exportPdfBtn").onclick = exportPdf;
+$("saveAsPdfBtn").onclick = () => saveAnnotatedPdfAs();
 $("exportSignPkgBtn").onclick = () => exportForSigning();
 $("compareBtn").onclick = () => openModal("compareModal");
 $("shareDriveBtn").onclick = () => {
@@ -2337,6 +2793,28 @@ searchInput.onkeydown = (event) => {
 $("thumbTab").onclick = () => showSidebarTab("thumbs");
 $("outlineTab").onclick = () => showSidebarTab("outline");
 $("resultsTab").onclick = () => showSidebarTab("results");
+$("recentTab")?.addEventListener("click", () => showSidebarTab("recent"));
+$("driveTab")?.addEventListener("click", () => showSidebarTab("drive"));
+$("libraryBtn")?.addEventListener("click", () => {
+  if (state.dirty && state.pdfDoc) {
+    const ok = window.confirm("Leave this document and open the Drive library? Unsaved annotation changes stay in this session until you Save project / Save to Drive.");
+    if (!ok) return;
+  }
+  showDriveLibraryView({ refresh: true });
+});
+$("driveLibraryRefreshBtn")?.addEventListener("click", () => {
+  refreshDriveLibraryViews().catch((error) => handleError(error, "Drive refresh failed."));
+});
+$("driveLibraryConnectBtn")?.addEventListener("click", () => {
+  openModal("accountModal");
+  updateAccountStatus();
+  if (isDriveConnected()) refreshDriveLibraryViews().catch(() => {});
+});
+$("driveLibrarySearch")?.addEventListener("input", (event) => {
+  state.driveLibraryQuery = String(event.target.value || "");
+  renderDriveLibraryGrid();
+  renderDriveSidebarList();
+});
 
 $("zoomSelect").onchange = async (event) => setZoom(Number(event.target.value));
 $("zoomInBtn").onclick = async () => setZoom(state.zoom + 0.25);
@@ -2997,7 +3475,11 @@ $("googleDriveConnectBtn").onclick = () => {
     await refreshDriveFileList();
     return account;
   })
-    .then(() => status("Connected to Google Drive. Files stay in your Drive."))
+    .then(() => {
+      status("Connected to Google Drive. Files stay in your Drive.");
+      refreshDriveLibraryViews().catch(() => {});
+      showDriveLibraryView({ refresh: false });
+    })
     .catch((error) => handleError(error, "Google Drive connect failed."));
 };
 
@@ -3013,10 +3495,12 @@ $("googleSignInBtn").onclick = () => {
 $("accountSignOutBtn").onclick = () => {
   clearDriveSession();
   signOut();
+  state.driveDocs = [];
   updateAccountStatus();
-  const listEl = $("driveFileList");
-  if (listEl) listEl.innerHTML = `<p class="mini">Disconnected.</p>`;
-  status("Disconnected from cloud account.");
+  renderDriveLibraryGrid();
+  renderDriveSidebarList();
+  renderAccountDriveFileList();
+  status("Disconnected from Google Drive.");
 };
 
 $("driveRefreshBtn").onclick = () => {
@@ -3490,6 +3974,8 @@ async function initOcrButtons() {
   wireOcrButtons({
     ocrPageBtn: $("ocrPageBtn"),
     ocrAllBtn: $("ocrAllBtn"),
+    ocrCancelBtn: $("ocrCancelBtn"),
+    getOcrLang: () => $("ocrLangSelect")?.value || "eng",
     status,
     getPdfLoaded: () => Boolean(state.pdfDoc),
     getPdfDoc: () => state.pdfDoc,
@@ -3512,6 +3998,14 @@ setupDropZone();
 if (!window.electronAPI?.registerAsDefaultPdf) {
   $("setDefaultPdfBtn")?.classList.add("hidden");
 }
+if (window.electronAPI?.savePdfFile && $("saveAsPdfBtn")) {
+  $("saveAsPdfBtn").style.display = "";
+}
+const showDevMock =
+  /(?:\?|&)dev=1(?:&|$)/.test(location.search) || localStorage.getItem("chromeLikePdf.devTools") === "1";
+if (showDevMock && $("devMockSignInRow")) {
+  $("devMockSignInRow").style.display = "";
+}
 initOcrButtons().catch(() => {});
 setSignatureMode("draw");
 syncZoomSelect();
@@ -3532,6 +4026,12 @@ applyOnlineModuleState(runtimeCfg);
 if (!isFeatureEnabled("aiEnabled")) $("aiBtn").disabled = true;
 // Account / Drive is always available so users can paste a Client ID.
 
+window.addEventListener("beforeunload", (event) => {
+  if (!state.dirty) return;
+  event.preventDefault();
+  event.returnValue = "";
+});
+
 if (window.electronAPI?.onOpenPdfPath && window.electronAPI?.readPdfFile) {
   window.electronAPI.onOpenPdfPath(async (filePath) => {
     try {
@@ -3545,12 +4045,27 @@ if (window.electronAPI?.onOpenPdfPath && window.electronAPI?.readPdfFile) {
   });
   window.electronAPI.notifyReady?.().catch(() => {});
 }
+if (window.electronAPI?.onConfirmCloseIfDirty) {
+  window.electronAPI.onConfirmCloseIfDirty(() => {
+    if (!state.dirty) {
+      window.electronAPI.answerConfirmClose(true);
+      return;
+    }
+    const ok = window.confirm("You have unsaved annotation changes. Close anyway?");
+    window.electronAPI.answerConfirmClose(ok);
+  });
+}
 
 restoreLastSession().then((restored) => {
   updateFileNameLabel();
-  if (!restored) status("Open a PDF to begin.");
+  if (restored) {
+    hideDriveLibraryView();
+    status("Restored last session.");
+  } else {
+    showDriveLibraryView({ refresh: true });
+  }
 }).catch(() => {
-  status("Open a PDF to begin.");
+  showDriveLibraryView({ refresh: true });
 });
 
 // Additive UI chrome (More menu, ink label, Doc Ops rail, sidebar DnD)
@@ -3582,8 +4097,6 @@ $("docOpsInsertBlankCard")?.addEventListener("click", () => {
 wireSidebarThumbReorder();
 updateFileNameLabel();
 
-// #region agent log
 window.__pdfEditorBooted = true;
 setDebugStage("boot:complete");
-fetch('http://127.0.0.1:7847/ingest/27870e67-2647-4301-a8c9-bcd43b4d0c1b',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'09dea0'},body:JSON.stringify({sessionId:'09dea0',runId:'initial',hypothesisId:'H9',location:'js/app.js:bootComplete',message:'app boot completed',data:{hasPdfInput:Boolean($("pdfFile")),hasStatus:Boolean($("status"))},timestamp:Date.now()})}).catch(()=>{});
-// #endregion
+

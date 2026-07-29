@@ -18,6 +18,7 @@ const SUITES = [
   { name: "ui-button-sweep", path: "/tests/ui-button-sweep-tests.html", timeoutMs: 120000 },
   { name: "reliability", path: "/tests/reliability-tests.html", timeoutMs: 30000 },
   { name: "core-modules", path: "/tests/core-modules-tests.html", timeoutMs: 30000 },
+  { name: "sticker-redact", path: "/tests/sticker-redact-tests.html", timeoutMs: 30000 },
 ];
 
 const MIME = {

@@ -4,6 +4,8 @@
  * Scope: drive.file — only files this app creates/opens.
  */
 
+import { getRuntimeConfig } from "./runtimeConfig.js";
+
 const TOKEN_KEY = "chromeLikePdf.drive.token";
 const FOLDER_KEY = "chromeLikePdf.drive.folderId";
 const ACCOUNT_KEY = "chromeLikePdf.account";
@@ -63,6 +65,7 @@ export function isDriveConnected() {
 }
 
 export function canUseGoogleDrive() {
+  if (typeof window !== "undefined" && window.electronAPI) return true;
   return location.protocol === "http:" || location.protocol === "https:";
 }
 
@@ -88,6 +91,17 @@ export async function ensureGisScript() {
 }
 
 async function requestAccessToken(clientId, { interactive = true } = {}) {
+  if (typeof window !== "undefined" && window.electronAPI?.startGoogleOAuth) {
+    const response = await window.electronAPI.startGoogleOAuth({
+      clientId,
+      scope: DRIVE_SCOPE,
+    });
+    if (!response?.access_token) {
+      throw new Error("Google Drive authorization returned no access token.");
+    }
+    setStoredToken(response);
+    return response;
+  }
   await ensureGisScript();
   if (!window.google?.accounts?.oauth2) {
     throw new Error("Google Identity Services is not available.");
@@ -156,7 +170,7 @@ async function fetchUserEmail() {
 export async function connectGoogleDrive(clientId) {
   if (!clientId) throw new Error("Paste a Google OAuth Client ID first, then Save.");
   if (!canUseGoogleDrive()) {
-    throw new Error("Google Drive needs the web app at http://localhost (use Start-Web.bat) or a hosted HTTPS URL — not the desktop file:// app.");
+    throw new Error("Google Drive needs http(s) (Start-Web.bat / hosted URL) or the desktop app with loopback OAuth.");
   }
   await requestAccessToken(clientId, { interactive: true });
   const email = await fetchUserEmail();
@@ -392,7 +406,7 @@ export async function downloadDriveFile(fileId) {
  */
 export async function shareDriveFile(fileId, { role = "reader" } = {}) {
   if (!fileId) throw new Error("No Drive file id to share. Save to Drive first.");
-  await ensureAccessToken(getDriveAccount()?.clientId || "");
+  await ensureAccessToken(getRuntimeConfig().googleClientId || "");
   try {
     await driveFetch(`/drive/v3/files/${fileId}/permissions`, {
       method: "POST",
@@ -428,40 +442,74 @@ export async function openDriveDocument(doc) {
 }
 
 /** Phone Draw companion — sync a live PNG + meta JSON through the app Drive folder. */
-const PHONE_DRAW_PNG = "phone-draw-live.png";
-const PHONE_DRAW_META = "phone-draw-meta.json";
 const PHONE_DRAW_FILE_KEY = "chromeLikePdf.drive.phoneDrawFiles";
+
+function safePhoneDrawSession(sessionId) {
+  return String(sessionId || "default").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48) || "default";
+}
+
+function phoneDrawNames(sessionId) {
+  const safe = safePhoneDrawSession(sessionId);
+  return {
+    png: `phone-draw-${safe}.png`,
+    meta: `phone-draw-${safe}-meta.json`,
+  };
+}
 
 function getPhoneDrawFileIds() {
   return readJson(PHONE_DRAW_FILE_KEY, {});
 }
 
-function setPhoneDrawFileIds(patch) {
-  writeJson(PHONE_DRAW_FILE_KEY, { ...getPhoneDrawFileIds(), ...patch });
+function setPhoneDrawFileIds(sessionId, patch) {
+  const key = safePhoneDrawSession(sessionId);
+  const all = getPhoneDrawFileIds();
+  const prev = all[key] && typeof all[key] === "object" ? all[key] : {};
+  // Migrate legacy flat { pngFileId, metaFileId } once into "default"
+  if (all.pngFileId || all.metaFileId) {
+    all.default = {
+      pngFileId: all.pngFileId || all.default?.pngFileId || null,
+      metaFileId: all.metaFileId || all.default?.metaFileId || null,
+    };
+    delete all.pngFileId;
+    delete all.metaFileId;
+  }
+  all[key] = { ...prev, ...patch };
+  writeJson(PHONE_DRAW_FILE_KEY, all);
+}
+
+function getPhoneDrawIdsForSession(sessionId) {
+  const all = getPhoneDrawFileIds();
+  const key = safePhoneDrawSession(sessionId);
+  if (all[key] && typeof all[key] === "object") return all[key];
+  if (key === "default" && (all.pngFileId || all.metaFileId)) {
+    return { pngFileId: all.pngFileId || null, metaFileId: all.metaFileId || null };
+  }
+  return {};
 }
 
 export async function uploadPhoneDrawing({ pngBlob, status = "drawing", sessionId = "" }) {
   const folderId = await ensureAppFolder();
-  const ids = getPhoneDrawFileIds();
+  const names = phoneDrawNames(sessionId);
+  const ids = getPhoneDrawIdsForSession(sessionId);
   let pngFileId = ids.pngFileId || null;
   let metaFileId = ids.metaFileId || null;
 
   if (!pngFileId) {
-    const found = await findChildByName(folderId, PHONE_DRAW_PNG);
+    const found = await findChildByName(folderId, names.png);
     if (found) pngFileId = found.id;
   }
   if (!metaFileId) {
-    const found = await findChildByName(folderId, PHONE_DRAW_META);
+    const found = await findChildByName(folderId, names.meta);
     if (found) metaFileId = found.id;
   }
 
   const pngResult = await uploadOrUpdateBinary({
     folderId,
     fileId: pngFileId,
-    name: PHONE_DRAW_PNG,
+    name: names.png,
     mimeType: "image/png",
     bytes: pngBlob,
-    appProperties: { app: "offline-pdf-editor", kind: "phone-draw" },
+    appProperties: { app: "offline-pdf-editor", kind: "phone-draw", session: safePhoneDrawSession(sessionId) },
   });
 
   const meta = {
@@ -474,38 +522,39 @@ export async function uploadPhoneDrawing({ pngBlob, status = "drawing", sessionI
   const metaResult = await uploadOrUpdateBinary({
     folderId,
     fileId: metaFileId,
-    name: PHONE_DRAW_META,
+    name: names.meta,
     mimeType: "application/json",
     bytes: metaBlob,
-    appProperties: { app: "offline-pdf-editor", kind: "phone-draw-meta" },
+    appProperties: { app: "offline-pdf-editor", kind: "phone-draw-meta", session: safePhoneDrawSession(sessionId) },
   });
 
-  setPhoneDrawFileIds({ pngFileId: pngResult.id, metaFileId: metaResult.id });
+  setPhoneDrawFileIds(sessionId, { pngFileId: pngResult.id, metaFileId: metaResult.id });
   return { pngFileId: pngResult.id, metaFileId: metaResult.id, meta, modifiedTime: pngResult.modifiedTime };
 }
 
-export async function pullPhoneDrawing() {
+export async function pullPhoneDrawing(sessionId = "") {
   const folderId = await ensureAppFolder();
-  const ids = getPhoneDrawFileIds();
+  const names = phoneDrawNames(sessionId);
+  const ids = getPhoneDrawIdsForSession(sessionId);
   let pngFileId = ids.pngFileId || null;
   let metaFileId = ids.metaFileId || null;
 
   if (!pngFileId) {
-    const found = await findChildByName(folderId, PHONE_DRAW_PNG);
+    const found = await findChildByName(folderId, names.png);
     if (found) pngFileId = found.id;
   }
   if (!metaFileId) {
-    const found = await findChildByName(folderId, PHONE_DRAW_META);
+    const found = await findChildByName(folderId, names.meta);
     if (found) metaFileId = found.id;
   }
   if (!pngFileId) return null;
 
-  setPhoneDrawFileIds({
+  setPhoneDrawFileIds(sessionId, {
     ...(pngFileId ? { pngFileId } : {}),
     ...(metaFileId ? { metaFileId } : {}),
   });
 
-  let meta = { status: "drawing", updatedAt: "", sessionId: "" };
+  let meta = { status: "drawing", updatedAt: "", sessionId: sessionId || "" };
   let metaModified = "";
   if (metaFileId) {
     try {
@@ -529,18 +578,19 @@ export async function pullPhoneDrawing() {
   };
 }
 
-export async function clearPhoneDrawingInbox() {
+export async function clearPhoneDrawingInbox(sessionId = "") {
   const folderId = await ensureAppFolder();
-  const ids = getPhoneDrawFileIds();
+  const names = phoneDrawNames(sessionId);
+  const ids = getPhoneDrawIdsForSession(sessionId);
   let metaFileId = ids.metaFileId || null;
   if (!metaFileId) {
-    const found = await findChildByName(folderId, PHONE_DRAW_META);
+    const found = await findChildByName(folderId, names.meta);
     if (found) metaFileId = found.id;
   }
   if (!metaFileId) return;
   const meta = {
     status: "waiting",
-    sessionId: "",
+    sessionId: sessionId || "",
     updatedAt: new Date().toISOString(),
     app: "offline-pdf-editor",
   };
@@ -548,7 +598,7 @@ export async function clearPhoneDrawingInbox() {
   await uploadOrUpdateBinary({
     folderId,
     fileId: metaFileId,
-    name: PHONE_DRAW_META,
+    name: names.meta,
     mimeType: "application/json",
     bytes: metaBlob,
   });

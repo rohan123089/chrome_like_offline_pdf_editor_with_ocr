@@ -46,6 +46,8 @@ const REQUIRED_IDS = [
   "thumbTab",
   "outlineTab",
   "resultsTab",
+  "recentTab",
+  "driveTab",
   // modals / key actions
   "docOpsModal",
   "docOpsCloseBtn",
@@ -130,6 +132,7 @@ const REQUIRED_TOOLS = [
   "formtext",
   "formcheck",
   "sigfield",
+  "sticker",
 ];
 
 /** Buttons that should be wired with .onclick in app.js (by id). */
@@ -143,6 +146,7 @@ const WIRED_BUTTON_IDS = [
   "securityBtn",
   "aiBtn",
   "accountBtn",
+  "libraryBtn",
   "watermarkBtn",
   "makeSigBtn",
   "phoneDrawBtn",
@@ -223,9 +227,15 @@ await test("inventory: editor HTML reachable", async () => {
   assert(html.includes('data-tool="formtext"'));
   assert(html.includes('data-tool="formcheck"'));
   assert(html.includes('data-tool="sigfield"'));
+  assert(html.includes('data-tool="sticker"'));
   assert(html.includes('id="compareBtn"'));
   assert(html.includes('id="exportSignPkgBtn"'));
   assert(html.includes('id="shareDriveBtn"'));
+  assert(html.includes('id="stickerExportModal"'));
+  assert(html.includes('id="driveLibraryGrid"'));
+  assert(html.includes('id="driveTab"'));
+  assert(html.includes('id="recentTab"'));
+  assert(html.includes('id="recentSidebarList"'));
 });
 
 await test("inventory: app.js wires required buttons", async () => {
@@ -247,11 +257,13 @@ await test("inventory: Phase 6 modules imported", async () => {
   assert(appSrc.includes("shareDriveFile"));
   assert(appSrc.includes("exportForSigning") || appSrc.includes("exportSignPkgBtn"));
   assert(appSrc.includes("formtext") && appSrc.includes("formcheck") && appSrc.includes("sigfield"));
+  assert(appSrc.includes("sticker") && appSrc.includes("burnRedactedPages"));
   const compareSrc = await fetchText("../js/core/compare.js");
   assert(compareSrc.includes("export function diffCanvases"));
   assert(compareSrc.includes("export async function comparePdfs"));
   const driveSrc = await fetchText("../js/core/googleDrive.js");
   assert(driveSrc.includes("export async function shareDriveFile"));
+  assert(driveSrc.includes("getRuntimeConfig()"));
 });
 
 const iframe = document.getElementById("editorFrame");

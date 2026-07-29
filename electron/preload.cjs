@@ -6,6 +6,14 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.on("open-pdf-path", handler);
     return () => ipcRenderer.removeListener("open-pdf-path", handler);
   },
+  onConfirmCloseIfDirty(callback) {
+    const handler = (_event, askId) => callback(askId);
+    ipcRenderer.on("confirm-close-if-dirty", handler);
+    return () => ipcRenderer.removeListener("confirm-close-if-dirty", handler);
+  },
+  answerConfirmClose(allow) {
+    return ipcRenderer.invoke("confirm-close-answer", Boolean(allow));
+  },
   notifyReady() {
     return ipcRenderer.invoke("renderer-ready");
   },
@@ -15,10 +23,16 @@ contextBridge.exposeInMainWorld("electronAPI", {
   pickPdfFile() {
     return ipcRenderer.invoke("pick-pdf-file");
   },
+  savePdfFile(payload) {
+    return ipcRenderer.invoke("save-pdf-file", payload);
+  },
   registerAsDefaultPdf() {
     return ipcRenderer.invoke("register-as-default-pdf");
   },
   openDefaultAppsSettings() {
     return ipcRenderer.invoke("open-default-apps-settings");
+  },
+  startGoogleOAuth(payload) {
+    return ipcRenderer.invoke("start-google-oauth", payload);
   },
 });

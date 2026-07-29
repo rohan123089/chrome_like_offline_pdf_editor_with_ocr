@@ -22,8 +22,6 @@
       "js/**/*",
       "libs/**/*",
       "icons/**/*",
-      "docs/**/*",
-      "tests/**/*",
       "electron/**/*",
       "package.json"
     ],

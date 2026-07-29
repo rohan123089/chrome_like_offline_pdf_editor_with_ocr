@@ -8,7 +8,11 @@ That runs `dist/win-unpacked/Offline PDF Editor.exe` — no npm required.
 
 Users store PDFs in **their own Google Drive**. See [docs/cloud-sync-setup.md](docs/cloud-sync-setup.md).
 
-Quick path: `Start-Web.bat` → Account → paste Google Client ID → Connect Google Drive.
+Quick path: desktop app or `Start-Web.bat` → Account → paste Google Client ID → Connect Google Drive.
+
+## Study stickers
+
+Annotate pocket → study sticker tool → drag a cover → click to reveal/hide. On Download, choose include covers / reveal all / omit stickers.
 
 ## Rebuild the desktop app (when you change code)
 
@@ -26,4 +30,4 @@ npm start
 
 ## OCR
 
-Offline OCR files are already under `libs/` (Tesseract + English data).
+Offline OCR files are already under `libs/` (Tesseract + English data). Add more `.traineddata` under `libs/tessdata` and extend the OCR lang select.
