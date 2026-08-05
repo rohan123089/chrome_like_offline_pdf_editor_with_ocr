@@ -1,0 +1,31 @@
+{
+  "name": "Offline PDF Editor",
+  "short_name": "PDF Editor",
+  "description": "Offline PDF viewer and editor with annotations, Drive sync, and OCR.",
+  "start_url": "./chrome_like_offline_pdf_editor.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f5ead8",
+  "theme_color": "#c67139",
+  "icons": [
+    {
+      "src": "icons/pdf-editor-icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/pdf-editor-icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "icons/favicon.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

@@ -28,8 +28,11 @@ import {
   getLinkForFingerprint,
   isDriveConnected,
   listDriveDocuments,
+  listDriveBoards,
   openDriveDocument,
+  openBoardFromDrive,
   savePdfBundleToDrive,
+  saveBoardBundleToDrive,
   shareDriveFile,
 } from "./core/googleDrive.js";
 import {
@@ -43,6 +46,25 @@ import {
 import { openPhoneDrawSession, closePhoneDrawSession, getImageDataUrl, copyPhoneDrawUrl } from "./phoneCompanion.js";
 import { wireOcrButtons } from "./ocr.js";
 import { burnRedactedPages, scaleRedactAnnsForBurn } from "./core/secureRedact.js";
+import {
+  initBoardController,
+  enterBoardMode,
+  exitBoardMode,
+  isBoardMode,
+  isBoardDirty,
+  getBoard,
+  tryRestoreBoardSession,
+  boardUndo,
+  boardRedo,
+  boardDeleteSelected,
+  getActiveColumnForExport,
+  flushBoardPersist,
+  zoomActiveBoardColumn,
+  setActiveBoardColumnZoom,
+} from "./board/boardController.js";
+import { initDeviceProfile, onDeviceProfileChange, getDeviceProfile } from "./deviceProfile.js";
+import { applyCapabilityUi, confirmHeavyIfNeeded } from "./capabilities.js";
+import { attachInteractiveZoom } from "./interactiveZoom.js";
 
 const state = {
   pdfBytes: null,
@@ -70,6 +92,7 @@ const state = {
   sigHasInk: false,
   pendingFocusAnnId: null,
   driveDocs: [],
+  driveBoards: [],
   driveLibraryQuery: "",
   libraryVisible: true,
 };
@@ -83,6 +106,7 @@ const STORE = "session";
 const $ = (id) => document.getElementById(id);
 const pagesEl = $("pages");
 const viewer = $("viewer");
+let interactiveZoomController = null;
 const statusEl = $("status");
 const emptyEl = $("empty");
 const thumbsEl = $("thumbs");
@@ -270,6 +294,10 @@ function executeCommand(command) {
 }
 
 function undoState() {
+  if (isBoardMode()) {
+    if (boardUndo()) status("Board undo.");
+    return true;
+  }
   if (!state.history.length) return false;
   state.redoStack.push(cloneAnnotations(state.annotations));
   state.annotations = state.history.pop();
@@ -280,6 +308,10 @@ function undoState() {
 }
 
 function redoState() {
+  if (isBoardMode()) {
+    if (boardRedo()) status("Board redo.");
+    return true;
+  }
   if (!state.redoStack.length) return false;
   state.history.push(cloneAnnotations(state.annotations));
   state.annotations = state.redoStack.pop();
@@ -381,6 +413,8 @@ function scrollToPage(page, smooth = true) {
   const shell = document.querySelector(`.pageShell[data-page="${page}"]`);
   if (!shell) return;
   shell.scrollIntoView({ behavior: smooth ? "smooth" : "instant", block: "start" });
+  const profile = getDeviceProfile();
+  if (profile.isNarrow || profile.isTabletLike || profile.isPhoneLike) setSidebarOpen(false);
 }
 
 function pointFromEvent(event, target) {
@@ -1292,6 +1326,29 @@ async function setZoom(zoom) {
   if (state.pdfDoc) await renderPages();
 }
 
+/** Interactive zoom API for dual-pane agents: begin/commit via interactiveZoomController. */
+window.pdfEditorZoom = {
+  getZoom: () => state.zoom,
+  setZoom: (z) => setZoom(z),
+  beginInteractiveZoom: () => interactiveZoomController?.beginInteractiveZoom?.(),
+  commitInteractiveZoom: () => interactiveZoomController?.commitInteractiveZoom?.(),
+};
+
+function setSidebarOpen(open) {
+  document.body.classList.toggle("sidebar-open", Boolean(open));
+  const btn = $("sidebarToggle");
+  if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
+}
+
+function toggleSidebar() {
+  setSidebarOpen(!document.body.classList.contains("sidebar-open"));
+}
+
+function exitPresentation() {
+  document.body.classList.remove("presentation");
+  if (document.fullscreenElement) document.exitFullscreen?.();
+}
+
 async function loadPdf(arrayBuffer, password = "") {
   setDebugStage("loadPdf:start");
   hideDriveLibraryView();
@@ -1332,15 +1389,18 @@ function showDriveLibraryView({ refresh = true } = {}) {
   state.libraryVisible = true;
   emptyEl.classList.remove("hidden");
   pagesEl.classList.add("hidden");
+  const boardEl = $("board");
+  if (boardEl) boardEl.classList.add("hidden");
+  document.body.classList.remove("boardMode");
   updateDriveLibraryChrome();
   if (refresh) refreshDriveLibraryViews().catch((error) => handleError(error, "Could not load Drive library."));
-  status(isDriveConnected() ? "Drive library — pick a PDF to edit." : "Connect Google Drive to use it as your file backend.");
+  status(isDriveConnected() ? "Drive library — pick a PDF or board." : "Connect Google Drive to use it as your file backend.");
 }
 
 function hideDriveLibraryView() {
   state.libraryVisible = false;
   emptyEl.classList.add("hidden");
-  pagesEl.classList.remove("hidden");
+  if (!isBoardMode()) pagesEl.classList.remove("hidden");
 }
 
 function updateDriveLibraryChrome() {
@@ -1400,25 +1460,50 @@ async function openDriveDocInEditor(doc) {
   });
 }
 
+function filteredDriveBoards() {
+  const q = String(state.driveLibraryQuery || "").trim().toLowerCase();
+  const boards = state.driveBoards || [];
+  if (!q) return boards;
+  return boards.filter((b) => String(b.name || "").toLowerCase().includes(q));
+}
+
+async function openDriveBoardInEditor(boardMeta) {
+  if (!boardMeta?.id) return;
+  return runTask("driveOpenBoard", async () => {
+    const opened = await openBoardFromDrive(boardMeta.id);
+    if (isBoardMode()) await exitBoardMode({ clearSession: false });
+    // Clear single-doc view
+    state.pdfBytes = null;
+    state.pdfDoc = null;
+    pagesEl.innerHTML = "";
+    thumbsEl.innerHTML = "";
+    hideDriveLibraryView();
+    await enterBoardMode({ restore: opened });
+    status(`Opened board “${opened.name}” from Google Drive.`);
+    closeModal("accountModal");
+  });
+}
+
 function renderDriveLibraryGrid() {
   const grid = $("driveLibraryGrid");
   if (!grid) return;
   const docs = filteredDriveDocs();
+  const boards = filteredDriveBoards();
   if (!isDriveConnected()) {
     grid.innerHTML = `<div class="driveCard" style="cursor:default;grid-column:1/-1">
       <div class="driveCardName">Connect Google Drive</div>
-      <div class="driveCardMeta">Account → paste Client ID → Connect. Then your PDFs appear here as the app library.</div>
+      <div class="driveCardMeta">Account → paste Client ID → Connect. Then your PDFs and boards appear here as the app library.</div>
     </div>`;
     return;
   }
-  if (!(state.driveDocs || []).length) {
+  if (!(state.driveDocs || []).length && !(state.driveBoards || []).length) {
     grid.innerHTML = `<div class="driveCard" style="cursor:default;grid-column:1/-1">
-      <div class="driveCardName">No PDFs in Drive yet</div>
-      <div class="driveCardMeta">Open a local PDF, then Save to Drive — it will show up in this library.</div>
+      <div class="driveCardName">No PDFs or boards in Drive yet</div>
+      <div class="driveCardMeta">Open a local PDF or New Board, then Save to Drive — it will show up in this library.</div>
     </div>`;
     return;
   }
-  if (!docs.length) {
+  if (!docs.length && !boards.length) {
     grid.innerHTML = `<div class="driveCard" style="cursor:default;grid-column:1/-1">
       <div class="driveCardName">No matches</div>
       <div class="driveCardMeta">Try another search term.</div>
@@ -1426,6 +1511,21 @@ function renderDriveLibraryGrid() {
     return;
   }
   grid.innerHTML = "";
+  for (const board of boards) {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "driveCard";
+    card.innerHTML = `
+      <div class="driveCardIcon">${driveDocIconSvg()}<span class="driveCardBadge">board</span></div>
+      <div class="driveCardName"></div>
+      <div class="driveCardMeta"></div>`;
+    card.querySelector(".driveCardName").textContent = board.name || "Untitled board";
+    card.querySelector(".driveCardMeta").textContent = `${board.modifiedTime ? new Date(board.modifiedTime).toLocaleString() : "Unknown date"} · board`;
+    card.onclick = () => {
+      openDriveBoardInEditor(board).catch((error) => handleError(error, "Failed to open Drive board."));
+    };
+    grid.append(card);
+  }
   for (const doc of docs) {
     const card = document.createElement("button");
     card.type = "button";
@@ -1447,18 +1547,31 @@ function renderDriveSidebarList() {
   const list = $("driveSidebarList");
   if (!list) return;
   const docs = filteredDriveDocs();
+  const boards = filteredDriveBoards();
   list.innerHTML = "";
   if (!isDriveConnected()) {
     list.innerHTML = `<p id="driveSidebarEmpty" class="mini">Connect Google Drive in Account (or Library) to browse files here.</p>`;
     return;
   }
-  if (!(state.driveDocs || []).length) {
-    list.innerHTML = `<p id="driveSidebarEmpty" class="mini">No Drive PDFs yet. Save the current document to Drive to start your library.</p>`;
+  if (!(state.driveDocs || []).length && !(state.driveBoards || []).length) {
+    list.innerHTML = `<p id="driveSidebarEmpty" class="mini">No Drive PDFs or boards yet. Save a document or board to Drive to start your library.</p>`;
     return;
   }
-  if (!docs.length) {
+  if (!docs.length && !boards.length) {
     list.innerHTML = `<p id="driveSidebarEmpty" class="mini">No matches for “${state.driveLibraryQuery}”.</p>`;
     return;
+  }
+  for (const board of boards) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "driveSideRow";
+    row.innerHTML = `<div class="driveSideName"></div><div class="driveSideMeta"></div>`;
+    row.querySelector(".driveSideName").textContent = board.name || "Untitled board";
+    row.querySelector(".driveSideMeta").textContent = `${board.modifiedTime ? new Date(board.modifiedTime).toLocaleDateString() : ""} · board`;
+    row.onclick = () => {
+      openDriveBoardInEditor(board).catch((error) => handleError(error, "Failed to open Drive board."));
+    };
+    list.append(row);
   }
   for (const doc of docs) {
     const row = document.createElement("button");
@@ -1519,6 +1632,7 @@ async function refreshDriveLibraryViews({ quiet = false } = {}) {
   updateDriveLibraryChrome();
   if (!isDriveConnected()) {
     state.driveDocs = [];
+    state.driveBoards = [];
     renderDriveLibraryGrid();
     renderDriveSidebarList();
     renderAccountDriveFileList();
@@ -1533,8 +1647,9 @@ async function refreshDriveLibraryViews({ quiet = false } = {}) {
   try {
     const cfg = getRuntimeConfig();
     await ensureAccessToken(cfg.googleClientId);
-    const docs = await listDriveDocuments();
+    const [docs, boards] = await Promise.all([listDriveDocuments(), listDriveBoards().catch(() => [])]);
     state.driveDocs = docs;
+    state.driveBoards = boards;
     renderDriveLibraryGrid();
     renderDriveSidebarList();
     renderAccountDriveFileList();
@@ -1543,7 +1658,7 @@ async function refreshDriveLibraryViews({ quiet = false } = {}) {
       const statusEl = $("driveLibraryStatus");
       const account = getDriveAccount();
       if (statusEl && account) {
-        statusEl.textContent = `${docs.length} PDF${docs.length === 1 ? "" : "s"} in Drive · ${account.email}`;
+        statusEl.textContent = `${docs.length} PDF${docs.length === 1 ? "" : "s"} · ${boards.length} board${boards.length === 1 ? "" : "s"} · ${account.email}`;
       }
     }
     return docs;
@@ -1787,6 +1902,7 @@ async function restoreLastSession() {
   if (!rawSession) return false;
   try {
     const session = JSON.parse(rawSession);
+    if (session?.mode === "board") return false;
     const bytes = await getDb("lastPdfBytes");
     if (!(bytes instanceof ArrayBuffer) && !(bytes?.buffer instanceof ArrayBuffer)) return false;
     const arrayBuffer = bytes instanceof ArrayBuffer ? bytes : bytes.buffer;
@@ -2142,11 +2258,25 @@ function buildSigningRequestManifest() {
   };
 }
 
+function confirmSecureRedactExportIfNeeded() {
+  const redactPages = new Set(state.annotations.filter((a) => a.type === "redact").map((a) => a.page));
+  if (!redactPages.size) return true;
+  return confirmHeavyIfNeeded("secureRedactExport", { redactPageCount: redactPages.size });
+}
+
 async function exportPdf() {
+  if (isBoardMode()) {
+    await exportBoardActiveColumn();
+    return;
+  }
   if (!state.pdfBytes) return alert("Open a PDF first.");
   pruneEmptyTextAnnotations({ keepSelected: false });
   const stickerExport = await chooseStickerExportMode();
   if (stickerExport == null) {
+    status("Export cancelled.");
+    return;
+  }
+  if (!confirmSecureRedactExportIfNeeded()) {
     status("Export cancelled.");
     return;
   }
@@ -2165,6 +2295,55 @@ async function exportPdf() {
   }
 }
 
+async function exportBoardActiveColumn() {
+  const col = getActiveColumnForExport();
+  if (!col?.pdfBytes) return alert("Add a PDF column first.");
+  const prev = {
+    pdfBytes: state.pdfBytes,
+    pdfName: state.pdfName,
+    annotations: state.annotations,
+    pdfDoc: state.pdfDoc,
+    pageInfo: state.pageInfo,
+    dirty: state.dirty,
+    pdfFingerprint: state.pdfFingerprint,
+  };
+  state.pdfBytes = col.pdfBytes;
+  state.pdfName = col.pdfName;
+  state.annotations = col.annotations || [];
+  state.pdfDoc = col.pdfDoc;
+  state.pageInfo = col.pageInfo || [];
+  state.pdfFingerprint = col.pdfFingerprint || "";
+  try {
+    pruneEmptyTextAnnotations({ keepSelected: false });
+    const stickerExport = await chooseStickerExportMode();
+    if (stickerExport == null) {
+      status("Export cancelled.");
+      return;
+    }
+    status("Exporting active board column…");
+    const { bytes, formFieldCount } = await buildAnnotatedPdfBytes({ stickerExport });
+    downloadBlob(
+      new Blob([bytes], { type: "application/pdf" }),
+      (col.pdfName || "column").replace(/\.pdf$/i, "") + "-annotated.pdf"
+    );
+    status(
+      formFieldCount
+        ? `Downloaded column with ${formFieldCount} fillable field(s).`
+        : `Downloaded annotated column “${col.pdfName}”.`
+    );
+  } catch (error) {
+    handleError(error, "Failed to export board column.");
+  } finally {
+    state.pdfBytes = prev.pdfBytes;
+    state.pdfName = prev.pdfName;
+    state.annotations = prev.annotations;
+    state.pdfDoc = prev.pdfDoc;
+    state.pageInfo = prev.pageInfo;
+    state.dirty = prev.dirty;
+    state.pdfFingerprint = prev.pdfFingerprint;
+  }
+}
+
 async function saveAnnotatedPdfAs() {
   if (!state.pdfBytes) return alert("Open a PDF first.");
   if (!window.electronAPI?.savePdfFile) {
@@ -2173,6 +2352,10 @@ async function saveAnnotatedPdfAs() {
   pruneEmptyTextAnnotations({ keepSelected: false });
   const stickerExport = await chooseStickerExportMode();
   if (stickerExport == null) {
+    status("Save cancelled.");
+    return;
+  }
+  if (!confirmSecureRedactExportIfNeeded()) {
     status("Save cancelled.");
     return;
   }
@@ -2228,6 +2411,12 @@ async function openPdfFromFile(file, password = "") {
 }
 
 async function openPdfFromArrayBuffer(fileName, arrayBuffer, password = "") {
+  if (isBoardMode()) {
+    const dirty = isBoardDirty();
+    const ok = !dirty || window.confirm("Leave the board and open this PDF? Unsaved board changes are kept in local session until Drive save.");
+    if (!ok) return;
+    await exitBoardMode({ clearSession: false });
+  }
   state.pdfName = fileName;
   updateFileNameLabel();
   state.pdfBytes = arrayBuffer.slice(0);
@@ -2271,6 +2460,7 @@ function setupDropZone() {
     });
   });
   root.addEventListener("drop", async (event) => {
+    if (isBoardMode()) return; // board handles its own drop/paste
     const file = [...(event.dataTransfer?.files || [])].find((f) => /pdf/i.test(f.type) || /\.pdf$/i.test(f.name));
     if (!file) return status("Drop a PDF file to open.");
     try {
@@ -2596,14 +2786,44 @@ function formatDriveBytes(n) {
 let driveAutoSaveTimer = null;
 function scheduleDriveAutoSave() {
   const cfg = getRuntimeConfig();
-  if (!cfg.driveAutoSave || !isDriveConnected() || !state.pdfBytes) return;
+  if (!cfg.driveAutoSave || !isDriveConnected()) return;
+  if (isBoardMode()) {
+    clearTimeout(driveAutoSaveTimer);
+    driveAutoSaveTimer = setTimeout(() => {
+      saveBoardToDrive({ quiet: true }).catch(() => {});
+    }, 4000);
+    return;
+  }
+  if (!state.pdfBytes) return;
   clearTimeout(driveAutoSaveTimer);
   driveAutoSaveTimer = setTimeout(() => {
     saveCurrentPdfToDrive({ quiet: true }).catch(() => {});
   }, 4000);
 }
 
+async function saveBoardToDrive({ quiet = false } = {}) {
+  const board = getBoard();
+  if (!board) {
+    if (!quiet) alert("Open a board first.");
+    return null;
+  }
+  const cfg = getRuntimeConfig();
+  if (!cfg.googleClientId) throw new Error("Paste and save a Google OAuth Client ID first.");
+  await ensureAccessToken(cfg.googleClientId);
+  await flushBoardPersist();
+  const result = await saveBoardBundleToDrive(board);
+  board.dirty = false;
+  if (!quiet) {
+    status(`Saved board “${result.name}” to Google Drive.`);
+    await refreshDriveFileList();
+  } else {
+    status(`Drive auto-saved board “${result.name}”.`);
+  }
+  return result;
+}
+
 async function saveCurrentPdfToDrive({ quiet = false } = {}) {
+  if (isBoardMode()) return saveBoardToDrive({ quiet });
   if (!state.pdfBytes) {
     if (!quiet) alert("Open a PDF first.");
     return null;
@@ -2703,6 +2923,10 @@ document.querySelectorAll(".tool").forEach((button) => (button.onclick = () => s
 $("undoBtn").onclick = () => undoState();
 $("redoBtn").onclick = () => redoState();
 $("deleteBtn").onclick = () => {
+  if (isBoardMode()) {
+    if (boardDeleteSelected()) status("Deleted.");
+    return;
+  }
   if (state.selectedId) executeCommand({ type: "removeById", id: state.selectedId });
 };
 
@@ -2753,6 +2977,15 @@ $("projectFile").onchange = async () => {
 };
 
 $("saveProjectBtn").onclick = async () => {
+  if (isBoardMode()) {
+    try {
+      await flushBoardPersist();
+      status("Board saved in this browser.");
+    } catch (error) {
+      handleError(error, "Could not save board.");
+    }
+    return;
+  }
   if (!state.pdfFingerprint) return alert("Open a PDF first.");
   try {
     localStorage.setItem(projectStorageKey(), JSON.stringify(buildProjectData()));
@@ -2795,8 +3028,12 @@ $("outlineTab").onclick = () => showSidebarTab("outline");
 $("resultsTab").onclick = () => showSidebarTab("results");
 $("recentTab")?.addEventListener("click", () => showSidebarTab("recent"));
 $("driveTab")?.addEventListener("click", () => showSidebarTab("drive"));
-$("libraryBtn")?.addEventListener("click", () => {
-  if (state.dirty && state.pdfDoc) {
+$("libraryBtn")?.addEventListener("click", async () => {
+  if (isBoardMode()) {
+    const ok = !isBoardDirty() || window.confirm("Leave this board and open the Drive library? Local board session is kept until Drive save.");
+    if (!ok) return;
+    await exitBoardMode({ clearSession: false });
+  } else if (state.dirty && state.pdfDoc) {
     const ok = window.confirm("Leave this document and open the Drive library? Unsaved annotation changes stay in this session until you Save project / Save to Drive.");
     if (!ok) return;
   }
@@ -2816,9 +3053,27 @@ $("driveLibrarySearch")?.addEventListener("input", (event) => {
   renderDriveSidebarList();
 });
 
-$("zoomSelect").onchange = async (event) => setZoom(Number(event.target.value));
-$("zoomInBtn").onclick = async () => setZoom(state.zoom + 0.25);
-$("zoomOutBtn").onclick = async () => setZoom(state.zoom - 0.25);
+$("zoomSelect").onchange = async (event) => {
+  if (isBoardMode()) {
+    await setActiveBoardColumnZoom(Number(event.target.value));
+    return;
+  }
+  await setZoom(Number(event.target.value));
+};
+$("zoomInBtn").onclick = async () => {
+  if (isBoardMode()) {
+    await zoomActiveBoardColumn(1);
+    return;
+  }
+  await setZoom(state.zoom + 0.25);
+};
+$("zoomOutBtn").onclick = async () => {
+  if (isBoardMode()) {
+    await zoomActiveBoardColumn(-1);
+    return;
+  }
+  await setZoom(state.zoom - 0.25);
+};
 $("rotateBtn").onclick = async () => {
   if (state.pdfDoc) rotateAnnotationsClockwise90();
   state.rotation = (state.rotation + 90) % 360;
@@ -2849,9 +3104,25 @@ $("fitPageBtn").onclick = async () => {
 };
 $("presentBtn").onclick = () => {
   document.body.classList.toggle("presentation");
-  if (document.body.classList.contains("presentation")) document.documentElement.requestFullscreen?.();
-  else document.exitFullscreen?.();
+  if (document.body.classList.contains("presentation")) {
+    setSidebarOpen(false);
+    document.documentElement.requestFullscreen?.();
+  } else {
+    document.exitFullscreen?.();
+  }
 };
+$("presentExitBtn")?.addEventListener("click", exitPresentation);
+document.addEventListener("fullscreenchange", () => {
+  if (!document.fullscreenElement) document.body.classList.remove("presentation");
+});
+$("sidebarToggle")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  toggleSidebar();
+});
+$("sidebarBackdrop")?.addEventListener("click", () => setSidebarOpen(false));
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && document.body.classList.contains("sidebar-open")) setSidebarOpen(false);
+});
 $("darkBtn").onclick = () => document.body.classList.toggle("dark");
 $("setDefaultPdfBtn").onclick = async () => {
   if (!window.electronAPI?.registerAsDefaultPdf) {
@@ -3280,6 +3551,15 @@ $("exportUnlockedBtn").onclick = async () => {
 $("compressRunBtn").onclick = async () => {
   if (!state.pdfBytes) return status("Open a PDF first.");
   const level = $("compressLevel")?.value || "medium";
+  if (
+    (level === "medium" || level === "high") &&
+    !confirmHeavyIfNeeded("compressMediumHigh", {
+      pageCount: state.pdfDoc?.numPages || 0,
+      compressLevel: level,
+    })
+  ) {
+    return;
+  }
   const resultMsg = $("compressResultMsg");
   if (resultMsg) resultMsg.textContent = "Compressing…";
   try {
@@ -3688,6 +3968,10 @@ $("compareRunBtn").onclick = () => {
     const fileB = $("compareFileB")?.files?.[0];
     if (!fileB) throw new Error("Choose PDF B.");
     const bytesB = await fileB.arrayBuffer();
+    const pageHint = state.pdfDoc?.numPages || 0;
+    if (!confirmHeavyIfNeeded("compare", { pageCount: pageHint })) {
+      throw new Error("Compare cancelled.");
+    }
     $("compareSummary").textContent = `Comparing ${nameA} vs ${fileB.name}…`;
     $("compareResults").innerHTML = "";
     const result = await comparePdfs(bytesA, bytesB, {
@@ -3927,17 +4211,18 @@ function maybeApplyHighlightFromSelection() {
 viewer.addEventListener("mouseup", maybeApplyHighlightFromSelection);
 viewer.addEventListener("pointerup", maybeApplyHighlightFromSelection);
 
-viewer.addEventListener(
-  "wheel",
-  (event) => {
-    if (!state.pdfDoc) return;
-    if (!event.ctrlKey && !event.metaKey) return;
-    event.preventDefault();
-    const next = state.zoom + (event.deltaY < 0 ? 0.1 : -0.1);
-    setZoom(next);
-  },
-  { passive: false },
-);
+interactiveZoomController = attachInteractiveZoom({
+  viewer,
+  pagesEl,
+  getZoom: () => state.zoom,
+  setZoom: (z) => setZoom(z),
+  getTool: () => state.tool,
+  isPdfLoaded: () => Boolean(state.pdfDoc),
+});
+if (window.pdfEditorZoom) {
+  window.pdfEditorZoom.beginInteractiveZoom = () => interactiveZoomController?.beginInteractiveZoom?.();
+  window.pdfEditorZoom.commitInteractiveZoom = () => interactiveZoomController?.commitInteractiveZoom?.();
+}
 
 document.addEventListener("keydown", (event) => {
   const editing = document.activeElement?.isContentEditable;
@@ -3953,8 +4238,12 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     searchInput.focus();
   }
-  if (!editing && (event.key === "Delete" || event.key === "Backspace") && state.selectedId) {
-    executeCommand({ type: "removeById", id: state.selectedId });
+  if (!editing && (event.key === "Delete" || event.key === "Backspace")) {
+    if (isBoardMode()) {
+      if (boardDeleteSelected()) event.preventDefault();
+      return;
+    }
+    if (state.selectedId) executeCommand({ type: "removeById", id: state.selectedId });
   }
 });
 
@@ -3980,6 +4269,8 @@ async function initOcrButtons() {
     getPdfLoaded: () => Boolean(state.pdfDoc),
     getPdfDoc: () => state.pdfDoc,
     getVisiblePage: () => getVisiblePage(),
+    confirmBeforeAll: async (pageCount) =>
+      confirmHeavyIfNeeded("ocrAll", { pageCount }),
     onOcrResult: (page, text) => {
       upsertOcrText(page, text);
     },
@@ -3995,12 +4286,12 @@ async function initOcrButtons() {
 }
 
 setupDropZone();
-if (!window.electronAPI?.registerAsDefaultPdf) {
-  $("setDefaultPdfBtn")?.classList.add("hidden");
-}
-if (window.electronAPI?.savePdfFile && $("saveAsPdfBtn")) {
-  $("saveAsPdfBtn").style.display = "";
-}
+initDeviceProfile();
+applyCapabilityUi();
+onDeviceProfileChange(() => {
+  applyCapabilityUi();
+  if (!getDeviceProfile().isNarrow && !getDeviceProfile().isTabletLike) setSidebarOpen(false);
+});
 const showDevMock =
   /(?:\?|&)dev=1(?:&|$)/.test(location.search) || localStorage.getItem("chromeLikePdf.devTools") === "1";
 if (showDevMock && $("devMockSignInRow")) {
@@ -4027,9 +4318,75 @@ if (!isFeatureEnabled("aiEnabled")) $("aiBtn").disabled = true;
 // Account / Drive is always available so users can paste a Client ID.
 
 window.addEventListener("beforeunload", (event) => {
-  if (!state.dirty) return;
+  if (!state.dirty && !isBoardDirty()) return;
   event.preventDefault();
   event.returnValue = "";
+});
+
+async function startNewBoard() {
+  try {
+    if (state.pdfDoc || state.pdfBytes) {
+      const ok = !state.dirty || window.confirm("Leave the current PDF and open a blank board?");
+      if (!ok) return;
+    }
+    if (isBoardMode() && isBoardDirty()) {
+      const ok = window.confirm("Replace the current board with a new blank board?");
+      if (!ok) return;
+    }
+    if (isBoardMode()) await exitBoardMode({ clearSession: false });
+    state.pdfBytes = null;
+    state.pdfDoc = null;
+    state.annotations = [];
+    pagesEl.innerHTML = "";
+    thumbsEl.innerHTML = "";
+    hideDriveLibraryView();
+    setMoreMenuOpen(false);
+    await enterBoardMode({ name: "Untitled board" });
+  } catch (error) {
+    handleError(error, "Could not open board.");
+  }
+}
+
+$("newBoardBtn")?.addEventListener("click", () => startNewBoard());
+$("emptyNewBoardBtn")?.addEventListener("click", () => startNewBoard());
+
+initBoardController({
+  getTool: () => state.tool,
+  getColor: () => colorInput?.value || "#111827",
+  getSize: () => Number(sizeInput?.value) || 16,
+  getSignature: () => state.savedSignature || "",
+  getSavedImage: () => state.savedImage || "",
+  status,
+  handleError,
+  sha256,
+  scheduleDriveSave: () => scheduleDriveAutoSave(),
+  hideSingleDoc: () => {
+    emptyEl.classList.add("hidden");
+    pagesEl.classList.add("hidden");
+    state.libraryVisible = false;
+  },
+  showSingleDoc: () => {
+    pagesEl.classList.remove("hidden");
+  },
+  setFileNameLabel: (name) => {
+    const el = $("fileNameLabel");
+    if (el) {
+      el.textContent = name || "Untitled board";
+      el.title = name || "Untitled board";
+    }
+  },
+  onEntered: () => {
+    $("docOpsBtn") && ($("docOpsBtn").disabled = true);
+    $("compareBtn") && ($("compareBtn").disabled = true);
+    $("presentBtn") && ($("presentBtn").disabled = true);
+    $("twoPageBtn") && ($("twoPageBtn").disabled = true);
+  },
+  onExited: () => {
+    $("docOpsBtn") && ($("docOpsBtn").disabled = false);
+    $("compareBtn") && ($("compareBtn").disabled = false);
+    $("presentBtn") && ($("presentBtn").disabled = false);
+    $("twoPageBtn") && ($("twoPageBtn").disabled = false);
+  },
 });
 
 if (window.electronAPI?.onOpenPdfPath && window.electronAPI?.readPdfFile) {
@@ -4047,23 +4404,32 @@ if (window.electronAPI?.onOpenPdfPath && window.electronAPI?.readPdfFile) {
 }
 if (window.electronAPI?.onConfirmCloseIfDirty) {
   window.electronAPI.onConfirmCloseIfDirty(() => {
-    if (!state.dirty) {
+    if (!state.dirty && !isBoardDirty()) {
       window.electronAPI.answerConfirmClose(true);
       return;
     }
-    const ok = window.confirm("You have unsaved annotation changes. Close anyway?");
+    const ok = window.confirm("You have unsaved changes. Close anyway?");
     window.electronAPI.answerConfirmClose(ok);
   });
 }
 
-restoreLastSession().then((restored) => {
+restoreLastSession().then(async (restored) => {
   updateFileNameLabel();
   if (restored) {
     hideDriveLibraryView();
     status("Restored last session.");
-  } else {
-    showDriveLibraryView({ refresh: true });
+    return;
   }
+  try {
+    const boardRestored = await tryRestoreBoardSession();
+    if (boardRestored) {
+      status("Restored board session.");
+      return;
+    }
+  } catch (error) {
+    console.warn("Board restore failed", error);
+  }
+  showDriveLibraryView({ refresh: true });
 }).catch(() => {
   showDriveLibraryView({ refresh: true });
 });

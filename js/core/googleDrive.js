@@ -603,3 +603,292 @@ export async function clearPhoneDrawingInbox(sessionId = "") {
     bytes: metaBlob,
   });
 }
+
+const BOARDS_FOLDER_NAME = "Boards";
+
+async function ensureChildFolder(parentId, name) {
+  const existing = await findChildByName(parentId, name);
+  if (existing?.id && existing.mimeType === "application/vnd.google-apps.folder") {
+    return existing.id;
+  }
+  const created = await driveFetch("/drive/v3/files", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name,
+      mimeType: "application/vnd.google-apps.folder",
+      parents: [parentId],
+    }),
+  });
+  return created.id;
+}
+
+function dataUrlToBlob(dataUrl) {
+  const m = String(dataUrl || "").match(/^data:([^;]+);base64,(.+)$/);
+  if (!m) return null;
+  const binary = atob(m[2]);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type: m[1] || "image/jpeg" });
+}
+
+/**
+ * List board folders (those containing board.json) under Offline PDF Editor/Boards.
+ */
+export async function listDriveBoards() {
+  const appFolder = await ensureAppFolder();
+  const boardsRoot = await ensureChildFolder(appFolder, BOARDS_FOLDER_NAME);
+  const q = encodeURIComponent(
+    `'${boardsRoot}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`
+  );
+  const listed = await driveFetch(
+    `/drive/v3/files?q=${q}&orderBy=modifiedTime desc&pageSize=50&fields=files(id,name,modifiedTime)`
+  );
+  const folders = listed?.files || [];
+  const boards = [];
+  for (const folder of folders) {
+    const boardJson = await findChildByName(folder.id, "board.json");
+    if (!boardJson) continue;
+    boards.push({
+      id: folder.id,
+      name: folder.name,
+      kind: "board",
+      boardJsonId: boardJson.id,
+      modifiedTime: boardJson.modifiedTime || folder.modifiedTime,
+    });
+  }
+  return boards;
+}
+
+/**
+ * Save full board bundle under Offline PDF Editor/Boards/<name>/.
+ * @param {object} board — live board state (with pdfBytes / items)
+ */
+export async function saveBoardBundleToDrive(board) {
+  if (!board) throw new Error("No board to save.");
+  const appFolder = await ensureAppFolder();
+  const boardsRoot = await ensureChildFolder(appFolder, BOARDS_FOLDER_NAME);
+  const boardName = safeFileName(board.name || "Untitled board");
+
+  let folderId = board.driveFolderId || null;
+  if (folderId) {
+    try {
+      await driveFetch(`/drive/v3/files/${folderId}?fields=id,name,trashed`);
+    } catch {
+      folderId = null;
+    }
+  }
+  if (!folderId) {
+    const existing = await findChildByName(boardsRoot, boardName);
+    if (existing?.mimeType === "application/vnd.google-apps.folder") folderId = existing.id;
+    else folderId = await ensureChildFolder(boardsRoot, boardName);
+  }
+  board.driveFolderId = folderId;
+
+  const columnMetas = [];
+  for (const col of board.columns) {
+    const pdfName = safeFileName(col.pdfName.endsWith(".pdf") ? col.pdfName : `${col.pdfName}.pdf`);
+    const sideName = projectSidecarName(pdfName);
+    let pdfFileId = col.drivePdfFileId || null;
+    let projectFileId = col.driveProjectFileId || null;
+    if (!pdfFileId) {
+      const found = await findChildByName(folderId, pdfName);
+      if (found) pdfFileId = found.id;
+    }
+    if (!projectFileId) {
+      const found = await findChildByName(folderId, sideName);
+      if (found) projectFileId = found.id;
+    }
+
+    const pdfResult = await uploadOrUpdateBinary({
+      folderId,
+      fileId: pdfFileId,
+      name: pdfName,
+      mimeType: "application/pdf",
+      bytes: col.pdfBytes,
+      appProperties: {
+        fingerprint: col.pdfFingerprint || "",
+        app: "offline-pdf-editor",
+        kind: "board-column",
+      },
+    });
+
+    const projectPayload = {
+      version: 1,
+      annotations: col.annotations || [],
+      pdfName,
+      fingerprint: col.pdfFingerprint || "",
+      drive: {
+        pdfFileId: pdfResult.id,
+        pdfName,
+        savedAt: new Date().toISOString(),
+      },
+    };
+    const projectBytes = new Blob([JSON.stringify(projectPayload, null, 2)], { type: "application/json" });
+    const projectResult = await uploadOrUpdateBinary({
+      folderId,
+      fileId: projectFileId,
+      name: sideName,
+      mimeType: "application/json",
+      bytes: projectBytes,
+      appProperties: {
+        fingerprint: col.pdfFingerprint || "",
+        pdfFileId: pdfResult.id,
+        app: "offline-pdf-editor",
+        kind: "board-column",
+      },
+    });
+
+    col.drivePdfFileId = pdfResult.id;
+    col.driveProjectFileId = projectResult.id;
+    columnMetas.push({
+      id: col.id,
+      pdfName,
+      pdfFingerprint: col.pdfFingerprint || "",
+      zoom: col.zoom,
+      rotation: col.rotation,
+      widthFrac: col.widthFrac,
+      scrollTop: col.scrollTop || 0,
+      drivePdfFileId: pdfResult.id,
+      driveProjectFileId: projectResult.id,
+    });
+  }
+
+  const itemMetas = [];
+  for (const item of board.items || []) {
+    let driveFileId = item.driveFileId || null;
+    let imageName = null;
+    if (item.imageDataUrl) {
+      imageName = `item-${item.id}.jpg`;
+      const blob = dataUrlToBlob(item.imageDataUrl);
+      if (blob) {
+        if (!driveFileId) {
+          const found = await findChildByName(folderId, imageName);
+          if (found) driveFileId = found.id;
+        }
+        const uploaded = await uploadOrUpdateBinary({
+          folderId,
+          fileId: driveFileId,
+          name: imageName,
+          mimeType: blob.type || "image/jpeg",
+          bytes: blob,
+          appProperties: { app: "offline-pdf-editor", kind: "board-item" },
+        });
+        driveFileId = uploaded.id;
+        item.driveFileId = driveFileId;
+      }
+    }
+    const { imageDataUrl, ...rest } = item;
+    itemMetas.push({
+      ...rest,
+      driveFileId,
+      hasImage: Boolean(imageDataUrl || driveFileId),
+    });
+  }
+
+  const boardJson = {
+    version: 1,
+    kind: "board",
+    name: boardName,
+    activeColumnId: board.activeColumnId,
+    columns: columnMetas,
+    items: itemMetas,
+    savedAt: new Date().toISOString(),
+  };
+
+  let boardJsonId = board.driveBoardJsonId || null;
+  if (!boardJsonId) {
+    const found = await findChildByName(folderId, "board.json");
+    if (found) boardJsonId = found.id;
+  }
+  const boardBlob = new Blob([JSON.stringify(boardJson, null, 2)], { type: "application/json" });
+  const boardResult = await uploadOrUpdateBinary({
+    folderId,
+    fileId: boardJsonId,
+    name: "board.json",
+    mimeType: "application/json",
+    bytes: boardBlob,
+    appProperties: { app: "offline-pdf-editor", kind: "board" },
+  });
+  board.driveBoardJsonId = boardResult.id;
+
+  return {
+    folderId,
+    boardJsonId: boardResult.id,
+    name: boardName,
+    modifiedTime: boardResult.modifiedTime,
+  };
+}
+
+/**
+ * Open a board folder from Drive into a restore payload (bytes filled).
+ */
+export async function openBoardFromDrive(folderId) {
+  if (!folderId) throw new Error("No board folder id.");
+  const boardJsonFile = await findChildByName(folderId, "board.json");
+  if (!boardJsonFile) throw new Error("board.json not found in Drive folder.");
+  const raw = await downloadDriveFile(boardJsonFile.id);
+  const text = new TextDecoder().decode(raw);
+  const meta = JSON.parse(text);
+
+  const columns = [];
+  for (const col of meta.columns || []) {
+    if (!col.drivePdfFileId) continue;
+    const pdfBytes = await downloadDriveFile(col.drivePdfFileId);
+    let annotations = [];
+    if (col.driveProjectFileId) {
+      try {
+        const sideRaw = await downloadDriveFile(col.driveProjectFileId);
+        const side = JSON.parse(new TextDecoder().decode(sideRaw));
+        annotations = side.annotations || [];
+      } catch {
+        annotations = [];
+      }
+    }
+    columns.push({
+      id: col.id,
+      pdfName: col.pdfName,
+      pdfFingerprint: col.pdfFingerprint || "",
+      pdfBytes,
+      pdfDoc: null,
+      annotations,
+      zoom: col.zoom || 1.25,
+      rotation: col.rotation || 0,
+      widthFrac: col.widthFrac,
+      scrollTop: col.scrollTop || 0,
+      pageInfo: [],
+      drivePdfFileId: col.drivePdfFileId,
+      driveProjectFileId: col.driveProjectFileId || null,
+    });
+  }
+
+  const items = [];
+  for (const item of meta.items || []) {
+    const next = { ...item };
+    if (item.driveFileId) {
+      try {
+        const imgBytes = await downloadDriveFile(item.driveFileId);
+        const blob = new Blob([imgBytes]);
+        next.imageDataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = reject;
+          reader.readAsDataURL(blob);
+        });
+      } catch {
+        /* keep without image */
+      }
+    }
+    items.push(next);
+  }
+
+  return {
+    name: meta.name || "Untitled board",
+    driveFolderId: folderId,
+    driveBoardJsonId: boardJsonFile.id,
+    activeColumnId: meta.activeColumnId || null,
+    columns,
+    items,
+  };
+}
+

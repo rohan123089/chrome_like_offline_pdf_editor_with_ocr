@@ -3,7 +3,7 @@ setlocal EnableDelayedExpansion
 
 set "APP_DIR=%~dp0"
 set "PORT=8080"
-set "PAGE=http://localhost:%PORT%/chrome_like_offline_pdf_editor.html"
+set "PAGE=http://localhost:%PORT%/"
 
 if not exist "%APP_DIR%chrome_like_offline_pdf_editor.html" (
   echo Could not find app HTML:

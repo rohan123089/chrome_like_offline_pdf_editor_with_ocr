@@ -1,13 +1,24 @@
 Offline PDF Editor
 ==================
 
-START HERE
-----------
+FROM GITHUB
+-----------
+git clone https://github.com/rohan123089/chrome_like_offline_pdf_editor_with_ocr.git
+cd chrome_like_offline_pdf_editor_with_ocr
+
+Then double-click:
+
+  Install and Run.bat
+
+(Needs Node.js from https://nodejs.org/ — runs npm install once, then starts the app.)
+
+START HERE (already installed / built)
+--------------------------------------
 Double-click:
 
   Open PDF Editor.bat
 
-That opens the desktop app. You do not need npm for day-to-day use.
+That opens the desktop app when dist\ is built. You do not need npm for day-to-day use after that.
 
 Optional: double-click Install Desktop App.bat to put it in the Start Menu
 (and then use Set as Default PDF inside the app).
@@ -24,6 +35,10 @@ GOOGLE DRIVE / PHONE SYNC
 2. Paste a Google OAuth Client ID → Connect Google Drive
 3. Save PDFs to Drive; open the same account on phone/tablet (web URL)
 
+Tablet / phone: host the app over HTTPS (or GitHub Pages), then Install /
+Add to Home Screen (PWA). Pinch-zoom and editing work on-device; heavy
+OCR/compress/compare are better on the desktop app. See README.md.
+
 Desktop Drive uses loopback OAuth. See:
   docs\cloud-sync-setup.md
 
@@ -31,6 +46,8 @@ OPTIONAL (browser mode)
 -----------------------
 Double-click Start-Web.bat if you want the editor in Chrome/Edge.
 Requires Python or Node on your PC.
+
+Or: npm run web
 
 AFTER YOU CHANGE SOURCE CODE
 ----------------------------

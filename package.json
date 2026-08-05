@@ -5,6 +5,7 @@
   "main": "electron/main.cjs",
   "scripts": {
     "start": "electron .",
+    "web": "npx --yes serve -l 8080 .",
     "dist": "electron-builder --win --config.win.signAndEditExecutable=false",
     "dist:portable": "electron-builder --win portable --config.win.signAndEditExecutable=false",
     "test": "node tests/run-all.cjs",
@@ -19,6 +20,10 @@
     "icon": "build/icon.png",
     "files": [
       "chrome_like_offline_pdf_editor.html",
+      "phone-draw.html",
+      "index.html",
+      "manifest.webmanifest",
+      "sw.js",
       "js/**/*",
       "libs/**/*",
       "icons/**/*",

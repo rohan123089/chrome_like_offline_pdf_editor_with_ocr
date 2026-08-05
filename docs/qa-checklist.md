@@ -16,6 +16,16 @@ Run this checklist against at least three PDFs:
 8. Secure Redact a region, export, and confirm underlying text is not recoverable from that page.
 9. Desktop: Connect Google Drive via Account (loopback OAuth) and save/open a file.
 
+## Tablet / phone / PWA
+1. Open the hosted HTTPS URL on Android Chrome and iPad Safari (narrow + landscape if possible).
+2. Confirm body classes / layout: sidebar is a drawer; hamburger opens/closes it; backdrop dismisses.
+3. Pinch-zoom the viewer; confirm zoom settles sharply and annotations stay aligned. Draw with one finger while pinch still zooms with two.
+4. Desktop/browser: Ctrl/Cmd+wheel zoom stays centered near the cursor.
+5. Install / Add to Home Screen; relaunch as standalone and open a PDF from Drive.
+6. Trigger OCR All on a multi-page scan and medium/high compress — confirm the “prefer desktop” prompt appears on tablet profiles; cancel path leaves the doc unchanged.
+7. Presentation mode shows the floating exit control on touch devices.
+8. Confirm Set as Default PDF is hidden outside Electron; Save As… only on desktop.
+
 ## Failure/Recovery Checks
 1. Import malformed JSON and verify an actionable status message appears.
 2. Trigger export without loaded PDF and verify guarded alert.

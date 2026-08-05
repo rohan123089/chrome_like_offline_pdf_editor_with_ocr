@@ -47,6 +47,7 @@ export function wireOcrButtons({
   onOcrResult,
   onBeforeRun,
   onAfterRun,
+  confirmBeforeAll,
 }) {
   const supportsTextDetector = "TextDetector" in window;
   const supportsTesseract = typeof window.Tesseract !== "undefined";
@@ -131,6 +132,10 @@ export function wireOcrButtons({
   };
   ocrAllBtn.onclick = async () => {
     const total = getPdfDoc()?.numPages || 0;
+    if (typeof confirmBeforeAll === "function") {
+      const ok = await confirmBeforeAll(total);
+      if (!ok) return;
+    }
     const pages = Array.from({ length: total }, (_x, i) => i + 1);
     await runOcr(pages);
   };

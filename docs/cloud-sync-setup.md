@@ -15,12 +15,15 @@ Editable overlays are stored next to each PDF as `Something.edit.json`.
 
 ### 1) Host the static app (optional; not required for desktop Drive)
 
-Publish the inner app folder (`chrome_like_offline_pdf_editor_with_ocr/`) to any static host, for example:
+Publish this repo root to any static host, for example:
 
+- GitHub Pages (this repo includes `.github/workflows/pages.yml` — enable Pages with **Source: GitHub Actions**)
 - Cloudflare Pages
 - Netlify
-- GitHub Pages
 - Any cheap static file host
+
+After Pages is live, open the site root (redirects to the editor) or
+`…/chrome_like_offline_pdf_editor.html`.
 
 Local test: double-click `Start-Web.bat` → `http://localhost:8080/...`
 
