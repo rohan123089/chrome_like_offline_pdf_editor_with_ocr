@@ -145,6 +145,22 @@ async function driveFetch(path, { method = "GET", headers = {}, body, raw = fals
     clearDriveSession();
     throw new Error("Google Drive session expired. Connect again.");
   }
+  if (res.status === 403) {
+    let detail = "";
+    try {
+      const err = await res.json();
+      detail = err?.error?.message || JSON.stringify(err);
+    } catch {
+      detail = await res.text().catch(() => "");
+    }
+    if (/insufficient.*(scope|authentication)/i.test(detail)) {
+      clearDriveSession();
+      throw new Error(
+        "Google signed you in without Drive permission. In Account click Disconnect, then Connect Google Drive again and accept Drive access. If it still fails: Google Account → Security → Third-party access → remove this app, then Connect again."
+      );
+    }
+    throw new Error(`Drive API 403: ${detail || res.statusText}`);
+  }
   if (!res.ok) {
     let detail = "";
     try {
@@ -172,7 +188,17 @@ export async function connectGoogleDrive(clientId) {
   if (!canUseGoogleDrive()) {
     throw new Error("Google Drive needs http(s) (Start-Web.bat / hosted URL) or the desktop app with loopback OAuth.");
   }
+  // Drop any stale/partial token so Connect always re-requests Drive scopes.
+  clearDriveSession();
   await requestAccessToken(clientId, { interactive: true });
+  const token = getStoredToken();
+  const granted = String(token?.scope || "");
+  if (granted && !/drive\.file|auth\/drive\b/i.test(granted)) {
+    clearDriveSession();
+    throw new Error(
+      "Google did not grant Drive access. On the Google permission screen, make sure Drive / file access is checked, then try Connect again."
+    );
+  }
   const email = await fetchUserEmail();
   const account = {
     id: `drive-${email}`,

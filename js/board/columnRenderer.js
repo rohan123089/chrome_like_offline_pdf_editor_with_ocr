@@ -125,8 +125,13 @@ export async function mountColumnPages({
       } catch (err) {
         if (err?.name === "RenderingCancelledException") return;
         throw err;
+      } finally {
+        if (still.task === task) still.task = null;
       }
-      if (still.generation !== myGen) return;
+      if (still.generation !== myGen) {
+        canvas.remove();
+        return;
+      }
 
       const placeholder = still.shell.querySelector(".boardPagePlaceholder");
       if (placeholder) placeholder.remove();
@@ -135,14 +140,15 @@ export async function mountColumnPages({
       const overlay = still.shell.querySelector(".overlay");
       still.shell.insertBefore(canvas, overlay || null);
       still.rendered = true;
-      still.task = null;
       onVisibleChange?.();
     });
   }
 
   function unmountPage(pageNumber) {
     const entry = entries.get(pageNumber);
-    if (!entry || !entry.rendered) return;
+    if (!entry) return;
+    // Cancel in-flight work even when the canvas never finished — otherwise
+    // a late render can paint onto an off-screen page after a fast scroll.
     if (entry.task) {
       try {
         entry.task.cancel();
@@ -153,6 +159,7 @@ export async function mountColumnPages({
     }
     entry.generation += 1;
     cancelQueued(`${columnId}:${pageNumber}:`);
+    if (!entry.rendered) return;
     const canvas = entry.shell.querySelector("canvas.pdfCanvas");
     if (canvas) canvas.remove();
     if (!entry.shell.querySelector(".boardPagePlaceholder")) {
