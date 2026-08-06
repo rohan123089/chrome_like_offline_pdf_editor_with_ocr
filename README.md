@@ -71,6 +71,10 @@ No database: PDFs live in **your** Drive folder `Offline PDF Editor`.
 
 Annotate pocket → study sticker → drag a cover → click to reveal. On Download, choose covers / reveal all / omit.
 
+## Open HTML as PDF
+
+Open, drop, or use **More → Convert → HTML → PDF** with `.html` / `.htm` files. The app converts them offline to a multi-page PDF, then you annotate/export like any other PDF. Best with self-contained HTML (inline CSS/images); external relative assets may not resolve from a single file.
+
 ## Packaging note
 
 `dist/` is not committed. After a fresh clone:

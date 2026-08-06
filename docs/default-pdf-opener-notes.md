@@ -2,11 +2,13 @@
 
 ## Quick path (recommended)
 
-1. Run the desktop app:
-   - Dev: `npm start`
-   - Or: `dist\win-unpacked\Offline PDF Editor.exe`
-2. Click **Set as Default PDF** in the toolbar.
-3. Windows Settings opens. Choose **Offline PDF Editor** for `.pdf`.
+1. Build / open the **packaged** desktop app (not browser-only):
+   - `npm run dist` then `Open PDF Editor.bat`
+   - Or install `dist\Offline PDF Editor Setup 1.0.0.exe`
+2. In the app: **More → Set as Default PDF**.
+3. Windows Settings opens on **.pdf**. Choose **Offline PDF Editor**.
+
+Windows will not list the app if only `npm start` / Electron was used without a built `Offline PDF Editor.exe`, or if registration never wrote the Default Apps “Capabilities” keys. Re-run **Set as Default PDF** after a successful `npm run dist`.
 
 That registers this app under your user account as a PDF handler and opens the default-apps UI. Windows still requires you to confirm the default (by design).
 

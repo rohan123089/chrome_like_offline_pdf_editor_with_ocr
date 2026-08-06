@@ -26,6 +26,12 @@ Run this checklist against at least three PDFs:
 7. Presentation mode shows the floating exit control on touch devices.
 8. Confirm Set as Default PDF is hidden outside Electron; Save As… only on desktop.
 
+## HTML → PDF
+1. Open / drop a simple `.html` file; confirm it converts and opens as a PDF in the editor.
+2. Convert modal → HTML → PDF → Download and Open in editor.
+3. Add an annotation and export; confirm the PDF downloads.
+4. Desktop: More → Open PDF / HTML picks `.html` via the native dialog and converts.
+
 ## Failure/Recovery Checks
 1. Import malformed JSON and verify an actionable status message appears.
 2. Trigger export without loaded PDF and verify guarded alert.

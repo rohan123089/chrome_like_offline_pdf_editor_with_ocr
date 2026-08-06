@@ -253,6 +253,195 @@ export async function markdownToPdf(markdown, options = {}) {
   return out.save();
 }
 
+const HTML_PAGE_CSS = {
+  letter: { cssWidth: 816, cssHeight: 1056, pdfWidth: 612, pdfHeight: 792 },
+  a4: { cssWidth: 794, cssHeight: 1123, pdfWidth: 595.28, pdfHeight: 841.89 },
+};
+
+function sanitizeHtmlForPdf(html) {
+  let s = String(html || "");
+  s = s.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, "");
+  s = s.replace(/<iframe\b[^<]*(?:(?!<\/iframe>)<[^<]*)*<\/iframe>/gi, "");
+  s = s.replace(/<object\b[^<]*(?:(?!<\/object>)<[^<]*)*<\/object>/gi, "");
+  s = s.replace(/<embed\b[^>]*>/gi, "");
+  s = s.replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+  s = s.replace(/(href|src|xlink:href)\s*=\s*(['"])\s*javascript:[^'"]*\2/gi, "$1=$2#$2");
+  s = s.replace(/^\s*<!DOCTYPE[^>]*>/i, "");
+  return s;
+}
+
+function loadImageFromUrl(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("Failed to rasterize HTML page slice."));
+    img.src = url;
+  });
+}
+
+async function waitForImages(root, timeoutMs = 2500) {
+  const images = [...(root.querySelectorAll?.("img") || [])];
+  if (!images.length) return;
+  await Promise.race([
+    Promise.all(
+      images.map(
+        (img) =>
+          img.complete
+            ? Promise.resolve()
+            : new Promise((resolve) => {
+                img.addEventListener("load", resolve, { once: true });
+                img.addEventListener("error", resolve, { once: true });
+              }),
+      ),
+    ),
+    new Promise((resolve) => setTimeout(resolve, timeoutMs)),
+  ]);
+}
+
+async function htmlSliceToJpegBytes(sliceEl, cssWidth, cssHeight, scale = 2) {
+  const clone = sliceEl.cloneNode(true);
+  clone.setAttribute("xmlns", "http://www.w3.org/1999/xhtml");
+  const serialized = new XMLSerializer().serializeToString(clone);
+  const svg = `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${cssWidth}" height="${cssHeight}">
+  <foreignObject x="0" y="0" width="${cssWidth}" height="${cssHeight}">${serialized}</foreignObject>
+</svg>`;
+  const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }));
+  try {
+    const img = await loadImageFromUrl(url);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.floor(cssWidth * scale));
+    canvas.height = Math.max(1, Math.floor(cssHeight * scale));
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const blob = await canvasToBlob(canvas, "image/jpeg", 0.92);
+    return new Uint8Array(await blob.arrayBuffer());
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/**
+ * Offline HTML → multi-page PDF (Letter/A4). Best with self-contained HTML (inline CSS/images).
+ * @param {string} html
+ * @param {object} [options]
+ * @param {string} [options.title]
+ * @param {"letter"|"a4"} [options.pageSize]
+ * @param {(info:{page:number,total:number,progress:number,message?:string})=>void} [options.onProgress]
+ */
+export async function htmlToPdf(html, options = {}) {
+  const raw = String(html || "").trim();
+  if (!raw) throw new Error("HTML is empty.");
+
+  const pageKey = options.pageSize === "a4" ? "a4" : "letter";
+  const metrics = HTML_PAGE_CSS[pageKey];
+  const scale = 2;
+  const onProgress = typeof options.onProgress === "function" ? options.onProgress : null;
+
+  const sanitized = sanitizeHtmlForPdf(raw);
+  const parsed = new DOMParser().parseFromString(sanitized, "text/html");
+  const styleText = [...parsed.querySelectorAll("style")].map((el) => el.textContent || "").join("\n");
+  const bodyHtml = parsed.body?.innerHTML || sanitized;
+  const titleText =
+    options.title ||
+    parsed.querySelector("title")?.textContent?.trim() ||
+    "HTML document";
+
+  const host = document.createElement("div");
+  host.setAttribute("data-html-to-pdf-host", "1");
+  host.style.cssText =
+    "position:fixed;left:-12000px;top:0;width:" +
+    metrics.cssWidth +
+    "px;background:#fff;color:#111;overflow:visible;pointer-events:none;z-index:-1;";
+
+  const baseStyle = document.createElement("style");
+  baseStyle.textContent = `
+    .html-to-pdf-root {
+      box-sizing: border-box;
+      width: ${metrics.cssWidth}px;
+      padding: 48px 54px;
+      font: 16px/1.45 system-ui, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
+      color: #111;
+      background: #fff;
+    }
+    .html-to-pdf-root *, .html-to-pdf-root *::before, .html-to-pdf-root *::after { box-sizing: border-box; }
+    .html-to-pdf-root img { max-width: 100%; height: auto; }
+    .html-to-pdf-root table { border-collapse: collapse; max-width: 100%; }
+    .html-to-pdf-root pre, .html-to-pdf-root code { white-space: pre-wrap; word-break: break-word; }
+    ${styleText}
+  `;
+  host.appendChild(baseStyle);
+
+  const content = document.createElement("div");
+  content.className = "html-to-pdf-root";
+  content.innerHTML = bodyHtml;
+  if (titleText && !parsed.querySelector("h1")) {
+    const h = document.createElement("h1");
+    h.textContent = titleText;
+    h.style.cssText = "font-size:28px;margin:0 0 16px;font-weight:700;";
+    content.insertBefore(h, content.firstChild);
+  }
+  host.appendChild(content);
+  document.body.appendChild(host);
+
+  try {
+    onProgress?.({ page: 0, total: 1, progress: 5, message: "Laying out HTML…" });
+    await waitForImages(content);
+    // Force layout
+    const totalHeight = Math.max(metrics.cssHeight, content.scrollHeight || content.offsetHeight || metrics.cssHeight);
+    const pageCount = Math.max(1, Math.ceil(totalHeight / metrics.cssHeight));
+    const out = await PDFLib.PDFDocument.create();
+
+    for (let i = 0; i < pageCount; i += 1) {
+      onProgress?.({
+        page: i + 1,
+        total: pageCount,
+        progress: Math.round(((i + 0.2) / pageCount) * 100),
+        message: `Rasterizing page ${i + 1}/${pageCount}…`,
+      });
+
+      const clip = document.createElement("div");
+      clip.setAttribute("xmlns", "http://www.w3.org/1999/xhtml");
+      clip.style.cssText = `width:${metrics.cssWidth}px;height:${metrics.cssHeight}px;overflow:hidden;background:#fff;`;
+
+      const shifted = document.createElement("div");
+      shifted.style.cssText = `width:${metrics.cssWidth}px;margin-top:-${i * metrics.cssHeight}px;`;
+      const clonedStyle = baseStyle.cloneNode(true);
+      const clonedContent = content.cloneNode(true);
+      shifted.appendChild(clonedStyle);
+      shifted.appendChild(clonedContent);
+      clip.appendChild(shifted);
+
+      // Attach briefly so layout/fonts resolve for serialization browsers that need it
+      host.appendChild(clip);
+      const jpegBytes = await htmlSliceToJpegBytes(clip, metrics.cssWidth, metrics.cssHeight, scale);
+      clip.remove();
+
+      const image = await out.embedJpg(jpegBytes);
+      const page = out.addPage([metrics.pdfWidth, metrics.pdfHeight]);
+      page.drawImage(image, {
+        x: 0,
+        y: 0,
+        width: metrics.pdfWidth,
+        height: metrics.pdfHeight,
+      });
+
+      onProgress?.({
+        page: i + 1,
+        total: pageCount,
+        progress: Math.round(((i + 1) / pageCount) * 100),
+        message: `Embedded page ${i + 1}/${pageCount}`,
+      });
+    }
+
+    return out.save();
+  } finally {
+    host.remove();
+  }
+}
+
 const CLOUD_TARGETS = new Set(["pdf", "docx", "xlsx", "csv", "pptx", "doc", "xls", "ppt"]);
 
 export function makeCloudConversionAdapter(config = {}) {

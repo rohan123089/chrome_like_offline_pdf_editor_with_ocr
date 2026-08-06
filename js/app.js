@@ -13,7 +13,7 @@ import {
   rotatePages,
   insertBlankAfterPages,
 } from "./core/docOps.js";
-import { pdfToImages, imagesToPdf, markdownToPdf, makeCloudConversionAdapter } from "./core/conversion.js";
+import { pdfToImages, imagesToPdf, markdownToPdf, htmlToPdf, makeCloudConversionAdapter } from "./core/conversion.js";
 import { comparePdfs } from "./core/compare.js";
 import { tryOpenEncryptedPdf, getSecuritySupportMessage, compressPdf, protectPdfWithPassword, exportUnlockedPdf, formatBytes } from "./core/security.js";
 import { requireConsent, runAiAction } from "./core/ai.js";
@@ -2566,6 +2566,85 @@ async function openPdfFromFile(file, password = "") {
   await openPdfFromArrayBuffer(file.name, arrayBuffer, password);
 }
 
+function isHtmlFile(fileOrName) {
+  if (!fileOrName) return false;
+  if (typeof fileOrName === "string") {
+    return /\.html?$/i.test(fileOrName);
+  }
+  const name = String(fileOrName.name || "");
+  const type = String(fileOrName.type || "").toLowerCase();
+  return type.includes("text/html") || /\.html?$/i.test(name);
+}
+
+function isPdfFile(fileOrName) {
+  if (!fileOrName) return false;
+  if (typeof fileOrName === "string") {
+    return /\.pdf$/i.test(fileOrName);
+  }
+  const name = String(fileOrName.name || "");
+  const type = String(fileOrName.type || "").toLowerCase();
+  return type.includes("pdf") || /\.pdf$/i.test(name);
+}
+
+function htmlNameToPdfName(fileName) {
+  const base = String(fileName || "document").replace(/\.html?$/i, "");
+  return `${base || "document"}.pdf`;
+}
+
+async function openHtmlAsPdf(file) {
+  const html = await file.text();
+  const title = String(file.name || "").replace(/\.html?$/i, "") || "HTML document";
+  const bytes = await runTask("htmlToPdf", async (update) =>
+    htmlToPdf(html, {
+      title,
+      pageSize: "letter",
+      onProgress: ({ progress, message }) => update({ progress, message }),
+    }),
+  );
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const buf = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+  await openPdfFromArrayBuffer(htmlNameToPdfName(file.name), buf);
+  status(`Converted HTML to PDF and opened “${htmlNameToPdfName(file.name)}”.`);
+}
+
+async function openDocumentFromFile(file, password = "") {
+  if (!file) return;
+  if (isHtmlFile(file)) {
+    setDebugStage("openDocumentFromFile:html");
+    await openHtmlAsPdf(file);
+    return;
+  }
+  if (isPdfFile(file)) {
+    await openPdfFromFile(file, password);
+    return;
+  }
+  throw new Error("Unsupported file type. Open a PDF or HTML file.");
+}
+
+async function openDocumentFromElectronRead(read) {
+  if (!read?.buffer) return;
+  const fileName = read.fileName || "Opened.pdf";
+  const bytes = new Uint8Array(read.buffer);
+  const kind = read.kind || (isHtmlFile(fileName) ? "html" : "pdf");
+  if (kind === "html" || isHtmlFile(fileName)) {
+    const html = new TextDecoder("utf-8").decode(bytes);
+    const title = fileName.replace(/\.html?$/i, "") || "HTML document";
+    const pdfBytes = await runTask("htmlToPdf", async (update) =>
+      htmlToPdf(html, {
+        title,
+        pageSize: "letter",
+        onProgress: ({ progress, message }) => update({ progress, message }),
+      }),
+    );
+    const u8 = pdfBytes instanceof Uint8Array ? pdfBytes : new Uint8Array(pdfBytes);
+    const buf = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+    await openPdfFromArrayBuffer(htmlNameToPdfName(fileName), buf);
+    status(`Converted HTML to PDF and opened “${htmlNameToPdfName(fileName)}”.`);
+    return;
+  }
+  await openPdfFromArrayBuffer(fileName, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+}
+
 async function openPdfFromArrayBuffer(fileName, arrayBuffer, password = "") {
   if (isBoardMode()) {
     const dirty = isBoardDirty();
@@ -2617,12 +2696,12 @@ function setupDropZone() {
   });
   root.addEventListener("drop", async (event) => {
     if (isBoardMode()) return; // board handles its own drop/paste
-    const file = [...(event.dataTransfer?.files || [])].find((f) => /pdf/i.test(f.type) || /\.pdf$/i.test(f.name));
-    if (!file) return status("Drop a PDF file to open.");
+    const file = [...(event.dataTransfer?.files || [])].find((f) => isPdfFile(f) || isHtmlFile(f));
+    if (!file) return status("Drop a PDF or HTML file to open.");
     try {
-      await openPdfFromFile(file);
+      await openDocumentFromFile(file);
     } catch (error) {
-      handleError(error, "Failed to open dropped PDF.");
+      handleError(error, "Failed to open dropped file.");
     }
   });
 }
@@ -3089,29 +3168,27 @@ $("deleteBtn").onclick = () => {
 $("pdfFile").onchange = async () => {
   const file = $("pdfFile").files?.[0];
   setDebugStage(`pdfFile:onchange:${file ? "has-file" : "no-file"}`);
-    if (!file) return;
+  if (!file) return;
   try {
-    await openPdfFromFile(file);
+    await openDocumentFromFile(file);
     setDebugStage("pdfFile:onchange:success");
   } catch (error) {
     setDebugStage(`pdfFile:onchange:error:${error?.name || "unknown"}`);
-        handleError(error, "Failed to open PDF.");
+    handleError(error, "Failed to open file.");
   }
 };
 
 document.querySelector('label[for="pdfFile"]')?.addEventListener("click", async (event) => {
   const canUseDesktopPicker = Boolean(window.electronAPI?.pickPdfFile && window.electronAPI?.readPdfFile);
   setDebugStage(`label:click:${canUseDesktopPicker ? "electron" : "browser"}`);
-    if (!canUseDesktopPicker) return;
+  if (!canUseDesktopPicker) return;
   event.preventDefault();
   try {
     const filePath = await window.electronAPI.pickPdfFile();
     setDebugStage(`label:picker:${filePath ? "path" : "cancel"}`);
-        if (!filePath) return;
+    if (!filePath) return;
     const read = await window.electronAPI.readPdfFile(filePath);
-    if (!read?.buffer) return;
-    const bytes = new Uint8Array(read.buffer).buffer;
-    await openPdfFromArrayBuffer(read.fileName || "Opened.pdf", bytes);
+    await openDocumentFromElectronRead(read);
   } catch (error) {
     handleError(error, "Desktop picker failed. Use browser file picker instead.");
   }
@@ -3284,6 +3361,10 @@ $("setDefaultPdfBtn").onclick = async () => {
   }
   try {
     const result = await window.electronAPI.registerAsDefaultPdf();
+    if (result && result.ok === false) {
+      status(result.message || "Could not register as default PDF app.");
+      return;
+    }
     status(result?.message || "Opened Windows default-app settings.");
   } catch (error) {
     handleError(error, "Could not register as default PDF app.");
@@ -3628,6 +3709,51 @@ $("markdownToPdfOpenBtn").onclick = async () => {
     handleError(error, "Markdown conversion failed.");
   }
 };
+
+async function buildHtmlPdf() {
+  const file = $("htmlToPdfInput")?.files?.[0];
+  if (!file) {
+    status("Choose an HTML file first.");
+    return null;
+  }
+  const html = await file.text();
+  const title = file.name.replace(/\.html?$/i, "") || "HTML document";
+  const pageSize = $("htmlToPdfPageSize")?.value === "a4" ? "a4" : "letter";
+  return runTask("htmlToPdf", async (update) =>
+    htmlToPdf(html, {
+      title,
+      pageSize,
+      onProgress: ({ progress, message }) => update({ progress, message }),
+    }),
+  );
+}
+
+$("htmlToPdfBtn")?.addEventListener("click", async () => {
+  try {
+    const bytes = await buildHtmlPdf();
+    if (!bytes) return;
+    const file = $("htmlToPdfInput")?.files?.[0];
+    downloadBlob(new Blob([bytes], { type: "application/pdf" }), htmlNameToPdfName(file?.name || "document.html"));
+    status("HTML PDF downloaded.");
+  } catch (error) {
+    handleError(error, "HTML conversion failed.");
+  }
+});
+
+$("htmlToPdfOpenBtn")?.addEventListener("click", async () => {
+  try {
+    const bytes = await buildHtmlPdf();
+    if (!bytes) return;
+    const file = $("htmlToPdfInput")?.files?.[0];
+    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    const buf = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+    await openPdfFromArrayBuffer(htmlNameToPdfName(file?.name || "document.html"), buf);
+    closeModal("convertModal");
+    status("Opened HTML PDF in the editor.");
+  } catch (error) {
+    handleError(error, "Could not open HTML PDF.");
+  }
+});
 
 $("cloudConvertBtn").onclick = async () => {
   const cfg = getRuntimeConfig();
@@ -4551,11 +4677,9 @@ if (window.electronAPI?.onOpenPdfPath && window.electronAPI?.readPdfFile) {
   window.electronAPI.onOpenPdfPath(async (filePath) => {
     try {
       const read = await window.electronAPI.readPdfFile(filePath);
-      if (!read?.buffer) return;
-      const bytes = new Uint8Array(read.buffer).buffer;
-      await openPdfFromArrayBuffer(read.fileName || "Opened.pdf", bytes);
+      await openDocumentFromElectronRead(read);
     } catch (error) {
-      handleError(error, "Failed to open PDF from file association.");
+      handleError(error, "Failed to open file from association / Open with.");
     }
   });
   window.electronAPI.notifyReady?.().catch(() => {});

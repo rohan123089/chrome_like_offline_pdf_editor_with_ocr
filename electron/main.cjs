@@ -10,12 +10,20 @@ let pendingOpenPath = null;
 let rendererReady = false;
 let dirtyCloseResolver = null;
 
+function isOpenableDocPath(filePath) {
+  return typeof filePath === "string" && /\.(pdf|html?)$/i.test(filePath);
+}
+
 function isPdfPath(filePath) {
   return typeof filePath === "string" && /\.pdf$/i.test(filePath);
 }
 
+function isHtmlPath(filePath) {
+  return typeof filePath === "string" && /\.html?$/i.test(filePath);
+}
+
 function sendOpenPdfPath(filePath) {
-  if (!filePath || !isPdfPath(filePath)) return;
+  if (!filePath || !isOpenableDocPath(filePath)) return;
   if (mainWindow?.webContents && rendererReady) {
     mainWindow.webContents.send("open-pdf-path", filePath);
     return;
@@ -73,7 +81,7 @@ function createWindow() {
 }
 
 function extractPdfArg(argv = []) {
-  const candidate = [...argv].reverse().find((arg) => isPdfPath(arg) && !arg.includes("electron"));
+  const candidate = [...argv].reverse().find((arg) => isOpenableDocPath(arg) && !arg.includes("electron"));
   return candidate || null;
 }
 
@@ -204,7 +212,7 @@ app.whenReady().then(() => {
 
 app.on("open-file", (event, filePath) => {
   event.preventDefault();
-  if (!isPdfPath(filePath)) return;
+  if (!isOpenableDocPath(filePath)) return;
   sendOpenPdfPath(filePath);
 });
 
@@ -219,17 +227,26 @@ ipcMain.handle("renderer-ready", () => {
 });
 
 ipcMain.handle("read-pdf-file", async (_event, filePath) => {
-  if (!isPdfPath(filePath)) throw new Error("Only .pdf files are supported.");
+  if (!isOpenableDocPath(filePath)) throw new Error("Only PDF or HTML files are supported.");
   const abs = path.resolve(filePath);
   const bytes = await fs.promises.readFile(abs);
-  return { fileName: path.basename(abs), buffer: bytes };
+  const fileName = path.basename(abs);
+  return {
+    fileName,
+    buffer: bytes,
+    kind: isHtmlPath(abs) ? "html" : "pdf",
+  };
 });
 
 ipcMain.handle("pick-pdf-file", async () => {
   const result = await dialog.showOpenDialog({
-    title: "Open PDF",
+    title: "Open PDF or HTML",
     properties: ["openFile"],
-    filters: [{ name: "PDF", extensions: ["pdf"] }],
+    filters: [
+      { name: "PDF or HTML", extensions: ["pdf", "html", "htm"] },
+      { name: "PDF", extensions: ["pdf"] },
+      { name: "HTML", extensions: ["html", "htm"] },
+    ],
   });
   if (result.canceled || !result.filePaths?.length) return null;
   return result.filePaths[0];
@@ -248,9 +265,12 @@ ipcMain.handle("save-pdf-file", async (_event, { defaultPath, buffer } = {}) => 
 });
 
 ipcMain.handle("register-as-default-pdf", async () => {
-  const exePath = process.execPath;
-  const result = registerPdfFileAssociation(exePath);
-  openWindowsDefaultAppsSettings();
+  // Prefer packaged Offline PDF Editor.exe (not electron.exe from npm start).
+  const preferred = app.isPackaged
+    ? process.execPath
+    : path.join(__dirname, "..", "dist", "win-unpacked", "Offline PDF Editor.exe");
+  const result = registerPdfFileAssociation(preferred);
+  if (result?.ok) openWindowsDefaultAppsSettings();
   return result;
 });
 
