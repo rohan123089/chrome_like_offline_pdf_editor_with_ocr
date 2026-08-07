@@ -150,3 +150,11 @@ export async function clearBoardSession() {
   }
   localStorage.removeItem(META_KEY);
 }
+
+/** Prefer library home on next boot (do not auto-restore board). */
+export function markLastSessionLibrary() {
+  localStorage.setItem(
+    "chromeLikePdf.lastSession",
+    JSON.stringify({ mode: "library", savedAt: new Date().toISOString() }),
+  );
+}

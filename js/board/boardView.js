@@ -2,6 +2,8 @@
  * Board DOM: columns strip, gutters, freeform layer, empty state.
  */
 
+import { strokeWidthForPressure, mapInkPoint } from "../core/stylus.js";
+
 /**
  * @param {HTMLElement} root
  * @param {object} board
@@ -213,7 +215,11 @@ export function renderFreeformItems(root, board, handlers = {}) {
       e.stopPropagation();
       handlers.onSelectItem?.(item.id);
       if ((handlers.getTool?.() || "select") === "select") {
-        beginDrag(e, el, item, (x, y) => handlers.onItemChange?.(item.id, { x, y }));
+        beginDrag(e, el, item, {
+          onMove: (x, y, patch) => handlers.onItemChange?.(item.id, patch || { x, y }),
+          onDragStart: () => handlers.onDragStart?.(),
+          onToggle: (patch) => handlers.onItemChange?.(item.id, patch),
+        });
       }
     });
     layer.append(el);
@@ -246,9 +252,12 @@ export function renderColumnOverlays(root, board, columnId, handlers = {}) {
         e.stopPropagation();
         handlers.onSelectAnnotation?.(columnId, annotation.id);
         if ((handlers.getTool?.() || "select") === "select") {
-          beginDrag(e, el, annotation, (x, y) =>
-            handlers.onAnnotationChange?.(columnId, annotation.id, { x, y })
-          );
+          beginDrag(e, el, annotation, {
+            onMove: (x, y, patch) =>
+              handlers.onAnnotationChange?.(columnId, annotation.id, patch || { x, y }),
+            onDragStart: () => handlers.onDragStart?.(),
+            onToggle: (patch) => handlers.onAnnotationChange?.(columnId, annotation.id, patch),
+          });
         }
       });
       overlay.append(el);
@@ -298,48 +307,100 @@ function paintAnnotationContent(el, annotation, { selected, tool, onChange }) {
     svg.setAttribute("width", "100%");
     svg.setAttribute("height", "100%");
     svg.style.overflow = "visible";
-    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
     const ox = annotation.x;
     const oy = annotation.y;
-    const d = annotation.points
-      .map((p, i) => `${i === 0 ? "M" : "L"}${p.x - ox},${p.y - oy}`)
-      .join(" ");
-    path.setAttribute("d", d);
-    path.setAttribute("fill", "none");
-    path.setAttribute("stroke", annotation.color || "#111827");
-    path.setAttribute("stroke-width", String(annotation.stroke || 3));
-    path.setAttribute("stroke-linecap", "round");
-    path.setAttribute("stroke-linejoin", "round");
-    svg.append(path);
+    const base = annotation.stroke || 3;
+    const pts = annotation.points;
+    const color = annotation.color || "#111827";
+    if (pts.length === 1) {
+      const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+      const w = strokeWidthForPressure(base, pts[0].p ?? 0.5);
+      circle.setAttribute("cx", String(pts[0].x - ox));
+      circle.setAttribute("cy", String(pts[0].y - oy));
+      circle.setAttribute("r", String(Math.max(0.5, w / 2)));
+      circle.setAttribute("fill", color);
+      svg.append(circle);
+    } else {
+      for (let i = 1; i < pts.length; i += 1) {
+        const a = pts[i - 1];
+        const b = pts[i];
+        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("d", `M${a.x - ox},${a.y - oy} L${b.x - ox},${b.y - oy}`);
+        path.setAttribute("fill", "none");
+        path.setAttribute("stroke", color);
+        path.setAttribute(
+          "stroke-width",
+          String(strokeWidthForPressure(base, b.p ?? a.p ?? 0.5)),
+        );
+        path.setAttribute("stroke-linecap", "round");
+        path.setAttribute("stroke-linejoin", "round");
+        svg.append(path);
+      }
+    }
     el.append(svg);
   }
 }
 
-function beginDrag(event, el, model, onMove) {
+function beginDrag(event, el, model, { onMove, onDragStart, onToggle } = {}) {
   if (event.button != null && event.button !== 0) return;
   const startX = event.clientX;
   const startY = event.clientY;
   const origX = model.x;
   const origY = model.y;
+  const origPoints = Array.isArray(model.points) ? model.points.map((p) => ({ ...p })) : null;
   const pid = event.pointerId;
+  let moved = false;
+  let historyPushed = false;
   try {
     el.setPointerCapture(pid);
   } catch {
     /* ignore */
   }
   const move = (e) => {
-    const x = origX + (e.clientX - startX);
-    const y = origY + (e.clientY - startY);
+    if (e.pointerId !== pid) return;
+    const dx = e.clientX - startX;
+    const dy = e.clientY - startY;
+    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) moved = true;
+    if (!moved) return;
+    if (!historyPushed) {
+      onDragStart?.();
+      historyPushed = true;
+    }
+    const x = origX + dx;
+    const y = origY + dy;
     el.style.left = `${x}px`;
     el.style.top = `${y}px`;
-    onMove?.(x, y);
+    const patch = { x, y };
+    if (model.type === "drawing" && origPoints) {
+      patch.points = origPoints.map((p) => mapInkPoint(p, (pt) => ({ x: pt.x + dx, y: pt.y + dy })));
+      model.points = patch.points;
+      // Refresh ink relative to new origin
+      el.querySelectorAll("svg").forEach((n) => n.remove());
+      paintAnnotationContent(el, { ...model, x, y, points: patch.points }, {
+        selected: true,
+        tool: "select",
+      });
+    }
+    onMove?.(x, y, patch);
   };
-  const up = () => {
+  const up = (e) => {
+    if (e && e.pointerId !== pid) return;
     el.removeEventListener("pointermove", move);
     el.removeEventListener("pointerup", up);
+    el.removeEventListener("pointercancel", up);
+    if (!moved) {
+      if (model.type === "sticker") {
+        if (!historyPushed) onDragStart?.();
+        onToggle?.({ covered: !(model.covered !== false) });
+      } else if (model.type === "formcheck") {
+        if (!historyPushed) onDragStart?.();
+        onToggle?.({ checked: !model.checked });
+      }
+    }
   };
   el.addEventListener("pointermove", move);
   el.addEventListener("pointerup", up);
+  el.addEventListener("pointercancel", up);
 }
 
 function escapeHtml(s) {

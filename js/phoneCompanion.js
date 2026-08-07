@@ -88,6 +88,24 @@ function phoneDrawUrl() {
   return base.href;
 }
 
+function blankPreview() {
+  const preview = $("phoneDrawPreview");
+  if (!preview) return;
+  const ctx = preview.getContext("2d");
+  const w = preview.clientWidth || 480;
+  const h = preview.clientHeight || 220;
+  preview.width = w;
+  preview.height = h;
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, w, h);
+}
+
+function laterIso(a, b) {
+  if (!a) return b || "";
+  if (!b) return a;
+  return a >= b ? a : b;
+}
+
 async function pollOnce() {
   if (!isDriveConnected()) {
     setBadge("Connect Google Drive first", "warn");
@@ -101,9 +119,21 @@ async function pollOnce() {
       setBadge("Waiting for phone…", "waiting");
       return;
     }
-    if (pulled.modifiedTime && pulled.modifiedTime === lastModified) return;
-    lastModified = pulled.modifiedTime || lastModified;
+    const changeKey = laterIso(pulled.modifiedTime, pulled.metaModified);
+    if (changeKey && changeKey === lastModified) return;
+    lastModified = changeKey || lastModified;
     latestStatus = pulled.meta?.status || "drawing";
+
+    if (latestStatus === "waiting") {
+      latestDataUrl = "";
+      blankPreview();
+      setBadge("Waiting for phone…", "waiting");
+      $("phoneDrawUseSigBtn")?.setAttribute("disabled", "true");
+      $("phoneDrawPlaceBtn")?.setAttribute("disabled", "true");
+      onUpdate?.({ dataUrl: "", status: "waiting" });
+      return;
+    }
+
     latestDataUrl = arrayBufferToDataUrl(pulled.pngBytes);
     paintPreview(latestDataUrl);
     if (latestStatus === "done") {
@@ -166,16 +196,7 @@ export async function openPhoneDrawSession({ onChange } = {}) {
   }
 
   setBadge("Waiting for phone…", "waiting");
-  const preview = $("phoneDrawPreview");
-  if (preview) {
-    const ctx = preview.getContext("2d");
-    const w = preview.clientWidth || 480;
-    const h = preview.clientHeight || 220;
-    preview.width = w;
-    preview.height = h;
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, w, h);
-  }
+  blankPreview();
 
   clearInterval(pollTimer);
   pollTimer = setInterval(() => {

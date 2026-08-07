@@ -14,9 +14,12 @@ import {
   getActiveColumn,
   findItem,
   uid,
+  scaleAnnotationList,
+  rememberColumnPayload,
+  clearDetachedColumnPayloads,
 } from "./boardState.js";
 import { mountColumnPages } from "./columnRenderer.js";
-import { hitTestBoardPoint, attachPointerTracker } from "./hitTest.js";
+import { hitTestBoardPoint, boardSpaceFromClient, attachPointerTracker } from "./hitTest.js";
 import { wireBoardClipboard } from "./clipboard.js";
 import {
   renderBoardChrome,
@@ -27,6 +30,16 @@ import {
   renderColumnOverlays,
   syncBoardEmpty,
 } from "./boardView.js";
+import {
+  notePenActivity,
+  notePenPointerDown,
+  notePenPointerUp,
+  shouldAcceptInkPointer,
+  normalizePressure,
+  tiltWidthBoost,
+  maxPointStroke,
+} from "../core/stylus.js";
+import { overlayTouchActionForTool } from "../core/viewerUx.js";
 import {
   persistBoardSession,
   loadBoardSession,
@@ -40,10 +53,25 @@ let board = null;
 const columnMounts = new Map();
 let rootEl = null;
 let fileInputEl = null;
+/** @type {null | (() => void)} */
+let activeBoardDrawCleanup = null;
+
+function cancelActiveBoardInk() {
+  if (typeof activeBoardDrawCleanup === "function") {
+    try {
+      activeBoardDrawCleanup();
+    } catch {
+      /* ignore */
+    }
+  }
+  activeBoardDrawCleanup = null;
+}
 let unwireClipboard = null;
 let unwirePointer = null;
 let persistTimer = null;
 let driveTimer = null;
+/** Bumps on exit so delayed persist/drive callbacks no-op. */
+let boardGeneration = 0;
 /** @type {object|null} */
 let hooks = null;
 
@@ -146,15 +174,21 @@ export async function enterBoardMode({ name = "Untitled board", restore = null }
     if (col.pdfBytes && !col.pdfDoc) {
       await ensurePdfDoc(col);
     }
+    if (col.pdfBytes) rememberColumnPayload(col);
   }
   await remountAllColumns();
   refreshAllOverlays();
-  schedulePersist();
+  schedulePersist({ markDirty: false });
   hooks.status?.(`Board “${board.name}” ready.`);
 }
 
 export async function exitBoardMode({ clearSession = false } = {}) {
   if (!board) return;
+  boardGeneration += 1;
+  clearTimeout(persistTimer);
+  clearTimeout(driveTimer);
+  persistTimer = null;
+  driveTimer = null;
   destroyMounts();
   unwireClipboard?.();
   unwireClipboard = null;
@@ -163,6 +197,7 @@ export async function exitBoardMode({ clearSession = false } = {}) {
   rootEl?.removeEventListener("pointerdown", onBoardPointerDown);
   if (clearSession) await clearBoardSession();
   board = null;
+  clearDetachedColumnPayloads();
   rootEl?.classList.add("hidden");
   rootEl && (rootEl.innerHTML = "");
   document.body.classList.remove("boardMode");
@@ -212,6 +247,9 @@ function makeViewHandlers() {
       if (!item) return;
       Object.assign(item, patch);
       board.dirty = true;
+      if (patch && ("covered" in patch || "checked" in patch || "text" in patch)) {
+        refreshAllOverlays();
+      }
       schedulePersist();
     },
     onAnnotationChange: (columnId, id, patch) => {
@@ -220,7 +258,13 @@ function makeViewHandlers() {
       if (!ann) return;
       Object.assign(ann, patch);
       board.dirty = true;
+      if (patch && ("covered" in patch || "checked" in patch || "text" in patch)) {
+        refreshAllOverlays();
+      }
       schedulePersist();
+    },
+    onDragStart: () => {
+      if (board) pushBoardHistory(board);
     },
   };
 }
@@ -301,6 +345,7 @@ export async function addPdfBytes(pdfName, arrayBuffer) {
   });
   await ensurePdfDoc(col);
   await sha256Column(col);
+  rememberColumnPayload(col);
   pushBoardHistory(board);
   board.columns.push(col);
   board.activeColumnId = col.id;
@@ -314,6 +359,8 @@ export async function addPdfBytes(pdfName, arrayBuffer) {
 
 async function closeColumn(id) {
   if (!board) return;
+  const closing = board.columns.find((c) => c.id === id);
+  if (closing) rememberColumnPayload(closing);
   pushBoardHistory(board);
   const mount = columnMounts.get(id);
   mount?.destroy?.();
@@ -327,6 +374,22 @@ async function closeColumn(id) {
   schedulePersist();
 }
 
+async function applyColumnZoom(col, newZoom) {
+  const oldZoom = Number(col.zoom) || 1.25;
+  const next = Math.max(0.5, Math.min(3, Number(newZoom) || 1.25));
+  const scale = next / oldZoom;
+  if (Number.isFinite(scale) && scale !== 1) {
+    col.annotations = scaleAnnotationList(col.annotations, scale);
+  }
+  col.zoom = next;
+  board.activeColumnId = col.id;
+  const mount = columnMounts.get(col.id);
+  mount?.destroy?.();
+  columnMounts.delete(col.id);
+  await mountOneColumn(col);
+  schedulePersist();
+}
+
 async function zoomColumn(id, dir) {
   const col = board?.columns.find((c) => c.id === id);
   if (!col) return;
@@ -334,13 +397,7 @@ async function zoomColumn(id, dir) {
   let idx = steps.findIndex((z) => z >= col.zoom - 0.01);
   if (idx < 0) idx = 2;
   idx = Math.max(0, Math.min(steps.length - 1, idx + dir));
-  col.zoom = steps[idx];
-  board.activeColumnId = id;
-  const mount = columnMounts.get(id);
-  mount?.destroy?.();
-  columnMounts.delete(id);
-  await mountOneColumn(col);
-  schedulePersist();
+  await applyColumnZoom(col, steps[idx]);
 }
 
 export async function zoomActiveBoardColumn(dir) {
@@ -355,13 +412,7 @@ export async function setActiveBoardColumnZoom(zoom) {
   if (!board) return false;
   const col = getActiveColumn(board);
   if (!col) return false;
-  col.zoom = Math.max(0.5, Math.min(3, Number(zoom) || 1.25));
-  board.activeColumnId = col.id;
-  const mount = columnMounts.get(col.id);
-  mount?.destroy?.();
-  columnMounts.delete(col.id);
-  await mountOneColumn(col);
-  schedulePersist();
+  await applyColumnZoom(col, zoom);
   return true;
 }
 
@@ -464,6 +515,11 @@ function onBoardPointerDown(event) {
   }
   // Page overlays have their own handler
   if (event.target.closest(".overlay")) return;
+  if (!shouldAcceptInkPointer(event)) return;
+  if (event.pointerType === "pen") {
+    cancelActiveBoardInk();
+    notePenPointerDown(event.pointerId);
+  }
 
   const tool = hooks?.getTool?.() || "select";
   const hit = hitTestBoardPoint(event.clientX, event.clientY, rootEl);
@@ -490,8 +546,14 @@ function onBoardPointerDown(event) {
 }
 
 function wireOverlay(columnId, page, overlay) {
+  overlay.style.touchAction = overlayTouchActionForTool(hooks?.getTool?.() || "select");
   overlay.addEventListener("pointerdown", (event) => {
     if (event.target !== overlay) return;
+    if (!shouldAcceptInkPointer(event)) return;
+    if (event.pointerType === "pen") {
+      cancelActiveBoardInk();
+      notePenPointerDown(event.pointerId);
+    }
     board.activeColumnId = columnId;
     const tool = hooks?.getTool?.() || "select";
     const rect = overlay.getBoundingClientRect();
@@ -523,23 +585,27 @@ function wireOverlay(columnId, page, overlay) {
 }
 
 function beginDraw(event, hit) {
+  if (!shouldAcceptInkPointer(event)) return;
+  if (event.pointerType === "pen") notePenPointerDown(event.pointerId);
   event.preventDefault();
   pushBoardHistory(board);
   const id = uid();
   const color = hooks.getColor?.() || "#111827";
   const stroke = Math.max(1, Number(hooks.getSize?.()) || 3);
   const points = [];
+  const pid = event.pointerId;
+
+  const pressureOf = (e) => {
+    const p = normalizePressure(e);
+    return Math.min(1, p + tiltWidthBoost(e) * 0.5);
+  };
 
   const addPoint = (e, h) => {
+    const p = pressureOf(e);
     if (h?.kind === "page") {
-      points.push({ x: h.x, y: h.y });
-    } else {
-      const boardHit = hitTestBoardPoint(e.clientX, e.clientY, rootEl);
-      if (boardHit?.kind === "page") {
-        // switched onto page mid-stroke — keep board path for simplicity
-      }
-      if (boardHit?.kind === "board") points.push({ x: boardHit.x, y: boardHit.y });
-      else if (h?.kind === "board") points.push({ x: h.x, y: h.y });
+      points.push({ x: h.x, y: h.y, p });
+    } else if (h?.kind === "board") {
+      points.push({ x: h.x, y: h.y, p });
     }
   };
 
@@ -547,6 +613,8 @@ function beginDraw(event, hit) {
   addPoint(event, hit);
 
   const move = (e) => {
+    if (!shouldAcceptInkPointer(e, { activePointerId: pid })) return;
+    if (e.pointerType === "pen") notePenActivity();
     let h = hit;
     if (isPage) {
       const colEls = getColumnElements(rootEl, hit.columnId);
@@ -556,24 +624,33 @@ function beginDraw(event, hit) {
         h = { kind: "page", columnId: hit.columnId, page: hit.page, x: e.clientX - r.left, y: e.clientY - r.top };
       }
     } else {
-      h = hitTestBoardPoint(e.clientX, e.clientY, rootEl);
+      h = boardSpaceFromClient(e.clientX, e.clientY, rootEl);
     }
     addPoint(e, h);
     // live preview via temporary assignment
     previewDrawing(id, isPage ? hit : h, points, color, stroke);
   };
 
-  const up = () => {
+  const finishListeners = () => {
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
+    window.removeEventListener("pointercancel", up);
+    activeBoardDrawCleanup = null;
+  };
+
+  const up = (e) => {
+    if (e && e.pointerId !== pid) return;
+    if (event.pointerType === "pen" || e?.pointerType === "pen") notePenPointerUp(pid);
+    finishListeners();
     if (points.length < 2) return;
+    const pad = maxPointStroke(points, stroke);
     const xs = points.map((p) => p.x);
     const ys = points.map((p) => p.y);
     const bounds = {
-      x: Math.min(...xs) - stroke - 2,
-      y: Math.min(...ys) - stroke - 2,
-      w: Math.max(10, Math.max(...xs) - Math.min(...xs) + stroke * 2 + 4),
-      h: Math.max(10, Math.max(...ys) - Math.min(...ys) + stroke * 2 + 4),
+      x: Math.min(...xs) - pad - 2,
+      y: Math.min(...ys) - pad - 2,
+      w: Math.max(10, Math.max(...xs) - Math.min(...xs) + pad * 2 + 4),
+      h: Math.max(10, Math.max(...ys) - Math.min(...ys) + pad * 2 + 4),
     };
     const partial = {
       type: "drawing",
@@ -607,19 +684,37 @@ function beginDraw(event, hit) {
     schedulePersist();
   };
 
+  activeBoardDrawCleanup = () => {
+    if (event.pointerType === "pen") notePenPointerUp(pid);
+    finishListeners();
+    // Drop unfinished preview stroke.
+    if (isPage) {
+      const col = board.columns.find((c) => c.id === hit.columnId);
+      if (col) {
+        col.annotations = col.annotations.filter((a) => a.id !== id);
+        renderColumnOverlays(rootEl, board, col.id, makeViewHandlers());
+      }
+    } else {
+      board.items = board.items.filter((i) => i.id !== id);
+      renderFreeformItems(rootEl, board, makeViewHandlers());
+    }
+  };
+
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
+  window.addEventListener("pointercancel", up);
 }
 
 function previewDrawing(id, hit, points, color, stroke) {
   if (!points.length) return;
+  const pad = maxPointStroke(points, stroke);
   const xs = points.map((p) => p.x);
   const ys = points.map((p) => p.y);
   const bounds = {
-    x: Math.min(...xs) - stroke - 2,
-    y: Math.min(...ys) - stroke - 2,
-    w: Math.max(10, Math.max(...xs) - Math.min(...xs) + stroke * 2 + 4),
-    h: Math.max(10, Math.max(...ys) - Math.min(...ys) + stroke * 2 + 4),
+    x: Math.min(...xs) - pad - 2,
+    y: Math.min(...ys) - pad - 2,
+    w: Math.max(10, Math.max(...xs) - Math.min(...xs) + pad * 2 + 4),
+    h: Math.max(10, Math.max(...ys) - Math.min(...ys) + pad * 2 + 4),
   };
   if (hit?.kind === "page") {
     const col = board.columns.find((c) => c.id === hit.columnId);
@@ -648,7 +743,7 @@ function beginDragRect(event, hit, type) {
   const id = uid();
   const start = hit?.kind === "page"
     ? { ...hit }
-    : hitTestBoardPoint(event.clientX, event.clientY, rootEl);
+    : boardSpaceFromClient(event.clientX, event.clientY, rootEl) || { kind: "board", x: 0, y: 0 };
 
   const extra =
     type === "highlight"
@@ -707,9 +802,9 @@ function beginDragRect(event, hit, type) {
       ann.h = Math.max(4, Math.abs(cur.y - start.y));
       renderColumnOverlays(rootEl, board, start.columnId, makeViewHandlers());
     } else {
-      cur = hitTestBoardPoint(e.clientX, e.clientY, rootEl);
+      cur = boardSpaceFromClient(e.clientX, e.clientY, rootEl);
       const item = board.items.find((i) => i.id === id);
-      if (!item || cur?.kind !== "board") return;
+      if (!item || !cur) return;
       item.x = Math.min(start.x, cur.x);
       item.y = Math.min(start.y, cur.y);
       item.w = Math.max(4, Math.abs(cur.x - start.x));
@@ -741,25 +836,36 @@ function refreshAllOverlays() {
 export function boardUndo() {
   if (!board) return false;
   const ok = undoBoard(board);
-  if (ok) {
-    remountAllColumns().then(() => {
-      renderFreeformItems(rootEl, board, makeViewHandlers());
-      schedulePersist();
-    });
-  }
+  if (ok) remountAfterHistoryChange();
   return ok;
 }
 
 export function boardRedo() {
   if (!board) return false;
   const ok = redoBoard(board);
-  if (ok) {
-    remountAllColumns().then(() => {
-      renderFreeformItems(rootEl, board, makeViewHandlers());
-      schedulePersist();
-    });
-  }
+  if (ok) remountAfterHistoryChange();
   return ok;
+}
+
+async function remountAfterHistoryChange() {
+  const gen = boardGeneration;
+  const boardRef = board;
+  if (!boardRef) return;
+  for (const col of boardRef.columns) {
+    if (col.pdfBytes && !col.pdfDoc) {
+      try {
+        await ensurePdfDoc(col);
+        rememberColumnPayload(col);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  if (gen !== boardGeneration || board !== boardRef) return;
+  await remountAllColumns();
+  if (gen !== boardGeneration || board !== boardRef) return;
+  renderFreeformItems(rootEl, boardRef, makeViewHandlers());
+  schedulePersist();
 }
 
 export function boardDeleteSelected() {
@@ -784,15 +890,20 @@ export function getActiveColumnForExport() {
   return getActiveColumn(board);
 }
 
-function schedulePersist() {
+function schedulePersist({ markDirty = true } = {}) {
   if (!board) return;
-  board.dirty = true;
+  if (markDirty) board.dirty = true;
+  const gen = boardGeneration;
+  const boardRef = board;
   clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
-    persistBoardSession(board).catch(() => {});
+    if (gen !== boardGeneration || board !== boardRef) return;
+    persistBoardSession(boardRef).catch(() => {});
   }, 600);
   clearTimeout(driveTimer);
   driveTimer = setTimeout(() => {
+    if (gen !== boardGeneration || board !== boardRef) return;
+    if (!markDirty && !boardRef.dirty) return;
     hooks?.scheduleDriveSave?.();
   }, 4000);
 }

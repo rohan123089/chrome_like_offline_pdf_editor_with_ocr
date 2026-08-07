@@ -15,7 +15,7 @@ import {
 } from "./core/docOps.js";
 import { pdfToImages, imagesToPdf, markdownToPdf, htmlToPdf, makeCloudConversionAdapter } from "./core/conversion.js";
 import { comparePdfs } from "./core/compare.js";
-import { tryOpenEncryptedPdf, getSecuritySupportMessage, compressPdf, protectPdfWithPassword, exportUnlockedPdf, formatBytes } from "./core/security.js";
+import { tryOpenEncryptedPdf, getSecuritySupportMessage, compressPdf, protectPdfWithPassword, exportUnlockedPdf, rebuildPdfAsPlainBytes, formatBytes } from "./core/security.js";
 import { requireConsent, runAiAction } from "./core/ai.js";
 import { getCurrentAccount, signInMock, signOut, saveCloudProjectMock, queueDraftForSync, flushDraftQueue, makeCloudSyncAdapter } from "./core/accountSync.js";
 import { getRuntimeConfig, setRuntimeConfig } from "./core/runtimeConfig.js";
@@ -69,6 +69,9 @@ import { attachInteractiveZoom } from "./interactiveZoom.js";
 import {
   movePageInOrder,
   computeFitWidthZoom,
+  computeFitPageZoom,
+  computeCenteredScrollLeft,
+  computePreservedScrollTop,
   thumbDisplayLabel,
   createRenderGate,
   resolveRenderDpr,
@@ -77,9 +80,25 @@ import {
   appendIfCurrent,
   createLatestOnlyRunner,
   planOpenLibrary,
+  resolveProjectMerge,
   overlayTouchActionForTool,
   shouldHideSidebarForLibraryHome,
+  resolveMostVisiblePage,
 } from "./core/viewerUx.js";
+import {
+  notePenActivity,
+  notePenPointerDown,
+  notePenPointerUp,
+  shouldAcceptInkPointer,
+  normalizePressure,
+  strokeWidthForPressure,
+  tiltWidthBoost,
+  maxPointStroke,
+  mapInkPoint,
+} from "./core/stylus.js";
+import { peekBoardSessionMeta, loadBoardSession, markLastSessionLibrary } from "./board/boardSession.js";
+
+const SIDEBAR_PREF_KEY = "pdfEditor.sidebarOpen";
 
 const state = {
   pdfBytes: null,
@@ -95,6 +114,8 @@ const state = {
   dirty: false,
   redactWarningShown: false,
   zoom: 1.5,
+  /** @type {"manual"|"width"|"page"} */
+  viewerFitMode: "manual",
   rotation: 0,
   twoPage: false,
   history: [],
@@ -130,6 +151,10 @@ const resultsEl = $("searchResults");
 const searchInput = $("searchInput");
 const colorInput = $("color");
 const sizeInput = $("size");
+const colorMoreInput = $("colorMore");
+const sizeMoreInput = $("sizeMore");
+/** Separate defaults: draw stroke px vs text/note pt. */
+const inkSizeByRole = { draw: 3, text: 16 };
 const sigPad = $("sigPad");
 const sigCtx = sigPad.getContext("2d");
 const sigTypePreview = $("sigTypePreview");
@@ -138,9 +163,13 @@ const sigTypeInput = $("sigTypeInput");
 const sigFontSelect = $("sigFontSelect");
 
 let activeDraw = null;
+let activeDrawCleanup = null;
+let annotationDragActive = false;
 let observer = null;
 const renderGate = createRenderGate();
 const runPageRender = createLatestOnlyRunner();
+const docOpsStripGate = createRenderGate();
+const runDocOpsStrip = createLatestOnlyRunner();
 let thumbReorderBusy = false;
 /** @type {null | { cancel: () => void }} */
 let activePageRenderTask = null;
@@ -181,8 +210,43 @@ function updateFileNameLabel() {
 function syncInkSizeLabel() {
   const el = $("inkSizeLabel");
   if (!el || !sizeInput) return;
-  const n = Number(sizeInput.value) || 16;
-  el.textContent = `${n}pt`;
+  const n = Number(sizeInput.value) || (state.tool === "draw" ? 3 : 16);
+  const drawLike = state.tool === "draw";
+  el.textContent = drawLike ? `${n}px` : `${n}pt`;
+}
+
+function syncLinkedInkControls(source) {
+  if (source === "main") {
+    if (colorMoreInput && colorInput) colorMoreInput.value = colorInput.value;
+    if (sizeMoreInput && sizeInput) sizeMoreInput.value = sizeInput.value;
+  } else if (source === "more") {
+    if (colorInput && colorMoreInput) colorInput.value = colorMoreInput.value;
+    if (sizeInput && sizeMoreInput) sizeInput.value = sizeMoreInput.value;
+  }
+  const tool = state.tool;
+  const n = Number(sizeInput?.value) || 16;
+  if (tool === "draw") inkSizeByRole.draw = n;
+  else if (tool === "text" || tool === "note" || tool === "changetext") inkSizeByRole.text = n;
+  syncInkSizeLabel();
+}
+
+function applyInkSizeForTool(tool) {
+  if (!sizeInput) return;
+  if (tool === "draw") sizeInput.value = String(inkSizeByRole.draw);
+  else if (tool === "text" || tool === "note" || tool === "changetext") sizeInput.value = String(inkSizeByRole.text);
+  syncLinkedInkControls("main");
+}
+
+function updateInkToolChrome(tool) {
+  const inkTools = new Set(["draw", "text", "note", "highlight", "changetext"]);
+  document.body.classList.toggle("ink-tool-active", inkTools.has(tool));
+  applyInkSizeForTool(tool);
+}
+
+function resolveDrawStrokeSize() {
+  const n = Number(sizeInput?.value);
+  if (Number.isFinite(n) && n > 0) return n;
+  return inkSizeByRole.draw || 3;
 }
 
 function setMoreMenuOpen(open) {
@@ -236,12 +300,26 @@ function pushHistory() {
 }
 
 function scheduleRenderAnnotations() {
+  if (annotationDragActive) return;
   if (state.renderScheduled) return;
   state.renderScheduled = true;
   requestAnimationFrame(() => {
     state.renderScheduled = false;
+    if (annotationDragActive) return;
     renderAnnotations();
   });
+}
+
+function cancelActiveInkGesture() {
+  if (typeof activeDrawCleanup === "function") {
+    try {
+      activeDrawCleanup();
+    } catch {
+      /* ignore */
+    }
+  }
+  activeDrawCleanup = null;
+  activeDraw = null;
 }
 
 function getPageInfo(pageNumber) {
@@ -324,6 +402,7 @@ function executeCommand(command) {
 }
 
 function undoState() {
+  cancelActiveInkGesture();
   if (isBoardMode()) {
     if (boardUndo()) status("Board undo.");
     return true;
@@ -338,6 +417,7 @@ function undoState() {
 }
 
 function redoState() {
+  cancelActiveInkGesture();
   if (isBoardMode()) {
     if (boardRedo()) status("Board redo.");
     return true;
@@ -361,17 +441,21 @@ function resetForNewPdf() {
   state.pdfPassword = "";
   state.pendingFocusAnnId = null;
   state.dirty = false;
+  state.zoom = 1.5;
+  state.viewerFitMode = "width";
   docOpsOrder = [];
   docOpsSelected.clear();
   docOpsAnchorSlot = null;
 }
 
 function setCurrentTool(tool) {
+  cancelActiveInkGesture();
   state.tool = tool;
   document.querySelectorAll(".tool").forEach((button) => {
     button.classList.toggle("active", button.dataset.tool === tool);
   });
   applyPointerMode();
+  updateInkToolChrome(tool);
   if (tool === "image" && !state.savedImage) {
     status("Image tool: pick an image, then click the PDF to place it.");
   } else if (tool === "changetext") {
@@ -388,7 +472,7 @@ function setCurrentTool(tool) {
   } else if (tool === "formtext") {
     status("Form Text: drag a box for a fillable text field.");
   } else if (tool === "formcheck") {
-    status("Checkbox: drag to place a fillable checkbox.");
+    status("Checkbox: drag a box for a fillable checkbox.");
   } else if (tool === "sigfield") {
     status("Sign Field: drag a box where a signer should sign.");
   } else {
@@ -400,12 +484,13 @@ function applyPointerMode() {
   const allowTextSelection = state.tool === "highlight" || state.tool === "changetext";
   const touchAction = overlayTouchActionForTool(state.tool);
   const dragRectTools = new Set(["redact", "sticker", "formtext", "formcheck", "sigfield"]);
-  document.querySelectorAll(".overlay").forEach((overlay) => {
+  const root = pagesEl || document;
+  root.querySelectorAll(".overlay").forEach((overlay) => {
     overlay.style.pointerEvents = allowTextSelection ? "none" : "auto";
     overlay.style.touchAction = touchAction;
     overlay.style.cursor = dragRectTools.has(state.tool) ? "crosshair" : "";
   });
-  document.querySelectorAll(".textLayer").forEach((layer) => {
+  root.querySelectorAll(".textLayer").forEach((layer) => {
     layer.style.pointerEvents = allowTextSelection ? "auto" : "none";
     layer.classList.toggle("changetextMode", state.tool === "changetext");
   });
@@ -425,27 +510,151 @@ function downloadBlob(blob, name) {
 }
 
 function getVisiblePage() {
-  const shells = [...document.querySelectorAll(".pageShell")];
-  if (!shells.length) return 1;
-  const viewTop = viewer.scrollTop;
-  const viewBottom = viewTop + viewer.clientHeight;
-  let best = { page: 1, score: -1 };
-  for (const shell of shells) {
-    const top = shell.offsetTop;
-    const bottom = top + shell.offsetHeight;
-    const overlap = Math.max(0, Math.min(viewBottom, bottom) - Math.max(viewTop, top));
-    if (overlap > best.score) best = { page: Number(shell.dataset.page), score: overlap };
-  }
-  return best.page;
+  const shells = [...(pagesEl?.querySelectorAll(".pageShell") || [])];
+  if (!shells.length || !viewer) return 1;
+  const vRect = viewer.getBoundingClientRect();
+  const entries = shells.map((shell) => {
+    const r = shell.getBoundingClientRect();
+    return { page: Number(shell.dataset.page), top: r.top, bottom: r.bottom };
+  });
+  return resolveMostVisiblePage(entries, vRect.top, vRect.bottom);
 }
 
 function scrollToPage(page, smooth = true) {
-  const shell = document.querySelector(`.pageShell[data-page="${page}"]`);
+  const shell = pagesEl?.querySelector(`.pageShell[data-page="${page}"]`)
+    || document.querySelector(`#pages .pageShell[data-page="${page}"]`);
   if (!shell) return;
   const profile = getDeviceProfile();
   const useSmooth = Boolean(smooth) && shouldUseSmoothScroll(profile);
   shell.scrollIntoView({ behavior: useSmooth ? "smooth" : "instant", block: "start" });
   if (profile.isNarrow || profile.isTabletLike || profile.isPhoneLike) setSidebarOpen(false);
+  scheduleActiveThumbSync();
+}
+
+/** Reset vertical scroll and center the page(s) horizontally in the viewer. */
+function centerViewerOnOpen() {
+  if (!viewer) return;
+  viewer.scrollTop = 0;
+  requestAnimationFrame(() => {
+    if (!viewer) return;
+    viewer.scrollLeft = computeCenteredScrollLeft(viewer.scrollWidth, viewer.clientWidth);
+  });
+}
+
+/** Keep the page centered horizontally after the viewer width changes. */
+function centerViewerHorizontally() {
+  if (!viewer) return;
+  const apply = () => {
+    if (!viewer) return;
+    viewer.scrollLeft = computeCenteredScrollLeft(viewer.scrollWidth, viewer.clientWidth);
+  };
+  apply();
+  requestAnimationFrame(apply);
+}
+
+let viewerLayoutSyncRaf = 0;
+let viewerLayoutSyncTimer = 0;
+let viewerLayoutSyncRunning = false;
+let viewerLayoutSyncQueued = false;
+let suppressViewerLayoutSync = false;
+
+/**
+ * After sidebar / window / presentation size changes: re-fit when in fit mode,
+ * otherwise re-center horizontally and preserve vertical scroll position.
+ */
+async function syncViewerLayout() {
+  if (suppressViewerLayoutSync) return;
+  if (!state.pdfDoc || !viewer || isBoardMode() || state.libraryVisible) return;
+  if (interactiveZoomController?.isGesturing?.()) {
+    viewerLayoutSyncQueued = true;
+    return;
+  }
+  if (viewerLayoutSyncRunning) {
+    viewerLayoutSyncQueued = true;
+    return;
+  }
+  viewerLayoutSyncRunning = true;
+  viewerLayoutSyncQueued = false;
+  try {
+    const prev = {
+      scrollTop: viewer.scrollTop,
+      scrollHeight: viewer.scrollHeight,
+      clientHeight: viewer.clientHeight,
+    };
+    const fitMode = state.viewerFitMode;
+    if (fitMode === "width") {
+      await fitWidthToViewer({ keepMode: true });
+    } else if (fitMode === "page") {
+      await fitPageToViewer({ keepMode: true });
+    }
+    viewer.scrollTop = computePreservedScrollTop(
+      prev.scrollTop,
+      prev.scrollHeight,
+      prev.clientHeight,
+      viewer.scrollHeight,
+      viewer.clientHeight
+    );
+    centerViewerHorizontally();
+  } finally {
+    viewerLayoutSyncRunning = false;
+    if (viewerLayoutSyncQueued) {
+      viewerLayoutSyncQueued = false;
+      scheduleViewerLayoutSync();
+    }
+  }
+}
+
+function scheduleViewerLayoutSync() {
+  if (suppressViewerLayoutSync) return;
+  if (!state.pdfDoc || !viewer || isBoardMode() || state.libraryVisible) return;
+  if (viewerLayoutSyncRaf) cancelAnimationFrame(viewerLayoutSyncRaf);
+  viewerLayoutSyncRaf = requestAnimationFrame(() => {
+    viewerLayoutSyncRaf = 0;
+    if (suppressViewerLayoutSync) return;
+    // Instant horizontal recenter for sidebar / resize; debounce expensive re-fits.
+    if (state.viewerFitMode === "manual") {
+      centerViewerHorizontally();
+      return;
+    }
+    centerViewerHorizontally();
+    window.clearTimeout(viewerLayoutSyncTimer);
+    viewerLayoutSyncTimer = window.setTimeout(() => {
+      syncViewerLayout().catch(() => {});
+    }, 140);
+  });
+}
+
+function bindViewerLayoutSync() {
+  if (!viewer || typeof ResizeObserver !== "function") {
+    window.addEventListener("resize", scheduleViewerLayoutSync);
+    return;
+  }
+  const ro = new ResizeObserver(() => scheduleViewerLayoutSync());
+  ro.observe(viewer);
+  window.visualViewport?.addEventListener("resize", scheduleViewerLayoutSync);
+  window.addEventListener("orientationchange", scheduleViewerLayoutSync);
+}
+
+/** Block browser/Electron page zoom so only the PDF zooms, not the whole app chrome. */
+function bindPageZoomLock() {
+  const blockBrowserZoomWheel = (event) => {
+    if (event.ctrlKey || event.metaKey) event.preventDefault();
+  };
+  document.addEventListener("wheel", blockBrowserZoomWheel, { passive: false, capture: true });
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      const key = event.key;
+      // Allow Ctrl/Cmd+0 so users can reset a leftover browser zoom.
+      if (key !== "+" && key !== "=" && key !== "-" && key !== "_") return;
+      const tag = String(document.activeElement?.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || document.activeElement?.isContentEditable) return;
+      event.preventDefault();
+    },
+    true
+  );
+  // Electron resets zoom on load; browser leftover zoom: press Ctrl/Cmd+0 once.
 }
 
 function pointFromEvent(event, target) {
@@ -457,6 +666,15 @@ function pointFromEvent(event, target) {
     cy = event.touches[0].clientY;
   }
   return { x: cx - rect.left, y: cy - rect.top };
+}
+
+function inkPointFromEvent(event, target) {
+  const { x, y } = pointFromEvent(event, target);
+  const p = normalizePressure(event);
+  const tilt = tiltWidthBoost(event);
+  // Bake a small tilt influence into stored pressure so export/render stay simple.
+  const boosted = Math.min(1, p + tilt * 0.5);
+  return { x, y, p: boosted };
 }
 
 function cssColorToRgb(hexOrCss, rgbFn, fallback) {
@@ -502,6 +720,60 @@ function remapAnnotationsAfterBlankInserts(afterOneBasedPages) {
   });
 }
 
+/** Snapshot page shell sizes before Doc Ops reload (for rotate remap). */
+function snapshotPageSizesByPage() {
+  const map = new Map();
+  for (const info of state.pageInfo || []) {
+    if (!info?.page) continue;
+    map.set(info.page, { width: info.width, height: info.height });
+  }
+  return map;
+}
+
+/**
+ * Rotate annotation geometry for selected pages by ±90° multiples.
+ * Uses pre-reload page sizes (width/height of the overlay before PDF byte rotate).
+ */
+function rotateAnnotationsOnPages(oneBasedPages, deltaDegrees, sizeByPage) {
+  const pages = new Set(oneBasedPages);
+  let turns = Math.round(Number(deltaDegrees) / 90);
+  turns = ((turns % 4) + 4) % 4;
+  if (!turns || !pages.size) return;
+  state.annotations = state.annotations.map((ann) => {
+    if (!pages.has(ann.page)) return ann;
+    const size = sizeByPage?.get(ann.page);
+    if (!size) return ann;
+    let next = { ...ann };
+    let W = size.width;
+    let H = size.height;
+    for (let t = 0; t < turns; t += 1) {
+      const ox = next.x;
+      const oy = next.y;
+      const ow = next.w;
+      const oh = next.h;
+      const pts = next.points;
+      next = {
+        ...next,
+        x: H - oy - oh,
+        y: ox,
+        w: oh,
+        h: ow,
+      };
+      if (Array.isArray(pts)) {
+        next.points = pts.map((p) => mapInkPoint(p, (pt) => ({ x: H - pt.y, y: pt.x })));
+      }
+      const nextW = H;
+      const nextH = W;
+      W = nextW;
+      H = nextH;
+    }
+    if (next.type === "drawing" && next.points?.length) {
+      Object.assign(next, drawingBounds(next));
+    }
+    return next;
+  });
+}
+
 async function embedAnnotationImage(output, dataUrl) {
   const bytes = dataUrlBytes(dataUrl);
   const lower = String(dataUrl || "").slice(0, 40).toLowerCase();
@@ -523,24 +795,36 @@ function renderAnnotationDrawing(annotation, container) {
   context.lineCap = "round";
   context.lineJoin = "round";
   context.strokeStyle = annotation.color || "#111827";
-  context.lineWidth = annotation.stroke || 3;
-  context.beginPath();
-  (annotation.points || []).forEach((point, index) => {
-    const x = point.x - annotation.x;
-    const y = point.y - annotation.y;
-    if (index === 0) context.moveTo(x, y);
-    else context.lineTo(x, y);
-  });
-  context.stroke();
+  const points = annotation.points || [];
+  const base = annotation.stroke || 3;
+  if (points.length === 1) {
+    const pt = points[0];
+    const w = strokeWidthForPressure(base, pt.p ?? 0.5);
+    context.beginPath();
+    context.fillStyle = annotation.color || "#111827";
+    context.arc(pt.x - annotation.x, pt.y - annotation.y, w / 2, 0, Math.PI * 2);
+    context.fill();
+  } else {
+    for (let i = 1; i < points.length; i += 1) {
+      const a = points[i - 1];
+      const b = points[i];
+      context.beginPath();
+      context.lineWidth = strokeWidthForPressure(base, b.p ?? a.p ?? 0.5);
+      context.moveTo(a.x - annotation.x, a.y - annotation.y);
+      context.lineTo(b.x - annotation.x, b.y - annotation.y);
+      context.stroke();
+    }
+  }
   container.append(canvas);
 }
 
 function renderAnnotations() {
-  document.querySelectorAll(".overlay").forEach((overlay) => {
+  const root = pagesEl || document;
+  root.querySelectorAll(".overlay").forEach((overlay) => {
     overlay.innerHTML = "";
   });
   for (const annotation of state.annotations) {
-    const overlay = document.querySelector(`.overlay[data-page="${annotation.page}"]`);
+    const overlay = root.querySelector(`.overlay[data-page="${annotation.page}"]`);
     if (!overlay) continue;
     const el = document.createElement("div");
     el.className = `ann ${annotation.type}${annotation.id === state.selectedId ? " selected" : ""}`;
@@ -564,12 +848,23 @@ function renderAnnotations() {
       if (canEdit) {
         el.contentEditable = "true";
       }
+      el.onfocus = () => {
+        el.dataset.textSnapshot = annotation.text || "";
+      };
       el.oninput = () => {
         annotation.text = el.textContent || "";
         annotation.h = Math.max(annotation.h, el.offsetHeight);
       };
       el.onblur = () => {
-        annotation.text = (el.textContent || "").trim();
+        const next = (el.textContent || "").trim();
+        const prev = el.dataset.textSnapshot ?? "";
+        if (next !== prev) {
+          annotation.text = prev;
+          pushHistory();
+          annotation.text = next;
+        } else {
+          annotation.text = next;
+        }
         pruneEmptyTextAnnotations({ keepSelected: false });
         persistSession().catch(() => {});
       };
@@ -598,11 +893,22 @@ function renderAnnotations() {
         annotation.id === state.selectedId &&
         (state.tool === "select" || state.tool === "formtext");
       if (canEdit) el.contentEditable = "true";
+      el.onfocus = () => {
+        el.dataset.textSnapshot = annotation.text || "";
+      };
       el.oninput = () => {
         annotation.text = el.textContent || "";
       };
       el.onblur = () => {
-        annotation.text = el.textContent || "";
+        const next = el.textContent || "";
+        const prev = el.dataset.textSnapshot ?? "";
+        if (next !== prev) {
+          annotation.text = prev;
+          pushHistory();
+          annotation.text = next;
+        } else {
+          annotation.text = next;
+        }
         persistSession().catch(() => {});
       };
     } else if (annotation.type === "formcheck") {
@@ -661,10 +967,44 @@ function renderAnnotations() {
 function beginMoveOrResize(event, annotation, resizeHandle) {
   event.stopPropagation();
   if (event.pointerType === "mouse" && event.button !== 0) return;
+  if (!shouldAcceptInkPointer(event)) return;
+  if (event.pointerType === "pen") {
+    cancelActiveInkGesture();
+    notePenPointerDown(event.pointerId);
+  }
+  const el = event.currentTarget;
+  const resizing = event.target === resizeHandle;
+
   if (state.tool === "erase") {
-    executeCommand({ type: "removeById", id: annotation.id });
+    const erased = new Set([annotation.id]);
+    pushHistory();
+    state.annotations = state.annotations.filter((a) => a.id !== annotation.id);
+    if (state.selectedId === annotation.id) state.selectedId = null;
+    scheduleRenderAnnotations();
+    const pid = event.pointerId;
+    function eraseMove(eventMove) {
+      if (eventMove.pointerId !== pid) return;
+      const hit = document.elementFromPoint(eventMove.clientX, eventMove.clientY)?.closest("#pages .ann");
+      const id = hit?.dataset?.id;
+      if (!id || erased.has(id)) return;
+      erased.add(id);
+      state.annotations = state.annotations.filter((a) => a.id !== id);
+      if (state.selectedId === id) state.selectedId = null;
+      scheduleRenderAnnotations();
+    }
+    function eraseStop(eventUp) {
+      if (eventUp && eventUp.pointerId !== pid) return;
+      window.removeEventListener("pointermove", eraseMove);
+      window.removeEventListener("pointerup", eraseStop);
+      window.removeEventListener("pointercancel", eraseStop);
+      persistSession().catch(() => {});
+    }
+    window.addEventListener("pointermove", eraseMove);
+    window.addEventListener("pointerup", eraseStop);
+    window.addEventListener("pointercancel", eraseStop);
     return;
   }
+
   if (
     state.tool !== "select" &&
     state.tool !== "signature" &&
@@ -676,68 +1016,126 @@ function beginMoveOrResize(event, annotation, resizeHandle) {
   ) {
     return;
   }
+
+  // Let contentEditable receive caret/selection unless grabbing the resize handle.
+  if (!resizing && el?.isContentEditable && event.target !== resizeHandle) {
+    selectAnnotation(annotation.id);
+    return;
+  }
+
   selectAnnotation(annotation.id);
-  const resizing = event.target === resizeHandle;
   const startX = event.clientX;
   const startY = event.clientY;
   const start = JSON.parse(JSON.stringify(annotation));
-  const el = event.currentTarget;
   const pid = event.pointerId;
   let moved = false;
-  try {
-    el.setPointerCapture(pid);
-  } catch {
-    /* ignore */
+  let historyPushed = false;
+  annotationDragActive = true;
+
+  function applyLiveDom() {
+    const node = pagesEl?.querySelector(`.ann[data-id="${CSS.escape(annotation.id)}"]`);
+    if (!node) return;
+    node.style.left = `${annotation.x}px`;
+    node.style.top = `${annotation.y}px`;
+    node.style.width = `${annotation.w}px`;
+    node.style.height = `${annotation.h}px`;
+    if (annotation.type === "drawing") {
+      node.querySelectorAll("canvas").forEach((c) => c.remove());
+      renderAnnotationDrawing(annotation, node);
+    }
   }
-  pushHistory();
+
   function move(eventMove) {
+    if (eventMove.pointerId !== pid) return;
+    if (!shouldAcceptInkPointer(eventMove, { activePointerId: pid })) return;
+    if (eventMove.pointerType === "pen") notePenActivity();
     const dx = eventMove.clientX - startX;
     const dy = eventMove.clientY - startY;
+    if (!resizing && Math.abs(dx) <= 3 && Math.abs(dy) <= 3) return;
     if (Math.abs(dx) > 3 || Math.abs(dy) > 3) moved = true;
+    if (!historyPushed) {
+      pushHistory();
+      historyPushed = true;
+    }
     if (resizing) {
-      annotation.w = Math.max(20, start.w + dx);
-      annotation.h = Math.max(20, start.h + dy);
+      const nw = Math.max(20, start.w + dx);
+      const nh = Math.max(20, start.h + dy);
+      annotation.w = nw;
+      annotation.h = nh;
+      if (annotation.type === "drawing" && Array.isArray(start.points) && start.w > 0 && start.h > 0) {
+        const sx = nw / start.w;
+        const sy = nh / start.h;
+        annotation.points = start.points.map((p) =>
+          mapInkPoint(p, (pt) => ({
+            x: start.x + (pt.x - start.x) * sx,
+            y: start.y + (pt.y - start.y) * sy,
+          }))
+        );
+      }
     } else {
       annotation.x = Math.max(0, start.x + dx);
       annotation.y = Math.max(0, start.y + dy);
       if (annotation.type === "drawing" && Array.isArray(start.points)) {
-        annotation.points = start.points.map((p) => ({ x: p.x + dx, y: p.y + dy }));
+        annotation.points = start.points.map((p) => mapInkPoint(p, (pt) => ({ x: pt.x + dx, y: pt.y + dy })));
       }
     }
-    scheduleRenderAnnotations();
+    applyLiveDom();
   }
-  function stop() {
-    try {
-      el.releasePointerCapture(pid);
-    } catch {
-      /* ignore */
-    }
-    el.removeEventListener("pointermove", move);
-    el.removeEventListener("pointerup", stop);
-    el.removeEventListener("pointercancel", stop);
+
+  function stop(eventUp) {
+    if (eventUp && eventUp.pointerId !== pid) return;
+    if (event.pointerType === "pen") notePenPointerUp(pid);
+    annotationDragActive = false;
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", stop);
+    window.removeEventListener("pointercancel", stop);
     if (!moved && !resizing && annotation.type === "sticker" && (state.tool === "select" || state.tool === "sticker")) {
+      if (!historyPushed) pushHistory();
       Object.assign(annotation, start);
       annotation.covered = !(start.covered !== false);
-      scheduleRenderAnnotations();
     }
+    scheduleRenderAnnotations();
     persistSession().catch(() => {});
   }
-  el.addEventListener("pointermove", move);
-  el.addEventListener("pointerup", stop);
-  el.addEventListener("pointercancel", stop);
+
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", stop);
+  window.addEventListener("pointercancel", stop);
 }
 
 function observePages() {
   if (observer) observer.disconnect();
-  observer = new IntersectionObserver((entries) => {
-    const best = entries.filter((x) => x.isIntersecting).sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
-    if (!best) return;
-    const page = best.target.dataset.page;
-    document.querySelectorAll(".thumb").forEach((thumb) => {
-      thumb.classList.toggle("active", thumb.dataset.page === page);
-    });
-  }, { root: viewer, threshold: [0.2, 0.5, 0.8] });
-  document.querySelectorAll(".pageShell").forEach((shell) => observer.observe(shell));
+  const shells = pagesEl?.querySelectorAll(".pageShell") || [];
+  if (!viewer || !shells.length) {
+    syncActiveThumb();
+    return;
+  }
+  observer = new IntersectionObserver(() => {
+    scheduleActiveThumbSync();
+  }, { root: viewer, threshold: [0, 0.15, 0.35, 0.55, 0.75, 1] });
+  shells.forEach((shell) => observer.observe(shell));
+  if (!viewer.dataset.activeThumbScrollWired) {
+    viewer.dataset.activeThumbScrollWired = "1";
+    viewer.addEventListener("scroll", () => scheduleActiveThumbSync(), { passive: true });
+  }
+  syncActiveThumb();
+}
+
+let activeThumbSyncRaf = 0;
+function scheduleActiveThumbSync() {
+  if (activeThumbSyncRaf) return;
+  activeThumbSyncRaf = requestAnimationFrame(() => {
+    activeThumbSyncRaf = 0;
+    syncActiveThumb();
+  });
+}
+
+function syncActiveThumb() {
+  const page = String(getVisiblePage());
+  const thumbs = thumbsEl?.querySelectorAll(".thumb") || [];
+  thumbs.forEach((thumb) => {
+    thumb.classList.toggle("active", thumb.dataset.page === page);
+  });
 }
 
 async function renderThumbnail(pageNumber, page, { displayIndex = pageNumber, renderToken = null } = {}) {
@@ -855,11 +1253,15 @@ function renderPages(opts = {}) {
     if (!isLatest() || !state.pdfDoc) return;
     const token = renderGate.bump();
     cancelActivePageRender();
+    const skipThumbs = Boolean(opts.skipThumbs);
+    const prevScroll = viewer
+      ? { top: viewer.scrollTop, left: viewer.scrollLeft, height: viewer.scrollHeight, width: viewer.scrollWidth }
+      : null;
     pagesEl.innerHTML = "";
-    thumbsEl.innerHTML = "";
+    if (!skipThumbs) thumbsEl.innerHTML = "";
     state.pageInfo = [];
     pagesEl.classList.toggle("twoPage", state.twoPage);
-    const deferThumbs = Boolean(opts.deferThumbs);
+    const deferThumbs = Boolean(opts.deferThumbs) && !skipThumbs;
     const dpr = resolveRenderDpr(window.devicePixelRatio || 1, getDeviceProfile());
     const numPages = state.pdfDoc.numPages;
     const thumbJobs = [];
@@ -906,6 +1308,7 @@ function renderPages(opts = {}) {
         cancelActivePageRender();
         return;
       }
+      if (opts.centerScroll && pageNumber === 1) centerViewerOnOpen();
 
       cancelActivePageRender();
       const task = page.render({ canvasContext: canvas.getContext("2d"), viewport: viewportRender });
@@ -934,15 +1337,24 @@ function renderPages(opts = {}) {
       }
 
       state.pageInfo.push({ page: pageNumber, width: viewportCss.width, height: viewportCss.height });
-      const thumbJob = () => renderThumbnail(pageNumber, page, { displayIndex: pageNumber, renderToken: token });
-      if (deferThumbs) thumbJobs.push(thumbJob);
-      else await thumbJob();
+      if (!skipThumbs) {
+        const thumbJob = () => renderThumbnail(pageNumber, page, { displayIndex: pageNumber, renderToken: token });
+        if (deferThumbs) thumbJobs.push(thumbJob);
+        else await thumbJob();
+      }
     }
 
     if (!isLatest() || !renderGate.isCurrent(token)) return;
     renderAnnotations();
     observePages();
     applyPointerMode();
+    if (opts.centerScroll) {
+      centerViewerOnOpen();
+    } else if (prevScroll && viewer) {
+      const ratioY = prevScroll.height > 0 ? prevScroll.top / prevScroll.height : 0;
+      viewer.scrollTop = ratioY * viewer.scrollHeight;
+      centerViewerHorizontally();
+    }
 
     if (deferThumbs && thumbJobs.length) {
       for (const job of thumbJobs) {
@@ -1036,7 +1448,7 @@ function handleOverlayClick(event, page, overlay) {
 function drawingBounds(drawing) {
   const xs = drawing.points.map((p) => p.x);
   const ys = drawing.points.map((p) => p.y);
-  const stroke = drawing.stroke || 3;
+  const stroke = maxPointStroke(drawing.points, drawing.stroke || 3);
   return {
     x: Math.min(...xs) - stroke - 2,
     y: Math.min(...ys) - stroke - 2,
@@ -1147,17 +1559,20 @@ function addChangeTextFromSelection() {
         }),
       );
     } else {
+      // Extra pages get white covers too — never secure-redact from Change Text.
       additions.push(
         cleanAnnotation({
           id,
-          type: "redact",
+          type: "changetext",
           page,
           x: union.x,
           y: union.y,
           w: Math.max(union.w, 8),
           h: Math.max(union.h, 8),
-          color: "#ffffff",
-          opacity: 1,
+          text: "",
+          color: colorInput.value || "#111827",
+          coverColor: "#ffffff",
+          fontSize: Math.max(10, Math.min(48, Math.round(avgH * 0.92))),
         }),
       );
     }
@@ -1225,7 +1640,10 @@ function beginDragRectAnnotation(event, page, overlay, type, extra = {}) {
     overlay.removeEventListener("pointercancel", stop);
     const current = state.annotations.find((a) => a.id === id);
     if (current && (current.w < 6 || current.h < 6)) {
-      executeCommand({ type: "removeById", id });
+      // Revert tiny gesture without a second undo step.
+      state.annotations = state.annotations.filter((a) => a.id !== id);
+      if (state.history.length) state.history.pop();
+      scheduleRenderAnnotations();
     } else {
       if (type === "formtext" || type === "sigfield") {
         state.selectedId = id;
@@ -1244,7 +1662,12 @@ function handleOverlayDown(event, page, overlay) {
   if (state.tool === "highlight" || state.tool === "changetext") return;
   if (event.target !== overlay) return;
   if (event.pointerType === "mouse" && event.button !== 0) return;
-  const point = pointFromEvent(event, overlay);
+  if (!shouldAcceptInkPointer(event)) return;
+  if (event.pointerType === "pen") {
+    cancelActiveInkGesture();
+    notePenPointerDown(event.pointerId);
+  }
+  const point = state.tool === "draw" ? inkPointFromEvent(event, overlay) : pointFromEvent(event, overlay);
   if (state.tool === "redact") {
     beginDragRectAnnotation(event, page, overlay, "redact", { color: "#111827", opacity: 1 });
     return;
@@ -1283,7 +1706,7 @@ function handleOverlayDown(event, page, overlay) {
         w: 1,
         h: 1,
         color: colorInput.value,
-        stroke: Number(sizeInput.value) || 3,
+        stroke: resolveDrawStrokeSize(),
         points: [point],
       },
     });
@@ -1297,15 +1720,36 @@ function handleOverlayDown(event, page, overlay) {
       /* ignore */
     }
     function move(eventMove) {
-      if (!activeDraw) return;
-      const p = pointFromEvent(eventMove, overlay);
+      if (!activeDraw || activeDraw !== id) return;
+      if (!shouldAcceptInkPointer(eventMove, { activePointerId: pid })) return;
+      if (eventMove.pointerType === "pen") notePenActivity();
+      const p = inkPointFromEvent(eventMove, overlay);
       const current = state.annotations.find((a) => a.id === activeDraw);
       if (!current) return;
       current.points.push(p);
       Object.assign(current, drawingBounds(current));
       scheduleRenderAnnotations();
     }
-    function stop() {
+    function stop(eventUp) {
+      if (eventUp && eventUp.pointerId !== pid) return;
+      if (eventUp?.pointerType === "pen" || event.pointerType === "pen") notePenPointerUp(pid);
+      activeDraw = null;
+      activeDrawCleanup = null;
+      try {
+        overlay.releasePointerCapture(pid);
+      } catch {
+        /* ignore */
+      }
+      overlay.removeEventListener("pointermove", move);
+      overlay.removeEventListener("pointerup", stop);
+      overlay.removeEventListener("pointercancel", stop);
+      const current = state.annotations.find((a) => a.id === id);
+      // Drop sub-threshold tap noise only if we want — keep single-point dots (they export now).
+      if (current) Object.assign(current, drawingBounds(current));
+      persistSession().catch(() => {});
+    }
+    activeDrawCleanup = () => {
+      if (event.pointerType === "pen") notePenPointerUp(pid);
       activeDraw = null;
       try {
         overlay.releasePointerCapture(pid);
@@ -1315,8 +1759,7 @@ function handleOverlayDown(event, page, overlay) {
       overlay.removeEventListener("pointermove", move);
       overlay.removeEventListener("pointerup", stop);
       overlay.removeEventListener("pointercancel", stop);
-      persistSession().catch(() => {});
-    }
+    };
     overlay.addEventListener("pointermove", move);
     overlay.addEventListener("pointerup", stop);
     overlay.addEventListener("pointercancel", stop);
@@ -1389,7 +1832,8 @@ function scaleAnnotations(scale) {
   state.annotations = state.annotations.map((annotation) => {
     const out = { ...annotation, x: annotation.x * scale, y: annotation.y * scale, w: annotation.w * scale, h: annotation.h * scale };
     if (annotation.stroke) out.stroke = annotation.stroke * scale;
-    if (annotation.points) out.points = annotation.points.map((p) => ({ x: p.x * scale, y: p.y * scale }));
+    if (Number.isFinite(annotation.fontSize)) out.fontSize = annotation.fontSize * scale;
+    if (annotation.points) out.points = annotation.points.map((p) => mapInkPoint(p, (pt) => ({ x: pt.x * scale, y: pt.y * scale })));
     return out;
   });
 }
@@ -1408,7 +1852,7 @@ function rotateAnnotationsClockwise90() {
       h: ann.w,
     };
     if (Array.isArray(ann.points)) {
-      next.points = ann.points.map((p) => ({ x: oldH - p.y, y: p.x }));
+      next.points = ann.points.map((p) => mapInkPoint(p, (pt) => ({ x: oldH - pt.y, y: pt.x })));
     }
     if (ann.type === "drawing" && next.points?.length) {
       Object.assign(next, drawingBounds(next));
@@ -1446,23 +1890,61 @@ function syncZoomSelect() {
   }
 }
 
-async function setZoom(zoom, { deferThumbs = true } = {}) {
+async function setZoom(zoom, { deferThumbs = true, fitMode = "manual" } = {}) {
   const old = state.zoom;
   state.zoom = Math.max(0.25, Math.min(3, zoom));
+  state.viewerFitMode = fitMode === "width" || fitMode === "page" ? fitMode : "manual";
   scaleAnnotations(state.zoom / old);
   syncZoomSelect();
-  if (state.pdfDoc) await renderPages({ deferThumbs });
+  // Thumbs are fixed-scale previews — do not wipe/rebuild the sidebar on zoom.
+  if (state.pdfDoc) await renderPages({ deferThumbs, skipThumbs: true });
+  centerViewerHorizontally();
 }
 
-async function fitWidthToViewer() {
+function measureViewerFitChrome() {
+  if (!viewer) return { contentWidth: 800, padding: 8, gap: 26 };
+  const cs = getComputedStyle(viewer);
+  const padL = parseFloat(cs.paddingLeft) || 0;
+  const padR = parseFloat(cs.paddingRight) || 0;
+  const contentWidth = Math.max(40, viewer.clientWidth - padL - padR);
+  let gap = 26;
+  if (pagesEl) {
+    const pcs = getComputedStyle(pagesEl);
+    const g = parseFloat(pcs.columnGap || pcs.gap);
+    if (Number.isFinite(g) && g >= 0) gap = g;
+  }
+  return { contentWidth, padding: 8, gap };
+}
+
+async function fitWidthToViewer({ keepMode = false } = {}) {
   if (!state.pdfDoc) return;
   const page = await state.pdfDoc.getPage(1);
   const viewport = page.getViewport({ scale: 1, rotation: state.rotation });
-  const next = computeFitWidthZoom(viewer.clientWidth, viewport.width, {
+  const { contentWidth, padding, gap } = measureViewerFitChrome();
+  const next = computeFitWidthZoom(contentWidth, viewport.width, {
     twoPage: state.twoPage,
-    padding: state.twoPage ? 80 : 70,
+    padding,
+    gap,
   });
-  await setZoom(next, { deferThumbs: true });
+  await setZoom(next, { deferThumbs: true, fitMode: "width" });
+  if (!keepMode) centerViewerHorizontally();
+}
+
+async function fitPageToViewer({ keepMode = false } = {}) {
+  if (!state.pdfDoc) return;
+  const page = await state.pdfDoc.getPage(1);
+  const viewport = page.getViewport({ scale: 1, rotation: state.rotation });
+  const { contentWidth, padding, gap } = measureViewerFitChrome();
+  const cs = viewer ? getComputedStyle(viewer) : null;
+  const padY = cs ? (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0) : 0;
+  const contentHeight = Math.max(40, (viewer?.clientHeight || 600) - padY);
+  const next = computeFitPageZoom(contentWidth, contentHeight, viewport.width, viewport.height, {
+    padding,
+    twoPage: state.twoPage,
+    gap,
+  });
+  await setZoom(next, { deferThumbs: true, fitMode: "page" });
+  if (!keepMode) centerViewerHorizontally();
 }
 
 /** Interactive zoom API for dual-pane agents: begin/commit via interactiveZoomController. */
@@ -1473,53 +1955,285 @@ window.pdfEditorZoom = {
   commitInteractiveZoom: () => interactiveZoomController?.commitInteractiveZoom?.(),
 };
 
-function setSidebarOpen(open) {
-  const profile = getDeviceProfile?.() || {};
-  const drawer = Boolean(profile.isNarrow || profile.isTabletLike);
-  if (drawer) {
-    document.body.classList.toggle("sidebar-open", Boolean(open));
+function readSidebarPref() {
+  try {
+    const v = localStorage.getItem(SIDEBAR_PREF_KEY);
+    if (v === null || v === undefined) return true;
+    return v === "1" || v === "true";
+  } catch {
+    return true;
+  }
+}
+
+function writeSidebarPref(open) {
+  try {
+    localStorage.setItem(SIDEBAR_PREF_KEY, open ? "1" : "0");
+  } catch {
+    /* ignore quota */
+  }
+}
+
+function isDrawerSidebarMode(profile = getDeviceProfile?.() || {}) {
+  return Boolean(profile.isNarrow || profile.isTabletLike);
+}
+
+/** Open docked sidebar from pref; keep drawer closed so it doesn't cover the canvas. */
+function applySidebarForDocumentSurface({ persist = false } = {}) {
+  if (isDrawerSidebarMode()) {
+    setSidebarOpen(false, { persist: false });
+    return;
+  }
+  setSidebarOpen(readSidebarPref(), { persist });
+}
+
+function isSidebarCurrentlyOpen() {
+  if (isDrawerSidebarMode()) return document.body.classList.contains("sidebar-open");
+  return !document.body.classList.contains("sidebar-collapsed");
+}
+
+function syncSidebarEdgeChrome() {
+  const showEdge =
+    !document.body.classList.contains("libraryHome")
+    && !document.body.classList.contains("presentation")
+    && !isSidebarCurrentlyOpen()
+    && isDrawerSidebarMode();
+  document.body.classList.toggle("sidebar-edge-visible", showEdge);
+  const toolbarBtn = $("sidebarToggle");
+  if (toolbarBtn) toolbarBtn.setAttribute("aria-expanded", isSidebarCurrentlyOpen() ? "true" : "false");
+}
+
+function clearSidebarDragTransform() {
+  const sidebar = $("sidebar");
+  if (!sidebar) return;
+  sidebar.style.transform = "";
+  document.body.classList.remove("sidebar-dragging");
+}
+
+function setSidebarOpen(open, { persist = true } = {}) {
+  const wantOpen = Boolean(open);
+  clearSidebarDragTransform();
+  if (isDrawerSidebarMode()) {
+    document.body.classList.toggle("sidebar-open", wantOpen);
     document.body.classList.remove("sidebar-collapsed");
   } else {
-    document.body.classList.toggle("sidebar-collapsed", !open);
+    document.body.classList.toggle("sidebar-collapsed", !wantOpen);
     document.body.classList.remove("sidebar-open");
   }
-  const btn = $("sidebarToggle");
-  if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
+  if (persist && !document.body.classList.contains("libraryHome")) {
+    writeSidebarPref(wantOpen);
+  }
+  syncSidebarEdgeChrome();
+  // Recenter immediately as the sidebar width animates, then again after transition.
+  centerViewerHorizontally();
+  scheduleViewerLayoutSync();
+  const sidebar = $("sidebar");
+  if (sidebar && !isDrawerSidebarMode()) {
+    const onEnd = (event) => {
+      if (event.target !== sidebar) return;
+      if (event.propertyName !== "width" && event.propertyName !== "padding") return;
+      sidebar.removeEventListener("transitionend", onEnd);
+      centerViewerHorizontally();
+      scheduleViewerLayoutSync();
+    };
+    sidebar.addEventListener("transitionend", onEnd);
+    window.setTimeout(() => {
+      sidebar.removeEventListener("transitionend", onEnd);
+      centerViewerHorizontally();
+    }, 280);
+  }
 }
 
 function toggleSidebar() {
-  const profile = getDeviceProfile?.() || {};
-  const drawer = Boolean(profile.isNarrow || profile.isTabletLike);
-  if (drawer) {
-    setSidebarOpen(!document.body.classList.contains("sidebar-open"));
-  } else {
-    setSidebarOpen(document.body.classList.contains("sidebar-collapsed"));
-  }
+  setSidebarOpen(!isSidebarCurrentlyOpen());
 }
 
 function exitPresentation() {
+  const wasPresent = document.body.classList.contains("presentation");
   document.body.classList.remove("presentation");
-  if (document.fullscreenElement) document.exitFullscreen?.();
+  if (document.fullscreenElement) {
+    document.exitFullscreen?.().catch(() => {});
+  }
+  syncSidebarEdgeChrome();
+  if (wasPresent) scheduleViewerLayoutSync();
+}
+
+async function enterPresentation() {
+  document.body.classList.add("presentation");
+  setSidebarOpen(false, { persist: false });
+  syncSidebarEdgeChrome();
+  try {
+    const req = document.documentElement.requestFullscreen?.();
+    if (req && typeof req.then === "function") await req;
+  } catch {
+    status("Presentation mode (fullscreen unavailable). Press Esc or the X to exit.");
+  }
+  scheduleViewerLayoutSync();
+}
+
+function wireSidebarEdgeGestures() {
+  const strip = $("sidebarEdgeStrip");
+  const sidebar = $("sidebar");
+  if (!strip || !sidebar || strip.dataset.edgeWired === "1") return;
+  strip.dataset.edgeWired = "1";
+
+  const inkTools = new Set(["draw", "erase", "highlight", "redact", "sticker", "formtext", "formcheck", "sigfield"]);
+  let tracking = false;
+  let mode = null; // "open" | "close"
+  let startX = 0;
+  let startY = 0;
+  let lastX = 0;
+  let lastT = 0;
+  let velocity = 0;
+  let pointerId = null;
+  let sidebarWidth = 280;
+
+  const drawerOk = () => isDrawerSidebarMode()
+    && !document.body.classList.contains("libraryHome")
+    && !document.body.classList.contains("presentation");
+
+  const measureWidth = () => {
+    const rect = sidebar.getBoundingClientRect();
+    sidebarWidth = Math.max(180, rect.width || Math.min(320, window.innerWidth * 0.88));
+  };
+
+  const setDragX = (tx) => {
+    const clamped = Math.max(-sidebarWidth, Math.min(0, tx));
+    sidebar.style.transform = `translateX(${clamped}px)`;
+    document.body.classList.add("sidebar-dragging");
+  };
+
+  const endListeners = () => {
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", onUp);
+    window.removeEventListener("pointercancel", onUp);
+  };
+
+  const finishDrag = (shouldOpen) => {
+    tracking = false;
+    mode = null;
+    pointerId = null;
+    endListeners();
+    clearSidebarDragTransform();
+    setSidebarOpen(shouldOpen);
+  };
+
+  const onMove = (event) => {
+    if (!tracking || event.pointerId !== pointerId) return;
+    const now = performance.now();
+    const dt = Math.max(1, now - lastT);
+    velocity = (event.clientX - lastX) / dt;
+    lastX = event.clientX;
+    lastT = now;
+    const dx = event.clientX - startX;
+    const dy = event.clientY - startY;
+    if (Math.abs(dy) > Math.abs(dx) * 1.4 && Math.abs(dy) > 24) {
+      // Vertical scroll intent — cancel drawer drag.
+      finishDrag(mode === "close");
+      return;
+    }
+    if (mode === "open") {
+      setDragX(-sidebarWidth + Math.max(0, dx));
+    } else if (mode === "close") {
+      setDragX(Math.min(0, dx));
+    }
+  };
+
+  const onUp = (event) => {
+    if (!tracking || event.pointerId !== pointerId) return;
+    const dx = event.clientX - startX;
+    const progress = mode === "open"
+      ? Math.max(0, dx) / sidebarWidth
+      : Math.max(0, -dx) / sidebarWidth;
+    const flickOpen = velocity > 0.45;
+    const flickClose = velocity < -0.45;
+    let shouldOpen = isSidebarCurrentlyOpen();
+    if (mode === "open") shouldOpen = flickOpen || progress > 0.32;
+    if (mode === "close") shouldOpen = !(flickClose || progress > 0.32);
+    try {
+      (event.target === strip ? strip : sidebar).releasePointerCapture?.(event.pointerId);
+    } catch {
+      /* ignore */
+    }
+    finishDrag(shouldOpen);
+  };
+
+  const begin = (event, nextMode) => {
+    if (!drawerOk()) return;
+    if (event.pointerType === "pen" && inkTools.has(state.tool)) return;
+    tracking = true;
+    mode = nextMode;
+    pointerId = event.pointerId;
+    startX = event.clientX;
+    startY = event.clientY;
+    lastX = event.clientX;
+    lastT = performance.now();
+    velocity = 0;
+    measureWidth();
+    document.body.classList.add("sidebar-dragging");
+    if (nextMode === "open") setDragX(-sidebarWidth);
+    else setDragX(0);
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      /* ignore */
+    }
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  };
+
+  strip.addEventListener("pointerdown", (event) => {
+    if (isSidebarCurrentlyOpen()) return;
+    begin(event, "open");
+  });
+
+  sidebar.addEventListener("pointerdown", (event) => {
+    if (!drawerOk() || !isSidebarCurrentlyOpen()) return;
+    if (event.target.closest("button,input,a,.thumb-handle")) return;
+    begin(event, "close");
+  });
 }
 
 async function loadPdf(arrayBuffer, password = "") {
   setDebugStage("loadPdf:start");
-  hideDriveLibraryView();
-  setSidebarOpen(true);
-  pagesEl.innerHTML = "";
-  thumbsEl.innerHTML = "";
-  resultsEl.innerHTML = "";
-  status("Opening PDF...");
-  const loadingTask = pdfjsLib.getDocument({
-    data: arrayBuffer.slice(0),
-    password: password || undefined,
-  });
-  state.pdfDoc = await loadingTask.promise;
-  setDebugStage(`loadPdf:opened:${state.pdfDoc?.numPages || 0}p`);
-  await renderPages();
-  await buildOutline();
-  await extractText();
-  status(`Opened ${state.pdfName || "PDF"} · ${state.pdfDoc.numPages} page(s).`);
+  suppressViewerLayoutSync = true;
+  window.clearTimeout(viewerLayoutSyncTimer);
+  if (viewerLayoutSyncRaf) {
+    cancelAnimationFrame(viewerLayoutSyncRaf);
+    viewerLayoutSyncRaf = 0;
+  }
+  try {
+    hideDriveLibraryView();
+    applySidebarForDocumentSurface();
+    pagesEl.innerHTML = "";
+    thumbsEl.innerHTML = "";
+    resultsEl.innerHTML = "";
+    if (viewer) {
+      viewer.scrollTop = 0;
+      viewer.scrollLeft = 0;
+    }
+    status("Opening PDF...");
+    const loadingTask = pdfjsLib.getDocument({
+      data: arrayBuffer.slice(0),
+      password: password || undefined,
+    });
+    state.pdfDoc = await loadingTask.promise;
+    setDebugStage(`loadPdf:opened:${state.pdfDoc?.numPages || 0}p`);
+    if (state.viewerFitMode === "width") {
+      await fitWidthToViewer({ keepMode: true });
+      centerViewerOnOpen();
+    } else if (state.viewerFitMode === "page") {
+      await fitPageToViewer({ keepMode: true });
+      centerViewerOnOpen();
+    } else {
+      await renderPages({ centerScroll: true });
+    }
+    await buildOutline();
+    await extractText();
+    status(`Opened ${state.pdfName || "PDF"} · ${state.pdfDoc.numPages} page(s).`);
+  } finally {
+    suppressViewerLayoutSync = false;
+  }
 }
 
 function showSidebarTab(name) {
@@ -1546,7 +2260,8 @@ function syncLibrarySidebarVisibility() {
     isBoardMode: isBoardMode(),
   });
   document.body.classList.toggle("libraryHome", hide);
-  if (hide) setSidebarOpen(false);
+  if (hide) setSidebarOpen(false, { persist: false });
+  else syncSidebarEdgeChrome();
 }
 
 function showDriveLibraryView({ refresh = true } = {}) {
@@ -1556,10 +2271,11 @@ function showDriveLibraryView({ refresh = true } = {}) {
   const boardEl = $("board");
   if (boardEl) boardEl.classList.add("hidden");
   document.body.classList.remove("boardMode");
+  markLastSessionLibrary();
   syncLibrarySidebarVisibility();
   updateDriveLibraryChrome();
-  if (refresh) refreshDriveLibraryViews().catch((error) => handleError(error, "Could not load Drive library."));
-  status(isDriveConnected() ? "Drive library — pick a PDF or board." : "Connect Google Drive to use it as your file backend.");
+  if (refresh) refreshDriveLibraryViews().catch((error) => handleError(error, "Could not load workspace."));
+  status(isDriveConnected() ? "Workspace — choose a document to continue." : "Workspace — open a document or connect sync when you’re ready.");
 }
 
 function hideDriveLibraryView() {
@@ -1567,6 +2283,28 @@ function hideDriveLibraryView() {
   emptyEl.classList.add("hidden");
   if (!isBoardMode()) pagesEl.classList.remove("hidden");
   syncLibrarySidebarVisibility();
+  applySidebarForDocumentSurface();
+  scheduleViewerLayoutSync();
+}
+
+async function continueFromLibrary() {
+  if (state.pdfDoc) {
+    hideDriveLibraryView();
+    showSidebarTab("thumbs");
+    status(`Continuing ${state.pdfName || "document"}.`);
+    return;
+  }
+  const meta = peekBoardSessionMeta();
+  if (meta?.columns?.length) {
+    const data = await loadBoardSession();
+    if (data?.columns?.length) {
+      hideDriveLibraryView();
+      await enterBoardMode({ restore: data });
+      status(`Continuing board “${data.name || "Untitled board"}”.`);
+      return;
+    }
+  }
+  status("Nothing to continue — open a document or board.");
 }
 
 function updateDriveLibraryChrome() {
@@ -1575,25 +2313,31 @@ function updateDriveLibraryChrome() {
   const statusEl = $("driveLibraryStatus");
   const connectBtn = $("driveLibraryConnectBtn");
   const lead = $("driveLibraryLead");
+  const continueBtn = $("libraryContinueBtn");
+  if (continueBtn) {
+    const canContinue = Boolean(state.pdfDoc) || Boolean(peekBoardSessionMeta()?.columns?.length);
+    continueBtn.classList.toggle("hidden", !canContinue);
+    continueBtn.disabled = !canContinue;
+  }
   if (connectBtn) {
-    connectBtn.textContent = connected ? "Account settings" : "Connect Drive";
+    connectBtn.textContent = connected ? "Account" : "Connect sync";
     connectBtn.classList.toggle("primary", !connected);
   }
   if (statusEl) {
     if (!canUseGoogleDrive() && !window.electronAPI) {
-      statusEl.textContent = "Open via Start-Web.bat or the desktop app to use Drive.";
+      statusEl.textContent = "Open via Start-Web.bat or the desktop app for cloud sync.";
     } else if (connected && account) {
-      statusEl.textContent = `Signed in as ${account.email} · folder “Offline PDF Editor”`;
+      statusEl.textContent = `Signed in as ${account.email}`;
     } else if (account?.email) {
-      statusEl.textContent = `Signed in as ${account.email} — refreshing Drive access…`;
+      statusEl.textContent = `Signed in as ${account.email} — refreshing…`;
     } else {
-      statusEl.textContent = "Not connected — Connect Drive to browse your PDFs.";
+      statusEl.textContent = "Not connected — sync is optional.";
     }
   }
   if (lead) {
     lead.textContent = connected
-      ? "Your Google Drive folder is the library. Open a file to edit, or save from the editor to update it."
-      : "Google Drive is your file backend. Connect once, then open and save PDFs here — same files on phone and desktop.";
+      ? "Your synced documents are ready. Open one to edit, or save from the editor anytime."
+      : "Pick up where you left off, or open a document to start editing.";
   }
 }
 
@@ -1612,9 +2356,36 @@ async function openDriveDocInEditor(doc) {
   return runTask("driveOpen", async () => {
     const opened = await openDriveDocument(doc);
     await openPdfFromArrayBuffer(opened.pdfName, opened.pdfBytes);
-    if (opened.project?.annotations) {
-      executeCommand({ type: "replaceAll", annotations: opened.project.annotations || [] });
+    let localProject = null;
+    try {
+      const raw = localStorage.getItem(projectStorageKey());
+      localProject = raw ? JSON.parse(raw) : null;
+    } catch {
+      localProject = null;
     }
+    const winner = resolveProjectMerge(localProject, opened.project || null);
+    applyProjectAnnotationsQuiet(winner);
+    if (winner) {
+      try {
+        localStorage.setItem(
+          projectStorageKey(),
+          JSON.stringify({
+            app: "Chrome-like Offline PDF Editor",
+            version: 4,
+            pdfName: state.pdfName,
+            pdfFingerprint: state.pdfFingerprint,
+            zoom: state.zoom,
+            rotation: state.rotation,
+            twoPage: state.twoPage,
+            savedAt: winner.savedAt || winner.drive?.savedAt || new Date().toISOString(),
+            annotations: state.annotations,
+          }),
+        );
+      } catch {
+        /* ignore quota */
+      }
+    }
+    state.dirty = false;
     state._drivePdfFileId = opened.pdfFileId;
     state._driveProjectFileId = opened.projectFileId;
     hideDriveLibraryView();
@@ -1636,11 +2407,24 @@ function filteredDriveBoards() {
 async function openDriveBoardInEditor(boardMeta) {
   if (!boardMeta?.id) return;
   return runTask("driveOpenBoard", async () => {
+    if (state.pdfDoc || state.pdfBytes) {
+      const ok = !state.dirty || window.confirm("Leave the current PDF and open this board?");
+      if (!ok) return;
+    }
+    if (isBoardMode() && isBoardDirty()) {
+      const ok = window.confirm("Replace the current board with the Drive board? Unsaved board changes stay in local session until saved.");
+      if (!ok) return;
+    }
     const opened = await openBoardFromDrive(boardMeta.id);
     if (isBoardMode()) await exitBoardMode({ clearSession: false });
-    // Clear single-doc view
+    resetForNewPdf();
     state.pdfBytes = null;
     state.pdfDoc = null;
+    state.pdfName = "";
+    state.pdfFingerprint = "";
+    state._drivePdfFileId = null;
+    state._driveProjectFileId = null;
+    updateFileNameLabel();
     pagesEl.innerHTML = "";
     thumbsEl.innerHTML = "";
     hideDriveLibraryView();
@@ -1657,15 +2441,15 @@ function renderDriveLibraryGrid() {
   const boards = filteredDriveBoards();
   if (!isDriveConnected()) {
     grid.innerHTML = `<div class="driveCard" style="cursor:default;grid-column:1/-1">
-      <div class="driveCardName">Connect Google Drive</div>
-      <div class="driveCardMeta">Account → paste Client ID → Connect. Then your PDFs and boards appear here as the app library.</div>
+      <div class="driveCardName">Sync is optional</div>
+      <div class="driveCardMeta">Connect from Account when you want the same documents on phone and desktop. Or just open something from this device.</div>
     </div>`;
     return;
   }
   if (!(state.driveDocs || []).length && !(state.driveBoards || []).length) {
     grid.innerHTML = `<div class="driveCard" style="cursor:default;grid-column:1/-1">
-      <div class="driveCardName">No PDFs or boards in Drive yet</div>
-      <div class="driveCardMeta">Open a local PDF or New Board, then Save to Drive — it will show up in this library.</div>
+      <div class="driveCardName">Nothing here yet</div>
+      <div class="driveCardMeta">Open a document or start a board, then save — it will show up in your workspace.</div>
     </div>`;
     return;
   }
@@ -1688,6 +2472,11 @@ function renderDriveLibraryGrid() {
     card.querySelector(".driveCardName").textContent = board.name || "Untitled board";
     card.querySelector(".driveCardMeta").textContent = `${board.modifiedTime ? new Date(board.modifiedTime).toLocaleString() : "Unknown date"} · board`;
     card.onclick = () => {
+      if (isBoardMode() && getBoard()?.driveFolderId && board.id === getBoard().driveFolderId) {
+        hideDriveLibraryView();
+        status(`Board “${board.name || "Untitled board"}” is already open.`);
+        return;
+      }
       openDriveBoardInEditor(board).catch((error) => handleError(error, "Failed to open Drive board."));
     };
     grid.append(card);
@@ -1703,6 +2492,13 @@ function renderDriveLibraryGrid() {
     card.querySelector(".driveCardName").textContent = doc.name || "Untitled.pdf";
     card.querySelector(".driveCardMeta").textContent = `${doc.modifiedTime ? new Date(doc.modifiedTime).toLocaleString() : "Unknown date"} · ${formatDriveBytes(doc.size)}`;
     card.onclick = () => {
+      const fp = doc.appProperties?.fingerprint || "";
+      if (state.pdfDoc && (doc.id === state._drivePdfFileId || (fp && fp === state.pdfFingerprint))) {
+        hideDriveLibraryView();
+        showSidebarTab("thumbs");
+        status(`${doc.name || "PDF"} is already open.`);
+        return;
+      }
       openDriveDocInEditor(doc).catch((error) => handleError(error, "Failed to open Drive PDF."));
     };
     grid.append(card);
@@ -1716,7 +2512,7 @@ function renderDriveSidebarList() {
   const boards = filteredDriveBoards();
   list.innerHTML = "";
   if (!isDriveConnected()) {
-    list.innerHTML = `<p id="driveSidebarEmpty" class="mini">Connect Google Drive in Account (or Library) to browse files here.</p>`;
+    list.innerHTML = `<p id="driveSidebarEmpty" class="mini">Connect sync in Account (or Home) to see documents here.</p>`;
     return;
   }
   if (!(state.driveDocs || []).length && !(state.driveBoards || []).length) {
@@ -1987,32 +2783,24 @@ async function openRecentPdf(item) {
     return;
   }
 
-  // Prefer Drive when linked and connected
-  if (item.drivePdfFileId && isDriveConnected()) {
-    await openDriveDocInEditor({
-      id: item.drivePdfFileId,
-      name: item.pdfName,
-      projectFileId: item.driveProjectFileId || null,
-    });
-    return;
-  }
+  const openFromCache = async () => {
+    const cached = await getDb(recentCacheKey(item.fingerprint));
+    if (cached instanceof ArrayBuffer || cached?.buffer instanceof ArrayBuffer) {
+      const arrayBuffer = cached instanceof ArrayBuffer ? cached : cached.buffer;
+      state._drivePdfFileId = item.drivePdfFileId || null;
+      state._driveProjectFileId = item.driveProjectFileId || null;
+      await openPdfFromArrayBuffer(item.pdfName || "Recent.pdf", arrayBuffer.slice(0));
+      hideDriveLibraryView();
+      showSidebarTab("thumbs");
+      status(`Reopened ${item.pdfName} from recent cache.`);
+      return true;
+    }
+    return false;
+  };
 
-  // Local offline cache (last few PDFs)
-  const cached = await getDb(recentCacheKey(item.fingerprint));
-  if (cached instanceof ArrayBuffer || cached?.buffer instanceof ArrayBuffer) {
-    const arrayBuffer = cached instanceof ArrayBuffer ? cached : cached.buffer;
-    state._drivePdfFileId = item.drivePdfFileId || null;
-    state._driveProjectFileId = item.driveProjectFileId || null;
-    await openPdfFromArrayBuffer(item.pdfName || "Recent.pdf", arrayBuffer.slice(0));
-    hideDriveLibraryView();
-    showSidebarTab("thumbs");
-    status(`Reopened ${item.pdfName} from recent cache.`);
-    return;
-  }
-
-  // Fall back to last-session bytes if fingerprint matches
-  const sessionRaw = localStorage.getItem("chromeLikePdf.lastSession");
-  if (sessionRaw) {
+  const openFromSessionBytes = async () => {
+    const sessionRaw = localStorage.getItem("chromeLikePdf.lastSession");
+    if (!sessionRaw) return false;
     try {
       const session = JSON.parse(sessionRaw);
       if (session.pdfFingerprint === item.fingerprint) {
@@ -2023,13 +2811,35 @@ async function openRecentPdf(item) {
           hideDriveLibraryView();
           showSidebarTab("thumbs");
           status(`Reopened ${item.pdfName} from local session.`);
-          return;
+          return true;
         }
       }
     } catch {
-      /* continue to error */
+      /* continue */
+    }
+    return false;
+  };
+
+  // Prefer Drive when online and linked; fall through to cache on failure/offline.
+  const online = typeof navigator === "undefined" || navigator.onLine !== false;
+  if (item.drivePdfFileId && isDriveConnected() && online) {
+    try {
+      await openDriveDocInEditor({
+        id: item.drivePdfFileId,
+        name: item.pdfName,
+        projectFileId: item.driveProjectFileId || null,
+      });
+      return;
+    } catch (error) {
+      status("Drive reopen failed — trying local cache…");
+      if (await openFromCache()) return;
+      if (await openFromSessionBytes()) return;
+      throw error;
     }
   }
+
+  if (await openFromCache()) return;
+  if (await openFromSessionBytes()) return;
 
   if (item.drivePdfFileId) {
     throw new Error("Connect Google Drive to reopen this file, or open it from the Drive tab.");
@@ -2046,6 +2856,7 @@ async function persistSession() {
     zoom: state.zoom,
     rotation: state.rotation,
     twoPage: state.twoPage,
+    viewerFitMode: state.viewerFitMode || "manual",
   }));
   localStorage.setItem(projectStorageKey(), JSON.stringify(buildProjectData()));
   scheduleDriveAutoSave();
@@ -2057,10 +2868,30 @@ async function autoLoadProject() {
   if (!raw) return;
   try {
     const parsed = JSON.parse(raw);
-    executeCommand({ type: "replaceAll", annotations: parsed.annotations || [] });
+    applyProjectAnnotationsQuiet(parsed);
   } catch (error) {
     handleError(error, "Saved local project is corrupted. Ignored.");
   }
+}
+
+/** Apply project annotations without pushHistory / dirty (open & restore paths). */
+function applyProjectAnnotationsQuiet(project) {
+  if (!project) {
+    state.annotations = [];
+    state.history = [];
+    state.redoStack = [];
+    state.selectedId = null;
+    state.dirty = false;
+    scheduleRenderAnnotations();
+    return;
+  }
+  state.annotations = (project.annotations || []).map(cleanAnnotation).filter(Boolean);
+  state.history = [];
+  state.redoStack = [];
+  state.selectedId = null;
+  state.dirty = false;
+  sanitizeAllAnnotations();
+  scheduleRenderAnnotations();
 }
 
 async function restoreLastSession() {
@@ -2068,22 +2899,44 @@ async function restoreLastSession() {
   if (!rawSession) return false;
   try {
     const session = JSON.parse(rawSession);
-    if (session?.mode === "board") return false;
+    if (session?.mode === "board" || session?.mode === "library") return false;
     const bytes = await getDb("lastPdfBytes");
     if (!(bytes instanceof ArrayBuffer) && !(bytes?.buffer instanceof ArrayBuffer)) return false;
     const arrayBuffer = bytes instanceof ArrayBuffer ? bytes : bytes.buffer;
+    const fingerprint = await sha256(arrayBuffer);
+    if (session.pdfFingerprint && session.pdfFingerprint !== fingerprint) {
+      try {
+        await deleteDb("lastPdfBytes");
+      } catch {
+        /* ignore */
+      }
+      return false;
+    }
     state.pdfName = session.pdfName || "Restored PDF";
     updateFileNameLabel();
     state.pdfBytes = arrayBuffer.slice(0);
-    state.pdfFingerprint = await sha256(arrayBuffer);
-    if (session.pdfFingerprint && session.pdfFingerprint !== state.pdfFingerprint) return false;
+    state.pdfFingerprint = fingerprint;
     state.zoom = session.zoom || 1.5;
     state.rotation = session.rotation || 0;
     state.twoPage = Boolean(session.twoPage);
+    state.viewerFitMode = session.viewerFitMode === "width" || session.viewerFitMode === "page"
+      ? session.viewerFitMode
+      : "manual";
     $("twoPageBtn").classList.toggle("active", state.twoPage);
     syncZoomSelect();
-    await loadPdf(arrayBuffer);
+    state.pdfPassword = "";
+    try {
+      await loadPdf(arrayBuffer);
+    } catch (error) {
+      const needsPassword = /password/i.test(`${error?.name || ""} ${error?.message || ""}`);
+      if (!needsPassword) throw error;
+      const pw = prompt("This restored PDF is password protected. Enter password:") || "";
+      if (!pw) return false;
+      state.pdfPassword = pw;
+      await loadPdf(arrayBuffer, pw);
+    }
     await autoLoadProject();
+    state.dirty = false;
     status(`Restored ${state.pdfName}.`);
     recordRecentPdf({ edited: false, cacheBytes: true }).catch(() => {});
     return true;
@@ -2233,13 +3086,71 @@ async function chooseStickerExportMode() {
   });
 }
 
+/** Helvetica/WinAnsi-safe draw; strips unsupported glyphs (emoji/CJK) on failure. */
+function drawTextSafe(page, text, opts) {
+  const raw = String(text ?? "");
+  if (!raw) return;
+  try {
+    page.drawText(raw, opts);
+    return;
+  } catch {
+    /* fall through */
+  }
+  const cleaned = raw.replace(/[^\t\n\r\x20-\x7E\xA0-\xFF]/g, "");
+  if (!cleaned) return;
+  try {
+    page.drawText(cleaned, opts);
+  } catch {
+    /* skip unsupported text */
+  }
+}
+
+function textWidthSafe(font, text, size) {
+  const raw = String(text ?? "");
+  try {
+    return font.widthOfTextAtSize(raw, size);
+  } catch {
+    const cleaned = raw.replace(/[^\t\n\r\x20-\x7E\xA0-\xFF]/g, "");
+    try {
+      return font.widthOfTextAtSize(cleaned, size);
+    } catch {
+      return 0;
+    }
+  }
+}
+
+async function ensurePlainPdfSourceBytes(pdfBytes) {
+  if (!state.pdfPassword) {
+    return pdfBytes instanceof Uint8Array ? pdfBytes : new Uint8Array(pdfBytes);
+  }
+  if (!state.pdfDoc) {
+    throw new Error("This PDF is encrypted. Open it with the password, then export again.");
+  }
+  status("Decrypting PDF for export (rebuilding plaintext pages)…");
+  try {
+    return await rebuildPdfAsPlainBytes(pdfBytes, {
+      password: state.pdfPassword,
+      pdfJsDoc: state.pdfDoc,
+      scale: 1.75,
+      format: "jpeg",
+      quality: 0.92,
+    });
+  } catch (error) {
+    throw new Error(
+      error?.message ||
+        "Could not decrypt this PDF for export. Check the password and try again.",
+    );
+  }
+}
+
 async function buildAnnotatedPdfBytes({ stickerExport = "omit" } = {}) {
   const { PDFDocument, rgb, StandardFonts } = PDFLib;
-  let sourceBytes = state.pdfBytes;
   const hasRedacts = state.annotations.some((a) => a.type === "redact");
+  let sourceBytes;
   if (hasRedacts && state.pdfDoc) {
     status("Secure redacting pages (flattening)…");
     const scaled = scaleRedactAnnsForBurn(state.annotations, state.zoom, 2);
+    // Pass original bytes; burn rebuilds via pdf.js when encrypted (no ignoreEncryption).
     sourceBytes = await burnRedactedPages({
       pdfBytes: state.pdfBytes,
       pdfJsDoc: state.pdfDoc,
@@ -2248,10 +3159,10 @@ async function buildAnnotatedPdfBytes({ stickerExport = "omit" } = {}) {
       rotation: state.rotation,
       PDFLib,
     });
+  } else {
+    sourceBytes = await ensurePlainPdfSourceBytes(state.pdfBytes);
   }
-  const output = await PDFDocument.load(sourceBytes.slice(0), {
-    ignoreEncryption: Boolean(state.pdfPassword),
-  });
+  const output = await PDFDocument.load(sourceBytes.slice(0));
   const font = await output.embedFont(StandardFonts.Helvetica);
   const form = output.getForm();
   let formFieldCount = 0;
@@ -2289,7 +3200,7 @@ async function buildAnnotatedPdfBytes({ stickerExport = "omit" } = {}) {
       const textRgb = cssColorToRgb(annotation.color || "#111827", rgb, rgb(0.07, 0.09, 0.16));
       const pad = annotation.type === "changetext" ? 1 * unit : 4 * unit;
       String(annotation.text || "").split("\n").forEach((line, index) => {
-        page.drawText(line, {
+        drawTextSafe(page, line, {
           x: x + pad,
           y: y + h - size - pad - index * size * 1.25,
           size,
@@ -2307,8 +3218,8 @@ async function buildAnnotatedPdfBytes({ stickerExport = "omit" } = {}) {
       const size = Math.max(10, (annotation.fontSize || 48) * unit);
       const textRgb = cssColorToRgb(annotation.color || "#111827", rgb, rgb(0.07, 0.09, 0.16));
       const label = String(annotation.text || "WATERMARK");
-      const textWidth = font.widthOfTextAtSize(label, size);
-      page.drawText(label, {
+      const textWidth = textWidthSafe(font, label, size);
+      drawTextSafe(page, label, {
         x: x + Math.max(0, (w - textWidth) / 2),
         y: y + Math.max(0, (h - size) / 2),
         size,
@@ -2351,7 +3262,7 @@ async function buildAnnotatedPdfBytes({ stickerExport = "omit" } = {}) {
     } else if (annotation.type === "sigfield") {
       const label = String(annotation.label || "Sign here");
       const labelSize = Math.max(7, 9 * unit);
-      page.drawText(label, {
+      drawTextSafe(page, label, {
         x: x + 2,
         y: y + h + 2,
         size: labelSize,
@@ -2375,17 +3286,36 @@ async function buildAnnotatedPdfBytes({ stickerExport = "omit" } = {}) {
     } else if ((annotation.type === "signature" || annotation.type === "image") && annotation.imageDataUrl) {
       const image = await embedAnnotationImage(output, annotation.imageDataUrl);
       page.drawImage(image, { x, y, width: w, height: h });
-    } else if (annotation.type === "drawing" && annotation.points?.length > 1) {
+    } else if (annotation.type === "drawing" && annotation.points?.length) {
       const strokeRgb = cssColorToRgb(annotation.color || "#111827", rgb, rgb(0.06, 0.09, 0.16));
-      for (let i = 1; i < annotation.points.length; i += 1) {
-        const start = toPdf(annotation.points[i - 1].x, annotation.points[i - 1].y);
-        const end = toPdf(annotation.points[i].x, annotation.points[i].y);
-        page.drawLine({
-          start,
-          end,
-          thickness: Math.max(0.5, (annotation.stroke || 3) * unit),
+      const base = annotation.stroke || 3;
+      if (annotation.points.length === 1) {
+        const p = annotation.points[0];
+        const center = toPdf(p.x, p.y);
+        const diameter = Math.max(1, strokeWidthForPressure(base, p.p ?? 0.5) * unit);
+        page.drawCircle({
+          x: center.x,
+          y: center.y,
+          size: diameter,
           color: strokeRgb,
         });
+      } else {
+        for (let i = 1; i < annotation.points.length; i += 1) {
+          const a = annotation.points[i - 1];
+          const b = annotation.points[i];
+          const start = toPdf(a.x, a.y);
+          const end = toPdf(b.x, b.y);
+          const thickness = Math.max(
+            0.5,
+            strokeWidthForPressure(base, b.p ?? a.p ?? 0.5) * unit,
+          );
+          page.drawLine({
+            start,
+            end,
+            thickness,
+            color: strokeRgb,
+          });
+        }
       }
     }
   }
@@ -2394,8 +3324,40 @@ async function buildAnnotatedPdfBytes({ stickerExport = "omit" } = {}) {
   } catch {
     /* appearances optional if no fields */
   }
-  const bytes = await output.save();
+  const bytes = await output.save({ addDefaultPage: false });
   return { bytes, formFieldCount };
+}
+
+/** Prefer annotated bytes for protect/compress/unlock; Cancel = original only. */
+async function resolveBytesForSecurityOp(opName) {
+  const hasAnns = (state.annotations || []).length > 0;
+  if (!hasAnns) {
+    if (state.pdfPassword) {
+      return {
+        bytes: await ensurePlainPdfSourceBytes(state.pdfBytes),
+        source: "plaintext",
+      };
+    }
+    return { bytes: state.pdfBytes, source: "original" };
+  }
+  const includeAnns = window.confirm(
+    `${opName}: include current annotations?\n\nOK = annotated PDF\nCancel = original PDF only`,
+  );
+  if (!includeAnns) {
+    if (state.pdfPassword) {
+      return {
+        bytes: await ensurePlainPdfSourceBytes(state.pdfBytes),
+        source: "plaintext",
+      };
+    }
+    return { bytes: state.pdfBytes, source: "original" };
+  }
+  if (!confirmSecureRedactExportIfNeeded()) {
+    throw new Error(`${opName} cancelled.`);
+  }
+  status(`Building annotated PDF for ${opName}…`);
+  const { bytes } = await buildAnnotatedPdfBytes({ stickerExport: "omit" });
+  return { bytes, source: "plaintext" };
 }
 
 function buildSigningRequestManifest() {
@@ -2472,6 +3434,8 @@ async function exportBoardActiveColumn() {
     pageInfo: state.pageInfo,
     dirty: state.dirty,
     pdfFingerprint: state.pdfFingerprint,
+    zoom: state.zoom,
+    rotation: state.rotation,
   };
   state.pdfBytes = col.pdfBytes;
   state.pdfName = col.pdfName;
@@ -2479,10 +3443,16 @@ async function exportBoardActiveColumn() {
   state.pdfDoc = col.pdfDoc;
   state.pageInfo = col.pageInfo || [];
   state.pdfFingerprint = col.pdfFingerprint || "";
+  state.zoom = Number(col.zoom) || state.zoom || 1.25;
+  state.rotation = Number(col.rotation) || 0;
   try {
     pruneEmptyTextAnnotations({ keepSelected: false });
     const stickerExport = await chooseStickerExportMode();
     if (stickerExport == null) {
+      status("Export cancelled.");
+      return;
+    }
+    if (!confirmSecureRedactExportIfNeeded()) {
       status("Export cancelled.");
       return;
     }
@@ -2507,6 +3477,8 @@ async function exportBoardActiveColumn() {
     state.pageInfo = prev.pageInfo;
     state.dirty = prev.dirty;
     state.pdfFingerprint = prev.pdfFingerprint;
+    state.zoom = prev.zoom;
+    state.rotation = prev.rotation;
   }
 }
 
@@ -2554,6 +3526,10 @@ async function exportForSigning() {
     return alert("Place at least one Sign Field (drag with the Sign Field tool), then export again.");
   }
   pruneEmptyTextAnnotations({ keepSelected: false });
+  if (!confirmSecureRedactExportIfNeeded()) {
+    status("Export cancelled.");
+    return;
+  }
   status("Building signature request package…");
   try {
     const { bytes, formFieldCount } = await buildAnnotatedPdfBytes();
@@ -2680,11 +3656,13 @@ async function openPdfFromArrayBuffer(fileName, arrayBuffer, password = "") {
     await loadPdf(arrayBuffer, pw);
   }
   await autoLoadProject();
+  state.dirty = false;
   await persistSession();
 }
 
 function pdfLibLoadOptions() {
-  return state.pdfPassword ? { ignoreEncryption: true } : {};
+  // Encrypted PDFs must be rebuilt via rebuildPdfAsPlainBytes — never ignoreEncryption.
+  return {};
 }
 
 
@@ -2718,8 +3696,18 @@ function setupDropZone() {
 
 async function checkOcrAsset(url) {
   try {
-    const res = await fetch(url, { method: "HEAD", cache: "no-store" });
-    return res.ok;
+    const head = await fetch(url, { method: "HEAD", cache: "no-store" });
+    if (head.ok) return true;
+  } catch {
+    /* some hosts reject HEAD — fall through */
+  }
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      cache: "no-store",
+      headers: { Range: "bytes=0-0" },
+    });
+    return res.ok || res.status === 206;
   } catch {
     return false;
   }
@@ -2745,7 +3733,76 @@ function openModal(id) {
 }
 
 function closeModal(id) {
-  $(id).style.display = "none";
+  const el = $(id);
+  if (el) el.style.display = "none";
+  if (id === "aiModal") aiSelectionStash = "";
+}
+
+function isPanelModalOpen(id) {
+  const el = $(id);
+  if (!el) return false;
+  if (el.style.display === "flex") return true;
+  try {
+    return getComputedStyle(el).display !== "none";
+  } catch {
+    return false;
+  }
+}
+
+const PANEL_MODAL_IDS = [
+  "docOpsModal",
+  "convertModal",
+  "securityModal",
+  "aiModal",
+  "accountModal",
+  "compareModal",
+  "watermarkModal",
+  "shareDriveModal",
+  "stickerExportModal",
+  "phoneDrawModal",
+];
+
+/** Close the first visible panel modal. Returns true if one was closed. */
+function closeTopPanelModal() {
+  for (const id of PANEL_MODAL_IDS) {
+    if (!isPanelModalOpen(id)) continue;
+    closeModal(id);
+    return true;
+  }
+  return false;
+}
+
+let aiSelectionStash = "";
+
+/**
+ * Apply Doc Ops PDF bytes, then remap annotations only after load succeeds.
+ * Restores annotations (+ prior PDF) if reload fails.
+ */
+async function applyDocOpsBytes(bytes, remapFn) {
+  const annSnap = cloneAnnotations(state.annotations);
+  const bytesSnap = state.pdfBytes;
+  const fpSnap = state.pdfFingerprint;
+  try {
+    await replacePdfFromDocOps(bytes);
+    if (typeof remapFn === "function") {
+      remapFn();
+      scheduleRenderAnnotations();
+      await persistSession();
+    }
+  } catch (error) {
+    state.annotations = annSnap;
+    if (bytesSnap) {
+      state.pdfBytes = bytesSnap;
+      state.pdfFingerprint = fpSnap;
+      try {
+        await loadPdf(bytesSnap.slice(0), state.pdfPassword);
+      } catch {
+        /* ignore secondary restore errors */
+      }
+    }
+    scheduleRenderAnnotations();
+    throw error;
+  }
 }
 
 function ensureDocOpsStripWired() {
@@ -2793,7 +3850,7 @@ function ensureDocOpsStripWired() {
     const [moved] = next.splice(from, 1);
     next.splice(to, 0, moved);
     docOpsOrder = next;
-    renderDocOpsStrip();
+    runDocOpsStrip(() => renderDocOpsStrip());
   });
 }
 
@@ -2854,20 +3911,23 @@ function initDocOpsPanel() {
   }
   setDocOpsToolbarDisabled(false);
   ensureDocOpsStripWired();
-  renderDocOpsStrip();
+  runDocOpsStrip(() => renderDocOpsStrip());
 }
 
 async function renderDocOpsStrip() {
   const strip = $("docOpsStrip");
   if (!strip || !state.pdfDoc) return;
+  const token = docOpsStripGate.bump();
   strip.innerHTML = "";
   if (!docOpsOrder.length) return;
   ensureDocOpsStripWired();
 
   for (let slot = 0; slot < docOpsOrder.length; slot += 1) {
+    if (!docOpsStripGate.isCurrent(token)) return;
     const orig = docOpsOrder[slot];
     const pageNum = orig + 1;
     const page = await state.pdfDoc.getPage(pageNum);
+    if (!docOpsStripGate.isCurrent(token)) return;
     const viewport = page.getViewport({ scale: 0.19, rotation: state.rotation });
     const tile = document.createElement("div");
     tile.className = "docOpsTile";
@@ -2895,8 +3955,9 @@ async function renderDocOpsStrip() {
     lab.className = "docOpsTileLabel";
     lab.textContent = `Page ${pageNum}`;
     tile.append(lab);
-    strip.append(tile);
+    if (!appendIfCurrent(docOpsStripGate, token, strip, tile)) return;
     await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
+    if (!docOpsStripGate.isCurrent(token)) return;
   }
 }
 
@@ -2961,7 +4022,7 @@ function updateAccountStatus() {
     if (!canUseGoogleDrive() && !window.electronAPI) {
       hintEl.textContent = "Drive sync needs Start-Web.bat (http://localhost) or the desktop app.";
     } else {
-      hintEl.textContent = "Drive is your library backend. Browse files from Library or the sidebar Drive tab — files stay in your Google Drive folder “Offline PDF Editor”.";
+      hintEl.textContent = "Cloud sync keeps documents in your Google Drive folder “Offline PDF Editor”. Open them from Home or the Cloud tab.";
     }
   }
   if (listEl && !isDriveConnected()) {
@@ -3282,8 +4343,11 @@ $("libraryBtn")?.addEventListener("click", async () => {
   showDriveLibraryView({ refresh: true });
   status(plan.message);
 });
+$("libraryContinueBtn")?.addEventListener("click", () => {
+  continueFromLibrary().catch((error) => handleError(error, "Could not continue editing."));
+});
 $("driveLibraryRefreshBtn")?.addEventListener("click", () => {
-  refreshDriveLibraryViews().catch((error) => handleError(error, "Drive refresh failed."));
+  refreshDriveLibraryViews().catch((error) => handleError(error, "Refresh failed."));
 });
 $("driveLibraryConnectBtn")?.addEventListener("click", () => {
   openModal("accountModal");
@@ -3320,7 +4384,14 @@ $("zoomOutBtn").onclick = async () => {
 $("rotateBtn").onclick = async () => {
   if (state.pdfDoc) rotateAnnotationsClockwise90();
   state.rotation = (state.rotation + 90) % 360;
-  if (state.pdfDoc) await renderPages();
+  if (state.pdfDoc) {
+    if (state.viewerFitMode === "width" || state.viewerFitMode === "page") {
+      await syncViewerLayout();
+    } else {
+      await renderPages();
+      centerViewerHorizontally();
+    }
+  }
   await persistSession();
 };
 $("twoPageBtn").onclick = async () => {
@@ -3337,23 +4408,24 @@ $("fitWidthBtn").onclick = async () => {
   await fitWidthToViewer();
 };
 $("fitPageBtn").onclick = async () => {
-  if (!state.pdfDoc) return;
-  const page = await state.pdfDoc.getPage(1);
-  const viewport = page.getViewport({ scale: 1, rotation: state.rotation });
-  await setZoom(Math.max(0.25, Math.min((viewer.clientWidth - 70) / viewport.width, (viewer.clientHeight - 70) / viewport.height)));
+  await fitPageToViewer();
 };
 $("presentBtn").onclick = () => {
-  document.body.classList.toggle("presentation");
   if (document.body.classList.contains("presentation")) {
-    setSidebarOpen(false);
-    document.documentElement.requestFullscreen?.();
+    exitPresentation();
   } else {
-    document.exitFullscreen?.();
+    enterPresentation().catch(() => {});
   }
 };
-$("presentExitBtn")?.addEventListener("click", exitPresentation);
+$("presentExitBtn")?.addEventListener("click", () => {
+  exitPresentation();
+});
 document.addEventListener("fullscreenchange", () => {
-  if (!document.fullscreenElement) document.body.classList.remove("presentation");
+  if (!document.fullscreenElement && document.body.classList.contains("presentation")) {
+    document.body.classList.remove("presentation");
+    syncSidebarEdgeChrome();
+  }
+  scheduleViewerLayoutSync();
 });
 $("sidebarToggle")?.addEventListener("click", (e) => {
   e.stopPropagation();
@@ -3361,8 +4433,22 @@ $("sidebarToggle")?.addEventListener("click", (e) => {
 });
 $("sidebarBackdrop")?.addEventListener("click", () => setSidebarOpen(false));
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && document.body.classList.contains("sidebar-open")) setSidebarOpen(false);
+  if (event.key !== "Escape") return;
+  if (document.body.classList.contains("presentation")) {
+    event.preventDefault();
+    exitPresentation();
+    return;
+  }
+  if (closeTopPanelModal()) {
+    event.preventDefault();
+    setMoreMenuOpen(false);
+    return;
+  }
+  setMoreMenuOpen(false);
+  if (document.body.classList.contains("sidebar-open")) setSidebarOpen(false);
 });
+wireSidebarEdgeGestures();
+syncSidebarEdgeChrome();
 $("darkBtn").onclick = () => document.body.classList.toggle("dark");
 $("setDefaultPdfBtn").onclick = async () => {
   if (!window.electronAPI?.registerAsDefaultPdf) {
@@ -3391,6 +4477,7 @@ $("securityBtn").onclick = () => openModal("securityModal");
 $("aiBtn").onclick = () => {
   const cfg = getRuntimeConfig();
   if ($("aiPreferCloud") && cfg.aiApiUrl) $("aiPreferCloud").checked = true;
+  aiSelectionStash = normalizeAiCorpus(window.getSelection()?.toString() || "");
   openModal("aiModal");
 };
 $("accountBtn").onclick = () => {
@@ -3428,27 +4515,44 @@ $("docOpsApplyOrderBtn").onclick = async () => {
   if (!state.pdfBytes || !state.pdfDoc) return status("Open a PDF first.");
   if (docOpsOrder.length !== state.pdfDoc.numPages) initDocOpsPanel();
   const orderSnapshot = [...docOpsOrder];
-  const bytes = await runTask("reorder", async (update) => {
-    update({ progress: 40, message: "Applying order..." });
-    return reorderPdf(state.pdfBytes, orderSnapshot);
-  });
-  remapAnnotationsForPageReorder(orderSnapshot);
-  await replacePdfFromDocOps(bytes);
-  initDocOpsPanel();
-  status("Document page order updated.");
+  try {
+    const bytes = await runTask("reorder", async (update) => {
+      update({ progress: 40, message: "Applying order..." });
+      return reorderPdf(state.pdfBytes, orderSnapshot);
+    });
+    await applyDocOpsBytes(bytes, () => remapAnnotationsForPageReorder(orderSnapshot));
+    initDocOpsPanel();
+    status("Document page order updated.");
+  } catch (error) {
+    handleError(error, "Could not apply page order.");
+  }
 };
 
 function selectedPagesOneBased() {
   return [...docOpsSelected].map((i) => i + 1).filter((p) => p >= 1).sort((a, b) => a - b);
 }
 
+function assertNotDeletingAllPages(pages) {
+  const total = state.pdfDoc?.numPages || 0;
+  if (pages.length >= total && total > 0) {
+    status("Cannot delete every page. Deselect at least one page.");
+    return false;
+  }
+  return true;
+}
+
 $("docOpsDeleteDownloadBtn").onclick = async () => {
   if (!state.pdfBytes) return status("Open a PDF first.");
   const pages = selectedPagesOneBased();
   if (!pages.length) return status("Select at least one thumbnail.");
-  const bytes = await runTask("deletePages", async () => deletePages(state.pdfBytes, pages));
-  downloadBlob(new Blob([bytes], { type: "application/pdf" }), `${state.pdfName.replace(/\.pdf$/i, "")}-deleted-pages.pdf`);
-  status("Exported PDF with selected pages removed.");
+  if (!assertNotDeletingAllPages(pages)) return;
+  try {
+    const bytes = await runTask("deletePages", async () => deletePages(state.pdfBytes, pages));
+    downloadBlob(new Blob([bytes], { type: "application/pdf" }), `${state.pdfName.replace(/\.pdf$/i, "")}-deleted-pages.pdf`);
+    status("Exported PDF with selected pages removed.");
+  } catch (error) {
+    handleError(error, "Could not delete pages.");
+  }
 };
 
 $("docOpsDeleteApplyBtn").onclick = async () => {
@@ -3456,11 +4560,15 @@ $("docOpsDeleteApplyBtn").onclick = async () => {
   const oldNumPages = state.pdfDoc?.numPages || 0;
   const pages = selectedPagesOneBased();
   if (!pages.length) return status("Select at least one thumbnail.");
-  const bytes = await runTask("deletePages", async () => deletePages(state.pdfBytes, pages));
-  remapAnnotationsAfterPagesDeleted(oldNumPages, pages);
-  await replacePdfFromDocOps(bytes);
-  initDocOpsPanel();
-  status("Selected pages removed from the open document.");
+  if (!assertNotDeletingAllPages(pages)) return;
+  try {
+    const bytes = await runTask("deletePages", async () => deletePages(state.pdfBytes, pages));
+    await applyDocOpsBytes(bytes, () => remapAnnotationsAfterPagesDeleted(oldNumPages, pages));
+    initDocOpsPanel();
+    status("Selected pages removed from the open document.");
+  } catch (error) {
+    handleError(error, "Could not delete pages.");
+  }
 };
 
 $("docOpsDupDownloadBtn").onclick = async () => {
@@ -3563,10 +4671,15 @@ async function runRotateSelected(delta) {
   if (!state.pdfBytes) return status("Open a PDF first.");
   const pages = selectedPagesOneBased();
   if (!pages.length) return status("Select at least one thumbnail to rotate.");
-  const bytes = await runTask("rotatePages", async () => rotatePages(state.pdfBytes, pages, delta));
-  await replacePdfFromDocOps(bytes);
-  initDocOpsPanel();
-  status(`Rotated ${pages.length} page(s) by ${delta}°.`);
+  const sizeSnap = snapshotPageSizesByPage();
+  try {
+    const bytes = await runTask("rotatePages", async () => rotatePages(state.pdfBytes, pages, delta));
+    await applyDocOpsBytes(bytes, () => rotateAnnotationsOnPages(pages, delta, sizeSnap));
+    initDocOpsPanel();
+    status(`Rotated ${pages.length} page(s) by ${delta}°.`);
+  } catch (error) {
+    handleError(error, "Could not rotate pages.");
+  }
 }
 
 $("docOpsRotateCwBtn").onclick = () => runRotateSelected(90);
@@ -3576,11 +4689,14 @@ $("docOpsBlankAfterBtn").onclick = async () => {
   if (!state.pdfBytes) return status("Open a PDF first.");
   const pages = selectedPagesOneBased();
   const targets = pages.length ? pages : [state.pdfDoc?.numPages || 1];
-  const bytes = await runTask("insertBlank", async () => insertBlankAfterPages(state.pdfBytes, targets));
-  remapAnnotationsAfterBlankInserts(targets);
-  await replacePdfFromDocOps(bytes);
-  initDocOpsPanel();
-  status(pages.length ? "Blank page inserted after each selection." : "Blank page appended at the end.");
+  try {
+    const bytes = await runTask("insertBlank", async () => insertBlankAfterPages(state.pdfBytes, targets));
+    await applyDocOpsBytes(bytes, () => remapAnnotationsAfterBlankInserts(targets));
+    initDocOpsPanel();
+    status(pages.length ? "Blank page inserted after each selection." : "Blank page appended at the end.");
+  } catch (error) {
+    handleError(error, "Could not insert blank page.");
+  }
 };
 
 $("pdfToImagesBtn").onclick = async () => {
@@ -3605,6 +4721,7 @@ $("pdfToImagesBtn").onclick = async () => {
       quality: 0.92,
       baseName: state.pdfName || "page",
       pages,
+      ...(state.pdfPassword ? { password: state.pdfPassword } : {}),
       onProgress: ({ page, progress }) => {
         update({ progress, message: `Rendering page ${page} (${progress}%)…` });
       },
@@ -3826,13 +4943,23 @@ $("openEncryptedBtn").onclick = async () => {
 $("exportUnlockedBtn").onclick = async () => {
   if (!state.pdfBytes) return status("Open a PDF first.");
   try {
+    const { bytes: sourceBytes, source } = await resolveBytesForSecurityOp("Unlock export");
     const bytes = await runTask("exportUnlocked", async (update) => {
       update({ progress: 40, message: "Building unlocked PDF…" });
-      return exportUnlockedPdf(state.pdfBytes);
+      return exportUnlockedPdf(
+        sourceBytes,
+        source === "plaintext"
+          ? {}
+          : { password: state.pdfPassword || "", pdfJsDoc: state.pdfDoc },
+      );
     });
     downloadBlob(new Blob([bytes], { type: "application/pdf" }), `${state.pdfName.replace(/\.pdf$/i, "")}-unlocked.pdf`);
     status("Downloaded unlocked PDF copy.");
   } catch (error) {
+    if (/cancelled/i.test(String(error?.message || ""))) {
+      status("Unlock export cancelled.");
+      return;
+    }
     handleError(error, "Could not export unlocked PDF. Encrypted content may need the correct password when opening.");
   }
 };
@@ -3852,8 +4979,12 @@ $("compressRunBtn").onclick = async () => {
   const resultMsg = $("compressResultMsg");
   if (resultMsg) resultMsg.textContent = "Compressing…";
   try {
+    const { bytes: sourceBytes, source } = await resolveBytesForSecurityOp("Compress");
     const result = await runTask("compress", async (update) =>
-      compressPdf(state.pdfBytes, level, {
+      compressPdf(sourceBytes, level, {
+        ...(source === "plaintext"
+          ? {}
+          : { password: state.pdfPassword || "", pdfJsDoc: state.pdfDoc }),
         onProgress: ({ progress, message }) => update({ progress, message }),
       })
     );
@@ -3862,6 +4993,11 @@ $("compressRunBtn").onclick = async () => {
     if (resultMsg) resultMsg.textContent = msg;
     status(msg);
   } catch (error) {
+    if (/cancelled/i.test(String(error?.message || ""))) {
+      if (resultMsg) resultMsg.textContent = "Cancelled.";
+      status("Compress cancelled.");
+      return;
+    }
     if (resultMsg) resultMsg.textContent = "Compression failed.";
     handleError(error, "Compression failed.");
   }
@@ -3872,9 +5008,10 @@ $("protectPdfBtn").onclick = async () => {
   const userPassword = ($("protectUserPassword")?.value || "").trim();
   const ownerPassword = ($("protectOwnerPassword")?.value || "").trim();
   try {
+    const { bytes: sourceBytes } = await resolveBytesForSecurityOp("Protect");
     const bytes = await runTask("protect", async (update) => {
       update({ progress: 30, message: "Encrypting PDF (AES-256)…" });
-      return protectPdfWithPassword(state.pdfBytes, userPassword, {
+      return protectPdfWithPassword(sourceBytes, userPassword, {
         ownerPassword: ownerPassword || userPassword,
         allowCopying: Boolean($("protectAllowCopy")?.checked),
         allowModifying: Boolean($("protectAllowModify")?.checked),
@@ -3883,6 +5020,10 @@ $("protectPdfBtn").onclick = async () => {
     downloadBlob(new Blob([bytes], { type: "application/pdf" }), `${state.pdfName.replace(/\.pdf$/i, "")}-protected.pdf`);
     status("Protected PDF downloaded. Open it with the user password.");
   } catch (error) {
+    if (/cancelled/i.test(String(error?.message || ""))) {
+      status("Protect cancelled.");
+      return;
+    }
     handleError(error, "Password protection failed.");
   }
 };
@@ -3936,8 +5077,8 @@ function normalizeAiCorpus(text) {
 function getAiScopeText() {
   const scope = $("aiScope")?.value || "document";
   if (scope === "selection") {
-    const selected = window.getSelection()?.toString() || "";
-    return normalizeAiCorpus(selected);
+    const live = normalizeAiCorpus(window.getSelection()?.toString() || "");
+    return live || aiSelectionStash;
   }
   if (scope === "page") return getVisiblePageText();
   return getDocumentText();
@@ -3959,7 +5100,7 @@ async function runAiUi(action) {
   const preferCloud = Boolean($("aiPreferCloud")?.checked);
   let text = getAiScopeText();
   if (action === "explain" || action === "translate") {
-    const selected = normalizeAiCorpus(window.getSelection()?.toString() || "");
+    const selected = normalizeAiCorpus(window.getSelection()?.toString() || "") || aiSelectionStash;
     if (selected) text = selected;
   }
   if ((action === "summarize" || action === "ask" || action === "explain") && !text) {
@@ -3984,7 +5125,11 @@ async function runAiUi(action) {
       question,
       targetLang: $("aiTargetLang")?.value || "es",
       preferCloud,
-      config: cfg,
+      config: {
+        ...cfg,
+        enableOnlineModules: Boolean(cfg.enableOnlineModules),
+        onlineModulesEnabled: Boolean(cfg.enableOnlineModules && navigator.onLine),
+      },
     });
   });
   setAiOutput(result);
@@ -4265,6 +5410,7 @@ $("compareRunBtn").onclick = () => {
     $("compareResults").innerHTML = "";
     const result = await comparePdfs(bytesA, bytesB, {
       scale: 1.1,
+      ...(useOpen && state.pdfPassword ? { passwordA: state.pdfPassword } : {}),
       onProgress: ({ message }) => {
         $("compareSummary").textContent = message || "";
       },
@@ -4278,7 +5424,7 @@ $("compareRunBtn").onclick = () => {
       const title = document.createElement("h4");
       title.textContent = page.missing
         ? `Page ${page.page} — missing in PDF ${page.missing}`
-        : `Page ${page.page} — ${page.changedPct}% changed`;
+        : `Page ${page.page} — ${page.changedPct}% changed${page.sizeMismatch ? " (size-normalized)" : ""}`;
       row.append(title);
       if (!page.missing && page.canvasA && page.canvasB && page.diffCanvas) {
         const grid = document.createElement("div");
@@ -4451,25 +5597,41 @@ resizeSignaturePad();
 window.addEventListener("resize", () => {
   resizeSignaturePad();
   drawTypedSignaturePreview();
+  scheduleViewerLayoutSync();
 });
 function bindSigPadDrawing() {
   let activePid = null;
+  let baseWidth = 2.2;
   sigPad.addEventListener("pointerdown", (event) => {
-    if (event.pointerType === "mouse" && event.button !== 0) return;
+    if (!shouldAcceptInkPointer(event)) return;
+    if (event.pointerType === "pen") notePenPointerDown(event.pointerId);
     event.preventDefault();
     sigDrawing = true;
     activePid = event.pointerId;
+    baseWidth = 2.2;
     try {
       sigPad.setPointerCapture(activePid);
     } catch {
       /* ignore */
     }
-    sigLast = pointFromEvent(event, sigPad);
+    sigLast = inkPointFromEvent(event, sigPad);
+    const w = strokeWidthForPressure(baseWidth, sigLast.p);
+    sigCtx.beginPath();
+    sigCtx.fillStyle = "#111827";
+    sigCtx.arc(sigLast.x, sigLast.y, w / 2, 0, Math.PI * 2);
+    sigCtx.fill();
+    state.sigHasInk = true;
   });
   sigPad.addEventListener("pointermove", (event) => {
-    if (!sigDrawing || sigLast == null || event.pointerId !== activePid) return;
-    const point = pointFromEvent(event, sigPad);
+    if (!sigDrawing || sigLast == null) return;
+    if (!shouldAcceptInkPointer(event, { activePointerId: activePid })) return;
+    if (event.pointerType === "pen") notePenActivity();
+    const point = inkPointFromEvent(event, sigPad);
     sigCtx.beginPath();
+    sigCtx.strokeStyle = "#111827";
+    sigCtx.lineCap = "round";
+    sigCtx.lineJoin = "round";
+    sigCtx.lineWidth = strokeWidthForPressure(baseWidth, point.p);
     sigCtx.moveTo(sigLast.x, sigLast.y);
     sigCtx.lineTo(point.x, point.y);
     sigCtx.stroke();
@@ -4478,6 +5640,7 @@ function bindSigPadDrawing() {
   });
   function endSigStroke(event) {
     if (event.pointerId !== activePid) return;
+    if (event.pointerType === "pen") notePenPointerUp(event.pointerId);
     sigDrawing = false;
     sigLast = null;
     activePid = null;
@@ -4504,7 +5667,10 @@ interactiveZoomController = attachInteractiveZoom({
   viewer,
   pagesEl,
   getZoom: () => state.zoom,
-  setZoom: (z) => setZoom(z),
+  setZoom: async (z) => {
+    await setZoom(z);
+    if (viewerLayoutSyncQueued) scheduleViewerLayoutSync();
+  },
   getTool: () => state.tool,
   isPdfLoaded: () => Boolean(state.pdfDoc),
 });
@@ -4515,13 +5681,19 @@ if (window.pdfEditorZoom) {
 
 document.addEventListener("keydown", (event) => {
   const editing = document.activeElement?.isContentEditable;
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z" && !event.shiftKey) {
+    if (editing) return; // let the browser undo typing inside notes/text
     event.preventDefault();
+    cancelActiveInkGesture();
     undoState();
+    return;
   }
   if ((event.ctrlKey || event.metaKey) && (event.key.toLowerCase() === "y" || (event.shiftKey && event.key.toLowerCase() === "z"))) {
+    if (editing) return;
     event.preventDefault();
+    cancelActiveInkGesture();
     redoState();
+    return;
   }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
     event.preventDefault();
@@ -4576,10 +5748,26 @@ async function initOcrButtons() {
 
 setupDropZone();
 initDeviceProfile();
+bindViewerLayoutSync();
+bindPageZoomLock();
 applyCapabilityUi();
+let lastDrawerSidebarMode = isDrawerSidebarMode();
 onDeviceProfileChange(() => {
   applyCapabilityUi();
-  if (!getDeviceProfile().isNarrow && !getDeviceProfile().isTabletLike) setSidebarOpen(false);
+  const drawerNow = isDrawerSidebarMode();
+  if (drawerNow && !lastDrawerSidebarMode) {
+    // Entering drawer (narrow/tablet): don't leave an overlay covering the canvas.
+    setSidebarOpen(false, { persist: false });
+  } else if (!drawerNow && lastDrawerSidebarMode) {
+    // Leaving drawer: open docked sidebar instead of staying collapsed.
+    setSidebarOpen(true, { persist: false });
+  } else if (!drawerNow) {
+    setSidebarOpen(readSidebarPref(), { persist: false });
+  } else {
+    syncSidebarEdgeChrome();
+  }
+  lastDrawerSidebarMode = drawerNow;
+  scheduleViewerLayoutSync();
 });
 const showDevMock =
   /(?:\?|&)dev=1(?:&|$)/.test(location.search) || localStorage.getItem("chromeLikePdf.devTools") === "1";
@@ -4611,6 +5799,8 @@ $("cfgGoogleClientId").value = runtimeCfg.googleClientId || "";
 if ($("cfgEnableOnlineModules")) $("cfgEnableOnlineModules").checked = Boolean(runtimeCfg.enableOnlineModules);
 if ($("driveAutoSave")) $("driveAutoSave").checked = Boolean(runtimeCfg.driveAutoSave);
 applyOnlineModuleState(runtimeCfg);
+window.addEventListener("online", () => applyOnlineModuleState(getRuntimeConfig()));
+window.addEventListener("offline", () => applyOnlineModuleState(getRuntimeConfig()));
 if (!isFeatureEnabled("aiEnabled")) $("aiBtn").disabled = true;
 // Account / Drive is always available so users can paste a Client ID.
 
@@ -4651,7 +5841,10 @@ $("boardToolbarBtn")?.addEventListener("click", () => startNewBoard());
 initBoardController({
   getTool: () => state.tool,
   getColor: () => colorInput?.value || "#111827",
-  getSize: () => Number(sizeInput?.value) || 16,
+  getSize: () => {
+    if (state.tool === "draw") return resolveDrawStrokeSize();
+    return Number(sizeInput?.value) || inkSizeByRole.text || 16;
+  },
   getSignature: () => state.savedSignature || "",
   getSavedImage: () => state.savedImage || "",
   status,
@@ -4679,7 +5872,7 @@ initBoardController({
     $("presentBtn") && ($("presentBtn").disabled = true);
     $("twoPageBtn") && ($("twoPageBtn").disabled = true);
     syncLibrarySidebarVisibility();
-    setSidebarOpen(true);
+    applySidebarForDocumentSurface();
     status("Board — drop PDFs into columns, paste screenshots anywhere.");
   },
   onExited: () => {
@@ -4735,9 +5928,15 @@ restoreLastSession().then(async (restored) => {
 });
 
 // Additive UI chrome (More menu, ink label, Doc Ops rail, sidebar DnD)
-syncInkSizeLabel();
-sizeInput?.addEventListener("input", syncInkSizeLabel);
-sizeInput?.addEventListener("change", syncInkSizeLabel);
+updateInkToolChrome(state.tool);
+colorInput?.addEventListener("input", () => syncLinkedInkControls("main"));
+colorInput?.addEventListener("change", () => syncLinkedInkControls("main"));
+sizeInput?.addEventListener("input", () => syncLinkedInkControls("main"));
+sizeInput?.addEventListener("change", () => syncLinkedInkControls("main"));
+colorMoreInput?.addEventListener("input", () => syncLinkedInkControls("more"));
+colorMoreInput?.addEventListener("change", () => syncLinkedInkControls("more"));
+sizeMoreInput?.addEventListener("input", () => syncLinkedInkControls("more"));
+sizeMoreInput?.addEventListener("change", () => syncLinkedInkControls("more"));
 $("moreBtn")?.addEventListener("click", (e) => {
   e.stopPropagation();
   const menu = $("moreMenu");

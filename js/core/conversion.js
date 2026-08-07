@@ -34,7 +34,10 @@ export async function pdfToImages(pdfBytes, formatOrOptions = "png", scaleMaybe 
   const baseName = sanitizeBaseName(options.baseName || "page");
   const onProgress = typeof options.onProgress === "function" ? options.onProgress : null;
 
-  const doc = await pdfjsLib.getDocument({ data: pdfBytes.slice(0) }).promise;
+  const doc = await pdfjsLib.getDocument({
+    data: pdfBytes.slice(0),
+    ...(options.password ? { password: options.password } : {}),
+  }).promise;
   const total = doc.numPages;
 
   let pageList = [];

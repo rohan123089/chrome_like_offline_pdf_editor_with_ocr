@@ -238,6 +238,17 @@ await test("docOps: deletePages", async () => {
   assertEq(await pageCount(deleted), 2);
 });
 
+await test("docOps: deletePages refuses delete-all", async () => {
+  let threw = false;
+  try {
+    await deletePages(pdfA, [1, 2, 3]);
+  } catch (error) {
+    threw = /all pages/i.test(String(error?.message || error));
+  }
+  assert(threw, "should refuse deleting every page");
+  assertEq(await pageCount(pdfA), 3, "source bytes unchanged");
+});
+
 await test("docOps: duplicatePages", async () => {
   const duped = await duplicatePages(pdfA, [1]);
   assertEq(await pageCount(duped), 4);

@@ -7,6 +7,7 @@
 
 import { getDeviceProfile } from "./deviceProfile.js";
 import { resolveZoomCommitDelayMs } from "./core/viewerUx.js";
+import { shouldIgnorePointerForPinch, notePenActivity } from "./core/stylus.js";
 
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 3;
@@ -51,6 +52,7 @@ export function attachInteractiveZoom(opts) {
   let lastFocal = null;
   let pendingFocal = null;
   let transformRaf = 0;
+  let baseLayout = { w: 0, h: 0 };
 
   function contentPoint(clientX, clientY) {
     const rect = viewer.getBoundingClientRect();
@@ -61,10 +63,41 @@ export function attachInteractiveZoom(opts) {
     };
   }
 
+  function captureBaseLayout() {
+    // Measure unscaled layout box so we can grow scrollable area during live scale.
+    const prevMinW = pagesEl.style.minWidth;
+    const prevMinH = pagesEl.style.minHeight;
+    const prevTransform = pagesEl.style.transform;
+    pagesEl.style.minWidth = "";
+    pagesEl.style.minHeight = "";
+    pagesEl.style.transform = "";
+    baseLayout = {
+      w: Math.max(pagesEl.scrollWidth, pagesEl.offsetWidth, 1),
+      h: Math.max(pagesEl.scrollHeight, pagesEl.offsetHeight, 1),
+    };
+    pagesEl.style.minWidth = prevMinW;
+    pagesEl.style.minHeight = prevMinH;
+    pagesEl.style.transform = prevTransform;
+  }
+
+  function applyLiveLayoutSize() {
+    if (liveScale === 1 || !baseLayout.w) {
+      pagesEl.style.minWidth = "";
+      pagesEl.style.minHeight = "";
+      pagesEl.style.width = "";
+      pagesEl.style.height = "";
+      return;
+    }
+    // Expand layout to match the visually scaled content so edges stay scrollable.
+    pagesEl.style.minWidth = `${baseLayout.w * liveScale}px`;
+    pagesEl.style.minHeight = `${baseLayout.h * liveScale}px`;
+  }
+
   function applyLiveTransformNow(focal) {
     pagesEl.style.transformOrigin = "0 0";
     pagesEl.style.transform = liveScale === 1 ? "" : `scale(${liveScale})`;
     pagesEl.classList.toggle("zoom-live", liveScale !== 1);
+    applyLiveLayoutSize();
     if (!focal) return;
     const rect = viewer.getBoundingClientRect();
     viewer.scrollLeft = focal.x * liveScale - (focal.clientX - rect.left);
@@ -96,9 +129,14 @@ export function attachInteractiveZoom(opts) {
     pendingFocal = null;
     pagesEl.style.transform = "";
     pagesEl.style.transformOrigin = "";
+    pagesEl.style.minWidth = "";
+    pagesEl.style.minHeight = "";
+    pagesEl.style.width = "";
+    pagesEl.style.height = "";
     pagesEl.classList.remove("zoom-live");
     liveScale = 1;
     wheelLive = 1;
+    baseLayout = { w: 0, h: 0 };
   }
 
   function beginInteractiveZoom() {
@@ -107,6 +145,7 @@ export function attachInteractiveZoom(opts) {
     committedZoom = getZoom();
     liveScale = 1;
     wheelLive = 1;
+    captureBaseLayout();
   }
 
   async function commitInteractiveZoom() {
@@ -148,9 +187,10 @@ export function attachInteractiveZoom(opts) {
   }
 
   function onWheel(event) {
-    if (!isPdfLoaded()) return;
     if (!event.ctrlKey && !event.metaKey) return;
+    // Always block browser/Electron page zoom; only app-zoom when a PDF is open.
     event.preventDefault();
+    if (!isPdfLoaded()) return;
     if (!gesturing) {
       beginInteractiveZoom();
       wheelLive = 1;
@@ -165,6 +205,10 @@ export function attachInteractiveZoom(opts) {
   function onPointerDown(event) {
     if (!isPdfLoaded()) return;
     if (event.pointerType === "mouse" && event.button !== 0) return;
+    if (shouldIgnorePointerForPinch(event)) {
+      if (event.pointerType === "pen") notePenActivity();
+      return;
+    }
     pointers.set(event.pointerId, event);
     if (pointers.size === 2) {
       const [a, b] = [...pointers.values()];
@@ -209,6 +253,7 @@ export function attachInteractiveZoom(opts) {
   // Touch fallback for browsers that don't emit multi-pointer well during scroll
   function onTouchStart(event) {
     if (!isPdfLoaded()) return;
+    if (shouldIgnorePointerForPinch({ pointerType: "touch" })) return;
     if (event.touches.length === 2) {
       const tool = getTool();
       if (BLOCK_PAN_TOOLS.has(tool) || event.touches.length >= 2) {

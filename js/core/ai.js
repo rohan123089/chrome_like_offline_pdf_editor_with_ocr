@@ -345,7 +345,12 @@ export async function runAiAction({
   config,
 }) {
   const adapter = makeCloudAiAdapter(config || {});
-  const canCloud = Boolean(preferCloud && config?.aiApiUrl && navigator.onLine);
+  const onlineModulesOk = Boolean(
+    config?.enableOnlineModules || config?.onlineModulesEnabled,
+  );
+  const canCloud = Boolean(
+    preferCloud && config?.aiApiUrl && navigator.onLine && onlineModulesOk,
+  );
 
   if (action === "summarize") {
     if (canCloud) {

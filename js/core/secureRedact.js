@@ -20,6 +20,29 @@ export function scaleRedactAnnsForBurn(annotations, editorZoom, burnScale) {
     }));
 }
 
+async function renderPageWithRedacts(pdfJsDoc, pageNumber, pageAnns, scale, rotation) {
+  const pdfJsPage = await pdfJsDoc.getPage(pageNumber);
+  const viewport = pdfJsPage.getViewport({ scale, rotation });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.floor(viewport.width));
+  canvas.height = Math.max(1, Math.floor(viewport.height));
+  const ctx = canvas.getContext("2d");
+  await pdfJsPage.render({ canvasContext: ctx, viewport }).promise;
+  if (pageAnns?.length) {
+    ctx.fillStyle = "#111827";
+    for (const ann of pageAnns) {
+      const x = Number(ann._burnX ?? ann.x);
+      const y = Number(ann._burnY ?? ann.y);
+      const w = Number(ann._burnW ?? ann.w);
+      const h = Number(ann._burnH ?? ann.h);
+      ctx.fillRect(x, y, Math.max(1, w), Math.max(1, h));
+    }
+  }
+  const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
+  const jpgBytes = new Uint8Array(await (await fetch(dataUrl)).arrayBuffer());
+  return { jpgBytes, width: canvas.width, height: canvas.height };
+}
+
 /**
  * @param {object} opts
  * @param {ArrayBuffer|Uint8Array} opts.pdfBytes
@@ -43,31 +66,54 @@ export async function burnRedactedPages({
     return pdfBytes instanceof Uint8Array ? pdfBytes : new Uint8Array(pdfBytes);
   }
 
-  const pagesWithRedact = [...new Set(redactAnns.map((a) => a.page))].sort((a, b) => a - b);
   const { PDFDocument } = PDFLib;
-  const output = await PDFDocument.load(pdfBytes.slice(0), { ignoreEncryption: true });
+  const pagesWithRedact = new Set(redactAnns.map((a) => a.page));
 
-  for (const pageNumber of pagesWithRedact) {
-    const pageAnns = redactAnns.filter((a) => a.page === pageNumber);
-    const pdfJsPage = await pdfJsDoc.getPage(pageNumber);
-    const viewport = pdfJsPage.getViewport({ scale, rotation });
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.floor(viewport.width);
-    canvas.height = Math.floor(viewport.height);
-    const ctx = canvas.getContext("2d");
-    await pdfJsPage.render({ canvasContext: ctx, viewport }).promise;
+  let output = null;
+  let replaceOnly = true;
+  try {
+    output = await PDFDocument.load(pdfBytes.slice(0));
+  } catch {
+    // Encrypted or unreadable streams — rebuild every page via pdf.js (never ignoreEncryption).
+    replaceOnly = false;
+    output = await PDFDocument.create();
+  }
 
-    ctx.fillStyle = "#111827";
-    for (const ann of pageAnns) {
-      const x = Number(ann._burnX ?? ann.x);
-      const y = Number(ann._burnY ?? ann.y);
-      const w = Number(ann._burnW ?? ann.w);
-      const h = Number(ann._burnH ?? ann.h);
-      ctx.fillRect(x, y, Math.max(1, w), Math.max(1, h));
+  if (!replaceOnly) {
+    const total = pdfJsDoc.numPages;
+    for (let pageNumber = 1; pageNumber <= total; pageNumber += 1) {
+      const pageAnns = redactAnns.filter((a) => a.page === pageNumber);
+      const pdfJsPage = await pdfJsDoc.getPage(pageNumber);
+      const baseViewport = pdfJsPage.getViewport({ scale: 1, rotation });
+      const { jpgBytes } = await renderPageWithRedacts(
+        pdfJsDoc,
+        pageNumber,
+        pageAnns,
+        scale,
+        rotation,
+      );
+      const image = await output.embedJpg(jpgBytes);
+      const page = output.addPage([baseViewport.width, baseViewport.height]);
+      page.drawImage(image, {
+        x: 0,
+        y: 0,
+        width: baseViewport.width,
+        height: baseViewport.height,
+      });
     }
+    return output.save({ addDefaultPage: false });
+  }
 
-    const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
-    const jpgBytes = await (await fetch(dataUrl)).arrayBuffer();
+  const sorted = [...pagesWithRedact].sort((a, b) => a - b);
+  for (const pageNumber of sorted) {
+    const pageAnns = redactAnns.filter((a) => a.page === pageNumber);
+    const { jpgBytes } = await renderPageWithRedacts(
+      pdfJsDoc,
+      pageNumber,
+      pageAnns,
+      scale,
+      rotation,
+    );
     const image = await output.embedJpg(jpgBytes);
     const pageIndex = pageNumber - 1;
     const oldPage = output.getPage(pageIndex);
@@ -77,5 +123,5 @@ export async function burnRedactedPages({
     newPage.drawImage(image, { x: 0, y: 0, width, height });
   }
 
-  return output.save();
+  return output.save({ addDefaultPage: false });
 }

@@ -58,6 +58,14 @@ import {
   uploadPhoneDrawing,
 } from "./js/core/googleDrive.js";
 import { getRuntimeConfig, setRuntimeConfig } from "./js/core/runtimeConfig.js";
+import {
+  notePenActivity,
+  notePenPointerDown,
+  notePenPointerUp,
+  shouldAcceptInkPointer,
+  normalizePressure,
+  strokeWidthForPressure,
+} from "./js/core/stylus.js";
 
 const params = new URLSearchParams(location.search);
 const sessionId = params.get("session") || `s-${Date.now().toString(36)}`;
@@ -79,11 +87,28 @@ let last = null;
 let hasInk = false;
 let uploadTimer = null;
 let uploading = false;
-let pendingUpload = false;
+/** @type {null | "waiting" | "drawing" | "done"} */
+let pendingStatus = null;
 let finished = false;
+let activePid = null;
+let cssW = 0;
+let cssH = 0;
+
+const STATUS_RANK = { waiting: 0, drawing: 1, done: 2 };
+
+function maxStatus(a, b) {
+  const ra = STATUS_RANK[a] ?? -1;
+  const rb = STATUS_RANK[b] ?? -1;
+  return ra >= rb ? a : b;
+}
 
 function setStatus(msg) {
   statusEl.textContent = msg;
+}
+
+function fillWhite(w, h) {
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, w, h);
 }
 
 function resizeCanvas() {
@@ -92,6 +117,8 @@ function resizeCanvas() {
   const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
   const w = Math.max(1, Math.floor(rect.width - 20));
   const h = Math.max(1, Math.floor(rect.height - 20));
+  const prevW = cssW || w;
+  const prevH = cssH || h;
   const prev = hasInk ? canvas.toDataURL("image/png") : null;
   canvas.style.width = `${w}px`;
   canvas.style.height = `${h}px`;
@@ -100,11 +127,18 @@ function resizeCanvas() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, w, h);
+  fillWhite(w, h);
+  cssW = w;
+  cssH = h;
   if (prev) {
     const img = new Image();
-    img.onload = () => ctx.drawImage(img, 0, 0, w, h);
+    img.onload = () => {
+      // Uniform letterbox into the new CSS size (avoid stretch on orientation change).
+      const scale = Math.min(w / prevW, h / prevH);
+      const dw = prevW * scale;
+      const dh = prevH * scale;
+      ctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
+    };
     img.src = prev;
   }
 }
@@ -115,26 +149,59 @@ function pointFromEvent(event) {
   return { x: src.clientX - rect.left, y: src.clientY - rect.top };
 }
 
+function cancelActiveStroke() {
+  drawing = false;
+  last = null;
+  if (activePid != null) {
+    try {
+      canvas.releasePointerCapture?.(activePid);
+    } catch {
+      /* ignore */
+    }
+  }
+  activePid = null;
+}
+
 function startStroke(event) {
   if (finished) return;
+  if (event.pointerType == null && event.touches) return; // prefer pointer events; ignore raw touch duplicates
+  if (!shouldAcceptInkPointer(event)) return;
+  if (event.pointerType === "pen") {
+    cancelActiveStroke();
+    notePenPointerDown(event.pointerId);
+  }
   event.preventDefault();
   drawing = true;
+  activePid = event.pointerId ?? null;
+  try {
+    if (event.pointerId != null) canvas.setPointerCapture?.(event.pointerId);
+  } catch {
+    /* ignore */
+  }
   last = pointFromEvent(event);
+  last.p = normalizePressure(event);
+  const w = strokeWidthForPressure(Number(sizeInput.value) || 3, last.p);
   ctx.strokeStyle = colorInput.value;
-  ctx.lineWidth = Number(sizeInput.value) || 3;
+  ctx.fillStyle = colorInput.value;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
   ctx.beginPath();
-  ctx.moveTo(last.x, last.y);
-  ctx.lineTo(last.x + 0.01, last.y);
-  ctx.stroke();
+  ctx.arc(last.x, last.y, w / 2, 0, Math.PI * 2);
+  ctx.fill();
   hasInk = true;
 }
 
 function moveStroke(event) {
   if (!drawing || finished) return;
+  if (!shouldAcceptInkPointer(event, { activePointerId: activePid })) return;
+  if (event.pointerType === "pen") notePenActivity();
   event.preventDefault();
   const p = pointFromEvent(event);
+  p.p = normalizePressure(event);
   ctx.strokeStyle = colorInput.value;
-  ctx.lineWidth = Number(sizeInput.value) || 3;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.lineWidth = strokeWidthForPressure(Number(sizeInput.value) || 3, p.p);
   ctx.beginPath();
   ctx.moveTo(last.x, last.y);
   ctx.lineTo(p.x, p.y);
@@ -145,10 +212,13 @@ function moveStroke(event) {
 
 function endStroke(event) {
   if (!drawing) return;
+  if (event && activePid != null && event.pointerId != null && event.pointerId !== activePid) return;
   event?.preventDefault?.();
+  if (event?.pointerType === "pen") notePenPointerUp(event.pointerId);
   drawing = false;
   last = null;
-  scheduleUpload("drawing");
+  activePid = null;
+  if (!finished) scheduleUpload("drawing");
 }
 
 function canvasToBlob() {
@@ -158,30 +228,42 @@ function canvasToBlob() {
 }
 
 function scheduleUpload(status) {
-  pendingUpload = true;
+  pendingStatus = pendingStatus ? maxStatus(pendingStatus, status) : status;
   clearTimeout(uploadTimer);
-  uploadTimer = setTimeout(() => flushUpload(status), status === "done" ? 0 : 600);
+  const next = pendingStatus;
+  const delay = next === "done" || next === "waiting" ? 0 : 600;
+  uploadTimer = setTimeout(() => flushUpload(), delay);
 }
 
-async function flushUpload(status = "drawing") {
-  if (!hasInk && status !== "done") return;
+async function flushUpload(forceStatus) {
+  const status = forceStatus || pendingStatus || "drawing";
+  if (finished && status !== "done") return;
+  if (!hasInk && status !== "done" && status !== "waiting") return;
   if (uploading) {
-    pendingUpload = true;
+    pendingStatus = pendingStatus ? maxStatus(pendingStatus, status) : status;
     return;
   }
   uploading = true;
-  pendingUpload = false;
+  if (!forceStatus) pendingStatus = null;
+  clearTimeout(uploadTimer);
+  uploadTimer = null;
   try {
     const cfg = getRuntimeConfig();
     await ensureAccessToken(cfg.googleClientId);
     const blob = await canvasToBlob();
     await uploadPhoneDrawing({ pngBlob: blob, status, sessionId });
-    setStatus(status === "done" ? "Sent to desktop via Drive. You can close this tab." : "Syncing…");
+    if (status === "done") setStatus("Sent to desktop via Drive. You can close this tab.");
+    else if (status === "waiting") setStatus("Cleared — desktop will reset preview.");
+    else setStatus("Syncing…");
   } catch (err) {
     setStatus(err?.message || "Upload failed.");
   } finally {
     uploading = false;
-    if (pendingUpload && status !== "done") scheduleUpload("drawing");
+    if (pendingStatus) {
+      const next = pendingStatus;
+      pendingStatus = null;
+      if (!(finished && next !== "done")) scheduleUpload(next);
+    }
   }
 }
 
@@ -216,12 +298,13 @@ async function connect() {
 document.getElementById("connectBtn").onclick = connect;
 document.getElementById("clearBtn").onclick = () => {
   if (finished) return;
-  const w = canvas.clientWidth;
-  const h = canvas.clientHeight;
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, w, h);
+  cancelActiveStroke();
+  const w = canvas.clientWidth || cssW;
+  const h = canvas.clientHeight || cssH;
+  fillWhite(w, h);
   hasInk = false;
   setStatus("Cleared.");
+  scheduleUpload("waiting");
 };
 document.getElementById("doneBtn").onclick = async () => {
   if (!hasInk) {
@@ -230,6 +313,10 @@ document.getElementById("doneBtn").onclick = async () => {
   }
   finished = true;
   document.getElementById("doneBtn").disabled = true;
+  document.getElementById("clearBtn").disabled = true;
+  clearTimeout(uploadTimer);
+  uploadTimer = null;
+  pendingStatus = "done";
   setStatus("Uploading final drawing…");
   await flushUpload("done");
 };
@@ -238,9 +325,6 @@ canvas.addEventListener("pointerdown", startStroke);
 canvas.addEventListener("pointermove", moveStroke);
 canvas.addEventListener("pointerup", endStroke);
 canvas.addEventListener("pointercancel", endStroke);
-canvas.addEventListener("touchstart", startStroke, { passive: false });
-canvas.addEventListener("touchmove", moveStroke, { passive: false });
-canvas.addEventListener("touchend", endStroke, { passive: false });
 window.addEventListener("resize", () => {
   if (!document.getElementById("canvasWrap").classList.contains("hidden")) resizeCanvas();
 });

@@ -159,12 +159,20 @@ export async function insertBlankAfterPages(pdfBytes, oneIndexedPages) {
 
 export async function deletePages(pdfBytes, oneIndexedPages) {
   const doc = await PDFLib.PDFDocument.load(pdfBytes, { ignoreEncryption: true });
-  const descending = [...new Set(oneIndexedPages)].sort((a, b) => b - a);
+  const total = doc.getPageCount();
+  const unique = [...new Set(oneIndexedPages)]
+    .map((p) => Number(p))
+    .filter((p) => Number.isFinite(p) && p >= 1 && p <= total);
+  if (!unique.length) return doc.save({ addDefaultPage: false });
+  if (unique.length >= total) {
+    throw new Error("Cannot delete all pages. Keep at least one page in the document.");
+  }
+  const descending = unique.sort((a, b) => b - a);
   descending.forEach((p) => {
     const idx = p - 1;
     if (idx >= 0 && idx < doc.getPageCount()) doc.removePage(idx);
   });
-  return doc.save();
+  return doc.save({ addDefaultPage: false });
 }
 
 export async function duplicatePages(pdfBytes, oneIndexedPages) {

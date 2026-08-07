@@ -350,8 +350,14 @@ async function ensureAppFolder() {
   const cached = localStorage.getItem(FOLDER_KEY);
   if (cached) {
     try {
-      await driveFetch(`/drive/v3/files/${cached}?fields=id,name,trashed`);
-      return cached;
+      const meta = await driveFetch(`/drive/v3/files/${cached}?fields=id,name,trashed`);
+      if (meta?.trashed) {
+        localStorage.removeItem(FOLDER_KEY);
+      } else if (meta?.id) {
+        return meta.id;
+      } else {
+        localStorage.removeItem(FOLDER_KEY);
+      }
     } catch {
       localStorage.removeItem(FOLDER_KEY);
     }
@@ -403,8 +409,40 @@ function projectSidecarName(pdfName) {
 
 async function findChildByName(folderId, name) {
   const q = encodeURIComponent(`'${folderId}' in parents and name='${name.replace(/'/g, "\\'")}' and trashed=false`);
-  const listed = await driveFetch(`/drive/v3/files?q=${q}&fields=files(id,name,mimeType,modifiedTime,size)`);
+  const listed = await driveFetch(
+    `/drive/v3/files?q=${q}&fields=files(id,name,mimeType,modifiedTime,size,appProperties)`
+  );
   return listed?.files?.[0] || null;
+}
+
+/** Disambiguate same-name uploads when fingerprint does not match. */
+function uniqueDriveFileName(name, fingerprint) {
+  const safe = safeFileName(name);
+  const short = String(fingerprint || "").replace(/[^a-f0-9]/gi, "").slice(0, 8) || String(Date.now());
+  const dot = safe.lastIndexOf(".");
+  if (dot > 0) return `${safe.slice(0, dot)}-${short}${safe.slice(dot)}`;
+  return `${safe}-${short}`;
+}
+
+/**
+ * Reuse an existing Drive file by name only when fingerprints match.
+ * @returns {{ fileId: string|null, name: string }}
+ */
+function resolveNamedFileReuse(found, desiredName, fingerprint) {
+  if (!found?.id) return { fileId: null, name: desiredName };
+  const foundFp = String(found.appProperties?.fingerprint || "");
+  const wantFp = String(fingerprint || "");
+  if (wantFp && foundFp && wantFp === foundFp) {
+    return { fileId: found.id, name: desiredName };
+  }
+  if (wantFp && foundFp && wantFp !== foundFp) {
+    return { fileId: null, name: uniqueDriveFileName(desiredName, wantFp) };
+  }
+  if (wantFp && !foundFp) {
+    // Unknown prior file — avoid clobbering; upload under a unique name.
+    return { fileId: null, name: uniqueDriveFileName(desiredName, wantFp) };
+  }
+  return { fileId: found.id, name: desiredName };
 }
 
 async function uploadOrUpdateBinary({ folderId, fileId, name, mimeType, bytes, appProperties }) {
@@ -481,19 +519,29 @@ export async function savePdfBundleToDrive({
   existingProjectFileId,
 }) {
   const folderId = await ensureAppFolder();
-  const name = safeFileName(pdfName.endsWith(".pdf") ? pdfName : `${pdfName}.pdf`);
-  const sideName = projectSidecarName(name);
+  let name = safeFileName(pdfName.endsWith(".pdf") ? pdfName : `${pdfName}.pdf`);
+  let sideName = projectSidecarName(name);
 
   let pdfFileId = existingPdfFileId || getLinkForFingerprint(fingerprint)?.pdfFileId || null;
   let projectFileId = existingProjectFileId || getLinkForFingerprint(fingerprint)?.projectFileId || null;
 
   if (!pdfFileId) {
     const found = await findChildByName(folderId, name);
-    if (found) pdfFileId = found.id;
+    const resolved = resolveNamedFileReuse(found, name, fingerprint);
+    pdfFileId = resolved.fileId;
+    if (resolved.name !== name) {
+      name = resolved.name;
+      sideName = projectSidecarName(name);
+      projectFileId = null;
+    }
   }
   if (!projectFileId) {
     const found = await findChildByName(folderId, sideName);
-    if (found) projectFileId = found.id;
+    const resolved = resolveNamedFileReuse(found, sideName, fingerprint);
+    projectFileId = resolved.fileId;
+    if (!projectFileId && resolved.name !== sideName) {
+      sideName = resolved.name;
+    }
   }
 
   const pdfResult = await uploadOrUpdateBinary({
@@ -723,12 +771,14 @@ export async function pullPhoneDrawing(sessionId = "") {
 
   const pngInfo = await driveFetch(`/drive/v3/files/${pngFileId}?fields=id,modifiedTime,size`);
   const pngBytes = await downloadDriveFile(pngFileId);
+  const pngModified = pngInfo?.modifiedTime || "";
   return {
     pngBytes,
     meta,
     pngFileId,
     metaFileId,
-    modifiedTime: pngInfo?.modifiedTime || metaModified || "",
+    metaModified,
+    modifiedTime: pngModified || metaModified || "",
   };
 }
 
@@ -827,7 +877,8 @@ export async function saveBoardBundleToDrive(board) {
   let folderId = board.driveFolderId || null;
   if (folderId) {
     try {
-      await driveFetch(`/drive/v3/files/${folderId}?fields=id,name,trashed`);
+      const meta = await driveFetch(`/drive/v3/files/${folderId}?fields=id,name,trashed`);
+      if (meta?.trashed) folderId = null;
     } catch {
       folderId = null;
     }
@@ -841,17 +892,27 @@ export async function saveBoardBundleToDrive(board) {
 
   const columnMetas = [];
   for (const col of board.columns) {
-    const pdfName = safeFileName(col.pdfName.endsWith(".pdf") ? col.pdfName : `${col.pdfName}.pdf`);
-    const sideName = projectSidecarName(pdfName);
+    let pdfName = safeFileName(col.pdfName.endsWith(".pdf") ? col.pdfName : `${col.pdfName}.pdf`);
+    let sideName = projectSidecarName(pdfName);
     let pdfFileId = col.drivePdfFileId || null;
     let projectFileId = col.driveProjectFileId || null;
     if (!pdfFileId) {
       const found = await findChildByName(folderId, pdfName);
-      if (found) pdfFileId = found.id;
+      const resolved = resolveNamedFileReuse(found, pdfName, col.pdfFingerprint);
+      pdfFileId = resolved.fileId;
+      if (resolved.name !== pdfName) {
+        pdfName = resolved.name;
+        sideName = projectSidecarName(pdfName);
+        projectFileId = null;
+      }
     }
     if (!projectFileId) {
       const found = await findChildByName(folderId, sideName);
-      if (found) projectFileId = found.id;
+      const resolved = resolveNamedFileReuse(found, sideName, col.pdfFingerprint);
+      projectFileId = resolved.fileId;
+      if (!projectFileId && resolved.name !== sideName) {
+        sideName = resolved.name;
+      }
     }
 
     const pdfResult = await uploadOrUpdateBinary({

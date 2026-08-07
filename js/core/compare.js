@@ -14,18 +14,37 @@ function drawToCanvas(bitmap, maxW = 420) {
   return canvas;
 }
 
+/** Letterbox a canvas into a fixed target size (uniform scale, centered). */
+function letterboxCanvas(source, targetW, targetH) {
+  const out = document.createElement("canvas");
+  out.width = targetW;
+  out.height = targetH;
+  const ctx = out.getContext("2d");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, targetW, targetH);
+  const scale = Math.min(targetW / source.width, targetH / source.height);
+  const dw = Math.max(1, Math.round(source.width * scale));
+  const dh = Math.max(1, Math.round(source.height * scale));
+  ctx.drawImage(source, (targetW - dw) / 2, (targetH - dh) / 2, dw, dh);
+  return out;
+}
+
 /**
- * Pixel-diff two same-size canvases. Returns { diffCanvas, changedPct, changedPixels }.
+ * Pixel-diff two canvases. Normalizes to a shared size when dimensions differ.
+ * Returns { diffCanvas, changedPct, changedPixels, sizeMismatch }.
  */
 export function diffCanvases(canvasA, canvasB, threshold = 28) {
-  const w = Math.min(canvasA.width, canvasB.width);
-  const h = Math.min(canvasA.height, canvasB.height);
+  const sizeMismatch = canvasA.width !== canvasB.width || canvasA.height !== canvasB.height;
+  const w = Math.max(canvasA.width, canvasB.width);
+  const h = Math.max(canvasA.height, canvasB.height);
+  const aCanvas = sizeMismatch ? letterboxCanvas(canvasA, w, h) : canvasA;
+  const bCanvas = sizeMismatch ? letterboxCanvas(canvasB, w, h) : canvasB;
   const out = document.createElement("canvas");
   out.width = w;
   out.height = h;
   const ctx = out.getContext("2d");
-  const a = canvasA.getContext("2d").getImageData(0, 0, w, h).data;
-  const b = canvasB.getContext("2d").getImageData(0, 0, w, h).data;
+  const a = aCanvas.getContext("2d").getImageData(0, 0, w, h).data;
+  const b = bCanvas.getContext("2d").getImageData(0, 0, w, h).data;
   const img = ctx.createImageData(w, h);
   let changed = 0;
   const total = w * h;
@@ -55,25 +74,39 @@ export function diffCanvases(canvasA, canvasB, threshold = 28) {
     diffCanvas: out,
     changedPixels: changed,
     changedPct: total ? Math.round((changed / total) * 1000) / 10 : 0,
+    sizeMismatch,
   };
 }
 
 /**
  * Compare two PDF ArrayBuffers page-by-page.
- * @returns {{ pages: Array<{page:number, canvasA:HTMLCanvasElement, canvasB:HTMLCanvasElement, diffCanvas:HTMLCanvasElement, changedPct:number}>, summary: string }}
+ * @returns {{ pages: Array, summary: string }}
  */
 export async function comparePdfs(bytesA, bytesB, options = {}) {
   const scale = options.scale || 1.15;
   const onProgress = typeof options.onProgress === "function" ? options.onProgress : null;
+  const passwordA = options.passwordA || options.password || "";
+  const passwordB = options.passwordB || "";
 
   onProgress?.({ progress: 10, message: "Rendering PDF A…" });
-  const imagesA = await pdfToImages(bytesA, { format: "png", scale, baseName: "a" });
+  const imagesA = await pdfToImages(bytesA, {
+    format: "png",
+    scale,
+    baseName: "a",
+    ...(passwordA ? { password: passwordA } : {}),
+  });
   onProgress?.({ progress: 45, message: "Rendering PDF B…" });
-  const imagesB = await pdfToImages(bytesB, { format: "png", scale, baseName: "b" });
+  const imagesB = await pdfToImages(bytesB, {
+    format: "png",
+    scale,
+    baseName: "b",
+    ...(passwordB ? { password: passwordB } : {}),
+  });
 
   const pageCount = Math.max(imagesA.length, imagesB.length);
   const pages = [];
   let totalPct = 0;
+  let sizeMismatchPages = 0;
 
   for (let i = 0; i < pageCount; i += 1) {
     onProgress?.({
@@ -90,6 +123,7 @@ export async function comparePdfs(bytesA, bytesB, options = {}) {
         canvasA: null,
         canvasB: null,
         diffCanvas: null,
+        sizeMismatch: false,
       });
       totalPct += 100;
       continue;
@@ -100,18 +134,27 @@ export async function comparePdfs(bytesA, bytesB, options = {}) {
     const canvasB = drawToCanvas(bmpB);
     bmpA.close?.();
     bmpB.close?.();
-    const { diffCanvas, changedPct } = diffCanvases(canvasA, canvasB, options.threshold ?? 28);
-    pages.push({ page: i + 1, canvasA, canvasB, diffCanvas, changedPct, missing: null });
+    const { diffCanvas, changedPct, sizeMismatch } = diffCanvases(
+      canvasA,
+      canvasB,
+      options.threshold ?? 28,
+    );
+    if (sizeMismatch) sizeMismatchPages += 1;
+    pages.push({ page: i + 1, canvasA, canvasB, diffCanvas, changedPct, missing: null, sizeMismatch });
     totalPct += changedPct;
   }
 
   const avg = pageCount ? Math.round((totalPct / pageCount) * 10) / 10 : 0;
   const differing = pages.filter((p) => (p.changedPct || 0) > 1 || p.missing).length;
+  const mismatchNote = sizeMismatchPages
+    ? ` · ${sizeMismatchPages} page(s) size-normalized`
+    : "";
   return {
     pages,
-    summary: `${pageCount} page(s) compared · ${differing} with visible differences · avg change ${avg}%`,
+    summary: `${pageCount} page(s) compared · ${differing} with visible differences · avg change ${avg}%${mismatchNote}`,
     avgChangedPct: avg,
     pageCount,
     differing,
+    sizeMismatchPages,
   };
 }

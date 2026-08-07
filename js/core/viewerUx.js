@@ -20,14 +20,91 @@ export function movePageInOrder(numPages, fromPage, toPage) {
 
 /**
  * Zoom so one or two page columns fit the viewer width.
+ * `viewerWidth` should be the content box width (clientWidth minus horizontal padding).
+ * `padding` is extra safety inset; `gap` is the column gap used in two-page mode.
  */
-export function computeFitWidthZoom(viewerWidth, pageWidthAtScale1, { twoPage = false, padding = 70 } = {}) {
+export function computeFitWidthZoom(viewerWidth, pageWidthAtScale1, { twoPage = false, padding = 0, gap = 0 } = {}) {
   const vw = Math.max(1, Number(viewerWidth) || 1);
   const pw = Math.max(1, Number(pageWidthAtScale1) || 1);
-  const pad = Number.isFinite(padding) ? padding : 70;
+  const pad = Number.isFinite(padding) ? Math.max(0, padding) : 0;
+  const g = Number.isFinite(gap) ? Math.max(0, gap) : 0;
   const cols = twoPage ? 2 : 1;
-  const usable = Math.max(40, vw - (twoPage ? Math.max(pad, 80) : pad));
+  const gutters = twoPage ? g * (cols - 1) : 0;
+  const usable = Math.max(40, vw - pad - gutters);
   const zoom = usable / (pw * cols);
+  return Math.max(0.25, Math.min(3, zoom));
+}
+
+/**
+ * Most-visible page from shell rects vs a vertical viewer band (viewport coords).
+ * @param {{ page: number, top: number, bottom: number }[]} shells
+ * @param {number} viewerTop
+ * @param {number} viewerBottom
+ */
+export function resolveMostVisiblePage(shells, viewerTop, viewerBottom) {
+  const list = Array.isArray(shells) ? shells : [];
+  if (!list.length) return 1;
+  const top = Number(viewerTop);
+  const bottom = Number(viewerBottom);
+  if (!Number.isFinite(top) || !Number.isFinite(bottom)) {
+    return Math.max(1, Number(list[0]?.page) || 1);
+  }
+  let best = { page: Math.max(1, Number(list[0].page) || 1), score: -1 };
+  for (const shell of list) {
+    const sTop = Number(shell.top);
+    const sBottom = Number(shell.bottom);
+    if (!Number.isFinite(sTop) || !Number.isFinite(sBottom)) continue;
+    const overlap = Math.max(0, Math.min(bottom, sBottom) - Math.max(top, sTop));
+    const page = Math.max(1, Number(shell.page) || 1);
+    if (overlap > best.score) best = { page, score: overlap };
+  }
+  return best.page;
+}
+
+/**
+ * Horizontal scroll offset that centers overflow content in the viewer.
+ * Pair with #pages { width:max-content; min-width:100% } so overflow is not
+ * clipped on the start edge by justify-items:center.
+ */
+export function computeCenteredScrollLeft(scrollWidth, clientWidth) {
+  const sw = Number(scrollWidth);
+  const cw = Number(clientWidth);
+  if (!Number.isFinite(sw) || !Number.isFinite(cw) || sw <= cw) return 0;
+  return (sw - cw) / 2;
+}
+
+/**
+ * Keep the same relative vertical position after the viewer or page size changes.
+ */
+export function computePreservedScrollTop(scrollTop, oldScrollHeight, oldClientHeight, newScrollHeight, newClientHeight) {
+  const oldMax = Math.max(0, (Number(oldScrollHeight) || 0) - (Number(oldClientHeight) || 0));
+  const ratio = oldMax > 0 ? Math.max(0, Math.min(1, (Number(scrollTop) || 0) / oldMax)) : 0;
+  const newMax = Math.max(0, (Number(newScrollHeight) || 0) - (Number(newClientHeight) || 0));
+  return ratio * newMax;
+}
+
+/**
+ * Zoom so a page (or two-page spread) fits entirely in the viewer.
+ * `viewerWidth`/`viewerHeight` should be content-box sizes (padding already removed).
+ */
+export function computeFitPageZoom(
+  viewerWidth,
+  viewerHeight,
+  pageWidthAtScale1,
+  pageHeightAtScale1,
+  { padding = 0, twoPage = false, gap = 0 } = {}
+) {
+  const pad = Number.isFinite(padding) ? Math.max(0, padding) : 0;
+  const g = Number.isFinite(gap) ? Math.max(0, gap) : 0;
+  const vw = Math.max(1, Number(viewerWidth) || 1);
+  const vh = Math.max(1, Number(viewerHeight) || 1);
+  const pw = Math.max(1, Number(pageWidthAtScale1) || 1);
+  const ph = Math.max(1, Number(pageHeightAtScale1) || 1);
+  const cols = twoPage ? 2 : 1;
+  const gutters = twoPage ? g * (cols - 1) : 0;
+  const usableW = Math.max(40, vw - pad - gutters);
+  const usableH = Math.max(40, vh - pad);
+  const zoom = Math.min(usableW / (pw * cols), usableH / ph);
   return Math.max(0.25, Math.min(3, zoom));
 }
 
@@ -95,16 +172,46 @@ export function createLatestOnlyRunner() {
 
 /**
  * Library navigation: never block with confirm; keep session.
- * @returns {{ confirm: false, leaveBoard: boolean, message: string }}
+ * @returns {{ confirm: false, leaveBoard: boolean, canContinue: boolean, message: string }}
  */
 export function planOpenLibrary({ isBoardMode = false, hasOpenPdf = false } = {}) {
+  const canContinue = Boolean(hasOpenPdf || isBoardMode);
   return {
     confirm: false,
     leaveBoard: Boolean(isBoardMode),
-    message: hasOpenPdf || isBoardMode
-      ? "Library — document kept in session."
-      : "Drive library — pick a PDF or board.",
+    canContinue,
+    message: canContinue
+      ? "Workspace — document kept in session. Use Continue editing to resume."
+      : "Workspace — choose a document to continue.",
   };
+}
+
+/**
+ * Pick local vs Drive project sidecar by savedAt; empty Drive anns don't wipe newer/nonempty local.
+ * @param {object|null} localProject
+ * @param {object|null} driveProject
+ */
+export function resolveProjectMerge(localProject, driveProject) {
+  const localAnns = Array.isArray(localProject?.annotations) ? localProject.annotations : null;
+  const driveAnns = Array.isArray(driveProject?.annotations) ? driveProject.annotations : null;
+  const localAt =
+    Date.parse(localProject?.savedAt || "") ||
+    Date.parse(localProject?.drive?.savedAt || "") ||
+    0;
+  const driveAt =
+    Date.parse(driveProject?.savedAt || "") ||
+    Date.parse(driveProject?.drive?.savedAt || "") ||
+    0;
+
+  if (localProject && driveProject && localAt && driveAt) {
+    return localAt >= driveAt ? localProject : driveProject;
+  }
+  if (driveAnns && driveAnns.length === 0 && localAnns && localAnns.length > 0) {
+    return localProject;
+  }
+  if (driveProject && driveAnns) return driveProject;
+  if (localProject && localAnns) return localProject;
+  return driveProject || localProject || null;
 }
 
 /**

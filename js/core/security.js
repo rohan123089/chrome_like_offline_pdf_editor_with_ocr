@@ -14,6 +14,59 @@ export function getSecuritySupportMessage() {
 }
 
 /**
+ * Rebuild a PDF as plaintext by rasterizing via pdf.js (needed when streams are encrypted).
+ * @returns {Promise<Uint8Array>}
+ */
+export async function rebuildPdfAsPlainBytes(pdfBytes, {
+  password = "",
+  pdfJsDoc = null,
+  scale = 2,
+  rotation = 0,
+  format = "png",
+  quality = 0.92,
+  onProgress = null,
+} = {}) {
+  const doc =
+    pdfJsDoc ||
+    (await pdfjsLib.getDocument({
+      data: pdfBytes.slice(0),
+      ...(password ? { password } : {}),
+    }).promise);
+  if (!doc?.numPages) {
+    throw new Error("Could not unlock this PDF for export. Check the password and try again.");
+  }
+  const out = await PDFLib.PDFDocument.create();
+  const total = doc.numPages;
+  const useJpeg = format === "jpeg" || format === "jpg";
+  for (let i = 1; i <= total; i += 1) {
+    onProgress?.({
+      progress: Math.round((i / total) * 90),
+      message: `Unlocking page ${i} of ${total}…`,
+    });
+    const page = await doc.getPage(i);
+    const baseViewport = page.getViewport({ scale: 1, rotation });
+    const viewport = page.getViewport({ scale, rotation });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.floor(viewport.width));
+    canvas.height = Math.max(1, Math.floor(viewport.height));
+    await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
+    const blob = await canvasToBlob(canvas, useJpeg ? "image/jpeg" : "image/png", quality);
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const image = useJpeg ? await out.embedJpg(bytes) : await out.embedPng(bytes);
+    // Keep original PDF user-space size so annotations map correctly after decrypt.
+    const pdfPage = out.addPage([baseViewport.width, baseViewport.height]);
+    pdfPage.drawImage(image, {
+      x: 0,
+      y: 0,
+      width: baseViewport.width,
+      height: baseViewport.height,
+    });
+  }
+  onProgress?.({ progress: 95, message: "Saving unlocked PDF…" });
+  return out.save({ useObjectStreams: true, addDefaultPage: false });
+}
+
+/**
  * Open an encrypted PDF via pdf.js password callback.
  * Retries until passwordProvider returns empty / null (cancel) or load succeeds.
  */
@@ -51,16 +104,36 @@ export async function tryOpenEncryptedPdf(arrayBuffer, passwordProvider) {
 }
 
 /**
- * Save an unlocked (no encryption) copy of the currently open bytes by
- * copying pages through pdf-lib. Requires the document already openable
- * (password known / not encrypted).
+ * Save an unlocked (no encryption) copy. Rebuilds via pdf.js when streams are encrypted.
  */
-export async function exportUnlockedPdf(pdfBytes) {
-  const src = await PDFLib.PDFDocument.load(pdfBytes, { ignoreEncryption: true });
-  const out = await PDFLib.PDFDocument.create();
-  const pages = await out.copyPages(src, src.getPageIndices());
-  pages.forEach((p) => out.addPage(p));
-  return out.save({ useObjectStreams: true });
+export async function exportUnlockedPdf(pdfBytes, { password = "", pdfJsDoc = null } = {}) {
+  try {
+    const src = await PDFLib.PDFDocument.load(pdfBytes);
+    const out = await PDFLib.PDFDocument.create();
+    const pages = await out.copyPages(src, src.getPageIndices());
+    pages.forEach((p) => out.addPage(p));
+    return out.save({ useObjectStreams: true, addDefaultPage: false });
+  } catch (error) {
+    if (!password && !pdfJsDoc) {
+      throw new Error(
+        "This PDF is encrypted. Open it with the password first, then export an unlocked copy.",
+      );
+    }
+    try {
+      return await rebuildPdfAsPlainBytes(pdfBytes, {
+        password,
+        pdfJsDoc,
+        scale: 1.75,
+        format: "jpeg",
+        quality: 0.9,
+      });
+    } catch (rebuildError) {
+      throw new Error(
+        rebuildError?.message ||
+          "Could not rebuild an unlocked PDF. Encrypted content may need the correct password.",
+      );
+    }
+  }
 }
 
 /**
@@ -95,11 +168,25 @@ export async function protectPdfWithPassword(pdfBytes, userPassword, options = {
 export async function compressPdf(pdfBytes, level = "medium", options = {}) {
   const before = pdfBytes.byteLength || pdfBytes.length || 0;
   const onProgress = typeof options.onProgress === "function" ? options.onProgress : null;
+  const password = options.password || "";
+  const pdfJsDoc = options.pdfJsDoc || null;
 
   if (level === "low") {
     onProgress?.({ progress: 40, message: "Rewriting PDF structure…" });
-    const doc = await PDFLib.PDFDocument.load(pdfBytes, { ignoreEncryption: true });
-    const bytes = await doc.save({ useObjectStreams: true, addDefaultPage: false });
+    let bytes;
+    try {
+      const doc = await PDFLib.PDFDocument.load(pdfBytes);
+      bytes = await doc.save({ useObjectStreams: true, addDefaultPage: false });
+    } catch {
+      bytes = await rebuildPdfAsPlainBytes(pdfBytes, {
+        password,
+        pdfJsDoc,
+        scale: 1.5,
+        format: "jpeg",
+        quality: 0.85,
+        onProgress,
+      });
+    }
     const after = bytes.byteLength;
     return {
       bytes,
@@ -112,7 +199,12 @@ export async function compressPdf(pdfBytes, level = "medium", options = {}) {
 
   const scale = level === "high" ? 1.1 : 1.6;
   const quality = level === "high" ? 0.52 : 0.72;
-  const pdfDoc = await pdfjsLib.getDocument({ data: pdfBytes.slice(0) }).promise;
+  const pdfDoc =
+    pdfJsDoc ||
+    (await pdfjsLib.getDocument({
+      data: pdfBytes.slice(0),
+      ...(password ? { password } : {}),
+    }).promise);
   const out = await PDFLib.PDFDocument.create();
   const total = pdfDoc.numPages;
 
@@ -135,7 +227,7 @@ export async function compressPdf(pdfBytes, level = "medium", options = {}) {
   }
 
   onProgress?.({ progress: 95, message: "Saving compressed PDF…" });
-  const bytes = await out.save({ useObjectStreams: true });
+  const bytes = await out.save({ useObjectStreams: true, addDefaultPage: false });
   const after = bytes.byteLength;
   return {
     bytes,

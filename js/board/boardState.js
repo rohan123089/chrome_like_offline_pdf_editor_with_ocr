@@ -2,6 +2,8 @@
  * Board mode state: locked PDF columns + freeform board items.
  */
 
+import { mapInkPoint } from "../core/stylus.js";
+
 export function uid() {
   return crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
@@ -25,6 +27,47 @@ const ALLOWED_TYPES = new Set([
   "sigfield",
   "sticker",
 ]);
+
+/** Heavy column payloads kept so undo can restore closed/added columns. */
+const detachedColumnPayloads = new Map();
+
+export function rememberColumnPayload(col) {
+  if (!col?.id || !col.pdfBytes) return;
+  detachedColumnPayloads.set(col.id, {
+    pdfBytes: col.pdfBytes,
+    pdfDoc: col.pdfDoc || null,
+    pdfFingerprint: col.pdfFingerprint || "",
+    pageInfo: Array.isArray(col.pageInfo) ? col.pageInfo : [],
+  });
+}
+
+export function clearDetachedColumnPayloads() {
+  detachedColumnPayloads.clear();
+}
+
+export function getDetachedColumnPayload(id) {
+  return detachedColumnPayloads.get(id) || null;
+}
+
+/** Scale annotation/item geometry by zoom ratio (mirror of main-viewer scaleAnnotations). */
+export function scaleAnnotationList(annotations, scale) {
+  if (!Number.isFinite(scale) || scale === 1) return annotations || [];
+  return (annotations || []).map((annotation) => {
+    const out = {
+      ...annotation,
+      x: annotation.x * scale,
+      y: annotation.y * scale,
+      w: annotation.w * scale,
+      h: annotation.h * scale,
+    };
+    if (annotation.stroke) out.stroke = annotation.stroke * scale;
+    if (Number.isFinite(annotation.fontSize)) out.fontSize = annotation.fontSize * scale;
+    if (annotation.points) {
+      out.points = annotation.points.map((p) => mapInkPoint(p, (pt) => ({ x: pt.x * scale, y: pt.y * scale })));
+    }
+    return out;
+  });
+}
 
 export function cleanPageAnnotation(ann) {
   if (!ALLOWED_TYPES.has(ann?.type) || !ann.id || !ann.page) return null;
@@ -156,19 +199,42 @@ function applySnapshotMeta(board, snap) {
   board.activeColumnId = snap.activeColumnId;
 
   const liveById = new Map(board.columns.map((c) => [c.id, c]));
+  // Keep payloads for columns that fall off the live set (undo of add).
+  for (const col of board.columns) rememberColumnPayload(col);
+
   const nextColumns = [];
   for (const colSnap of snap.columns || []) {
-    const live = liveById.get(colSnap.id);
-    if (!live) continue; // structural undo can't recreate unloaded PDF bytes
-    live.pdfName = colSnap.pdfName;
-    live.pdfFingerprint = colSnap.pdfFingerprint;
-    live.annotations = (colSnap.annotations || []).map(cleanPageAnnotation).filter(Boolean);
-    live.zoom = colSnap.zoom;
-    live.rotation = colSnap.rotation;
-    live.widthFrac = colSnap.widthFrac;
-    live.scrollTop = colSnap.scrollTop;
-    live.drivePdfFileId = colSnap.drivePdfFileId;
-    live.driveProjectFileId = colSnap.driveProjectFileId;
+    let live = liveById.get(colSnap.id);
+    if (!live) {
+      const payload = getDetachedColumnPayload(colSnap.id);
+      if (!payload?.pdfBytes) continue;
+      live = createColumn({
+        id: colSnap.id,
+        pdfName: colSnap.pdfName,
+        pdfBytes: payload.pdfBytes,
+        pdfDoc: payload.pdfDoc,
+        pdfFingerprint: colSnap.pdfFingerprint || payload.pdfFingerprint || "",
+        annotations: colSnap.annotations || [],
+        zoom: colSnap.zoom,
+        rotation: colSnap.rotation,
+        widthFrac: colSnap.widthFrac,
+        scrollTop: colSnap.scrollTop,
+        pageInfo: payload.pageInfo || [],
+        drivePdfFileId: colSnap.drivePdfFileId,
+        driveProjectFileId: colSnap.driveProjectFileId,
+      });
+      rememberColumnPayload(live);
+    } else {
+      live.pdfName = colSnap.pdfName;
+      live.pdfFingerprint = colSnap.pdfFingerprint;
+      live.annotations = (colSnap.annotations || []).map(cleanPageAnnotation).filter(Boolean);
+      live.zoom = colSnap.zoom;
+      live.rotation = colSnap.rotation;
+      live.widthFrac = colSnap.widthFrac;
+      live.scrollTop = colSnap.scrollTop;
+      live.drivePdfFileId = colSnap.drivePdfFileId;
+      live.driveProjectFileId = colSnap.driveProjectFileId;
+    }
     nextColumns.push(live);
   }
   board.columns = nextColumns;

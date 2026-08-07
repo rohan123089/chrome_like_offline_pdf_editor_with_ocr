@@ -23,18 +23,52 @@ function readHardwareHints() {
   return { hardwareConcurrency: cores, deviceMemory };
 }
 
+/**
+ * Pure tablet classification (unit-tested).
+ * Large iPads qualify via short edge; fine-hover touch laptops do not.
+ */
+export function resolveTabletLike({
+  width = 1024,
+  height = 768,
+  hasTouch = false,
+  isCoarsePointer = false,
+  hasFineHover = false,
+  isNarrow = false,
+} = {}) {
+  const w = Number(width) || 1024;
+  const h = Number(height) || 768;
+  const shortEdge = Math.min(w, h);
+  // Hybrid laptops: touch + fine pointer + hover → desktop chrome, not drawer.
+  const touchLaptop = Boolean(hasTouch && hasFineHover && !isCoarsePointer);
+  if (touchLaptop) return false;
+  if (!(hasTouch || isCoarsePointer)) return false;
+  if (w < TABLET_MIN) return false;
+  if (isNarrow) return true;
+  if (shortEdge <= 1024) return true;
+  if (isCoarsePointer && w <= 1600 && h <= 1200) return true;
+  return false;
+}
+
 function computeProfile() {
   const coarseMq = mq("(pointer: coarse)");
   const fineMq = mq("(pointer: fine)");
+  const hoverMq = mq("(hover: hover)");
   const reducedMq = mq("(prefers-reduced-motion: reduce)");
   const width = window.innerWidth || document.documentElement.clientWidth || 1024;
   const height = window.innerHeight || document.documentElement.clientHeight || 768;
   const maxTouchPoints = Number(navigator.maxTouchPoints) || 0;
   const isCoarsePointer = coarseMq.matches || (maxTouchPoints > 0 && !fineMq.matches);
   const hasTouch = maxTouchPoints > 0 || "ontouchstart" in window;
+  const hasFineHover = Boolean(hoverMq.matches && fineMq.matches);
   const isNarrow = width <= NARROW_MAX;
-  const isTabletLike =
-    (hasTouch || isCoarsePointer) && width >= TABLET_MIN && (isNarrow || (width <= 1280 && height <= 900));
+  const isTabletLike = resolveTabletLike({
+    width,
+    height,
+    hasTouch,
+    isCoarsePointer,
+    hasFineHover,
+    isNarrow,
+  });
   const isPhoneLike = (hasTouch || isCoarsePointer) && width < TABLET_MIN;
   const prefersReducedMotion = reducedMq.matches;
   const isStandalone =
@@ -59,6 +93,7 @@ function computeProfile() {
     maxTouchPoints,
     isCoarsePointer,
     hasTouch,
+    hasFineHover,
     isNarrow,
     isTabletLike,
     isPhoneLike,
@@ -120,7 +155,14 @@ export function initDeviceProfile() {
   window.addEventListener("resize", onChange);
   window.addEventListener("orientationchange", onChange);
 
-  for (const query of ["(pointer: coarse)", "(pointer: fine)", "(prefers-reduced-motion: reduce)", "(display-mode: standalone)", `(max-width: ${NARROW_MAX}px)`]) {
+  for (const query of [
+    "(pointer: coarse)",
+    "(pointer: fine)",
+    "(hover: hover)",
+    "(prefers-reduced-motion: reduce)",
+    "(display-mode: standalone)",
+    `(max-width: ${NARROW_MAX}px)`,
+  ]) {
     const media = mq(query);
     if (typeof media.addEventListener === "function") media.addEventListener("change", onChange);
     else if (typeof media.addListener === "function") media.addListener(onChange);

@@ -51,6 +51,24 @@ function createWindow() {
 
   mainWindow.loadFile(path.join(__dirname, "..", "chrome_like_offline_pdf_editor.html"));
 
+  // Lock Chromium page zoom so Ctrl+wheel / pinch never scales the whole app chrome.
+  mainWindow.webContents.on("did-finish-load", () => {
+    try {
+      mainWindow.webContents.setZoomFactor(1);
+      mainWindow.webContents.setVisualZoomLevelLimits(1, 1);
+    } catch {
+      /* older Electron */
+    }
+  });
+  mainWindow.webContents.on("before-input-event", (event, input) => {
+    if (!(input.control || input.meta)) return;
+    if (input.type !== "keyDown") return;
+    const k = String(input.key || "");
+    if (k === "+" || k === "=" || k === "-" || k === "_" || k === "Add" || k === "Subtract") {
+      event.preventDefault();
+    }
+  });
+
   mainWindow.on("close", (event) => {
     if (!rendererReady || dirtyCloseResolver) return;
     event.preventDefault();
@@ -241,7 +259,7 @@ ipcMain.handle("read-pdf-file", async (_event, filePath) => {
 
 ipcMain.handle("pick-pdf-file", async () => {
   const result = await dialog.showOpenDialog({
-    title: "Open PDF or HTML",
+    title: "Open document",
     properties: ["openFile"],
     filters: [
       { name: "PDF or HTML", extensions: ["pdf", "html", "htm"] },

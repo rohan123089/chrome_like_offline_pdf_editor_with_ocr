@@ -2,6 +2,17 @@
  * Hit-test board client points against column page shells.
  */
 
+/** Board-space coords from a client point (ignores page shells). */
+export function boardSpaceFromClient(clientX, clientY, boardEl) {
+  if (!boardEl) return null;
+  const boardRect = boardEl.getBoundingClientRect();
+  return {
+    kind: "board",
+    x: clientX - boardRect.left + boardEl.scrollLeft,
+    y: clientY - boardRect.top + boardEl.scrollTop,
+  };
+}
+
 /**
  * @param {number} clientX
  * @param {number} clientY
