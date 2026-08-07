@@ -31,13 +31,12 @@ MAKE IT YOUR DEFAULT PDF APP
 
 GOOGLE DRIVE / PHONE SYNC
 -------------------------
+No app hosting required. Files sync through your Google Drive.
+
 1. Open Account in the desktop app or Start-Web.bat
 2. Paste a Google OAuth Client ID → Connect Google Drive
-3. Save PDFs to Drive; open the same account on phone/tablet (web URL)
-
-Tablet / phone: host the app over HTTPS (or GitHub Pages), then Install /
-Add to Home Screen (PWA). Pinch-zoom and editing work on-device; heavy
-OCR/compress/compare are better on the desktop app. See README.md.
+3. Save PDFs to Drive folder "Offline PDF Editor"
+4. On phone/tablet, open the same Drive folder (or run the app with the same account)
 
 Desktop Drive uses loopback OAuth. See:
   docs\cloud-sync-setup.md

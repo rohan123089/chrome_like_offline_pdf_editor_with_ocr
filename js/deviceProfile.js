@@ -3,6 +3,8 @@
  * Exposes window.deviceProfile and toggles body classes.
  */
 
+import { resolvePerfTier } from "./core/viewerUx.js";
+
 const NARROW_MAX = 900;
 const TABLET_MIN = 600;
 
@@ -12,6 +14,13 @@ function mq(query) {
   } catch {
     return { matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} };
   }
+}
+
+function readHardwareHints() {
+  const cores = Number(navigator.hardwareConcurrency) || 4;
+  const memRaw = navigator.deviceMemory;
+  const deviceMemory = Number.isFinite(Number(memRaw)) ? Number(memRaw) : 8;
+  return { hardwareConcurrency: cores, deviceMemory };
 }
 
 function computeProfile() {
@@ -31,6 +40,18 @@ function computeProfile() {
   const isStandalone =
     window.matchMedia("(display-mode: standalone)").matches ||
     window.navigator.standalone === true;
+  const { hardwareConcurrency, deviceMemory } = readHardwareHints();
+  const perfTier = resolvePerfTier({
+    hardwareConcurrency,
+    deviceMemory,
+    isTabletLike,
+    isPhoneLike,
+    isNarrow,
+    prefersReducedMotion,
+    hasTouch,
+    isCoarsePointer,
+  });
+  const isLowPower = perfTier === "low";
 
   return {
     width,
@@ -44,6 +65,10 @@ function computeProfile() {
     prefersReducedMotion,
     isStandalone,
     isElectron: Boolean(window.electronAPI),
+    hardwareConcurrency,
+    deviceMemory,
+    perfTier,
+    isLowPower,
   };
 }
 
@@ -55,6 +80,9 @@ function applyBodyClasses(profile) {
   body.classList.toggle("tablet-ui", Boolean(profile.isTabletLike || profile.isPhoneLike));
   body.classList.toggle("phone-ui", Boolean(profile.isPhoneLike));
   body.classList.toggle("standalone-ui", Boolean(profile.isStandalone));
+  body.classList.toggle("prefers-reduced-motion", Boolean(profile.prefersReducedMotion));
+  body.classList.toggle("low-power-ui", Boolean(profile.isLowPower || profile.perfTier === "medium"));
+  body.dataset.perfTier = profile.perfTier || "high";
 }
 
 let listenersBound = false;

@@ -126,3 +126,72 @@ export function shouldHideSidebarForLibraryHome({ libraryVisible = false, hasPdf
   if (isBoardMode) return false;
   return Boolean(libraryVisible);
 }
+
+/**
+ * Classify device cost for canvas/PDF work.
+ * @returns {"low"|"medium"|"high"}
+ */
+export function resolvePerfTier({
+  hardwareConcurrency = 8,
+  deviceMemory = 8,
+  isTabletLike = false,
+  isPhoneLike = false,
+  isNarrow = false,
+  prefersReducedMotion = false,
+  hasTouch = false,
+  isCoarsePointer = false,
+} = {}) {
+  const cores = Number(hardwareConcurrency) || 4;
+  const mem = Number.isFinite(Number(deviceMemory)) ? Number(deviceMemory) : 8;
+  const constrainedHw = cores <= 4 || mem <= 4;
+  const touchSurface = Boolean(hasTouch || isCoarsePointer);
+  const mobileSurface = Boolean(isTabletLike || isPhoneLike || (touchSurface && isNarrow));
+
+  if (isPhoneLike || (mobileSurface && constrainedHw) || (prefersReducedMotion && mobileSurface)) {
+    return "low";
+  }
+  if (mobileSurface || constrainedHw) return "medium";
+  return "high";
+}
+
+/** Cap for PDF.js canvas device-pixel ratio. */
+export function resolveRenderDprCap({ perfTier = "high", isTabletLike = false, isPhoneLike = false } = {}) {
+  if (perfTier === "low" || isPhoneLike) return 1.25;
+  if (perfTier === "medium" || isTabletLike) return 1.5;
+  return 2.5;
+}
+
+export function resolveRenderDpr(devicePixelRatio, profile = {}) {
+  const cap = resolveRenderDprCap(profile);
+  const dpr = Number(devicePixelRatio);
+  return Math.max(1, Math.min(Number.isFinite(dpr) && dpr > 0 ? dpr : 1, cap));
+}
+
+/** Smooth scroll fights large page canvases on tablets — prefer instant. */
+export function shouldUseSmoothScroll(profile = {}) {
+  if (profile.prefersReducedMotion || profile.perfTier === "low" || profile.perfTier === "medium") {
+    return false;
+  }
+  if (profile.isTabletLike || profile.isPhoneLike || profile.isNarrow) return false;
+  return true;
+}
+
+/** Longer debounce = fewer full re-renders after pinch/wheel on slow devices. */
+export function resolveZoomCommitDelayMs(profile = {}) {
+  if (profile.perfTier === "low" || profile.isPhoneLike) return 220;
+  if (profile.perfTier === "medium" || profile.isTabletLike) return 180;
+  return 140;
+}
+
+export function resolveBoardMaxConcurrent(profile = {}) {
+  if (profile.perfTier === "low" || profile.isPhoneLike) return 1;
+  return 2;
+}
+
+/** Yield so toolbar/scroll stay responsive during multi-page renders. */
+export function yieldToMain(schedule = typeof requestAnimationFrame === "function" ? requestAnimationFrame : null) {
+  return new Promise((resolve) => {
+    if (typeof schedule === "function") schedule(() => resolve());
+    else setTimeout(resolve, 0);
+  });
+}

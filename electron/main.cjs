@@ -85,7 +85,7 @@ function extractPdfArg(argv = []) {
   return candidate || null;
 }
 
-function startGoogleOAuthLoopback({ clientId, scope }) {
+function startGoogleOAuthLoopback({ clientId, scope, interactive = true }) {
   return new Promise((resolve, reject) => {
     if (!clientId) {
       reject(new Error("googleClientId is not configured."));
@@ -159,7 +159,8 @@ function startGoogleOAuthLoopback({ clientId, scope }) {
       auth.searchParams.set("response_type", "token");
       auth.searchParams.set("scope", scope);
       auth.searchParams.set("include_granted_scopes", "true");
-      auth.searchParams.set("prompt", "consent");
+      // Silent renew when possible; full consent only for interactive Connect.
+      auth.searchParams.set("prompt", interactive ? "consent" : "none");
       shell.openExternal(auth.toString()).catch((err) => {
         cleanup();
         reject(err);
@@ -279,12 +280,13 @@ ipcMain.handle("open-default-apps-settings", async () => {
   return true;
 });
 
-ipcMain.handle("start-google-oauth", async (_event, { clientId, scope } = {}) => {
+ipcMain.handle("start-google-oauth", async (_event, { clientId, scope, interactive } = {}) => {
   return startGoogleOAuthLoopback({
     clientId,
     scope:
       scope ||
       "https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email",
+    interactive: interactive !== false,
   });
 });
 

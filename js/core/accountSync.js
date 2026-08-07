@@ -16,6 +16,7 @@ export function signInMock(email) {
 export function signOut() {
   localStorage.removeItem(ACCOUNT_KEY);
   try {
+    localStorage.removeItem("chromeLikePdf.drive.token");
     sessionStorage.removeItem("chromeLikePdf.drive.token");
   } catch {
     /* ignore */

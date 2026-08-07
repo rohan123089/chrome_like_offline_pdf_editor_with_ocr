@@ -2,6 +2,9 @@
  * Bring-your-own Google Drive sync (no server database).
  * Uses Google Identity Services OAuth token client + Drive API from the browser.
  * Scope: drive.file — only files this app creates/opens.
+ *
+ * Access tokens (~1h) are persisted in localStorage and silently refreshed before
+ * expiry / on 401 so the Drive connection does not “expire” for normal use.
  */
 
 import { getRuntimeConfig } from "./runtimeConfig.js";
@@ -12,8 +15,11 @@ const ACCOUNT_KEY = "chromeLikePdf.account";
 const LINK_MAP_KEY = "chromeLikePdf.drive.links";
 const APP_FOLDER_NAME = "Offline PDF Editor";
 const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email";
+const REFRESH_SKEW_MS = 5 * 60 * 1000;
 
 let memoryToken = null;
+let keepAliveTimer = null;
+let refreshInFlight = null;
 
 function readJson(key, fallback) {
   try {
@@ -32,9 +38,32 @@ export function getDriveAccount() {
   return readJson(ACCOUNT_KEY, null);
 }
 
-export function clearDriveSession() {
+function stopTokenKeepAlive() {
+  if (keepAliveTimer) {
+    clearTimeout(keepAliveTimer);
+    keepAliveTimer = null;
+  }
+}
+
+/** Clear only the OAuth access token (keep account so we can silent-refresh). */
+export function clearDriveToken() {
   memoryToken = null;
-  sessionStorage.removeItem(TOKEN_KEY);
+  stopTokenKeepAlive();
+  try {
+    localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* ignore */
+  }
+  try {
+    sessionStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Full disconnect — token + account. */
+export function clearDriveSession() {
+  clearDriveToken();
   localStorage.removeItem(ACCOUNT_KEY);
 }
 
@@ -42,7 +71,22 @@ function getStoredToken() {
   if (memoryToken?.access_token && memoryToken.expires_at > Date.now() + 30_000) {
     return memoryToken;
   }
-  const stored = readJson(TOKEN_KEY, null);
+  let stored = readJson(TOKEN_KEY, null);
+  // Migrate older sessionStorage tokens (bug: written to session, read from local).
+  if (!stored?.access_token) {
+    try {
+      const legacy = sessionStorage.getItem(TOKEN_KEY);
+      if (legacy) {
+        stored = JSON.parse(legacy);
+        if (stored?.access_token) {
+          writeJson(TOKEN_KEY, stored);
+          sessionStorage.removeItem(TOKEN_KEY);
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }
   if (stored?.access_token && stored.expires_at > Date.now() + 30_000) {
     memoryToken = stored;
     return stored;
@@ -57,11 +101,19 @@ function setStoredToken(tokenResponse) {
     expires_at: Date.now() + expiresIn,
     scope: tokenResponse.scope || DRIVE_SCOPE,
   };
-  sessionStorage.setItem(TOKEN_KEY, JSON.stringify(memoryToken));
+  writeJson(TOKEN_KEY, memoryToken);
+  try {
+    sessionStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* ignore */
+  }
 }
 
 export function isDriveConnected() {
-  return Boolean(getStoredToken() && getDriveAccount());
+  const account = getDriveAccount();
+  if (!account || account.provider !== "google-drive") return false;
+  // Account means “linked”; token may be refreshed on demand.
+  return true;
 }
 
 export function canUseGoogleDrive() {
@@ -95,6 +147,7 @@ async function requestAccessToken(clientId, { interactive = true } = {}) {
     const response = await window.electronAPI.startGoogleOAuth({
       clientId,
       scope: DRIVE_SCOPE,
+      interactive,
     });
     if (!response?.access_token) {
       throw new Error("Google Drive authorization returned no access token.");
@@ -130,8 +183,48 @@ async function requestAccessToken(clientId, { interactive = true } = {}) {
   });
 }
 
-async function driveFetch(path, { method = "GET", headers = {}, body, raw = false } = {}) {
+function scheduleTokenKeepAlive(clientId) {
+  stopTokenKeepAlive();
+  if (!clientId) return;
   const token = getStoredToken();
+  if (!token?.expires_at) return;
+  const delay = Math.max(60_000, token.expires_at - Date.now() - REFRESH_SKEW_MS);
+  keepAliveTimer = setTimeout(() => {
+    refreshAccessToken(clientId, { interactiveFallback: false })
+      .then(() => scheduleTokenKeepAlive(clientId))
+      .catch(() => {
+        /* Next Drive call will refresh interactively if needed. */
+      });
+  }, delay);
+}
+
+async function refreshAccessToken(clientId, { interactiveFallback = true } = {}) {
+  if (!clientId) throw new Error("googleClientId is not configured.");
+  if (refreshInFlight) return refreshInFlight;
+  refreshInFlight = (async () => {
+    try {
+      await requestAccessToken(clientId, { interactive: false });
+      return getStoredToken();
+    } catch (silentError) {
+      if (!interactiveFallback) throw silentError;
+      await requestAccessToken(clientId, { interactive: true });
+      return getStoredToken();
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+  return refreshInFlight;
+}
+
+async function driveFetch(path, { method = "GET", headers = {}, body, raw = false, _retried = false } = {}) {
+  let token = getStoredToken();
+  if (!token?.access_token) {
+    const clientId = getRuntimeConfig().googleClientId || "";
+    if (clientId && getDriveAccount()?.provider === "google-drive") {
+      await ensureAccessToken(clientId);
+      token = getStoredToken();
+    }
+  }
   if (!token?.access_token) throw new Error("Not connected to Google Drive.");
   const res = await fetch(path.startsWith("http") ? path : `https://www.googleapis.com${path}`, {
     method,
@@ -142,7 +235,18 @@ async function driveFetch(path, { method = "GET", headers = {}, body, raw = fals
     body,
   });
   if (res.status === 401) {
-    clearDriveSession();
+    clearDriveToken();
+    if (!_retried) {
+      const clientId = getRuntimeConfig().googleClientId || "";
+      if (clientId && getDriveAccount()?.provider === "google-drive") {
+        try {
+          await refreshAccessToken(clientId, { interactiveFallback: true });
+          return driveFetch(path, { method, headers, body, raw, _retried: true });
+        } catch {
+          /* fall through */
+        }
+      }
+    }
     throw new Error("Google Drive session expired. Connect again.");
   }
   if (res.status === 403) {
@@ -189,7 +293,7 @@ export async function connectGoogleDrive(clientId) {
     throw new Error("Google Drive needs http(s) (Start-Web.bat / hosted URL) or the desktop app with loopback OAuth.");
   }
   // Drop any stale/partial token so Connect always re-requests Drive scopes.
-  clearDriveSession();
+  clearDriveToken();
   await requestAccessToken(clientId, { interactive: true });
   const token = getStoredToken();
   const granted = String(token?.scope || "");
@@ -208,14 +312,38 @@ export async function connectGoogleDrive(clientId) {
   };
   writeJson(ACCOUNT_KEY, account);
   await ensureAppFolder();
+  scheduleTokenKeepAlive(clientId);
   return account;
 }
 
 export async function ensureAccessToken(clientId) {
-  if (getStoredToken()) return getStoredToken();
+  const existing = getStoredToken();
+  if (existing) {
+    scheduleTokenKeepAlive(clientId);
+    return existing;
+  }
   if (!clientId) throw new Error("googleClientId is not configured.");
-  await requestAccessToken(clientId, { interactive: true });
+  const hasAccount = getDriveAccount()?.provider === "google-drive";
+  await refreshAccessToken(clientId, { interactiveFallback: true });
+  if (!hasAccount && !getStoredToken()) {
+    throw new Error("Not connected to Google Drive.");
+  }
+  scheduleTokenKeepAlive(clientId);
   return getStoredToken();
+}
+
+/** On app boot: restore Drive session and silently refresh the access token if needed. */
+export async function resumeDriveSession() {
+  const account = getDriveAccount();
+  if (!account || account.provider !== "google-drive") return null;
+  const clientId = getRuntimeConfig().googleClientId || "";
+  if (!clientId) return account;
+  try {
+    await ensureAccessToken(clientId);
+  } catch {
+    /* Keep account linked; next Drive action will prompt if silent refresh failed. */
+  }
+  return account;
 }
 
 async function ensureAppFolder() {

@@ -46,7 +46,7 @@ function paintPreview(dataUrl) {
   const ctx = canvas.getContext("2d");
   const img = new Image();
   img.onload = () => {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     const w = canvas.clientWidth || 480;
     const h = canvas.clientHeight || 220;
     canvas.width = Math.floor(w * dpr);

@@ -24,6 +24,7 @@ import {
   clearDriveSession,
   connectGoogleDrive,
   ensureAccessToken,
+  resumeDriveSession,
   getDriveAccount,
   getLinkForFingerprint,
   isDriveConnected,
@@ -70,6 +71,9 @@ import {
   computeFitWidthZoom,
   thumbDisplayLabel,
   createRenderGate,
+  resolveRenderDpr,
+  shouldUseSmoothScroll,
+  yieldToMain,
   appendIfCurrent,
   createLatestOnlyRunner,
   planOpenLibrary,
@@ -438,8 +442,9 @@ function getVisiblePage() {
 function scrollToPage(page, smooth = true) {
   const shell = document.querySelector(`.pageShell[data-page="${page}"]`);
   if (!shell) return;
-  shell.scrollIntoView({ behavior: smooth ? "smooth" : "instant", block: "start" });
   const profile = getDeviceProfile();
+  const useSmooth = Boolean(smooth) && shouldUseSmoothScroll(profile);
+  shell.scrollIntoView({ behavior: useSmooth ? "smooth" : "instant", block: "start" });
   if (profile.isNarrow || profile.isTabletLike || profile.isPhoneLike) setSidebarOpen(false);
 }
 
@@ -855,11 +860,16 @@ function renderPages(opts = {}) {
     state.pageInfo = [];
     pagesEl.classList.toggle("twoPage", state.twoPage);
     const deferThumbs = Boolean(opts.deferThumbs);
-    const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 2.5));
+    const dpr = resolveRenderDpr(window.devicePixelRatio || 1, getDeviceProfile());
     const numPages = state.pdfDoc.numPages;
     const thumbJobs = [];
 
     for (let pageNumber = 1; pageNumber <= numPages; pageNumber += 1) {
+      if (!isLatest() || !renderGate.isCurrent(token)) {
+        cancelActivePageRender();
+        return;
+      }
+      if (pageNumber > 1) await yieldToMain();
       if (!isLatest() || !renderGate.isCurrent(token)) {
         cancelActivePageRender();
         return;
@@ -1575,7 +1585,7 @@ function updateDriveLibraryChrome() {
     } else if (connected && account) {
       statusEl.textContent = `Signed in as ${account.email} · folder “Offline PDF Editor”`;
     } else if (account?.email) {
-      statusEl.textContent = `Session expired for ${account.email}. Connect again.`;
+      statusEl.textContent = `Signed in as ${account.email} — refreshing Drive access…`;
     } else {
       statusEl.textContent = "Not connected — Connect Drive to browse your PDFs.";
     }
@@ -2941,7 +2951,7 @@ function updateAccountStatus() {
   if (isDriveConnected() && driveAccount) {
     $("accountStatus").textContent = `Connected as ${driveAccount.email} (Google Drive)`;
   } else if (driveAccount?.provider === "google-drive") {
-    $("accountStatus").textContent = `Was connected as ${driveAccount.email}. Click Connect Google Drive again (session expired).`;
+    $("accountStatus").textContent = `Linked as ${driveAccount.email} — reconnecting Drive access…`;
   } else if (otherAccount) {
     $("accountStatus").textContent = `Signed in as ${otherAccount.email} (${otherAccount.provider || "account"})`;
   } else {
@@ -4582,6 +4592,14 @@ syncZoomSelect();
 renderTaskList();
 subscribeTasks(renderTaskList);
 updateAccountStatus();
+resumeDriveSession()
+  .then(() => {
+    updateAccountStatus();
+    if (isDriveConnected()) {
+      refreshDriveLibraryViews().catch(() => {});
+    }
+  })
+  .catch(() => {});
 $("protectSupportMsg").textContent = getSecuritySupportMessage();
 const runtimeCfg = getRuntimeConfig();
 $("cfgCloudApiUrl").value = runtimeCfg.cloudApiBaseUrl || "";

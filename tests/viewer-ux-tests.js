@@ -9,6 +9,12 @@ import {
   planOpenLibrary,
   overlayTouchActionForTool,
   shouldHideSidebarForLibraryHome,
+  resolvePerfTier,
+  resolveRenderDpr,
+  shouldUseSmoothScroll,
+  resolveZoomCommitDelayMs,
+  resolveBoardMaxConcurrent,
+  yieldToMain,
 } from "../js/core/viewerUx.js";
 
 const out = document.getElementById("out");
@@ -106,6 +112,58 @@ await test("shouldHideSidebarForLibraryHome when library is showing", () => {
   assert(shouldHideSidebarForLibraryHome({ libraryVisible: true, hasPdfDoc: true, isBoardMode: false }));
   assert(!shouldHideSidebarForLibraryHome({ libraryVisible: true, hasPdfDoc: false, isBoardMode: true }));
   assert(!shouldHideSidebarForLibraryHome({ libraryVisible: false, hasPdfDoc: false, isBoardMode: false }));
+});
+
+await test("resolvePerfTier marks constrained tablets as low", () => {
+  assertEq(
+    resolvePerfTier({
+      hardwareConcurrency: 4,
+      deviceMemory: 2,
+      isTabletLike: true,
+      hasTouch: true,
+    }),
+    "low",
+  );
+  assertEq(
+    resolvePerfTier({
+      hardwareConcurrency: 8,
+      deviceMemory: 8,
+      isTabletLike: true,
+      hasTouch: true,
+    }),
+    "medium",
+  );
+  assertEq(resolvePerfTier({ hardwareConcurrency: 12, deviceMemory: 16 }), "high");
+});
+
+await test("resolveRenderDpr caps by perf tier", () => {
+  assertEq(resolveRenderDpr(3, { perfTier: "high" }), 2.5);
+  assertEq(resolveRenderDpr(3, { perfTier: "medium", isTabletLike: true }), 1.5);
+  assertEq(resolveRenderDpr(3, { perfTier: "low" }), 1.25);
+  assertEq(resolveRenderDpr(1.1, { perfTier: "high" }), 1.1);
+});
+
+await test("shouldUseSmoothScroll is off on tablet/low-power", () => {
+  assert(!shouldUseSmoothScroll({ perfTier: "medium", isTabletLike: true }));
+  assert(!shouldUseSmoothScroll({ prefersReducedMotion: true }));
+  assert(shouldUseSmoothScroll({ perfTier: "high" }));
+});
+
+await test("resolveZoomCommitDelayMs and board concurrency scale down", () => {
+  assertEq(resolveZoomCommitDelayMs({ perfTier: "high" }), 140);
+  assertEq(resolveZoomCommitDelayMs({ perfTier: "medium", isTabletLike: true }), 180);
+  assertEq(resolveZoomCommitDelayMs({ perfTier: "low" }), 220);
+  assertEq(resolveBoardMaxConcurrent({ perfTier: "high" }), 2);
+  assertEq(resolveBoardMaxConcurrent({ perfTier: "low" }), 1);
+});
+
+await test("yieldToMain resolves", async () => {
+  let ran = false;
+  await yieldToMain((cb) => {
+    ran = true;
+    cb();
+  });
+  assert(ran, "scheduler should run");
 });
 
 finish("viewer-ux");

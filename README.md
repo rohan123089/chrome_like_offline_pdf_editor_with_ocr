@@ -37,13 +37,14 @@ npm install
 npm run web
 ```
 
-### Phone / tablet (PWA)
+### Phone / tablet
 
-1. Host this repo over **HTTPS** (GitHub Pages, Netlify, Cloudflare Pages, etc.)
-2. Open the URL on the device → **Install app** / **Add to Home Screen**
-3. Connect Google Drive in Account (same Client ID as desktop)
+You do **not** need to host this app. Sync goes through **your Google Drive**.
 
-Pinch-zoom and editing work on-device. Prefer the desktop app for OCR All, medium/high compress, and large Compare.
+1. Use the desktop app (or `Start-Web.bat` on a PC) and Connect Drive
+2. On phone/tablet, open the same Drive folder (`Offline PDF Editor`) or use any device where you run the app with the same Google account
+
+Optional: if you want the in-browser PWA on a phone, serve the repo yourself over HTTPS (any static host or your own machine). That is optional — Drive sync works without it.
 
 See [docs/cloud-sync-setup.md](docs/cloud-sync-setup.md) for OAuth origins / redirect URIs.
 

@@ -3,15 +3,19 @@
  * Caps concurrent pdf.js renders across all columns.
  */
 
-const MAX_CONCURRENT = 2;
-const DPR_CAP = 2;
+import { getDeviceProfile } from "../deviceProfile.js";
+import { resolveBoardMaxConcurrent, resolveRenderDpr } from "../core/viewerUx.js";
 
 /** @type {{ key: string, run: () => Promise<void> }[]} */
 const queue = [];
 let active = 0;
 
+function maxConcurrent() {
+  return resolveBoardMaxConcurrent(getDeviceProfile());
+}
+
 function pumpQueue() {
-  while (active < MAX_CONCURRENT && queue.length) {
+  while (active < maxConcurrent() && queue.length) {
     const job = queue.shift();
     active += 1;
     job
@@ -62,7 +66,7 @@ export async function mountColumnPages({
   onOverlayReady,
   onVisibleChange,
 }) {
-  const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, DPR_CAP));
+  const dpr = resolveRenderDpr(window.devicePixelRatio || 1, getDeviceProfile());
   pagesEl.innerHTML = "";
   const pageInfo = [];
   /** @type {Map<number, { shell: HTMLElement, rendered: boolean, task: any, generation: number }>} */
@@ -185,9 +189,10 @@ export async function mountColumnPages({
   }
 
   let scrollTimer = null;
+  const scrollDebounceMs = getDeviceProfile().perfTier === "low" ? 72 : 48;
   const onScroll = () => {
     clearTimeout(scrollTimer);
-    scrollTimer = setTimeout(syncVisible, 48);
+    scrollTimer = setTimeout(syncVisible, scrollDebounceMs);
   };
   scrollEl.addEventListener("scroll", onScroll, { passive: true });
   const ro = new ResizeObserver(() => syncVisible());

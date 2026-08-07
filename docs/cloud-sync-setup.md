@@ -4,30 +4,23 @@ Users keep PDFs in **their own Google Drive**. You do not host files or run a da
 
 ## What users get
 
-1. Open the app (desktop `.exe`, `Start-Web.bat`, or a hosted URL)
+1. Open the app (desktop `.exe` or `Start-Web.bat`)
 2. Connect Google Drive once
 3. Save / open PDFs from the app folder **Offline PDF Editor**
-4. Same Google account → same files on every device
+4. Same Google account → same files on every device (Drive is the sync layer; no app hosting required)
 
 Editable overlays are stored next to each PDF as `Something.edit.json`.
 
 ## What you set up once
 
-### 1) Host the static app (optional; not required for desktop Drive)
+### 1) Run the app locally (no hosting)
 
-Publish this repo root to any static host, for example:
+- Desktop: `Install and Run.bat` / packaged `.exe`
+- Browser on this PC: `Start-Web.bat` → `http://localhost:8080/...`
 
-- GitHub Pages (this repo includes `.github/workflows/pages.yml` — enable Pages with **Source: GitHub Actions**)
-- Cloudflare Pages
-- Netlify
-- Any cheap static file host
+The desktop app Connects Drive via **loopback OAuth** (`http://127.0.0.1:<port>/oauth/callback`).
 
-After Pages is live, open the site root (redirects to the editor) or
-`…/chrome_like_offline_pdf_editor.html`.
-
-Local test: double-click `Start-Web.bat` → `http://localhost:8080/...`
-
-The desktop app can Connect Drive via **loopback OAuth** (`http://127.0.0.1:<port>/oauth/callback`). Browser / hosted use remains supported.
+Hosting the static HTML elsewhere is optional and not used by this repo’s CI.
 
 ### 2) Create a Google OAuth Client ID
 
@@ -56,4 +49,6 @@ Paste the Client ID in Account → Save Client ID → Connect Google Drive.
 
 - Scope is `drive.file` (app-created/opened files) plus email for the account label.
 - Share via Drive creates an **anyone with the link** permission when you use Share.
-- Access tokens are stored in `sessionStorage` for the browser session.
+- Access tokens are stored in **localStorage** and silently refreshed (~hourly) while the app is open.
+- If a request gets 401, the app renews the token (silent when possible, otherwise a short Google prompt) and retries — you should not need to Disconnect/Connect for normal use.
+- Explicit **Disconnect** clears the linked account.

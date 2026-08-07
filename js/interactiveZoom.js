@@ -5,6 +5,9 @@
  * Contract for dual-pane (future): pass the active pane's viewer + pagesEl.
  */
 
+import { getDeviceProfile } from "./deviceProfile.js";
+import { resolveZoomCommitDelayMs } from "./core/viewerUx.js";
+
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 3;
 const BLOCK_PAN_TOOLS = new Set(["draw", "erase", "redact", "sticker", "formtext", "formcheck", "sigfield"]);
@@ -46,6 +49,8 @@ export function attachInteractiveZoom(opts) {
   let pinchStartLive = 1;
   let wheelLive = 1;
   let lastFocal = null;
+  let pendingFocal = null;
+  let transformRaf = 0;
 
   function contentPoint(clientX, clientY) {
     const rect = viewer.getBoundingClientRect();
@@ -56,7 +61,7 @@ export function attachInteractiveZoom(opts) {
     };
   }
 
-  function applyLiveTransform(focal) {
+  function applyLiveTransformNow(focal) {
     pagesEl.style.transformOrigin = "0 0";
     pagesEl.style.transform = liveScale === 1 ? "" : `scale(${liveScale})`;
     pagesEl.classList.toggle("zoom-live", liveScale !== 1);
@@ -66,7 +71,29 @@ export function attachInteractiveZoom(opts) {
     viewer.scrollTop = focal.y * liveScale - (focal.clientY - rect.top);
   }
 
+  function applyLiveTransform(focal) {
+    pendingFocal = focal || null;
+    if (transformRaf) return;
+    transformRaf = requestAnimationFrame(() => {
+      transformRaf = 0;
+      applyLiveTransformNow(pendingFocal);
+    });
+  }
+
+  function flushLiveTransform() {
+    if (transformRaf) {
+      cancelAnimationFrame(transformRaf);
+      transformRaf = 0;
+    }
+    applyLiveTransformNow(pendingFocal || lastFocal);
+  }
+
   function clearLiveTransform() {
+    if (transformRaf) {
+      cancelAnimationFrame(transformRaf);
+      transformRaf = 0;
+    }
+    pendingFocal = null;
     pagesEl.style.transform = "";
     pagesEl.style.transformOrigin = "";
     pagesEl.classList.remove("zoom-live");
@@ -86,6 +113,7 @@ export function attachInteractiveZoom(opts) {
     window.clearTimeout(commitTimer);
     commitTimer = 0;
     if (!gesturing && liveScale === 1) return;
+    flushLiveTransform();
     const next = clampZoom(committedZoom * liveScale);
     const focal = lastFocal;
     clearLiveTransform();
@@ -102,11 +130,12 @@ export function attachInteractiveZoom(opts) {
     }
   }
 
-  function scheduleCommit(delay = 140) {
+  function scheduleCommit(delay) {
+    const ms = Number.isFinite(delay) ? delay : resolveZoomCommitDelayMs(getDeviceProfile());
     window.clearTimeout(commitTimer);
     commitTimer = window.setTimeout(() => {
       commitInteractiveZoom().catch(() => {});
-    }, delay);
+    }, ms);
   }
 
   function setLiveFromZoom(targetZoom, clientX, clientY) {
@@ -130,7 +159,7 @@ export function attachInteractiveZoom(opts) {
     wheelLive *= step;
     const target = committedZoom * wheelLive;
     setLiveFromZoom(target, event.clientX, event.clientY);
-    scheduleCommit(160);
+    scheduleCommit(resolveZoomCommitDelayMs(getDeviceProfile()) + 20);
   }
 
   function onPointerDown(event) {
@@ -240,6 +269,7 @@ export function attachInteractiveZoom(opts) {
       viewer.removeEventListener("touchend", onTouchEnd);
       viewer.removeEventListener("touchcancel", onTouchEnd);
       window.clearTimeout(commitTimer);
+      if (transformRaf) cancelAnimationFrame(transformRaf);
       clearLiveTransform();
     },
     beginInteractiveZoom,
