@@ -35,4 +35,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
   startGoogleOAuth(payload) {
     return ipcRenderer.invoke("start-google-oauth", payload);
   },
+  preferPdfiumViewer() {
+    // Opt-in hint for renderer; app also auto-enables when electronAPI exists.
+    return true;
+  },
 });

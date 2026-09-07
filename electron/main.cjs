@@ -5,6 +5,15 @@ const path = require("node:path");
 const { URL } = require("node:url");
 const { registerPdfFileAssociation, openWindowsDefaultAppsSettings } = require("./registerPdfAssociation.cjs");
 
+const APP_ID = "com.rohanw.chromepdfeditor";
+const APP_TITLE = "Offline PDF Editor";
+
+// Must run before ready — otherwise Windows taskbar / Jump Lists show "Electron".
+app.setName(APP_TITLE);
+if (process.platform === "win32") {
+  app.setAppUserModelId(APP_ID);
+}
+
 let mainWindow = null;
 let pendingOpenPath = null;
 let rendererReady = false;
@@ -40,6 +49,7 @@ function createWindow() {
     height: 980,
     minWidth: 900,
     minHeight: 600,
+    title: APP_TITLE,
     icon: iconPath,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
@@ -48,6 +58,7 @@ function createWindow() {
       sandbox: false,
     },
   });
+  mainWindow.setTitle(APP_TITLE);
 
   mainWindow.loadFile(path.join(__dirname, "..", "chrome_like_offline_pdf_editor.html"));
 
@@ -103,10 +114,16 @@ function extractPdfArg(argv = []) {
   return candidate || null;
 }
 
-function startGoogleOAuthLoopback({ clientId, scope, interactive = true }) {
+function startGoogleOAuthLoopback({ clientId, scope, interactive = true, forceConsent = false }) {
   return new Promise((resolve, reject) => {
     if (!clientId) {
       reject(new Error("googleClientId is not configured."));
+      return;
+    }
+    // Implicit OAuth cannot silently refresh without opening a browser. Callers that
+    // need a token on boot must not request interactive:false via openExternal.
+    if (!interactive) {
+      reject(new Error("Silent Google token renew is unavailable. Click Connect Google Drive to sign in again."));
       return;
     }
     const server = http.createServer((req, res) => {
@@ -177,8 +194,8 @@ function startGoogleOAuthLoopback({ clientId, scope, interactive = true }) {
       auth.searchParams.set("response_type", "token");
       auth.searchParams.set("scope", scope);
       auth.searchParams.set("include_granted_scopes", "true");
-      // Silent renew when possible; full consent only for interactive Connect.
-      auth.searchParams.set("prompt", interactive ? "consent" : "none");
+      // First Connect uses consent; later reconnects reuse the granted session.
+      if (forceConsent) auth.searchParams.set("prompt", "consent");
       shell.openExternal(auth.toString()).catch((err) => {
         cleanup();
         reject(err);
@@ -285,12 +302,50 @@ ipcMain.handle("save-pdf-file", async (_event, { defaultPath, buffer } = {}) => 
 
 ipcMain.handle("register-as-default-pdf", async () => {
   // Prefer packaged Offline PDF Editor.exe (not electron.exe from npm start).
+  const runningBareElectron =
+    !app.isPackaged && /electron\.exe$/i.test(process.execPath || "");
   const preferred = app.isPackaged
     ? process.execPath
     : path.join(__dirname, "..", "dist", "win-unpacked", "Offline PDF Editor.exe");
+
+  // Never hand bare electron.exe to the registrar as a preferred target.
+  if (runningBareElectron && /electron\.exe$/i.test(preferred || "")) {
+    return {
+      ok: false,
+      needsBuild: true,
+      usingElectron: true,
+      wouldUseBareElectron: true,
+      message:
+        "Default PDF only works with the built Offline PDF Editor.exe — not bare electron.exe. Run “npm run dist:dir”, then launch with Open PDF Editor.bat, then More → Set as Default PDF again.",
+    };
+  }
+
   const result = registerPdfFileAssociation(preferred);
-  if (result?.ok) openWindowsDefaultAppsSettings();
-  return result;
+  if (result?.ok) {
+    openWindowsDefaultAppsSettings();
+    if (runningBareElectron) {
+      return {
+        ...result,
+        warnBareElectron: true,
+        usingElectron: true,
+        message:
+          `${result.message} You are still on the Electron fallback (npm start) — reopen Offline PDF Editor via Open PDF Editor.bat so the default sticks with the packaged exe.`,
+      };
+    }
+    return result;
+  }
+  // Running via electron.exe / no build: explain clearly why it did not stick.
+  return {
+    ok: false,
+    needsBuild: true,
+    usingElectron: runningBareElectron,
+    wouldUseBareElectron: runningBareElectron,
+    message:
+      result?.message ||
+      (runningBareElectron
+        ? "Default PDF only works with the built Offline PDF Editor.exe — not the Electron fallback. Run “npm run dist:dir” (or Install Desktop App), reopen Offline PDF Editor via Open PDF Editor.bat, then try Set as Default PDF again."
+        : "Could not register as the default PDF app."),
+  };
 });
 
 ipcMain.handle("open-default-apps-settings", async () => {
@@ -298,13 +353,14 @@ ipcMain.handle("open-default-apps-settings", async () => {
   return true;
 });
 
-ipcMain.handle("start-google-oauth", async (_event, { clientId, scope, interactive } = {}) => {
+ipcMain.handle("start-google-oauth", async (_event, { clientId, scope, interactive, forceConsent } = {}) => {
   return startGoogleOAuthLoopback({
     clientId,
     scope:
       scope ||
       "https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email",
     interactive: interactive !== false,
+    forceConsent: Boolean(forceConsent),
   });
 });
 

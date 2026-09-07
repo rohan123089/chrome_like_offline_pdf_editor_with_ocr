@@ -248,6 +248,151 @@ export async function translateSelection(text, targetLang = "es") {
   };
 }
 
+function clampInt(value, min, max, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function shortenForPrompt(sentence, max = 220) {
+  const s = normalizeWhitespace(sentence);
+  if (s.length <= max) return s;
+  return `${s.slice(0, max - 1)}…`;
+}
+
+function formatQuestionsOutput(order, questions) {
+  const label =
+    order === 1 ? "1st order — recall / define" : order === 2 ? "2nd order — compare / explain" : "3rd order — apply / predict";
+  if (!questions.length) {
+    return {
+      mode: "local-questions",
+      text: "Not enough extractable text to build questions. Open a text PDF or run OCR, then try again.",
+      empty: true,
+      order,
+      questions: [],
+    };
+  }
+  const body = questions
+    .map((q, i) => {
+      const hint = q.answerHint ? `\n   Hint: ${shortenForPrompt(q.answerHint, 180)}` : "";
+      return `${i + 1}. ${q.prompt}${hint}`;
+    })
+    .join("\n\n");
+  return {
+    mode: "local-questions",
+    text: `Generated questions (${label}):\n\n${body}`,
+    empty: false,
+    order,
+    questions,
+  };
+}
+
+/**
+ * Offline ordered study questions from document text.
+ * @param {string} text
+ * @param {{ order?: 1|2|3, count?: number }} [options]
+ *   - order 1: recall / definition from keywords + stems
+ *   - order 2: compare / explain / mechanism from adjacent sentences
+ *   - order 3: apply / predict / what-if from multi-sentence bundles
+ * @returns {{ mode: string, text: string, empty: boolean, order: number, questions: Array<{order:number,prompt:string,focus?:string,answerHint?:string}> }}
+ */
+export function generateQuestions(text, options = {}) {
+  const order = clampInt(options.order, 1, 3, 1);
+  const count = clampInt(options.count, 1, 20, 5);
+  const cleaned = normalizeWhitespace(text);
+  if (!cleaned) {
+    return {
+      mode: "local-questions",
+      text: "No extractable text found. Run OCR on scanned pages, then try again.",
+      empty: true,
+      order,
+      questions: [],
+    };
+  }
+
+  const sentences = splitSentences(cleaned);
+  const questions = [];
+
+  if (order === 1) {
+    const stems = [
+      (kw) => `What is “${kw}”?`,
+      (kw) => `Define “${kw}” in the context of this document.`,
+      (kw) => `Recall: what does “${kw}” refer to here?`,
+      (kw) => `In one sentence, explain what “${kw}” means.`,
+    ];
+    const keywords = topKeywords(cleaned, Math.max(count * 2, 8));
+    for (const { word } of keywords) {
+      if (questions.length >= count) break;
+      const supporting = sentences.find((s) => tokenize(s).includes(word));
+      questions.push({
+        order: 1,
+        prompt: stems[questions.length % stems.length](word),
+        focus: word,
+        answerHint: supporting || undefined,
+      });
+    }
+    // Fallback: stem from sentences when keyword harvest is thin
+    for (const sentence of sentences) {
+      if (questions.length >= count) break;
+      const kw = topKeywords(sentence, 1)[0]?.word;
+      if (!kw || questions.some((q) => q.focus === kw)) continue;
+      questions.push({
+        order: 1,
+        prompt: `According to the text, what is the key idea about “${kw}”?`,
+        focus: kw,
+        answerHint: sentence,
+      });
+    }
+  } else if (order === 2) {
+    const stems = [
+      (a, b) => `Explain how these ideas connect:\n   A) ${a}\n   B) ${b}`,
+      (a, b) => `Compare or contrast:\n   • ${a}\n   • ${b}`,
+      (a, b) => `What mechanism or relationship links statement A to B?\n   A) ${a}\n   B) ${b}`,
+    ];
+    for (let i = 0; i < sentences.length - 1 && questions.length < count; i += 1) {
+      const a = shortenForPrompt(sentences[i], 160);
+      const b = shortenForPrompt(sentences[i + 1], 160);
+      const aTokens = new Set(tokenize(sentences[i]));
+      const bTokens = tokenize(sentences[i + 1]);
+      const overlap = bTokens.filter((t) => aTokens.has(t)).length;
+      // Prefer adjacent pairs that share terms or are both substantial
+      if (overlap === 0 && (a.length < 40 || b.length < 40) && sentences.length > 4) {
+        if (i % 2 === 1) continue;
+      }
+      questions.push({
+        order: 2,
+        prompt: stems[questions.length % stems.length](a, b),
+        focus: [...aTokens].slice(0, 3).join(", ") || undefined,
+        answerHint: `${sentences[i]} ${sentences[i + 1]}`,
+      });
+    }
+  } else {
+    const stems = [
+      (bundle) => `Apply this passage to a new situation. What would change?\n   ${bundle}`,
+      (bundle) => `What-if: if one assumption in this passage were false, what would you predict?\n   ${bundle}`,
+      (bundle) => `Predict an outcome or next step based on this evidence:\n   ${bundle}`,
+      (bundle) => `How would you use this information to solve a practical problem?\n   ${bundle}`,
+    ];
+    const maxStart = Math.max(0, sentences.length - 2);
+    const step = maxStart + 1 > count ? Math.max(1, Math.floor((maxStart + 1) / count)) : 1;
+    for (let i = 0; i <= maxStart && questions.length < count; i += step) {
+      const chunk = sentences.slice(i, Math.min(i + 3, sentences.length));
+      if (chunk.length < 2) break;
+      const bundle = chunk.map((s) => shortenForPrompt(s, 120)).join(" ");
+      questions.push({
+        order: 3,
+        prompt: stems[questions.length % stems.length](bundle),
+        focus: topKeywords(chunk.join(" "), 2)
+          .map((k) => k.word)
+          .join(", "),
+        answerHint: chunk.join(" "),
+      });
+    }
+  }
+
+  return formatQuestionsOutput(order, questions.slice(0, count));
+}
+
 /** Keyword retrieval Q&A over document text (offline). */
 export function answerQuestionLocal(question, corpusText, options = {}) {
   const q = normalizeWhitespace(question);
@@ -343,6 +488,8 @@ export async function runAiAction({
   targetLang,
   preferCloud,
   config,
+  order,
+  count,
 }) {
   const adapter = makeCloudAiAdapter(config || {});
   const onlineModulesOk = Boolean(
@@ -410,6 +557,29 @@ export async function runAiAction({
       }
     }
     return answerQuestionLocal(question, text);
+  }
+
+  if (action === "questions") {
+    const qOrder = clampInt(order, 1, 3, 1);
+    const qCount = clampInt(count, 1, 20, 5);
+    const orderLabel =
+      qOrder === 1
+        ? "1st-order recall/definition"
+        : qOrder === 2
+          ? "2nd-order compare/explain/mechanism"
+          : "3rd-order apply/predict/what-if";
+    if (canCloud) {
+      try {
+        return await adapter.chat({
+          system: `Generate exactly ${qCount} ${orderLabel} study questions from the document. Number them. Do not invent facts not supported by the text.`,
+          user: text.slice(0, 10000),
+        });
+      } catch (error) {
+        const local = generateQuestions(text, { order: qOrder, count: qCount });
+        return { ...local, text: `${local.text}\n\n(Cloud AI unavailable: ${error.message})` };
+      }
+    }
+    return generateQuestions(text, { order: qOrder, count: qCount });
   }
 
   throw new Error(`Unknown AI action: ${action}`);

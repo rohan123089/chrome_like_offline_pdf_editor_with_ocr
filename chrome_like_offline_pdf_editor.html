@@ -139,45 +139,94 @@ input[type=number]:focus,input[type=text]:focus,input[type=password]:focus,texta
   --sidebar-w:280px;
   width:var(--sidebar-w);flex:0 0 auto;
   background:var(--color-neutral-100);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);
-  overflow:auto;min-width:0;padding:14px;display:flex;flex-direction:column;gap:12px;border:0;
+  /* Clip rounded corners; only the pane below the header scrolls (no bleed under sticky). */
+  overflow:hidden;min-width:0;padding:14px;display:flex;flex-direction:column;gap:12px;border:0;
   transition:width .22s ease,opacity .18s ease,padding .22s ease,margin .22s ease,box-shadow .22s ease;
   will-change:width,transform;
 }
-#sidebarHeader{position:sticky;top:0;background:var(--color-neutral-100);z-index:5;padding:0;border:0;display:flex;flex-direction:column;gap:10px}
+#sidebarHeader{flex:0 0 auto;background:var(--color-neutral-100);z-index:5;padding:0;border:0;display:flex;flex-direction:column;gap:10px}
 #searchRow{display:flex;gap:6px;margin:0;align-items:center}
 #searchInput{width:100%;border-radius:999px;background:var(--color-surface);padding:8px 12px 8px 34px}
 .search-wrap{position:relative;flex:1}
 .search-wrap .search-ico{position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--muted);pointer-events:none}
 #searchBtn{border-radius:999px;padding:8px 12px;font-size:12px}
-#sidebarTabs{display:flex;flex-wrap:wrap;gap:0;padding:3px;background:var(--color-surface);border-radius:999px}
-#sidebarTabs button{
-  flex:1 1 auto;padding:6px 7px;border:0;background:transparent;border-radius:999px;font-size:11.5px;font-weight:600;min-width:0;
+#sidebarTabs{display:flex;flex-wrap:nowrap;align-items:center;gap:0;padding:3px;background:var(--color-surface);border-radius:999px}
+#sidebarTabs > button{
+  flex:0 0 auto;padding:6px 10px;border:0;background:transparent;border-radius:999px;font-size:12px;font-weight:600;min-width:0;color:var(--muted);cursor:pointer;
 }
 #sidebarTabs button.active{background:var(--color-neutral-100);box-shadow:var(--shadow-sm);color:var(--color-accent)}
-#recentSidebarList{padding:8px;overflow:auto;display:flex;flex-direction:column;gap:6px}
-.drag-hint{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);padding:0 2px}
-.drag-hint svg{opacity:.55}
-#thumbs,#outline,#searchResults{padding:0;display:flex;flex-direction:column;gap:8px}
-.thumb{
-  display:flex;align-items:center;gap:10px;border:1.5px solid transparent;border-radius:14px;padding:8px;
-  margin:0;background:var(--color-surface);cursor:pointer;
+#sidebarTabs #resultsTab.hidden{display:none}
+.sidebar-lib-tabs{
+  margin-left:auto;display:flex;gap:0;padding-left:6px;border-left:1px solid var(--color-divider);
 }
+.sidebar-lib-tabs button{
+  border:0;background:transparent;border-radius:999px;padding:6px 8px;font-size:11px;font-weight:500;color:var(--muted);cursor:pointer;opacity:.85;
+}
+.sidebar-lib-tabs button.active{opacity:1;background:var(--color-neutral-100);box-shadow:var(--shadow-sm);color:var(--color-accent)}
+.thumb.drop-target{border-color:var(--color-accent);box-shadow:inset 0 0 0 2px var(--color-accent)}
+#viewer.viewer-pan-ready{cursor:grab}
+#viewer.viewer-panning{cursor:grabbing;user-select:none}
+#recentSidebarList,#driveSidebarList{padding:2px 4px 4px 0;overflow:auto;display:flex;flex-direction:column;gap:6px;flex:1 1 auto;min-height:0}
+.drag-hint{display:flex;align-items:center;justify-content:center;gap:6px;font-size:11px;color:var(--muted);padding:0 2px;flex:0 0 auto}
+.drag-hint svg{opacity:.55}
+#thumbs,#outline,#searchResults{
+  padding:2px 4px 4px 0;display:flex;flex-direction:column;gap:8px;
+  flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;
+  scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--color-neutral-700) 45%,transparent) transparent;
+}
+#thumbs::-webkit-scrollbar,#outline::-webkit-scrollbar,#searchResults::-webkit-scrollbar,
+#recentSidebarList::-webkit-scrollbar,#driveSidebarList::-webkit-scrollbar{width:8px}
+#thumbs::-webkit-scrollbar-track,#outline::-webkit-scrollbar-track,#searchResults::-webkit-scrollbar-track,
+#recentSidebarList::-webkit-scrollbar-track,#driveSidebarList::-webkit-scrollbar-track{background:transparent}
+#thumbs::-webkit-scrollbar-thumb,#outline::-webkit-scrollbar-thumb,#searchResults::-webkit-scrollbar-thumb,
+#recentSidebarList::-webkit-scrollbar-thumb,#driveSidebarList::-webkit-scrollbar-thumb{
+  background:color-mix(in srgb,var(--color-neutral-700) 40%,transparent);border-radius:999px;border:2px solid transparent;background-clip:padding-box;
+}
+#thumbs::-webkit-scrollbar-button,#outline::-webkit-scrollbar-button,#searchResults::-webkit-scrollbar-button,
+#recentSidebarList::-webkit-scrollbar-button,#driveSidebarList::-webkit-scrollbar-button{display:none;height:0;width:0}
+.thumb{
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
+  position:relative;border:1.5px solid transparent;border-radius:14px;padding:12px 14px 10px;
+  margin:0;background:var(--color-surface);cursor:grab;
+}
+.thumb.dragging{opacity:.55;cursor:grabbing}
 .thumb.active{border-color:var(--color-accent);background:var(--color-accent-100)}
-.thumb .thumb-handle{opacity:.55;cursor:grab;flex-shrink:0;color:var(--muted);display:flex}
-.thumb canvas{width:42px;height:auto;max-height:54px;object-fit:cover;display:block;border-radius:4px;background:#fff;flex-shrink:0}
-.thumbLabel{margin:0;font-size:12px;color:var(--muted);font-weight:600}
+.thumb .thumb-handle{
+  position:absolute;left:6px;top:8px;opacity:.55;cursor:grab;flex-shrink:0;color:var(--muted);
+  display:flex;align-items:center;justify-content:center;padding:4px;border-radius:8px;
+  background:color-mix(in srgb,var(--color-neutral-100) 70%,transparent);
+}
+.thumb:hover .thumb-handle,.thumb.active .thumb-handle{opacity:.9}
+.thumb canvas{
+  width:auto;max-width:min(148px,72%);height:auto;max-height:160px;
+  object-fit:contain;display:block;border-radius:4px;background:#fff;flex-shrink:0;
+  box-shadow:0 1px 2px color-mix(in srgb,var(--color-neutral-900) 12%,transparent);
+}
+.thumbLabel{margin:0;font-size:12px;color:var(--muted);font-weight:600;text-align:center}
 .thumb.active .thumbLabel{color:var(--color-accent)}
+.outlineRow{
+  display:flex;align-items:flex-start;gap:4px;margin:0 0 4px;
+}
+.outlineTwist{
+  flex:0 0 18px;width:18px;height:28px;padding:0;border:0;background:transparent;
+  color:var(--muted);cursor:pointer;line-height:28px;font-size:11px;
+}
+.outlineTwist.is-leaf{cursor:default;visibility:hidden}
 .outlineItem,.resultItem{
   padding:10px;border:1px solid var(--color-divider);border-radius:14px;margin:0;cursor:pointer;
   font-size:13px;line-height:1.35;background:var(--color-surface);
 }
+button.outlineItem{
+  flex:1 1 auto;text-align:left;font:inherit;color:inherit;width:100%;
+}
+.outlineChildren{margin:0}
 .resultItem mark{background:var(--color-accent-200);color:var(--color-text)}
 #viewer{height:100%;overflow:auto;padding:26px;scroll-behavior:auto;background:transparent;border-radius:var(--radius-lg);min-width:0;touch-action:pan-x pan-y}
 body.boardMode #viewer{padding:0;overflow:hidden}
 /* Center pages when they fit; grow wider than the viewer when zoomed so scroll works. */
 #pages{
-  display:flex;flex-direction:column;align-items:center;gap:26px;
-  width:max-content;min-width:100%;box-sizing:border-box;margin:0 auto;
+  display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:26px;
+  width:max-content;min-width:100%;box-sizing:border-box;margin-inline:auto;
 }
 body.boardMode #pages,body.boardMode #empty{display:none!important}
 #board{
@@ -207,6 +256,10 @@ body.boardMode #pages,body.boardMode #empty{display:none!important}
 .boardColumnPages{display:flex;flex-direction:column;align-items:center;gap:18px;min-height:100%}
 .boardPagePlaceholder{
   position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);font-size:18px;background:var(--color-neutral-100);
+}
+.pagePlaceholder{
+  position:absolute;inset:0;background:var(--color-neutral-100);
+  pointer-events:none;
 }
 .boardGutter{
   width:8px;flex:0 0 8px;cursor:col-resize;align-self:stretch;
@@ -245,6 +298,8 @@ body.boardMode #pages,body.boardMode #empty{display:none!important}
   border-radius:8px;padding:3px 7px;font-size:11px;pointer-events:none;
 }
 .pdfCanvas{display:block}
+.pdfTileLayer{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:0}
+.pdfTileLayer canvas{position:absolute;pointer-events:none;image-rendering:auto}
 .overlay{position:absolute;inset:0;z-index:3;cursor:crosshair}
 .ann{position:absolute;user-select:none;border:1px solid transparent;background:transparent;cursor:move;min-width:20px;min-height:20px}
 .ann.selected{border:1px dashed var(--color-accent);background:color-mix(in srgb,var(--color-accent) 8%,transparent)}
@@ -254,7 +309,7 @@ body.boardMode #pages,body.boardMode #empty{display:none!important}
 .ann.redact{background:#111827}
 .ann.sticker{border-radius:10px;display:flex;align-items:center;justify-content:center;user-select:none;cursor:pointer;font-family:var(--font-body);font-size:12px;font-weight:600;letter-spacing:.01em;transition:background .12s,border-color .12s,opacity .12s}
 .ann.sticker.covered{background:var(--color-accent);color:var(--color-bg);border:1px solid var(--color-accent-600);box-shadow:var(--shadow-sm)}
-.ann.sticker.uncovered{background:color-mix(in srgb,var(--color-accent) 12%,transparent);color:var(--color-accent-800);border:1.5px dashed var(--color-accent);opacity:.92}
+.ann.sticker.uncovered{background:color-mix(in srgb,var(--color-accent) 12%,transparent);color:transparent;border:1.5px dashed var(--color-accent);opacity:.92;font-size:0}
 .ann.sticker .stickerCue{font-size:11px;opacity:.9;pointer-events:none;text-align:center;padding:4px}
 .ann.changetext{padding:1px 3px;font-family:Arial,Helvetica,sans-serif;white-space:pre-wrap;line-height:1.15;background:#fff;color:#111827;box-shadow:inset 0 0 0 1px rgba(0,0,0,.06)}
 .ann.watermark{display:flex;align-items:center;justify-content:center;pointer-events:none;font-family:Arial,Helvetica,sans-serif;font-weight:700;letter-spacing:.04em;user-select:none;border:0!important;background:transparent!important}
@@ -292,7 +347,7 @@ body.boardMode #pages,body.boardMode #empty{display:none!important}
   display:inline-block;font-size:10.5px;padding:2px 7px;border-radius:999px;
   background:var(--color-accent-2-100);color:var(--color-accent-2-600);border:1px solid var(--color-accent-2-300);
 }
-#driveSidebarList{padding:8px;overflow:auto;display:flex;flex-direction:column;gap:6px}
+#driveSidebarList{/* scrolling flex rules shared with #recentSidebarList above */}
 .driveSideRow{
   border:1px solid var(--color-divider);border-radius:12px;padding:8px 10px;background:var(--color-neutral-100);
   cursor:pointer;text-align:left;
@@ -411,7 +466,7 @@ body.presentation .pageShell{box-shadow:none;border-radius:0;margin:0 auto}
 :focus-visible{outline:2px solid var(--color-accent);outline-offset:2px}
 
 /* Interactive zoom live transform */
-#pages.zoom-live{will-change:transform;pointer-events:none}
+#pages.zoom-live{will-change:transform;pointer-events:none;margin-left:0!important;margin-top:0!important}
 
 /* Sidebar toggle + drawer shell */
 #sidebarToggle{display:inline-flex}
@@ -422,7 +477,7 @@ body.presentation .pageShell{box-shadow:none;border-radius:0;margin:0 auto}
 body.sidebar-open #sidebarBackdrop{display:block;opacity:1}
 body.sidebar-dragging #sidebarBackdrop{display:block;opacity:.35;transition:none}
 body.sidebar-collapsed #sidebar{
-  width:0;padding-left:0;padding-right:0;margin:0;opacity:0;overflow:hidden;
+  width:0;min-width:0;padding-left:0;padding-right:0;margin:0;opacity:0;overflow:hidden;
   pointer-events:none;box-shadow:none;border:0;
 }
 body.sidebar-collapsed #workspace{gap:0}
@@ -458,12 +513,12 @@ body.narrow-ui #sidebar,body.tablet-ui #sidebar{
   position:fixed;top:0;left:0;bottom:0;width:min(320px,88vw);--sidebar-w:min(320px,88vw);z-index:50;
   border-radius:0 var(--radius-lg) var(--radius-lg) 0;transform:translateX(-105%);
   transition:transform .22s ease;box-shadow:var(--shadow-lg);margin:0;opacity:1;padding:14px;
-  overflow:auto;pointer-events:auto;
+  overflow:hidden;pointer-events:auto;
 }
 body.narrow-ui.sidebar-open #sidebar,body.tablet-ui.sidebar-open #sidebar{transform:translateX(0)}
 body.narrow-ui.sidebar-dragging #sidebar,body.tablet-ui.sidebar-dragging #sidebar{transition:none}
 body.narrow-ui.sidebar-collapsed #sidebar,body.tablet-ui.sidebar-collapsed #sidebar{
-  width:min(320px,88vw);padding:14px;opacity:1;overflow:auto;pointer-events:auto;box-shadow:var(--shadow-lg);
+  width:min(320px,88vw);padding:14px;opacity:1;overflow:hidden;pointer-events:auto;box-shadow:var(--shadow-lg);
 }
 body.narrow-ui #sidebarToggle,body.tablet-ui #sidebarToggle{display:inline-flex}
 body.narrow-ui #viewer,body.tablet-ui #viewer{padding:12px;border-radius:var(--radius-md)}
@@ -644,11 +699,13 @@ body.tablet-ui .docOpsTile{transition:none}
       <button id="searchBtn">Find</button>
     </div>
     <div id="sidebarTabs">
-      <button id="thumbTab" class="active">Pages</button>
-      <button id="outlineTab">Outline</button>
-      <button id="resultsTab">Results</button>
-      <button id="recentTab" title="Recent documents">Recent</button>
-      <button id="driveTab" title="Synced documents">Cloud</button>
+      <button id="thumbTab" class="active" type="button">Pages</button>
+      <button id="outlineTab" type="button">Outline</button>
+      <button id="resultsTab" class="hidden" type="button" title="Search results">Results</button>
+      <span id="sidebarLibTabs" class="sidebar-lib-tabs" title="Library">
+        <button id="recentTab" type="button" title="Recent documents" aria-label="Recent">Recent</button>
+        <button id="driveTab" type="button" title="Synced documents" aria-label="Cloud">Cloud</button>
+      </span>
     </div>
   </div>
   <div class="drag-hint" id="dragHint"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="7" r="1"/><circle cx="15" cy="7" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="17" r="1"/><circle cx="15" cy="17" r="1"/></svg> Drag to reorder</div>
@@ -790,7 +847,7 @@ body.tablet-ui .docOpsTile{transition:none}
 </div></div>
 <div id="convertModal" class="panelModal"><div class="panelCard docOpsCard"><h2>Conversion Suite</h2><p class="mini docOpsHint">Image, Markdown, and HTML conversion run fully offline. Office formats need a configured cloud endpoint.</p><div class="panelGrid"><div><h3>PDF → images <span class="capabilityTag local">Offline</span></h3><div class="panelRow"><select id="pdfToImageFormat"><option value="png">PNG</option><option value="jpeg">JPEG</option></select><select id="pdfToImageScale" title="Render scale / quality"><option value="1">1×</option><option value="2" selected>2× (sharp)</option><option value="3">3× (print)</option></select></div><div class="panelRow"><label class="mini">Pages</label><input id="pdfToImageRange" type="text" placeholder="all, or e.g. 1-3,5" style="flex:1;min-width:120px" /></div><button id="pdfToImagesBtn">Convert current PDF</button></div><div><h3>Images → PDF <span class="capabilityTag local">Offline</span></h3><input id="imagesToPdfInput" type="file" accept="image/png,image/jpeg,image/jpg,image/webp" multiple /><p id="imagesToPdfHint" class="mini">No images selected.</p><div class="panelRow"><select id="imagesToPdfPageSize"><option value="original">Original size</option><option value="letter">Fit Letter</option><option value="a4">Fit A4</option></select><label class="mini" style="display:flex;align-items:center;gap:6px"><input id="imagesToPdfSort" type="checkbox" checked /> Sort by name</label></div><div class="panelRow"><button id="imagesToPdfBtn">Build &amp; download</button><button id="imagesToPdfOpenBtn" class="primary">Build &amp; open</button></div></div><div><h3>HTML → PDF <span class="capabilityTag local">Offline</span></h3><input id="htmlToPdfInput" type="file" accept="text/html,.html,.htm" /><p class="mini">Best with self-contained HTML (inline CSS/images). Opens as an editable PDF.</p><div class="panelRow"><select id="htmlToPdfPageSize"><option value="letter" selected>Letter</option><option value="a4">A4</option></select><button id="htmlToPdfBtn">Download PDF</button><button id="htmlToPdfOpenBtn" class="primary">Open in editor</button></div></div><div><h3>Markdown → PDF <span class="capabilityTag local">Offline</span></h3><input id="markdownFileInput" type="file" accept=".md,text/markdown,text/plain" /><textarea id="markdownInput" placeholder="Paste Markdown here…" style="width:100%;min-height:120px;margin-top:8px"></textarea><div class="panelRow"><button id="markdownToPdfBtn">Download PDF</button><button id="markdownToPdfOpenBtn" class="primary">Open in editor</button></div></div><div><h3>Office / cloud convert <span class="capabilityTag online">Cloud</span></h3><input id="cloudConvertInput" type="file" accept=".doc,.docx,.xls,.xlsx,.ppt,.pptx,.csv,.pdf" /><div class="panelRow"><select id="cloudConvertTarget"><option value="pdf">→ PDF</option><option value="docx">→ Word (DOCX)</option><option value="xlsx">→ Excel (XLSX)</option><option value="csv">→ CSV</option><option value="pptx">→ PowerPoint</option></select><button id="cloudConvertBtn">Run conversion</button></div><p id="cloudConvertHint" class="mini">Requires conversionApiUrl + online modules in Account → Advanced.</p></div><div style="grid-column:1 / -1"><h3>Task queue</h3><div id="taskList"></div></div></div><div class="panelRow"><button id="convertCloseBtn">Close</button></div></div></div>
 <div id="securityModal" class="panelModal"><div class="panelCard docOpsCard"><h2>Security &amp; Compression <span class="capabilityTag local">Offline</span></h2><div class="panelGrid"><div><h3>Unlock / open encrypted PDF</h3><input id="openEncryptedInput" type="file" accept="application/pdf" /><div class="panelRow"><input id="unlockPasswordInput" type="password" placeholder="PDF password" style="flex:1;min-width:140px" /><button id="openEncryptedBtn">Open</button></div><p class="mini">Wrong password? Fix it and click Open again. After opening, you can export an unlocked copy.</p><button id="exportUnlockedBtn">Export unlocked copy</button></div><div><h3>Compress</h3><p class="mini">Low = structure rewrite. Medium/High = re-render pages as JPEG (smaller, lossy — text becomes images).</p><div class="panelRow"><select id="compressLevel"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select><button id="compressRunBtn">Compress &amp; Download</button></div><p id="compressResultMsg" class="mini"></p></div><div><h3>Password protect <span class="capabilityTag local">AES-256</span></h3><p id="protectSupportMsg" class="mini"></p><div class="panelRow"><input id="protectUserPassword" type="password" placeholder="User password (to open)" style="flex:1;min-width:140px" /></div><div class="panelRow"><input id="protectOwnerPassword" type="password" placeholder="Owner password (optional)" style="flex:1;min-width:140px" /></div><label class="mini" style="display:flex;align-items:center;gap:6px"><input id="protectAllowCopy" type="checkbox" /> Allow copy</label><label class="mini" style="display:flex;align-items:center;gap:6px"><input id="protectAllowModify" type="checkbox" /> Allow modify</label><button id="protectPdfBtn" class="primary">Protect &amp; Download</button></div><div><h3>Bates numbering</h3><p class="mini">Sequential stamped IDs on every page (e.g. CASE-0001).</p><div class="panelRow"><input id="batesPrefix" type="text" placeholder="Prefix" value="BATES-" style="flex:1;min-width:80px" /><input id="batesSuffix" type="text" placeholder="Suffix" style="flex:1;min-width:60px" /></div><div class="panelRow"><label class="mini">Start</label><input id="batesStart" type="number" min="1" value="1" /><label class="mini">Pad</label><input id="batesPad" type="number" min="0" max="12" value="4" /><select id="batesPosition"><option value="bottom-right">Bottom right</option><option value="bottom-left">Bottom left</option><option value="top-right">Top right</option><option value="top-left">Top left</option></select></div><div class="panelRow"><button id="batesExportBtn">Export</button><button id="batesApplyBtn" class="primary">Apply</button></div></div></div><div class="panelRow"><button id="securityCloseBtn">Close</button></div></div></div>
-<div id="aiModal" class="panelModal"><div class="panelCard docOpsCard"><h2>AI Tools <span class="capabilityTag local">Local-first</span></h2><p class="mini docOpsHint">Works offline on extracted/OCR text. Optional cloud LLM via <code>aiApiUrl</code> (OpenAI-compatible chat completions).</p><div class="panelRow"><label><input id="aiConsent" type="checkbox" /> I consent to processing extracted document text.</label></div><div class="panelRow"><label class="mini" style="display:flex;align-items:center;gap:6px"><input id="aiPreferCloud" type="checkbox" /> Prefer cloud LLM when configured</label><select id="aiScope"><option value="document">Whole document</option><option value="page">Visible page</option><option value="selection">Selection only</option></select></div><div class="panelGrid"><div><h3>Summarize</h3><button id="aiSummarizeBtn">Summarize</button></div><div><h3>Explain</h3><button id="aiExplainBtn">Explain selection / scope</button></div><div><h3>Translate</h3><div class="panelRow"><select id="aiTargetLang"><option value="es">Spanish</option><option value="fr">French</option><option value="de">German</option><option value="en">English</option><option value="pt">Portuguese</option><option value="it">Italian</option></select><button id="aiTranslateBtn">Translate</button></div></div><div><h3>Ask the document</h3><div class="panelRow"><input id="aiQuestionInput" type="text" placeholder="e.g. What is the due date?" style="flex:1;min-width:160px" /><button id="aiAskBtn" class="primary">Ask</button></div></div></div><p id="aiEngineMsg" class="mini">Engine: local</p><textarea id="aiOutput" style="width:100%;min-height:200px"></textarea><div class="panelRow"><button id="aiCloseBtn">Close</button></div></div></div>
+<div id="aiModal" class="panelModal"><div class="panelCard docOpsCard"><h2>AI Tools <span class="capabilityTag local">Local-first</span></h2><p class="mini docOpsHint">Works offline on extracted/OCR text. Optional cloud LLM via <code>aiApiUrl</code> (OpenAI-compatible chat completions).</p><div class="panelRow"><label><input id="aiConsent" type="checkbox" /> I consent to processing extracted document text.</label></div><div class="panelRow"><label class="mini" style="display:flex;align-items:center;gap:6px"><input id="aiPreferCloud" type="checkbox" /> Prefer cloud LLM when configured</label><select id="aiScope"><option value="document">Whole document</option><option value="page">Visible page</option><option value="selection">Selection only</option></select></div><div class="panelGrid"><div><h3>Summarize</h3><button id="aiSummarizeBtn">Summarize</button></div><div><h3>Explain</h3><button id="aiExplainBtn">Explain selection / scope</button></div><div><h3>Translate</h3><div class="panelRow"><select id="aiTargetLang"><option value="es">Spanish</option><option value="fr">French</option><option value="de">German</option><option value="en">English</option><option value="pt">Portuguese</option><option value="it">Italian</option></select><button id="aiTranslateBtn">Translate</button></div></div><div><h3>Ask the document</h3><div class="panelRow"><input id="aiQuestionInput" type="text" placeholder="e.g. What is the due date?" style="flex:1;min-width:160px" /><button id="aiAskBtn" class="primary">Ask</button></div></div><div style="grid-column:1 / -1"><h3>Generate questions</h3><p class="mini">Offline ordered stems from the scoped text (no auto-sticker PDF).</p><div class="panelRow"><select id="aiQuestionOrder" title="Question order"><option value="1">1st order — recall / define</option><option value="2">2nd order — compare / explain</option><option value="3">3rd order — apply / predict</option></select><select id="aiQuestionCount" title="How many"><option value="3">3</option><option value="5" selected>5</option><option value="8">8</option><option value="10">10</option></select><button id="aiGenerateQuestionsBtn" class="primary">Generate questions</button></div></div></div><p id="aiEngineMsg" class="mini">Engine: local</p><textarea id="aiOutput" style="width:100%;min-height:200px"></textarea><div class="panelRow"><button id="aiCloseBtn">Close</button></div></div></div>
 <div id="accountModal" class="panelModal"><div class="panelCard"><h2>Cloud Sync — your Google Drive</h2><p class="mini docOpsHint">PDFs stay in <strong>your</strong> Drive (folder: Offline PDF Editor). No database for us to manage. Connect from the desktop app or a browser hosted URL, then open the same account on phone/tablet.</p><p id="accountStatus" class="mini">Not connected.</p><p id="driveHint" class="mini"></p><div class="panelRow"><input id="cfgGoogleClientId" type="text" placeholder="Google OAuth Client ID (from Google Cloud Console)" style="flex:1;min-width:220px" /><button id="saveRuntimeConfigBtn">Save Client ID</button></div><div class="panelRow"><button id="googleDriveConnectBtn" class="primary">Connect Google Drive</button><button id="accountSignOutBtn">Disconnect</button><button id="driveRefreshBtn">Refresh list</button></div><div class="panelRow"><button id="cloudSaveBtn" class="primary">Save current PDF to Drive</button><label class="mini" style="display:flex;align-items:center;gap:6px"><input id="driveAutoSave" type="checkbox" /> Auto-save to Drive after edits</label></div><div id="driveFileList" class="docOpsStripWrap" style="margin-top:10px;max-height:240px;overflow:auto;padding:8px"><p class="mini">Connect Drive to see synced PDFs.</p></div><details class="docOpsMore"><summary>Advanced / custom API (optional)</summary><p class="mini">Only needed if you run your own cloud/auth/conversion servers. Drive sync above does not need these.</p><div id="devMockSignInRow" class="panelRow" style="display:none"><input id="accountEmailInput" type="text" placeholder="email@example.com" /><button id="accountSignInBtn">Mock Sign In</button><button id="googleSignInBtn">Google ID Token Sign-In</button></div><div class="panelRow"><input id="cfgCloudApiUrl" type="text" placeholder="cloudApiBaseUrl" style="flex:1" /><input id="cfgConversionApiUrl" type="text" placeholder="conversionApiUrl" style="flex:1" /></div><div class="panelRow"><input id="cfgAiApiUrl" type="text" placeholder="aiApiUrl (OpenAI-compatible chat)" style="flex:1" /></div><div class="panelRow"><input id="cfgAuthApiUrl" type="text" placeholder="authApiUrl" style="flex:1" /><input id="cfgAuthToken" type="text" placeholder="authToken (optional)" style="flex:1" /></div><div class="panelRow"><label class="mini" style="display:flex;align-items:center;gap:6px"><input id="cfgEnableOnlineModules" type="checkbox" /> Enable online API modules</label><button id="serviceHealthBtn">Service Health Check</button><button id="cloudFlushBtn">Flush Offline Queue</button></div><pre id="serviceHealthOutput" class="mini" style="white-space:pre-wrap"></pre></details><div class="panelRow" style="margin-top:12px"><button id="accountCloseBtn">Close</button></div></div></div>
 <div id="stickerExportModal" class="panelModal"><div class="panelCard" style="width:min(440px,96vw)"><h2>Study stickers</h2><p class="mini docOpsHint">This document has study stickers. Choose how they appear in the exported PDF. Stickers always remain in your project / Drive sidecar for study later.</p><div class="panelRow" style="flex-direction:column;align-items:stretch;gap:10px"><button type="button" id="stickerExportCoversBtn" class="primary">Include covers</button><button type="button" id="stickerExportRevealBtn">Reveal all (no covers)</button><button type="button" id="stickerExportOmitBtn">Omit stickers</button><button type="button" id="stickerExportCancelBtn">Cancel</button></div></div></div>
 <script src="libs/qrcode.min.js"></script>

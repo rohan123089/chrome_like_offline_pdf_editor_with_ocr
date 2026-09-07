@@ -1,5 +1,5 @@
 import { createHarness } from "./harness.js";
-import { summarizeText, explainSelection, translateSelection, answerQuestionLocal } from "../js/core/ai.js";
+import { summarizeText, explainSelection, translateSelection, answerQuestionLocal, generateQuestions } from "../js/core/ai.js";
 import { setFeatureFlag, isFeatureEnabled } from "../js/core/featureFlags.js";
 import { signInMock, getCurrentAccount, signOut } from "../js/core/accountSync.js";
 
@@ -22,6 +22,13 @@ await test("ai helpers return structured results", async () => {
   assert(translated && typeof translated.text === "string", "translate should return text");
   const qa = answerQuestionLocal("invoices?", "This document mentions invoices and payments due.");
   assert(qa && typeof qa.text === "string");
+  const generated = generateQuestions(
+    "Osmosis moves water across membranes. Active transport moves ions against gradients. Both keep cells in balance.",
+    { order: 2, count: 2 },
+  );
+  assert(!generated.empty, "generateQuestions should produce output");
+  assert(generated.questions.length >= 1, "should return at least one question");
+  assert(/Explain|Compare|mechanism|connect/i.test(generated.text), "2nd-order stems expected");
 });
 
 await test("feature flags toggle", () => {

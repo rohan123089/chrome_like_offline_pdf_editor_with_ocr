@@ -134,11 +134,11 @@ Then `Open PDF Editor.bat` uses the built exe. To become the Windows default PDF
 ## Known issues
 _From brain dump 2026-09-04. Mostly viewer-layer._
 - [x] Adding text makes the page jump
-- [ ] Clicking a specific page in the left sidebar doesn't jump to that page
+- [x] Clicking a specific page in the left sidebar doesn't jump to that page
 - [x] Page reorder doesn't work
-- [ ] PDF is stuck at the right of the screen — no way to scroll/pan further right
+- [x] PDF is stuck at the right of the screen — no way to scroll/pan further right
 - [x] Closing the sidebar is glitchy, not smooth
-- [ ] Outline fails on most documents, especially large ones — and when it does work it generates far too many headers. **Model the outline on Chrome's.**
+- [x] Outline fails on most documents, especially large ones — and when it does work it generates far too many headers. **Model the outline on Chrome's.**
 - [x] Sticker reveal: the uncovered (light) layer shouldn't have words on it
 - [x] Copy-pasting images doesn't work
 

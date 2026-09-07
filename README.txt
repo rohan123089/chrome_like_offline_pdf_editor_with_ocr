@@ -25,9 +25,12 @@ Optional: double-click Install Desktop App.bat to put it in the Start Menu
 
 MAKE IT YOUR DEFAULT PDF APP
 ----------------------------
-1. Open the app with Open PDF Editor.bat
-2. Click "Set as Default PDF" in the toolbar
-3. In Windows Settings, choose Offline PDF Editor for .pdf files
+1. Build once: npm run dist:dir
+2. Open the app with Open PDF Editor.bat (not npm start)
+3. Click "Set as Default PDF" in More
+4. In Windows Settings, choose Offline PDF Editor for .pdf files
+
+See docs\default-pdf-opener-notes.md for details.
 
 GOOGLE DRIVE / PHONE SYNC
 -------------------------

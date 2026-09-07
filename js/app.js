@@ -1,4 +1,4 @@
-import { setFeatureFlag, isFeatureEnabled } from "./core/featureFlags.js";
+import { setFeatureFlag, isFeatureEnabled, applyDesktopPdfiumFlags } from "./core/featureFlags.js";
 import { subscribeTasks, getTasks, runTask } from "./core/taskBus.js";
 import {
   mergePdfs,
@@ -28,6 +28,7 @@ import {
   getDriveAccount,
   getLinkForFingerprint,
   isDriveConnected,
+  hasLiveDriveToken,
   listDriveDocuments,
   listDriveBoards,
   openDriveDocument,
@@ -65,8 +66,24 @@ import {
 } from "./board/boardController.js";
 import { initDeviceProfile, onDeviceProfileChange, getDeviceProfile } from "./deviceProfile.js";
 import { applyCapabilityUi, confirmHeavyIfNeeded } from "./capabilities.js";
-import { attachInteractiveZoom } from "./interactiveZoom.js";
 import {
+  notePenActivity,
+  notePenPointerDown,
+  notePenPointerUp,
+  shouldAcceptInkPointer,
+  normalizePressure,
+  strokeWidthForPressure,
+  tiltWidthBoost,
+  maxPointStroke,
+  mapInkPoint,
+} from "./core/stylus.js";
+import { peekBoardSessionMeta, loadBoardSession, markLastSessionLibrary } from "./board/boardSession.js";
+import { readClipboardPayload } from "./board/clipboard.js";
+import {
+  // viewerCore barrel (Wave 0) — layout / zoom / nav / outline
+  attachInteractiveZoom,
+  recordViewportCenterAnchor,
+  restoreZoomAnchorAfterResize,
   movePageInOrder,
   computeFitWidthZoom,
   computeFitPageZoom,
@@ -83,20 +100,29 @@ import {
   resolveProjectMerge,
   overlayTouchActionForTool,
   shouldHideSidebarForLibraryHome,
-  resolveMostVisiblePage,
-} from "./core/viewerUx.js";
-import {
-  notePenActivity,
-  notePenPointerDown,
-  notePenPointerUp,
-  shouldAcceptInkPointer,
-  normalizePressure,
-  strokeWidthForPressure,
-  tiltWidthBoost,
-  maxPointStroke,
-  mapInkPoint,
-} from "./core/stylus.js";
-import { peekBoardSessionMeta, loadBoardSession, markLastSessionLibrary } from "./board/boardSession.js";
+  resolveViewerMaxConcurrent,
+  resolveViewerFullSettleMs,
+  resolveViewerSettleMs,
+  measureBasePageSizes,
+  sizesAtScale,
+  applyPagePlaceholders,
+  renderPageIntoShell,
+  clearPageSlot,
+  blitThumbToShell,
+  computePreviewRenderScale,
+  createVirtualizationController,
+  createViewerHost,
+  createPdfJsBackend,
+  createPdfiumWasmBackend,
+  createViewerBackendForFlags,
+  resolveViewerBackendKind,
+  scrollToPage as scrollToPageCore,
+  centerViewerHorizontally as centerViewerHorizontallyCore,
+  centerViewerOnOpen as centerViewerOnOpenCore,
+  getVisiblePage as getVisiblePageCore,
+  planOpenRecenter,
+  buildOutline as buildOutlineCore,
+} from "./viewerCore/index.js";
 
 const SIDEBAR_PREF_KEY = "pdfEditor.sidebarOpen";
 
@@ -107,6 +133,8 @@ const state = {
   pdfPassword: "",
   pdfDoc: null,
   pageInfo: [],
+  /** @type {{ page: number, width: number, height: number }[]} scale=1 sizes for current rotation */
+  basePageSizes: [],
   pageTextCache: [],
   annotations: [],
   selectedId: null,
@@ -155,6 +183,175 @@ const colorMoreInput = $("colorMore");
 const sizeMoreInput = $("sizeMore");
 /** Separate defaults: draw stroke px vs text/note pt. */
 const inkSizeByRole = { draw: 3, text: 16 };
+
+/** viewerCore host — DOM hooks; chrome side-effects via onPageChange. */
+const viewerHost = createViewerHost({
+  viewerEl: viewer,
+  pagesEl,
+  ensurePlaceholders: async (page) => {
+    if (!state.pdfDoc || !pagesEl) return;
+    const hasShells = pagesEl.querySelector(".pageShell");
+    if (!hasShells) {
+      // No placeholders yet — lay out pages so scrollToPage can find a shell.
+      await renderPages({ skipThumbs: true, deferThumbs: true, scroll: "none", inPlace: false });
+      return;
+    }
+    pageVirtualizer?.refresh?.({ immediate: true, preservePaint: true });
+    // Nudge scroll virtualizer toward the target page if shells exist but are inert.
+    void page;
+  },
+  onPageChange: () => {
+    const profile = getDeviceProfile();
+    if (profile.isNarrow || profile.isTabletLike || profile.isPhoneLike) setSidebarOpen(false);
+    scheduleActiveThumbSync();
+  },
+});
+
+/**
+ * ViewerBackend seam.
+ * nativeViewer === false → never opened; legacy loadPdf/renderPages unchanged.
+ * pdfiumViewer === true (Electron auto-enable) → Pdfium WASM tiled underlay;
+ * falls back to pdf.js paint if init/open fails.
+ * @type {ReturnType<typeof createPdfJsBackend>|ReturnType<typeof createPdfiumWasmBackend>|null}
+ */
+let viewerBackend = null;
+/** True only after a successful Pdfium open for the current document. */
+let pdfiumSessionOk = false;
+
+/** Desktop Electron → Pdfium; browser / Start-Web.bat stay on pdf.js. */
+applyDesktopPdfiumFlags();
+
+function isPdfiumPaintActive() {
+  return (
+    pdfiumSessionOk &&
+    Boolean(viewerBackend) &&
+    typeof viewerBackend.renderVisibleTiles === "function"
+  );
+}
+
+async function destroyViewerBackend() {
+  pdfiumSessionOk = false;
+  const be = viewerBackend;
+  viewerBackend = null;
+  if (!be) return;
+  try {
+    await be.close?.();
+  } catch {
+    /* ignore */
+  }
+  try {
+    await be.destroy?.();
+  } catch {
+    /* ignore */
+  }
+}
+
+function viewerBackendCommonOpts() {
+  return {
+    host: viewerHost,
+    getRotation: () => state.rotation,
+    twoPage: () => state.twoPage,
+    onOverlay: (overlay, pageNumber) => wirePageOverlay(overlay, pageNumber),
+    yieldFn: yieldToMain,
+    dpr: () => resolveRenderDpr(window.devicePixelRatio || 1, getDeviceProfile()),
+  };
+}
+
+function getOrCreateViewerBackend() {
+  if (!isFeatureEnabled("nativeViewer")) return null;
+  if (!viewerBackend) {
+    viewerBackend = createViewerBackendForFlags(
+      {
+        nativeViewer: true,
+        pdfiumViewer: isFeatureEnabled("pdfiumViewer"),
+      },
+      {
+        createPdfJs: (opts) => createPdfJsBackend({ ...opts, pdfjsLib }),
+        createPdfium: (opts) => createPdfiumWasmBackend(opts),
+      },
+      viewerBackendCommonOpts(),
+    );
+  }
+  return viewerBackend;
+}
+
+/**
+ * Open Pdfium when flags are on. On failure: destroy backend, warn once, keep pdf.js paint.
+ * @param {ArrayBuffer|Uint8Array} arrayBuffer
+ * @param {string} [password]
+ * @returns {Promise<boolean>}
+ */
+async function tryOpenPdfiumBackend(arrayBuffer, password = "") {
+  await destroyViewerBackend();
+  if (
+    resolveViewerBackendKind({
+      nativeViewer: isFeatureEnabled("nativeViewer"),
+      pdfiumViewer: isFeatureEnabled("pdfiumViewer"),
+    }) !== "pdfium"
+  ) {
+    return false;
+  }
+  try {
+    viewerBackend = createViewerBackendForFlags(
+      { nativeViewer: true, pdfiumViewer: true },
+      {
+        createPdfJs: (opts) => createPdfJsBackend({ ...opts, pdfjsLib }),
+        createPdfium: (opts) => createPdfiumWasmBackend(opts),
+      },
+      viewerBackendCommonOpts(),
+    );
+    if (!viewerBackend?.open) throw new Error("Pdfium backend missing open()");
+    const data =
+      arrayBuffer instanceof ArrayBuffer
+        ? arrayBuffer.slice(0)
+        : arrayBuffer.buffer.slice(
+            arrayBuffer.byteOffset,
+            arrayBuffer.byteOffset + arrayBuffer.byteLength
+          );
+    await viewerBackend.open({ data, password: password || undefined });
+    viewerBackend.setViewTransform?.({
+      scale: state.zoom,
+      scrollX: viewer?.scrollLeft || 0,
+      scrollY: viewer?.scrollTop || 0,
+    });
+    pdfiumSessionOk = true;
+    return true;
+  } catch (error) {
+    console.warn("[pdf-editor] Pdfium init failed — falling back to pdf.js", error);
+    await destroyViewerBackend();
+    if (statusEl) statusEl.textContent = "Pdfium unavailable — using pdf.js renderer.";
+    return false;
+  }
+}
+
+function syncPdfiumViewTransform() {
+  if (!isPdfiumPaintActive()) return;
+  viewerBackend.setViewTransform({
+    scale: state.zoom,
+    scrollX: viewer?.scrollLeft || 0,
+    scrollY: viewer?.scrollTop || 0,
+  });
+}
+
+/**
+ * Request tiled paint for pages near the viewport (Pdfium path only).
+ * @param {Iterable<number>|null} [pages]
+ * @param {string} [reason]
+ */
+function paintPdfiumTiles(pages = null, reason = "virtualizer") {
+  if (!isPdfiumPaintActive()) return Promise.resolve();
+  const list =
+    pages != null
+      ? [...pages].map(Number).filter((n) => Number.isFinite(n) && n >= 1)
+      : undefined;
+  const dpr = resolveRenderDpr(window.devicePixelRatio || 1, getDeviceProfile());
+  return viewerBackend.renderVisibleTiles({
+    pages: list?.length ? list : undefined,
+    zoom: state.zoom,
+    dpr,
+    reason,
+  });
+}
 const sigPad = $("sigPad");
 const sigCtx = sigPad.getContext("2d");
 const sigTypePreview = $("sigTypePreview");
@@ -171,17 +368,163 @@ const runPageRender = createLatestOnlyRunner();
 const docOpsStripGate = createRenderGate();
 const runDocOpsStrip = createLatestOnlyRunner();
 let thumbReorderBusy = false;
-/** @type {null | { cancel: () => void }} */
-let activePageRenderTask = null;
+/** @type {ReturnType<typeof createVirtualizationController> | null} */
+let pageVirtualizer = null;
+/** @type {Map<number, { cancel?: () => void } | null>} */
+const pageRenderTasks = new Map();
 
 function cancelActivePageRender() {
-  if (!activePageRenderTask) return;
-  try {
-    activePageRenderTask.cancel();
-  } catch {
-    /* ignore */
+  pageVirtualizer?.cancelAll();
+  for (const task of pageRenderTasks.values()) {
+    try {
+      task?.cancel?.();
+    } catch {
+      /* ignore */
+    }
   }
-  activePageRenderTask = null;
+  pageRenderTasks.clear();
+}
+
+function destroyPageVirtualizer() {
+  cancelActivePageRender();
+  pageVirtualizer?.destroy();
+  pageVirtualizer = null;
+}
+
+function wirePageOverlay(overlay, pageNumber) {
+  if (!overlay || overlay.dataset.wired === "1") return;
+  overlay.dataset.wired = "1";
+  overlay.addEventListener("click", (event) => handleOverlayClick(event, pageNumber, overlay));
+  overlay.addEventListener("pointerdown", (event) => handleOverlayDown(event, pageNumber, overlay));
+}
+
+function buildTextSpan(item, viewportCss) {
+  const tx = pdfjsLib.Util.transform(viewportCss.transform, item.transform);
+  const span = document.createElement("span");
+  span.textContent = item.str;
+  span.style.left = `${tx[4]}px`;
+  span.style.top = `${tx[5] - tx[3]}px`;
+  span.style.fontSize = `${Math.abs(tx[3])}px`;
+  span.style.fontFamily = item.fontName || "sans-serif";
+  span.style.transform = `scaleX(${tx[0] / Math.abs(tx[3] || 1)})`;
+  return span;
+}
+
+function ensurePageVirtualizer() {
+  if (pageVirtualizer) return pageVirtualizer;
+  const profile = getDeviceProfile();
+  pageVirtualizer = createVirtualizationController({
+    viewer,
+    pagesEl,
+    bufferPages: 1,
+    maxConcurrent: resolveViewerMaxConcurrent(profile),
+    fullSettleMs: resolveViewerFullSettleMs(profile),
+    getNumPages: () => state.pdfDoc?.numPages || 0,
+    mountPreview: async (pageNumber, { isCurrent, setTask }) => {
+      if (!state.pdfDoc || !isCurrent()) return;
+      const shell = pagesEl?.querySelector(`.pageShell[data-page="${pageNumber}"]`);
+      if (!shell) return;
+      // Prefer an instant blit from the sidebar thumb when available.
+      const info = state.pageInfo.find((p) => p.page === pageNumber);
+      const thumbCanvas = thumbsEl?.querySelector(`.thumb[data-page="${pageNumber}"] canvas`);
+      if (
+        thumbCanvas &&
+        info &&
+        blitThumbToShell(shell, thumbCanvas, info.width, info.height)
+      ) {
+        if (isPdfiumPaintActive()) {
+          // Thumb stays until Pdfium tiles replace the full-page canvas.
+          return;
+        }
+        return;
+      }
+      if (!isCurrent()) return;
+      if (isPdfiumPaintActive()) {
+        await paintPdfiumTiles([pageNumber], "preview");
+        return;
+      }
+      const result = await renderPageIntoShell({
+        pdfDoc: state.pdfDoc,
+        pageNumber,
+        shell,
+        scale: state.zoom,
+        rotation: state.rotation,
+        dpr: 1,
+        renderScale: computePreviewRenderScale(state.zoom),
+        quality: "preview",
+        skipTextLayer: true,
+        isCurrent,
+        setTask: (task) => {
+          setTask(task);
+          if (task) pageRenderTasks.set(pageNumber, task);
+          else pageRenderTasks.delete(pageNumber);
+        },
+      });
+      if (result.cancelled || !isCurrent()) {
+        pageRenderTasks.delete(pageNumber);
+        // Keep any partial preview if still desired; unmount path clears when leaving buffer.
+        return;
+      }
+    },
+    mountFull: async (pageNumber, { isCurrent, setTask }) => {
+      if (!state.pdfDoc || !isCurrent()) return;
+      const shell = pagesEl?.querySelector(`.pageShell[data-page="${pageNumber}"]`);
+      if (!shell) return;
+      if (isPdfiumPaintActive()) {
+        if (!isCurrent()) return;
+        await paintPdfiumTiles([pageNumber], "full");
+        if (!isCurrent()) return;
+        renderAnnotations();
+        applyPointerMode();
+        return;
+      }
+      const dpr = resolveRenderDpr(window.devicePixelRatio || 1, getDeviceProfile());
+      const result = await renderPageIntoShell({
+        pdfDoc: state.pdfDoc,
+        pageNumber,
+        shell,
+        scale: state.zoom,
+        rotation: state.rotation,
+        dpr,
+        quality: "full",
+        skipTextLayer: false,
+        buildTextSpan,
+        isCurrent,
+        setTask: (task) => {
+          setTask(task);
+          if (task) pageRenderTasks.set(pageNumber, task);
+          else pageRenderTasks.delete(pageNumber);
+        },
+      });
+      if (result.cancelled || !isCurrent()) {
+        pageRenderTasks.delete(pageNumber);
+        return;
+      }
+      renderAnnotations();
+      applyPointerMode();
+    },
+    unmountPage: (pageNumber) => {
+      const task = pageRenderTasks.get(pageNumber);
+      if (task) {
+        try {
+          task.cancel?.();
+        } catch {
+          /* ignore */
+        }
+        pageRenderTasks.delete(pageNumber);
+      }
+      const shell = pagesEl?.querySelector(`.pageShell[data-page="${pageNumber}"]`);
+      if (shell) clearPageSlot(shell);
+    },
+    onAfterSync: (desired, meta) => {
+      if (!isPdfiumPaintActive()) return;
+      // Preview phase during fast scroll: skip heavy tile churn; full settle re-requests.
+      if (meta?.scrollingFast && meta?.phase === "preview") return;
+      const pages = meta?.intersecting?.size ? meta.intersecting : desired;
+      void paintPdfiumTiles(pages, meta?.phase === "full" ? "settle" : "sync");
+    },
+  });
+  return pageVirtualizer;
 }
 
 let docOpsOrder = [];
@@ -432,11 +775,14 @@ function redoState() {
 }
 
 function resetForNewPdf() {
+  destroyPageVirtualizer();
+  void destroyViewerBackend();
   state.annotations = [];
   state.selectedId = null;
   state.history = [];
   state.redoStack = [];
   state.pageInfo = [];
+  state.basePageSizes = [];
   state.pageTextCache = [];
   state.pdfPassword = "";
   state.pendingFocusAnnId = null;
@@ -510,46 +856,28 @@ function downloadBlob(blob, name) {
 }
 
 function getVisiblePage() {
-  const shells = [...(pagesEl?.querySelectorAll(".pageShell") || [])];
-  if (!shells.length || !viewer) return 1;
-  const vRect = viewer.getBoundingClientRect();
-  const entries = shells.map((shell) => {
-    const r = shell.getBoundingClientRect();
-    return { page: Number(shell.dataset.page), top: r.top, bottom: r.bottom };
-  });
-  return resolveMostVisiblePage(entries, vRect.top, vRect.bottom);
+  return getVisiblePageCore(viewerHost);
 }
 
 function scrollToPage(page, smooth = true) {
-  const shell = pagesEl?.querySelector(`.pageShell[data-page="${page}"]`)
-    || document.querySelector(`#pages .pageShell[data-page="${page}"]`);
-  if (!shell) return;
-  const profile = getDeviceProfile();
-  const useSmooth = Boolean(smooth) && shouldUseSmoothScroll(profile);
-  shell.scrollIntoView({ behavior: useSmooth ? "smooth" : "instant", block: "start" });
-  if (profile.isNarrow || profile.isTabletLike || profile.isPhoneLike) setSidebarOpen(false);
-  scheduleActiveThumbSync();
+  return scrollToPageCore(viewerHost, page, {
+    smooth,
+    getDeviceProfile,
+    shouldUseSmoothScroll,
+  });
 }
 
 /** Reset vertical scroll and center the page(s) horizontally in the viewer. */
 function centerViewerOnOpen() {
-  if (!viewer) return;
-  viewer.scrollTop = 0;
-  requestAnimationFrame(() => {
-    if (!viewer) return;
-    viewer.scrollLeft = computeCenteredScrollLeft(viewer.scrollWidth, viewer.clientWidth);
-  });
+  centerViewerOnOpenCore(viewerHost);
 }
 
-/** Keep the page centered horizontally after the viewer width changes. */
-function centerViewerHorizontally() {
-  if (!viewer) return;
-  const apply = () => {
-    if (!viewer) return;
-    viewer.scrollLeft = computeCenteredScrollLeft(viewer.scrollWidth, viewer.clientWidth);
-  };
-  apply();
-  requestAnimationFrame(apply);
+/**
+ * Horizontal recenter — only open/fit/zoom/reset take effect (viewerCore policy).
+ * Sidebar / layout bare calls are intentional no-ops so user pan is preserved.
+ */
+function centerViewerHorizontally(opts = {}) {
+  centerViewerHorizontallyCore(viewerHost, opts);
 }
 
 let viewerLayoutSyncRaf = 0;
@@ -557,6 +885,21 @@ let viewerLayoutSyncTimer = 0;
 let viewerLayoutSyncRunning = false;
 let viewerLayoutSyncQueued = false;
 let suppressViewerLayoutSync = false;
+let layoutSyncSuppressDepth = 0;
+
+function beginLayoutSyncSuppress() {
+  layoutSyncSuppressDepth += 1;
+  suppressViewerLayoutSync = true;
+}
+
+function endLayoutSyncSuppress() {
+  layoutSyncSuppressDepth = Math.max(0, layoutSyncSuppressDepth - 1);
+  suppressViewerLayoutSync = layoutSyncSuppressDepth > 0;
+}
+
+function thumbsAlreadyPresent() {
+  return Boolean(thumbsEl?.querySelector(".thumb"));
+}
 
 /**
  * After sidebar / window / presentation size changes: re-fit when in fit mode,
@@ -594,7 +937,8 @@ async function syncViewerLayout() {
       viewer.scrollHeight,
       viewer.clientHeight
     );
-    centerViewerHorizontally();
+    // Preserve horizontal pan on sidebar/resize; fit modes rarely need overflow recenter.
+    centerViewerHorizontally({ reason: "layout" });
   } finally {
     viewerLayoutSyncRunning = false;
     if (viewerLayoutSyncQueued) {
@@ -611,12 +955,12 @@ function scheduleViewerLayoutSync() {
   viewerLayoutSyncRaf = requestAnimationFrame(() => {
     viewerLayoutSyncRaf = 0;
     if (suppressViewerLayoutSync) return;
-    // Instant horizontal recenter for sidebar / resize; debounce expensive re-fits.
+    // Instant path for sidebar / resize — do not steal horizontal pan (Wave A).
     if (state.viewerFitMode === "manual") {
-      centerViewerHorizontally();
+      centerViewerHorizontally({ reason: "layout" });
       return;
     }
-    centerViewerHorizontally();
+    centerViewerHorizontally({ reason: "layout" });
     window.clearTimeout(viewerLayoutSyncTimer);
     viewerLayoutSyncTimer = window.setTimeout(() => {
       syncViewerLayout().catch(() => {});
@@ -880,12 +1224,13 @@ function renderAnnotations() {
       const covered = annotation.covered !== false;
       el.classList.add(covered ? "covered" : "uncovered");
       el.title = covered ? "Click to reveal" : "Click to cover again";
-      const cue = document.createElement("div");
-      cue.className = "stickerCue";
-      cue.textContent = covered
-        ? (annotation.label || "Tap to reveal")
-        : "Covered concept — click to hide";
-      el.append(cue);
+      // Cue text only while covered; uncovered is a blank light face.
+      if (covered) {
+        const cue = document.createElement("div");
+        cue.className = "stickerCue";
+        cue.textContent = annotation.label || "Tap to reveal";
+        el.append(cue);
+      }
     } else if (annotation.type === "formtext") {
       el.textContent = annotation.text || "";
       el.style.fontSize = `${annotation.fontSize || 13}px`;
@@ -950,8 +1295,14 @@ function renderAnnotations() {
     overlay.append(el);
     if (state.pendingFocusAnnId === annotation.id && el.contentEditable === "true") {
       state.pendingFocusAnnId = null;
+      const scrollTop = viewer?.scrollTop ?? 0;
+      const scrollLeft = viewer?.scrollLeft ?? 0;
       requestAnimationFrame(() => {
-        el.focus();
+        el.focus({ preventScroll: true });
+        if (viewer) {
+          viewer.scrollTop = scrollTop;
+          viewer.scrollLeft = scrollLeft;
+        }
         const range = document.createRange();
         range.selectNodeContents(el);
         range.collapse(false);
@@ -1140,22 +1491,18 @@ function syncActiveThumb() {
 
 async function renderThumbnail(pageNumber, page, { displayIndex = pageNumber, renderToken = null } = {}) {
   if (renderToken != null && !renderGate.isCurrent(renderToken)) return;
-  const viewport = page.getViewport({ scale: 0.2, rotation: state.rotation });
+  const viewport = page.getViewport({ scale: 0.35, rotation: state.rotation });
   const wrapper = document.createElement("div");
   wrapper.className = "thumb";
   wrapper.dataset.page = String(pageNumber);
   wrapper.dataset.display = String(displayIndex);
+  wrapper.draggable = false;
+  wrapper.title = "Click to jump · drag to reorder";
   const handle = document.createElement("span");
   handle.className = "thumb-handle";
   handle.title = "Drag to reorder";
-  handle.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><circle cx="9" cy="7" r="1.5"/><circle cx="15" cy="7" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="9" cy="17" r="1.5"/><circle cx="15" cy="17" r="1.5"/></svg>';
-  handle.draggable = true;
-  handle.addEventListener("dragstart", (e) => {
-    e.dataTransfer.effectAllowed = "move";
-    e.dataTransfer.setData("application/x-sidebar-page", String(pageNumber));
-    wrapper.classList.add("dragging");
-  });
-  handle.addEventListener("dragend", () => wrapper.classList.remove("dragging"));
+  handle.setAttribute("aria-hidden", "true");
+  handle.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><circle cx="9" cy="7" r="1.5"/><circle cx="15" cy="7" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="9" cy="17" r="1.5"/><circle cx="15" cy="17" r="1.5"/></svg>';
   const canvas = document.createElement("canvas");
   canvas.width = viewport.width;
   canvas.height = viewport.height;
@@ -1164,10 +1511,6 @@ async function renderThumbnail(pageNumber, page, { displayIndex = pageNumber, re
   label.textContent = thumbDisplayLabel(displayIndex);
   label.title = `PDF page ${pageNumber}`;
   wrapper.append(handle, canvas, label);
-  wrapper.onclick = (e) => {
-    if (e.target.closest(".thumb-handle")) return;
-    scrollToPage(pageNumber);
-  };
   if (renderToken != null) {
     if (!appendIfCurrent(renderGate, renderToken, thumbsEl, wrapper)) return;
   } else {
@@ -1187,33 +1530,114 @@ async function renderThumbnail(pageNumber, page, { displayIndex = pageNumber, re
   if (renderToken != null && !renderGate.isCurrent(renderToken)) wrapper.remove();
 }
 
+async function applySidebarPageReorder(order) {
+  if (!state.pdfBytes || !state.pdfDoc) {
+    status("Open a PDF first.");
+    return;
+  }
+  const n = state.pdfDoc.numPages;
+  if (!Array.isArray(order) || order.length !== n) {
+    status("Could not reorder — page count mismatch.");
+    return;
+  }
+  const orderSnapshot = [...order];
+  const bytes = await runTask("reorder", async (update) => {
+    update({ progress: 40, message: "Applying order..." });
+    return reorderPdf(state.pdfBytes, orderSnapshot);
+  });
+  await applyDocOpsBytes(bytes, () => remapAnnotationsForPageReorder(orderSnapshot));
+  docOpsOrder = orderSnapshot;
+  const modal = $("docOpsModal");
+  if (modal && !modal.classList.contains("hidden")) initDocOpsPanel();
+}
+
+/** Pointer-based thumb click (jump) vs drag (reorder) with movement threshold. */
 function wireSidebarThumbReorder() {
   if (!thumbsEl || thumbsEl.dataset.dndWired === "1") return;
   thumbsEl.dataset.dndWired = "1";
-  thumbsEl.addEventListener("dragover", (e) => {
-    if (!e.dataTransfer.types.includes("application/x-sidebar-page")) return;
+
+  const DRAG_THRESHOLD_PX = 8;
+  let session = null;
+
+  const clearDropTarget = () => {
+    thumbsEl.querySelectorAll(".thumb.drop-target").forEach((el) => el.classList.remove("drop-target"));
+  };
+
+  const endSession = () => {
+    if (!session) return;
+    const { pointerId, thumb, moved } = session;
+    try {
+      thumb.releasePointerCapture?.(pointerId);
+    } catch {
+      /* ignore */
+    }
+    thumb.classList.remove("dragging");
+    clearDropTarget();
+    session = null;
+    if (!moved) scrollToPage(Number(thumb.dataset.page));
+  };
+
+  thumbsEl.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    const thumb = e.target.closest?.(".thumb");
+    if (!thumb || !thumbsEl.contains(thumb) || !state.pdfDoc) return;
+    if (thumbReorderBusy) return;
     e.preventDefault();
-    e.dataTransfer.dropEffect = "move";
+    session = {
+      pointerId: e.pointerId,
+      thumb,
+      fromPage: Number(thumb.dataset.page),
+      startX: e.clientX,
+      startY: e.clientY,
+      moved: false,
+    };
+    try {
+      thumb.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
   });
-  thumbsEl.addEventListener("drop", async (e) => {
-    e.preventDefault();
-    if (thumbReorderBusy) {
-      status("Still reordering…");
+
+  thumbsEl.addEventListener("pointermove", (e) => {
+    if (!session || e.pointerId !== session.pointerId) return;
+    const dx = e.clientX - session.startX;
+    const dy = e.clientY - session.startY;
+    if (!session.moved && dx * dx + dy * dy < DRAG_THRESHOLD_PX * DRAG_THRESHOLD_PX) return;
+    session.moved = true;
+    session.thumb.classList.add("dragging");
+    clearDropTarget();
+    const over = document.elementFromPoint(e.clientX, e.clientY)?.closest?.(".thumb");
+    if (over && over !== session.thumb && thumbsEl.contains(over)) {
+      over.classList.add("drop-target");
+      session.toPage = Number(over.dataset.page);
+    } else {
+      session.toPage = null;
+    }
+  });
+
+  thumbsEl.addEventListener("pointerup", async (e) => {
+    if (!session || e.pointerId !== session.pointerId) return;
+    const { fromPage, toPage, moved, thumb } = session;
+    const shouldReorder =
+      moved && Number.isFinite(toPage) && toPage >= 1 && toPage !== fromPage && state.pdfDoc;
+    try {
+      thumb.releasePointerCapture?.(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    thumb.classList.remove("dragging");
+    clearDropTarget();
+    session = null;
+    if (!shouldReorder) {
+      if (!moved) scrollToPage(fromPage);
       return;
     }
-    const fromPage = Number(e.dataTransfer.getData("application/x-sidebar-page"));
-    const toThumb = e.target.closest?.(".thumb");
-    if (!fromPage || !toThumb || !state.pdfDoc) return;
-    const toPage = Number(toThumb.dataset.page);
     const order = movePageInOrder(state.pdfDoc.numPages, fromPage, toPage);
-    if (!order) return;
+    if (!order || order.length !== state.pdfDoc.numPages) return;
     thumbReorderBusy = true;
     status("Reordering pages…");
     try {
-      docOpsOrder = order;
-      if (typeof $("docOpsApplyOrderBtn")?.onclick === "function") {
-        await $("docOpsApplyOrderBtn").onclick();
-      }
+      await applySidebarPageReorder(order);
       status("Pages reordered.");
     } catch (error) {
       handleError(error, "Could not reorder pages.");
@@ -1221,148 +1645,211 @@ function wireSidebarThumbReorder() {
       thumbReorderBusy = false;
     }
   });
-}
 
-async function renderTextLayer(page, textLayer, viewportCss) {
-  textLayer.innerHTML = "";
-  const textContent = await page.getTextContent();
-  for (const item of textContent.items) {
-    const tx = pdfjsLib.Util.transform(viewportCss.transform, item.transform);
-    const span = document.createElement("span");
-    span.textContent = item.str;
-    span.style.left = `${tx[4]}px`;
-    span.style.top = `${tx[5] - tx[3]}px`;
-    span.style.fontSize = `${Math.abs(tx[3])}px`;
-    span.style.fontFamily = item.fontName || "sans-serif";
-    span.style.transform = `scaleX(${tx[0] / Math.abs(tx[3] || 1)})`;
-    textLayer.append(span);
-  }
+  thumbsEl.addEventListener("pointercancel", () => endSession());
 }
 
 /**
- * Serialize page renders and abort superseded ones so scrolling/zoom
- * cannot leave duplicate shells or a half-built document.
+ * Layout all page placeholders (correct scroll height), then virtualize
+ * canvas paints for pages near the viewport (buffer ±2).
  */
 function renderPages(opts = {}) {
   if (!state.pdfDoc) return Promise.resolve();
-  // Invalidate + cancel immediately so an in-flight loop cannot append
-  // more shells while a newer render is only queued on the runner chain.
   cancelActivePageRender();
   renderGate.bump();
   return runPageRender(async (_id, isLatest) => {
     if (!isLatest() || !state.pdfDoc) return;
     const token = renderGate.bump();
     cancelActivePageRender();
-    const skipThumbs = Boolean(opts.skipThumbs);
-    const prevScroll = viewer
-      ? { top: viewer.scrollTop, left: viewer.scrollLeft, height: viewer.scrollHeight, width: viewer.scrollWidth }
-      : null;
-    pagesEl.innerHTML = "";
-    if (!skipThumbs) thumbsEl.innerHTML = "";
-    state.pageInfo = [];
-    pagesEl.classList.toggle("twoPage", state.twoPage);
-    const deferThumbs = Boolean(opts.deferThumbs) && !skipThumbs;
-    const dpr = resolveRenderDpr(window.devicePixelRatio || 1, getDeviceProfile());
-    const numPages = state.pdfDoc.numPages;
-    const thumbJobs = [];
+    beginLayoutSyncSuppress();
+    try {
+      const skipThumbs = Boolean(opts.skipThumbs);
+      const existingShells = [...(pagesEl?.querySelectorAll(".pageShell") || [])];
+      const canInPlace =
+        Boolean(opts.inPlace) &&
+        existingShells.length === state.pdfDoc.numPages &&
+        existingShells.every((shell, i) => Number(shell.dataset.page) === i + 1) &&
+        state.basePageSizes.length === state.pdfDoc.numPages;
 
-    for (let pageNumber = 1; pageNumber <= numPages; pageNumber += 1) {
-      if (!isLatest() || !renderGate.isCurrent(token)) {
-        cancelActivePageRender();
-        return;
-      }
-      if (pageNumber > 1) await yieldToMain();
-      if (!isLatest() || !renderGate.isCurrent(token)) {
-        cancelActivePageRender();
-        return;
-      }
-      const page = await state.pdfDoc.getPage(pageNumber);
-      if (!isLatest() || !renderGate.isCurrent(token)) return;
-
-      const viewportCss = page.getViewport({ scale: state.zoom, rotation: state.rotation });
-      const viewportRender = page.getViewport({ scale: state.zoom * dpr, rotation: state.rotation });
-      const shell = document.createElement("div");
-      shell.className = "pageShell";
-      shell.dataset.page = String(pageNumber);
-      shell.dataset.renderToken = String(token);
-      shell.style.width = `${viewportCss.width}px`;
-      shell.style.height = `${viewportCss.height}px`;
-      shell.innerHTML = `<div class="pageLabel">Page ${pageNumber}</div>`;
-      const canvas = document.createElement("canvas");
-      canvas.className = "pdfCanvas";
-      canvas.width = Math.floor(viewportRender.width);
-      canvas.height = Math.floor(viewportRender.height);
-      canvas.style.width = `${viewportCss.width}px`;
-      canvas.style.height = `${viewportCss.height}px`;
-      const textLayer = document.createElement("div");
-      textLayer.className = "textLayer";
-      textLayer.dataset.page = String(pageNumber);
-      const overlay = document.createElement("div");
-      overlay.className = "overlay";
-      overlay.dataset.page = String(pageNumber);
-      overlay.addEventListener("click", (event) => handleOverlayClick(event, pageNumber, overlay));
-      overlay.addEventListener("pointerdown", (event) => handleOverlayDown(event, pageNumber, overlay));
-      shell.append(canvas, textLayer, overlay);
-
-      if (!appendIfCurrent(renderGate, token, pagesEl, shell)) {
-        cancelActivePageRender();
-        return;
-      }
-      if (opts.centerScroll && pageNumber === 1) centerViewerOnOpen();
-
-      cancelActivePageRender();
-      const task = page.render({ canvasContext: canvas.getContext("2d"), viewport: viewportRender });
-      activePageRenderTask = task;
-      try {
-        await task.promise;
-      } catch (error) {
-        if (error?.name === "RenderingCancelledException") {
-          shell.remove();
-          return;
-        }
-        throw error;
-      } finally {
-        if (activePageRenderTask === task) activePageRenderTask = null;
-      }
-
-      if (!isLatest() || !renderGate.isCurrent(token)) {
-        shell.remove();
-        return;
-      }
-
-      await renderTextLayer(page, textLayer, viewportCss);
-      if (!isLatest() || !renderGate.isCurrent(token)) {
-        shell.remove();
-        return;
-      }
-
-      state.pageInfo.push({ page: pageNumber, width: viewportCss.width, height: viewportCss.height });
-      if (!skipThumbs) {
-        const thumbJob = () => renderThumbnail(pageNumber, page, { displayIndex: pageNumber, renderToken: token });
-        if (deferThumbs) thumbJobs.push(thumbJob);
-        else await thumbJob();
-      }
-    }
-
-    if (!isLatest() || !renderGate.isCurrent(token)) return;
-    renderAnnotations();
-    observePages();
-    applyPointerMode();
-    if (opts.centerScroll) {
-      centerViewerOnOpen();
-    } else if (prevScroll && viewer) {
-      const ratioY = prevScroll.height > 0 ? prevScroll.top / prevScroll.height : 0;
-      viewer.scrollTop = ratioY * viewer.scrollHeight;
-      centerViewerHorizontally();
-    }
-
-    if (deferThumbs && thumbJobs.length) {
-      for (const job of thumbJobs) {
-        if (!isLatest() || !renderGate.isCurrent(token)) return;
-        await job();
-      }
+      await renderPagesVirtualized({
+        token,
+        isLatest,
+        skipThumbs,
+        deferThumbs: Boolean(opts.deferThumbs) && !skipThumbs,
+        scroll: opts.scroll,
+        centerScroll: Boolean(opts.centerScroll),
+        inPlace: canInPlace,
+        shells: existingShells,
+      });
+    } finally {
+      endLayoutSyncSuppress();
+      if (viewerLayoutSyncQueued) scheduleViewerLayoutSync();
     }
   });
+}
+
+async function renderPagesVirtualized({
+  token,
+  isLatest,
+  skipThumbs,
+  deferThumbs,
+  scroll,
+  centerScroll,
+  inPlace,
+  shells,
+}) {
+  if (!isLatest() || !state.pdfDoc) return;
+  const prevScroll = viewer
+    ? {
+        top: viewer.scrollTop,
+        left: viewer.scrollLeft,
+        height: viewer.scrollHeight,
+        width: viewer.scrollWidth,
+        clientHeight: viewer.clientHeight,
+        clientWidth: viewer.clientWidth,
+      }
+    : null;
+
+  const needBase =
+    !inPlace ||
+    state.basePageSizes.length !== state.pdfDoc.numPages ||
+    state.basePageSizes.some((s, i) => s.page !== i + 1);
+
+  if (needBase) {
+    let measured = null;
+    if (isPdfiumPaintActive() && typeof viewerBackend.getBasePageSizes === "function") {
+      const fromPdfium = viewerBackend.getBasePageSizes();
+      if (Array.isArray(fromPdfium) && fromPdfium.length === state.pdfDoc.numPages) {
+        measured = fromPdfium;
+      }
+    }
+    if (!measured) {
+      measured = await measureBasePageSizes(state.pdfDoc, state.rotation, {
+        isLatest: () => isLatest() && renderGate.isCurrent(token),
+        yieldFn: yieldToMain,
+      });
+    }
+    if (!measured || !isLatest() || !renderGate.isCurrent(token)) return;
+    state.basePageSizes = measured;
+  }
+
+  if (!isLatest() || !renderGate.isCurrent(token)) return;
+
+  const sizes = sizesAtScale(state.basePageSizes, state.zoom);
+  state.pageInfo = sizes.map((s) => ({ page: s.page, width: s.width, height: s.height }));
+
+  // Drop live zoom transform before applying real layout sizes.
+  pagesEl.style.transform = "";
+  pagesEl.style.transformOrigin = "";
+  pagesEl.style.marginRight = "";
+  pagesEl.style.marginBottom = "";
+  pagesEl.style.marginLeft = "";
+  pagesEl.style.marginTop = "";
+  pagesEl.classList.remove("zoom-live");
+
+  if (!inPlace && !skipThumbs) thumbsEl.innerHTML = "";
+
+  const nextShells = applyPagePlaceholders({
+    pagesEl,
+    sizes,
+    twoPage: state.twoPage,
+    existingShells: inPlace ? shells : null,
+    onOverlay: wirePageOverlay,
+  });
+
+  // Full rebuild starts blank; in-place zoom keeps the last paint until two-pass swaps.
+  if (!inPlace) {
+    for (const shell of nextShells) clearPageSlot(shell);
+  }
+
+  if (!isLatest() || !renderGate.isCurrent(token)) return;
+
+  applyRenderScroll({ scroll, centerScroll }, prevScroll);
+
+  // Zoom/scroll: bump Pdfium tile gens and sync scale after scroll is applied.
+  syncPdfiumViewTransform();
+
+  const virt = ensurePageVirtualizer();
+  virt.refresh({ immediate: true, preservePaint: Boolean(inPlace) });
+
+  observePages();
+  renderAnnotations();
+  applyPointerMode();
+
+  if (!skipThumbs && !thumbsAlreadyPresent()) {
+    await renderThumbnailsForDoc({
+      token,
+      isLatest,
+      deferThumbs,
+    });
+  }
+
+  if (!isLatest() || !renderGate.isCurrent(token)) return;
+  applyRenderScroll({ scroll, centerScroll }, prevScroll);
+}
+
+async function renderThumbnailsForDoc({ token, isLatest, deferThumbs }) {
+  if (!state.pdfDoc) return;
+  const numPages = state.pdfDoc.numPages;
+  const thumbJobs = [];
+  for (let pageNumber = 1; pageNumber <= numPages; pageNumber += 1) {
+    if (!isLatest() || !renderGate.isCurrent(token)) return;
+    if (pageNumber > 1) await yieldToMain();
+    if (!isLatest() || !renderGate.isCurrent(token)) return;
+    const page = await state.pdfDoc.getPage(pageNumber);
+    const thumbJob = () =>
+      renderThumbnail(pageNumber, page, {
+        displayIndex: pageNumber,
+        renderToken: token,
+      });
+    if (deferThumbs) thumbJobs.push(thumbJob);
+    else await thumbJob();
+  }
+  for (const job of thumbJobs) {
+    if (!isLatest() || !renderGate.isCurrent(token)) return;
+    await job();
+  }
+}
+
+function applyRenderScroll(opts, prevScroll) {
+  if (!viewer) return;
+  if (opts.centerScroll) {
+    centerViewerOnOpen();
+    return;
+  }
+  if (opts.scroll === "none") return;
+  if (opts.scroll && typeof opts.scroll === "object") {
+    viewer.scrollLeft = Number(opts.scroll.left) || 0;
+    viewer.scrollTop = Number(opts.scroll.top) || 0;
+    return;
+  }
+  if (opts.scroll === "center") {
+    if (prevScroll) {
+      viewer.scrollTop = computePreservedScrollTop(
+        prevScroll.top,
+        prevScroll.height,
+        prevScroll.clientHeight,
+        viewer.scrollHeight,
+        viewer.clientHeight,
+      );
+    }
+    centerViewerHorizontally({ reason: "zoom" });
+    return;
+  }
+  if (prevScroll) {
+    viewer.scrollTop = computePreservedScrollTop(
+      prevScroll.top,
+      prevScroll.height,
+      prevScroll.clientHeight,
+      viewer.scrollHeight,
+      viewer.clientHeight,
+    );
+    // Preserve horizontal pan across re-renders (do not force recenter).
+    if (Number.isFinite(prevScroll.left)) {
+      const maxLeft = Math.max(0, viewer.scrollWidth - viewer.clientWidth);
+      viewer.scrollLeft = Math.max(0, Math.min(maxLeft, Number(prevScroll.left) || 0));
+    }
+  }
 }
 
 function addTextAt(page, x, y) {
@@ -1793,35 +2280,13 @@ function upsertOcrText(pageNumber, ocrText) {
 }
 
 async function buildOutline() {
-  outlineEl.innerHTML = "";
   try {
-    const outline = await state.pdfDoc.getOutline();
-    if (!outline?.length) {
-      outlineEl.innerHTML = '<div class="mini">No document outline/table of contents found.</div>';
-      return;
-    }
-    const addItems = (items, depth = 0) => {
-      items.forEach((item) => {
-        const row = document.createElement("div");
-        row.className = "outlineItem";
-        row.style.marginLeft = `${depth * 12}px`;
-        row.textContent = item.title || "Untitled";
-        row.onclick = async () => {
-          try {
-            const destination = typeof item.dest === "string" ? await state.pdfDoc.getDestination(item.dest) : item.dest;
-            if (destination?.[0]) {
-              const index = await state.pdfDoc.getPageIndex(destination[0]);
-              scrollToPage(index + 1);
-            }
-          } catch {
-            status("Could not navigate to outline item.");
-          }
-        };
-        outlineEl.append(row);
-        if (item.items?.length) addItems(item.items, depth + 1);
-      });
-    };
-    addItems(outline);
+    await buildOutlineCore({
+      pdfDoc: state.pdfDoc,
+      containerEl: outlineEl,
+      onNavigate: (page) => scrollToPage(page),
+      onNavigateError: (message) => status(message),
+    });
   } catch (error) {
     handleError(error, "Could not read outline.");
   }
@@ -1890,15 +2355,106 @@ function syncZoomSelect() {
   }
 }
 
-async function setZoom(zoom, { deferThumbs = true, fitMode = "manual" } = {}) {
+async function setZoom(zoom, { deferThumbs = true, fitMode = "manual", scroll = "center" } = {}) {
   const old = state.zoom;
   state.zoom = Math.max(0.25, Math.min(3, zoom));
   state.viewerFitMode = fitMode === "width" || fitMode === "page" ? fitMode : "manual";
   scaleAnnotations(state.zoom / old);
   syncZoomSelect();
-  // Thumbs are fixed-scale previews — do not wipe/rebuild the sidebar on zoom.
-  if (state.pdfDoc) await renderPages({ deferThumbs, skipThumbs: true });
-  centerViewerHorizontally();
+  // Keep existing thumbs on zoom; build them when the sidebar is still empty (fit-on-open).
+  const skipThumbs = thumbsAlreadyPresent();
+  if (state.pdfDoc) {
+    await renderPages({
+      deferThumbs: deferThumbs && !skipThumbs,
+      skipThumbs,
+      scroll,
+      inPlace: true,
+    });
+  }
+  if (scroll === "center") centerViewerHorizontally({ reason: "zoom" });
+  else if (scroll && typeof scroll === "object" && viewer) {
+    viewer.scrollLeft = Number(scroll.left) || 0;
+    viewer.scrollTop = Number(scroll.top) || 0;
+  }
+}
+
+/**
+ * Phase 3 settle: clear live CSS scale, resize placeholders to the new zoom,
+ * restore the scroll anchor, then re-rasterize visible pages (two-pass).
+ * Does not re-rasterize during the gesture — only after zoom input settles.
+ */
+async function settleZoomTo(nextZoom, { focal = null, fitMode = "manual" } = {}) {
+  const old = state.zoom;
+  const next = Math.max(0.25, Math.min(3, Number(nextZoom) || old));
+  const ratio = next / Math.max(old, 0.0001);
+
+  state.zoom = next;
+  state.viewerFitMode = fitMode === "width" || fitMode === "page" ? fitMode : "manual";
+  if (Math.abs(ratio - 1) > 0.0001) scaleAnnotations(ratio);
+  syncZoomSelect();
+
+  if (!state.pdfDoc || !pagesEl) {
+    pagesEl?.classList.remove("zoom-live");
+    if (pagesEl) {
+      pagesEl.style.transform = "";
+      pagesEl.style.transformOrigin = "";
+      pagesEl.style.marginRight = "";
+      pagesEl.style.marginBottom = "";
+      pagesEl.style.marginLeft = "";
+      pagesEl.style.marginTop = "";
+    }
+    return;
+  }
+
+  beginLayoutSyncSuppress();
+  try {
+    const needBase =
+      state.basePageSizes.length !== state.pdfDoc.numPages ||
+      state.basePageSizes.some((s, i) => s.page !== i + 1);
+    if (needBase) {
+      const measured = await measureBasePageSizes(state.pdfDoc, state.rotation, {
+        yieldFn: yieldToMain,
+      });
+      if (measured) state.basePageSizes = measured;
+    }
+
+    const sizes = sizesAtScale(state.basePageSizes, state.zoom);
+    state.pageInfo = sizes.map((s) => ({ page: s.page, width: s.width, height: s.height }));
+
+    // Same frame: drop live CSS transform and apply real placeholder sizes.
+    pagesEl.style.transform = "";
+    pagesEl.style.transformOrigin = "";
+    pagesEl.style.marginRight = "";
+    pagesEl.style.marginBottom = "";
+    pagesEl.style.marginLeft = "";
+    pagesEl.style.marginTop = "";
+    pagesEl.classList.remove("zoom-live");
+
+    const existing = [...pagesEl.querySelectorAll(".pageShell")];
+    applyPagePlaceholders({
+      pagesEl,
+      sizes,
+      twoPage: state.twoPage,
+      existingShells: existing.length === sizes.length ? existing : null,
+      onOverlay: wirePageOverlay,
+    });
+
+    if (focal) {
+      restoreZoomAnchorAfterResize(viewer, pagesEl, focal, ratio);
+      requestAnimationFrame(() => restoreZoomAnchorAfterResize(viewer, pagesEl, focal, ratio));
+    } else {
+      centerViewerHorizontally({ reason: "zoom" });
+    }
+
+    // Re-raster visible pages at currentScale × dpr (preview then full).
+    ensurePageVirtualizer().refresh({ immediate: true, preservePaint: true });
+    renderAnnotations();
+    applyPointerMode();
+    observePages();
+  } finally {
+    endLayoutSyncSuppress();
+    if (viewerLayoutSyncQueued) scheduleViewerLayoutSync();
+  }
 }
 
 function measureViewerFitChrome() {
@@ -1927,7 +2483,7 @@ async function fitWidthToViewer({ keepMode = false } = {}) {
     gap,
   });
   await setZoom(next, { deferThumbs: true, fitMode: "width" });
-  if (!keepMode) centerViewerHorizontally();
+  if (!keepMode) centerViewerHorizontally({ reason: "fit" });
 }
 
 async function fitPageToViewer({ keepMode = false } = {}) {
@@ -1944,13 +2500,14 @@ async function fitPageToViewer({ keepMode = false } = {}) {
     gap,
   });
   await setZoom(next, { deferThumbs: true, fitMode: "page" });
-  if (!keepMode) centerViewerHorizontally();
+  if (!keepMode) centerViewerHorizontally({ reason: "fit" });
 }
 
 /** Interactive zoom API for dual-pane agents: begin/commit via interactiveZoomController. */
 window.pdfEditorZoom = {
   getZoom: () => state.zoom,
   setZoom: (z) => setZoom(z),
+  settleZoom: (z, focal) => settleZoomTo(z, { focal }),
   beginInteractiveZoom: () => interactiveZoomController?.beginInteractiveZoom?.(),
   commitInteractiveZoom: () => interactiveZoomController?.commitInteractiveZoom?.(),
 };
@@ -2009,6 +2566,16 @@ function clearSidebarDragTransform() {
   document.body.classList.remove("sidebar-dragging");
 }
 
+let sidebarLayoutSyncToken = 0;
+let sidebarLayoutSyncCleanup = null;
+
+function clearSidebarLayoutSyncPending() {
+  if (typeof sidebarLayoutSyncCleanup === "function") {
+    sidebarLayoutSyncCleanup();
+    sidebarLayoutSyncCleanup = null;
+  }
+}
+
 function setSidebarOpen(open, { persist = true } = {}) {
   const wantOpen = Boolean(open);
   clearSidebarDragTransform();
@@ -2023,24 +2590,48 @@ function setSidebarOpen(open, { persist = true } = {}) {
     writeSidebarPref(wantOpen);
   }
   syncSidebarEdgeChrome();
-  // Recenter immediately as the sidebar width animates, then again after transition.
-  centerViewerHorizontally();
-  scheduleViewerLayoutSync();
+
   const sidebar = $("sidebar");
-  if (sidebar && !isDrawerSidebarMode()) {
-    const onEnd = (event) => {
-      if (event.target !== sidebar) return;
-      if (event.propertyName !== "width" && event.propertyName !== "padding") return;
-      sidebar.removeEventListener("transitionend", onEnd);
-      centerViewerHorizontally();
-      scheduleViewerLayoutSync();
-    };
-    sidebar.addEventListener("transitionend", onEnd);
-    window.setTimeout(() => {
-      sidebar.removeEventListener("transitionend", onEnd);
-      centerViewerHorizontally();
-    }, 280);
+  // Drawer mode uses transform, not width — do not steal horizontal pan (Wave A).
+  if (!sidebar || isDrawerSidebarMode()) {
+    clearSidebarLayoutSyncPending();
+    centerViewerHorizontally({ reason: "sidebar" });
+    scheduleViewerLayoutSync();
+    return;
   }
+
+  // Desktop collapse/expand: suppress mid-transition refits; one sync on transitionend.
+  clearSidebarLayoutSyncPending();
+  const token = ++sidebarLayoutSyncToken;
+  beginLayoutSyncSuppress();
+  let finished = false;
+  const finish = () => {
+    if (finished || token !== sidebarLayoutSyncToken) return;
+    finished = true;
+    sidebarLayoutSyncCleanup = null;
+    sidebar.removeEventListener("transitionend", onEnd);
+    window.clearTimeout(fallbackTimer);
+    endLayoutSyncSuppress();
+    if (state.viewerFitMode === "width" || state.viewerFitMode === "page") {
+      scheduleViewerLayoutSync();
+    } else {
+      centerViewerHorizontally({ reason: "sidebar" });
+    }
+  };
+  const onEnd = (event) => {
+    if (event.target !== sidebar) return;
+    if (event.propertyName !== "width" && event.propertyName !== "padding") return;
+    finish();
+  };
+  const fallbackTimer = window.setTimeout(finish, 280);
+  sidebar.addEventListener("transitionend", onEnd);
+  sidebarLayoutSyncCleanup = () => {
+    if (finished) return;
+    finished = true;
+    sidebar.removeEventListener("transitionend", onEnd);
+    window.clearTimeout(fallbackTimer);
+    endLayoutSyncSuppress();
+  };
 }
 
 function toggleSidebar() {
@@ -2196,7 +2787,7 @@ function wireSidebarEdgeGestures() {
 
 async function loadPdf(arrayBuffer, password = "") {
   setDebugStage("loadPdf:start");
-  suppressViewerLayoutSync = true;
+  beginLayoutSyncSuppress();
   window.clearTimeout(viewerLayoutSyncTimer);
   if (viewerLayoutSyncRaf) {
     cancelAnimationFrame(viewerLayoutSyncRaf);
@@ -2205,6 +2796,9 @@ async function loadPdf(arrayBuffer, password = "") {
   try {
     hideDriveLibraryView();
     applySidebarForDocumentSurface();
+    destroyPageVirtualizer();
+    await destroyViewerBackend();
+    state.basePageSizes = [];
     pagesEl.innerHTML = "";
     thumbsEl.innerHTML = "";
     resultsEl.innerHTML = "";
@@ -2219,20 +2813,37 @@ async function loadPdf(arrayBuffer, password = "") {
     });
     state.pdfDoc = await loadingTask.promise;
     setDebugStage(`loadPdf:opened:${state.pdfDoc?.numPages || 0}p`);
-    if (state.viewerFitMode === "width") {
+
+    // Pdfium underlay (Electron); pdf.js stays for text/outline/thumbs. Fail → pdf.js paint.
+    const wantedPdfium =
+      resolveViewerBackendKind({
+        nativeViewer: isFeatureEnabled("nativeViewer"),
+        pdfiumViewer: isFeatureEnabled("pdfiumViewer"),
+      }) === "pdfium";
+    const pdfiumOk = await tryOpenPdfiumBackend(arrayBuffer, password);
+
+    const openPolicy = planOpenRecenter(state.viewerFitMode);
+    if (openPolicy.fit === "width") {
       await fitWidthToViewer({ keepMode: true });
-      centerViewerOnOpen();
-    } else if (state.viewerFitMode === "page") {
+      if (openPolicy.centerOnOpen) centerViewerOnOpen();
+    } else if (openPolicy.fit === "page") {
       await fitPageToViewer({ keepMode: true });
-      centerViewerOnOpen();
+      if (openPolicy.centerOnOpen) centerViewerOnOpen();
     } else {
-      await renderPages({ centerScroll: true });
+      await renderPages({ centerScroll: openPolicy.centerScroll });
     }
     await buildOutline();
     await extractText();
-    status(`Opened ${state.pdfName || "PDF"} · ${state.pdfDoc.numPages} page(s).`);
+    if (wantedPdfium && !pdfiumOk) {
+      status(
+        `Opened ${state.pdfName || "PDF"} · ${state.pdfDoc.numPages} page(s). Pdfium unavailable — using pdf.js.`
+      );
+    } else {
+      const paintNote = pdfiumOk ? " · Pdfium" : "";
+      status(`Opened ${state.pdfName || "PDF"} · ${state.pdfDoc.numPages} page(s).${paintNote}`);
+    }
   } finally {
-    suppressViewerLayoutSync = false;
+    endLayoutSyncSuppress();
   }
 }
 
@@ -2244,9 +2855,11 @@ function showSidebarTab(name) {
   $("driveSidebarList")?.classList.toggle("hidden", name !== "drive");
   $("thumbTab").classList.toggle("active", name === "thumbs");
   $("outlineTab").classList.toggle("active", name === "outline");
-  $("resultsTab").classList.toggle("active", name === "results");
+  $("resultsTab")?.classList.toggle("active", name === "results");
   $("recentTab")?.classList.toggle("active", name === "recent");
   $("driveTab")?.classList.toggle("active", name === "drive");
+  // Results stays out of the primary pill until Find is used.
+  $("resultsTab")?.classList.toggle("hidden", name !== "results");
   const hint = $("dragHint");
   if (hint) hint.classList.toggle("hidden", name !== "thumbs");
   if (name === "drive") refreshDriveLibraryViews({ quiet: true }).catch(() => {});
@@ -2608,7 +3221,7 @@ async function refreshDriveLibraryViews({ quiet = false } = {}) {
   }
   try {
     const cfg = getRuntimeConfig();
-    await ensureAccessToken(cfg.googleClientId);
+    await ensureAccessToken(cfg.googleClientId, { interactive: !quiet });
     const [docs, boards] = await Promise.all([listDriveDocuments(), listDriveBoards().catch(() => [])]);
     state.driveDocs = docs;
     state.driveBoards = boards;
@@ -3694,6 +4307,152 @@ function setupDropZone() {
   });
 }
 
+function isViewerTextFieldFocus() {
+  const el = document.activeElement;
+  if (!el) return false;
+  if (el.isContentEditable) return true;
+  const tag = el.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+}
+
+let lastViewerPointer = { clientX: null, clientY: null };
+
+function trackViewerPointer(event) {
+  if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
+  lastViewerPointer = { clientX: event.clientX, clientY: event.clientY };
+}
+
+function placementPointForPaste() {
+  const page = getVisiblePage();
+  const overlay = pagesEl?.querySelector(`.overlay[data-page="${page}"]`);
+  if (!overlay || !state.pdfDoc) return null;
+  const rect = overlay.getBoundingClientRect();
+  const cx = lastViewerPointer.clientX;
+  const cy = lastViewerPointer.clientY;
+  const overPage =
+    Number.isFinite(cx) &&
+    Number.isFinite(cy) &&
+    cx >= rect.left &&
+    cx <= rect.right &&
+    cy >= rect.top &&
+    cy <= rect.bottom;
+  if (overPage) {
+    return { page, x: Math.max(0, cx - rect.left - 40), y: Math.max(0, cy - rect.top - 40) };
+  }
+  const w = overlay.clientWidth || rect.width || 180;
+  const h = overlay.clientHeight || rect.height || 140;
+  return {
+    page,
+    x: Math.max(0, w / 2 - 90),
+    y: Math.max(0, h / 2 - 70),
+  };
+}
+
+function wireViewerImagePaste() {
+  if (viewer?.dataset.pointerPasteWired === "1") return;
+  if (viewer) {
+    viewer.dataset.pointerPasteWired = "1";
+    viewer.addEventListener("pointermove", trackViewerPointer, { passive: true });
+    viewer.addEventListener("pointerdown", trackViewerPointer, { passive: true });
+  }
+  window.addEventListener("paste", async (event) => {
+    if (isBoardMode()) return;
+    if (isViewerTextFieldFocus()) return;
+    if (!state.pdfDoc) return;
+    const payload = await readClipboardPayload(event.clipboardData);
+    if (!payload || payload.kind !== "image") return;
+    event.preventDefault();
+    const point = placementPointForPaste();
+    if (!point) {
+      status("Open a PDF page before pasting an image.");
+      return;
+    }
+    state.savedImage = payload.dataUrl;
+    try {
+      localStorage.setItem("chromeLikePdf.imageStamp", state.savedImage);
+    } catch {
+      /* ignore quota */
+    }
+    addImageAt(point.page, point.x, point.y);
+    status("Image pasted.");
+  });
+}
+
+/** Middle-mouse or Space+drag pans the viewer when content overflows (Chrome-like). */
+function wireViewerPan() {
+  if (!viewer || viewer.dataset.panWired === "1") return;
+  viewer.dataset.panWired = "1";
+  let spaceDown = false;
+  let pan = null;
+
+  const canPan = () =>
+    Boolean(state.pdfDoc) &&
+    !isBoardMode() &&
+    (viewer.scrollWidth > viewer.clientWidth + 1 || viewer.scrollHeight > viewer.clientHeight + 1);
+
+  document.addEventListener("keydown", (event) => {
+    if (event.code !== "Space" || event.repeat) return;
+    if (isViewerTextFieldFocus()) return;
+    spaceDown = true;
+    if (canPan()) {
+      event.preventDefault();
+      viewer.classList.add("viewer-pan-ready");
+    }
+  });
+  document.addEventListener("keyup", (event) => {
+    if (event.code !== "Space") return;
+    spaceDown = false;
+    viewer.classList.remove("viewer-pan-ready");
+    if (pan) endPan();
+  });
+
+  function endPan() {
+    if (!pan) return;
+    try {
+      viewer.releasePointerCapture?.(pan.pointerId);
+    } catch {
+      /* ignore */
+    }
+    viewer.classList.remove("viewer-panning");
+    pan = null;
+  }
+
+  viewer.addEventListener("pointerdown", (event) => {
+    const middle = event.button === 1;
+    const spaceDrag = event.button === 0 && spaceDown;
+    if (!middle && !spaceDrag) return;
+    if (!canPan()) return;
+    event.preventDefault();
+    pan = {
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      left: viewer.scrollLeft,
+      top: viewer.scrollTop,
+    };
+    viewer.classList.add("viewer-panning");
+    try {
+      viewer.setPointerCapture(event.pointerId);
+    } catch {
+      /* ignore */
+    }
+  });
+
+  viewer.addEventListener("pointermove", (event) => {
+    if (!pan || event.pointerId !== pan.pointerId) return;
+    viewer.scrollLeft = pan.left - (event.clientX - pan.x);
+    viewer.scrollTop = pan.top - (event.clientY - pan.y);
+  });
+
+  viewer.addEventListener("pointerup", (event) => {
+    if (pan && event.pointerId === pan.pointerId) endPan();
+  });
+  viewer.addEventListener("pointercancel", endPan);
+  viewer.addEventListener("auxclick", (event) => {
+    if (event.button === 1) event.preventDefault();
+  });
+}
+
 async function checkOcrAsset(url) {
   try {
     const head = await fetch(url, { method: "HEAD", cache: "no-store" });
@@ -4009,18 +4768,25 @@ function updateAccountStatus() {
   const otherAccount = getCurrentAccount();
   const listEl = $("driveFileList");
   const hintEl = $("driveHint");
-  if (isDriveConnected() && driveAccount) {
+  const connectBtn = $("googleDriveConnectBtn");
+  if (isDriveConnected() && driveAccount && hasLiveDriveToken()) {
     $("accountStatus").textContent = `Connected as ${driveAccount.email} (Google Drive)`;
+    if (connectBtn) connectBtn.textContent = "Reconnect Google Drive";
   } else if (driveAccount?.provider === "google-drive") {
-    $("accountStatus").textContent = `Linked as ${driveAccount.email} — reconnecting Drive access…`;
+    $("accountStatus").textContent = `Linked as ${driveAccount.email} — click Connect to refresh Drive access`;
+    if (connectBtn) connectBtn.textContent = "Connect Google Drive";
   } else if (otherAccount) {
     $("accountStatus").textContent = `Signed in as ${otherAccount.email} (${otherAccount.provider || "account"})`;
+    if (connectBtn) connectBtn.textContent = "Connect Google Drive";
   } else {
     $("accountStatus").textContent = "Not connected.";
+    if (connectBtn) connectBtn.textContent = "Connect Google Drive";
   }
   if (hintEl) {
     if (!canUseGoogleDrive() && !window.electronAPI) {
       hintEl.textContent = "Drive sync needs Start-Web.bat (http://localhost) or the desktop app.";
+    } else if (driveAccount?.provider === "google-drive" && !hasLiveDriveToken()) {
+      hintEl.textContent = "Your Google account is still linked. Click Connect once to refresh access — the app will not auto-open Google on launch.";
     } else {
       hintEl.textContent = "Cloud sync keeps documents in your Google Drive folder “Offline PDF Editor”. Open them from Home or the Cloud tab.";
     }
@@ -4115,7 +4881,7 @@ async function saveBoardToDrive({ quiet = false } = {}) {
   }
   const cfg = getRuntimeConfig();
   if (!cfg.googleClientId) throw new Error("Paste and save a Google OAuth Client ID first.");
-  await ensureAccessToken(cfg.googleClientId);
+  await ensureAccessToken(cfg.googleClientId, { interactive: true });
   await flushBoardPersist();
   const result = await saveBoardBundleToDrive(board);
   board.dirty = false;
@@ -4136,7 +4902,7 @@ async function saveCurrentPdfToDrive({ quiet = false } = {}) {
   }
   const cfg = getRuntimeConfig();
   if (!cfg.googleClientId) throw new Error("Paste and save a Google OAuth Client ID first.");
-  await ensureAccessToken(cfg.googleClientId);
+  await ensureAccessToken(cfg.googleClientId, { interactive: !quiet });
   const result = await savePdfBundleToDrive({
     pdfName: state.pdfName || "document.pdf",
     pdfBytes: state.pdfBytes,
@@ -4365,31 +5131,35 @@ $("zoomSelect").onchange = async (event) => {
     await setActiveBoardColumnZoom(Number(event.target.value));
     return;
   }
-  await setZoom(Number(event.target.value));
+  const focal = recordViewportCenterAnchor(viewer, pagesEl, 1);
+  await settleZoomTo(Number(event.target.value), { focal });
 };
 $("zoomInBtn").onclick = async () => {
   if (isBoardMode()) {
     await zoomActiveBoardColumn(1);
     return;
   }
-  await setZoom(state.zoom + 0.25);
+  const focal = recordViewportCenterAnchor(viewer, pagesEl, 1);
+  await settleZoomTo(state.zoom + 0.25, { focal });
 };
 $("zoomOutBtn").onclick = async () => {
   if (isBoardMode()) {
     await zoomActiveBoardColumn(-1);
     return;
   }
-  await setZoom(state.zoom - 0.25);
+  const focal = recordViewportCenterAnchor(viewer, pagesEl, 1);
+  await settleZoomTo(state.zoom - 0.25, { focal });
 };
 $("rotateBtn").onclick = async () => {
   if (state.pdfDoc) rotateAnnotationsClockwise90();
   state.rotation = (state.rotation + 90) % 360;
+  state.basePageSizes = [];
   if (state.pdfDoc) {
     if (state.viewerFitMode === "width" || state.viewerFitMode === "page") {
       await syncViewerLayout();
     } else {
       await renderPages();
-      centerViewerHorizontally();
+      centerViewerHorizontally({ reason: "reset" });
     }
   }
   await persistSession();
@@ -4452,16 +5222,40 @@ syncSidebarEdgeChrome();
 $("darkBtn").onclick = () => document.body.classList.toggle("dark");
 $("setDefaultPdfBtn").onclick = async () => {
   if (!window.electronAPI?.registerAsDefaultPdf) {
-    status("Open the desktop app (npm start / Offline PDF Editor.exe) to set the default PDF viewer.");
+    status("Open the desktop app (Open PDF Editor.bat / Offline PDF Editor.exe) to set the default PDF viewer.");
     return;
   }
   try {
     const result = await window.electronAPI.registerAsDefaultPdf();
     if (result && result.ok === false) {
       status(result.message || "Could not register as default PDF app.");
+      if (result.needsBuild || result.usingElectron || result.wouldUseBareElectron) {
+        window.alert(
+          result.message ||
+            [
+              "Default PDF registration needs the packaged Offline PDF Editor.exe — not bare electron.exe.",
+              "",
+              "1. Run: npm run dist:dir",
+              "2. Launch with Open PDF Editor.bat (not npm start)",
+              "3. More → Set as Default PDF again",
+            ].join("\n")
+        );
+      }
       return;
     }
-    status(result?.message || "Opened Windows default-app settings.");
+    if (result?.warnBareElectron) {
+      window.alert(
+        [
+          "Registered Offline PDF Editor for .pdf, but this window was launched via electron.exe (npm start).",
+          "",
+          "Windows defaults and the taskbar name stick reliably only when you use the packaged app:",
+          "Open PDF Editor.bat → More → Set as Default PDF.",
+          "",
+          "Windows Settings should still open — pick Offline PDF Editor for .pdf.",
+        ].join("\n")
+      );
+    }
+    status(result?.message || "Opened Windows default-app settings — pick Offline PDF Editor for .pdf.");
   } catch (error) {
     handleError(error, "Could not register as default PDF app.");
   }
@@ -5103,7 +5897,7 @@ async function runAiUi(action) {
     const selected = normalizeAiCorpus(window.getSelection()?.toString() || "") || aiSelectionStash;
     if (selected) text = selected;
   }
-  if ((action === "summarize" || action === "ask" || action === "explain") && !text) {
+  if ((action === "summarize" || action === "ask" || action === "explain" || action === "questions") && !text) {
     setAiOutput({
       mode: "none",
       empty: true,
@@ -5125,6 +5919,8 @@ async function runAiUi(action) {
       question,
       targetLang: $("aiTargetLang")?.value || "es",
       preferCloud,
+      order: Number($("aiQuestionOrder")?.value || 1),
+      count: Number($("aiQuestionCount")?.value || 5),
       config: {
         ...cfg,
         enableOnlineModules: Boolean(cfg.enableOnlineModules),
@@ -5165,6 +5961,14 @@ $("aiAskBtn").onclick = async () => {
     await runAiUi("ask");
   } catch (error) {
     handleError(error, "AI ask blocked.");
+  }
+};
+
+$("aiGenerateQuestionsBtn").onclick = async () => {
+  try {
+    await runAiUi("questions");
+  } catch (error) {
+    handleError(error, "AI generate questions blocked.");
   }
 };
 
@@ -5220,7 +6024,7 @@ $("accountSignOutBtn").onclick = () => {
 $("driveRefreshBtn").onclick = () => {
   runTask("driveRefresh", async () => {
     const cfg = getRuntimeConfig();
-    await ensureAccessToken(cfg.googleClientId);
+    await ensureAccessToken(cfg.googleClientId, { interactive: true });
     await refreshDriveFileList();
   }).catch((error) => handleError(error, "Could not refresh Drive list."));
 };
@@ -5667,9 +6471,8 @@ interactiveZoomController = attachInteractiveZoom({
   viewer,
   pagesEl,
   getZoom: () => state.zoom,
-  setZoom: async (z) => {
-    await setZoom(z);
-    if (viewerLayoutSyncQueued) scheduleViewerLayoutSync();
+  settleZoom: async (z, focal) => {
+    await settleZoomTo(z, { focal });
   },
   getTool: () => state.tool,
   isPdfLoaded: () => Boolean(state.pdfDoc),
@@ -5677,6 +6480,7 @@ interactiveZoomController = attachInteractiveZoom({
 if (window.pdfEditorZoom) {
   window.pdfEditorZoom.beginInteractiveZoom = () => interactiveZoomController?.beginInteractiveZoom?.();
   window.pdfEditorZoom.commitInteractiveZoom = () => interactiveZoomController?.commitInteractiveZoom?.();
+  window.pdfEditorZoom.settleZoom = (z, focal) => settleZoomTo(z, { focal });
 }
 
 document.addEventListener("keydown", (event) => {
@@ -5747,6 +6551,8 @@ async function initOcrButtons() {
 }
 
 setupDropZone();
+wireViewerImagePaste();
+wireViewerPan();
 initDeviceProfile();
 bindViewerLayoutSync();
 bindPageZoomLock();
@@ -5784,7 +6590,8 @@ resumeDriveSession()
   .then(() => {
     updateAccountStatus();
     if (isDriveConnected()) {
-      refreshDriveLibraryViews().catch(() => {});
+      // quiet: never auto-launch Google OAuth from boot
+      refreshDriveLibraryViews({ quiet: true }).catch(() => {});
     }
   })
   .catch(() => {});
@@ -5826,6 +6633,8 @@ async function startNewBoard() {
     state.annotations = [];
     pagesEl.innerHTML = "";
     thumbsEl.innerHTML = "";
+    destroyPageVirtualizer();
+    void destroyViewerBackend();
     hideDriveLibraryView();
     setMoreMenuOpen(false);
     await enterBoardMode({ name: "Untitled board" });

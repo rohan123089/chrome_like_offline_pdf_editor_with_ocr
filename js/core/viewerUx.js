@@ -74,6 +74,42 @@ export function computeCenteredScrollLeft(scrollWidth, clientWidth) {
 }
 
 /**
+ * When horizontal recenter is allowed. Open / fit / zoom / explicit reset only —
+ * never sidebar animation, generic layout sync, or resize (preserves user pan).
+ * @param {string|null|undefined} reason
+ */
+export function shouldCenterHorizontally(reason) {
+  const r = String(reason || "").toLowerCase();
+  return r === "open" || r === "fit" || r === "zoom" || r === "reset";
+}
+
+/**
+ * Viewer scrollTop that aligns a page shell to the top of the visible content area.
+ * Prefer this over scrollIntoView (which fights nested scrollers + immediate recenter).
+ * @param {Pick<HTMLElement, "scrollTop"|"getBoundingClientRect"> & { clientTop?: number }} viewerEl
+ * @param {Pick<HTMLElement, "getBoundingClientRect">} shell
+ * @param {{ paddingTop?: number }} [opts]
+ */
+export function computeShellScrollTop(viewerEl, shell, opts = {}) {
+  if (!viewerEl || !shell) return 0;
+  const vRect = viewerEl.getBoundingClientRect?.();
+  const sRect = shell.getBoundingClientRect?.();
+  if (!vRect || !sRect) return Math.max(0, Number(viewerEl.scrollTop) || 0);
+
+  let padTop = Number(opts.paddingTop);
+  if (!Number.isFinite(padTop)) {
+    try {
+      const cs = typeof getComputedStyle === "function" ? getComputedStyle(viewerEl) : null;
+      padTop = cs ? parseFloat(cs.paddingTop) || 0 : 0;
+    } catch {
+      padTop = 0;
+    }
+  }
+  const next = (Number(viewerEl.scrollTop) || 0) + (sRect.top - vRect.top) - padTop;
+  return Math.max(0, next);
+}
+
+/**
  * Keep the same relative vertical position after the viewer or page size changes.
  */
 export function computePreservedScrollTop(scrollTop, oldScrollHeight, oldClientHeight, newScrollHeight, newClientHeight) {
@@ -283,6 +319,19 @@ export function shouldUseSmoothScroll(profile = {}) {
   return true;
 }
 
+/** Prefer painting the visible page first, then neighbors, then the rest. */
+export function pagePaintOrder(numPages, preferPage) {
+  const n = Math.max(0, Number(numPages) || 0);
+  if (n <= 0) return [];
+  const focus = Math.max(1, Math.min(n, Number(preferPage) || 1));
+  const ordered = [focus];
+  for (let d = 1; ordered.length < n; d += 1) {
+    if (focus - d >= 1) ordered.push(focus - d);
+    if (focus + d <= n) ordered.push(focus + d);
+  }
+  return ordered;
+}
+
 /** Longer debounce = fewer full re-renders after pinch/wheel on slow devices. */
 export function resolveZoomCommitDelayMs(profile = {}) {
   if (profile.perfTier === "low" || profile.isPhoneLike) return 220;
@@ -293,6 +342,24 @@ export function resolveZoomCommitDelayMs(profile = {}) {
 export function resolveBoardMaxConcurrent(profile = {}) {
   if (profile.perfTier === "low" || profile.isPhoneLike) return 1;
   return 2;
+}
+
+/** Main viewer page raster concurrency (virtualized). Cap 2–3. */
+export function resolveViewerMaxConcurrent(profile = {}) {
+  if (profile.perfTier === "low" || profile.isPhoneLike) return 2;
+  return 3;
+}
+
+/** Debounce before full-resolution upgrade after scroll settles (~150ms). */
+export function resolveViewerFullSettleMs(profile = {}) {
+  if (profile.perfTier === "low" || profile.isPhoneLike) return 180;
+  if (profile.perfTier === "medium" || profile.isTabletLike) return 160;
+  return 150;
+}
+
+/** @deprecated use resolveViewerFullSettleMs — kept for older call sites */
+export function resolveViewerSettleMs(profile = {}) {
+  return resolveViewerFullSettleMs(profile);
 }
 
 /** Yield so toolbar/scroll stay responsive during multi-page renders. */

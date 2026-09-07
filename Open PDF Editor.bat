@@ -1,37 +1,58 @@
 @echo off
-setlocal
+setlocal EnableExtensions
 title Offline PDF Editor
 
 set "APP=%~dp0"
+set "EXE_FRESH=%APP%dist-fresh\win-unpacked\Offline PDF Editor.exe"
 set "EXE=%APP%dist\win-unpacked\Offline PDF Editor.exe"
-set "ASAR=%APP%dist\win-unpacked\resources\app.asar"
-set "SRC=%APP%js\app.js"
+set "SETUP=%APP%dist\Offline PDF Editor Setup 1.0.0.exe"
+set "INSTALLED=%LOCALAPPDATA%\Programs\Offline PDF Editor\Offline PDF Editor.exe"
 
-rem Warn when source is newer than the packed desktop build.
-if exist "%EXE%" if exist "%SRC%" if exist "%ASAR%" (
-  powershell -NoProfile -Command "if ((Get-Item -LiteralPath '%SRC%').LastWriteTime -gt (Get-Item -LiteralPath '%ASAR%').LastWriteTime) { Write-Host 'NOTE: Source is newer than the built app. Rebuild with: npm run dist' -ForegroundColor Yellow; Start-Sleep -Seconds 2 }"
+rem Prefer real Offline PDF Editor.exe only — never electron.exe (taskbar shows "Electron").
+if exist "%INSTALLED%" (
+  start "" "%INSTALLED%" %*
+  exit /b 0
 )
-
+if exist "%EXE_FRESH%" (
+  start "" "%EXE_FRESH%" %*
+  exit /b 0
+)
 if exist "%EXE%" (
   start "" "%EXE%" %*
   exit /b 0
 )
 
-rem Fallback: run Electron binary directly against current source (still no "npm start").
-set "ELECTRON=%APP%node_modules\electron\dist\electron.exe"
-if exist "%ELECTRON%" if exist "%APP%package.json" (
-  start "" "%ELECTRON%" "%APP%." %*
+if exist "%SETUP%" (
+  echo.
+  echo Offline PDF Editor is not installed yet.
+  echo Opening the installer. Finish it, then run this again.
+  echo After that use "Register Default PDF.bat" so it appears in Default apps.
+  echo.
+  start "" "%SETUP%"
+  pause
   exit /b 0
 )
 
-echo Could not find Offline PDF Editor.
-echo Expected either:
-echo   %EXE%
-echo or:
-echo   %ELECTRON%
-echo.
-echo If you just updated the project, rebuild once with:
-echo   npm run dist
-echo.
+echo No Offline PDF Editor.exe found. Building one...
+where npm >nul 2>&1
+if errorlevel 1 (
+  echo npm not found. Install Node.js first.
+  pause
+  exit /b 1
+)
+pushd "%APP%"
+call npx electron-builder --win --dir --config.directories.output=dist-fresh
+set "BUILD_ERR=%ERRORLEVEL%"
+popd
+if not "%BUILD_ERR%"=="0" (
+  echo Build failed. Close other Electron windows and retry.
+  pause
+  exit /b %BUILD_ERR%
+)
+if exist "%EXE_FRESH%" (
+  start "" "%EXE_FRESH%" %*
+  exit /b 0
+)
+echo Build finished but exe missing.
 pause
 exit /b 1

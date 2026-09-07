@@ -13,7 +13,10 @@
     "cap:sync": "npm run prepare:www && npx cap sync android",
     "android:add": "npm run prepare:www && npx cap add android",
     "test": "node tests/run-all.cjs",
-    "test:list": "echo Open http://127.0.0.1:8765/tests/ after starting a static server"
+    "test:node": "node tests/pdfium-tile-math-tests.mjs && node tests/viewer-core-sanity.mjs && node tests/viewer-backend-workflow-tests.mjs",
+    "test:pdfium": "node tests/pdfium-tile-math-tests.mjs",
+    "test:list": "echo Open http://127.0.0.1:8765/tests/ after starting a static server",
+    "sync:pdfium": "node -e \"const fs=require('fs');const p='libs/pdfium';fs.mkdirSync(p,{recursive:true});fs.copyFileSync('node_modules/@embedpdf/pdfium/dist/pdfium.wasm',p+'/pdfium.wasm');fs.copyFileSync('node_modules/@embedpdf/pdfium/dist/index.browser.js',p+'/pdfium.js');console.log('synced libs/pdfium');\""
   },
   "keywords": [],
   "author": "",
@@ -69,6 +72,7 @@
     "electron-builder": "^26.8.1"
   },
   "dependencies": {
+    "@embedpdf/pdfium": "^2.15.0",
     "@pdfsmaller/pdf-encrypt": "^1.0.2"
   }
 }

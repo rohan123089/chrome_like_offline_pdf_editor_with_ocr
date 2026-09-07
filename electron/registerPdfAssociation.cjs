@@ -1,25 +1,45 @@
-const { execFileSync } = require("node:child_process");
+const { execFileSync, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
-const { shell, app } = require("electron");
 
 const PROGID = "OfflinePDFEditor.PDF";
 const APP_NAME = "Offline PDF Editor";
+const APP_ID = "com.rohanw.chromepdfeditor";
+/** Relative path under HKCU — RegisteredApplications values must not include HKCU\ prefix. */
 const CAPABILITIES_KEY = `Software\\${APP_NAME}\\Capabilities`;
 
 function runReg(args) {
   execFileSync("reg.exe", args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
 }
 
+function tryRequireElectron() {
+  try {
+    return require("electron");
+  } catch {
+    return null;
+  }
+}
+
 /** Prefer the packaged Offline PDF Editor.exe — never register bare electron.exe. */
+function isBareElectronExe(exePath) {
+  if (!exePath) return false;
+  return path.basename(String(exePath)).toLowerCase() === "electron.exe";
+}
+
 function resolveRegisterableExePath(preferredExePath) {
   const candidates = [];
-  if (preferredExePath) candidates.push(preferredExePath);
+  if (preferredExePath && !isBareElectronExe(preferredExePath)) candidates.push(preferredExePath);
+
+  const electron = tryRequireElectron();
   try {
-    if (app?.isPackaged && process.execPath) candidates.push(process.execPath);
+    if (electron?.app?.isPackaged && process.execPath && !isBareElectronExe(process.execPath)) {
+      candidates.push(process.execPath);
+    }
   } catch {
-    /* app may be unavailable in tests */
+    /* app may be unavailable outside Electron */
   }
+
+  candidates.push(path.join(__dirname, "..", "dist-fresh", "win-unpacked", "Offline PDF Editor.exe"));
   candidates.push(path.join(__dirname, "..", "dist", "win-unpacked", "Offline PDF Editor.exe"));
   try {
     const localApp = process.env.LOCALAPPDATA;
@@ -33,8 +53,7 @@ function resolveRegisterableExePath(preferredExePath) {
   for (const candidate of candidates) {
     if (!candidate) continue;
     const abs = path.resolve(candidate);
-    const base = path.basename(abs).toLowerCase();
-    if (base === "electron.exe") continue;
+    if (isBareElectronExe(abs)) continue;
     if (fs.existsSync(abs)) return abs;
   }
   return null;
@@ -45,12 +64,23 @@ function registerPdfFileAssociation(exePath) {
     return { ok: false, message: "Default PDF registration is only automated on Windows." };
   }
 
+  if (isBareElectronExe(exePath)) {
+    return {
+      ok: false,
+      needsBuild: true,
+      wouldUseBareElectron: true,
+      message:
+        "Refusing to register bare electron.exe as the default PDF app. Build Offline PDF Editor.exe (npm run dist:dir), then try again.",
+    };
+  }
+
   const absExe = resolveRegisterableExePath(exePath);
   if (!absExe) {
     return {
       ok: false,
+      needsBuild: true,
       message:
-        "No Offline PDF Editor.exe found. Run “npm run dist” (or Install Desktop App), then open the built app and try Set as Default PDF again.",
+        "No Offline PDF Editor.exe found. Run “npm run dist:dir”, then Open PDF Editor.bat (or Register Default PDF.bat), then try again.",
     };
   }
 
@@ -60,8 +90,9 @@ function registerPdfFileAssociation(exePath) {
 
   try {
     // ProgID + open command
-    runReg(["add", `HKCU\\Software\\Classes\\${PROGID}`, "/ve", "/d", "PDF Document", "/f"]);
-    runReg(["add", `HKCU\\Software\\Classes\\${PROGID}`, "/v", "FriendlyTypeName", "/d", "PDF Document", "/f"]);
+    runReg(["add", `HKCU\\Software\\Classes\\${PROGID}`, "/ve", "/d", `${APP_NAME} PDF`, "/f"]);
+    runReg(["add", `HKCU\\Software\\Classes\\${PROGID}`, "/v", "FriendlyTypeName", "/d", `${APP_NAME} PDF`, "/f"]);
+    runReg(["add", `HKCU\\Software\\Classes\\${PROGID}`, "/v", "AppUserModelID", "/d", APP_ID, "/f"]);
     runReg(["add", `HKCU\\Software\\Classes\\${PROGID}\\DefaultIcon`, "/ve", "/d", icon, "/f"]);
     runReg(["add", `HKCU\\Software\\Classes\\${PROGID}\\shell\\open`, "/ve", "/d", "Open", "/f"]);
     runReg([
@@ -75,8 +106,55 @@ function registerPdfFileAssociation(exePath) {
     ]);
     runReg(["add", `HKCU\\Software\\Classes\\${PROGID}\\shell\\open\\command`, "/ve", "/d", command, "/f"]);
 
+    // Also register Applications\<exe> so Open with / Default apps can discover it.
+    runReg(["add", `HKCU\\Software\\Classes\\Applications\\${exeBase}`, "/f"]);
+    runReg([
+      "add",
+      `HKCU\\Software\\Classes\\Applications\\${exeBase}`,
+      "/v",
+      "FriendlyAppName",
+      "/d",
+      APP_NAME,
+      "/f",
+    ]);
+    runReg([
+      "add",
+      `HKCU\\Software\\Classes\\Applications\\${exeBase}`,
+      "/v",
+      "AppUserModelID",
+      "/d",
+      APP_ID,
+      "/f",
+    ]);
+    runReg([
+      "add",
+      `HKCU\\Software\\Classes\\Applications\\${exeBase}\\shell\\open\\command`,
+      "/ve",
+      "/d",
+      command,
+      "/f",
+    ]);
+    runReg([
+      "add",
+      `HKCU\\Software\\Classes\\Applications\\${exeBase}\\SupportedTypes`,
+      "/v",
+      ".pdf",
+      "/d",
+      "",
+      "/f",
+    ]);
+
     // Make it appear under Open with… (empty REG_NONE value — no /d)
     runReg(["add", "HKCU\\Software\\Classes\\.pdf\\OpenWithProgids", "/v", PROGID, "/t", "REG_NONE", "/f"]);
+    runReg([
+      "add",
+      "HKCU\\Software\\Classes\\.pdf\\OpenWithList",
+      "/v",
+      exeBase,
+      "/d",
+      "",
+      "/f",
+    ]);
 
     // App Paths (helps Windows resolve the app)
     runReg([
@@ -98,6 +176,7 @@ function registerPdfFileAssociation(exePath) {
     ]);
 
     // Default Apps list (RegisteredApplications → Capabilities)
+    // Value must be a relative HKCU path like Software\App\Capabilities
     runReg(["add", "HKCU\\Software\\RegisteredApplications", "/v", APP_NAME, "/d", CAPABILITIES_KEY, "/f"]);
     runReg(["add", `HKCU\\Software\\${APP_NAME}`, "/f"]);
     runReg(["add", `HKCU\\Software\\${APP_NAME}\\Capabilities`, "/v", "ApplicationName", "/d", APP_NAME, "/f"]);
@@ -153,32 +232,50 @@ function notifyShellAssocChanged() {
 
 function openWindowsDefaultAppsSettings() {
   if (process.platform !== "win32") {
-    shell.openExternal("https://support.apple.com/guide/mac-help/change-default-apps-mchlp2771/mac").catch(() => {});
+    const electron = tryRequireElectron();
+    electron?.shell
+      ?.openExternal?.("https://support.apple.com/guide/mac-help/change-default-apps-mchlp2771/mac")
+      ?.catch?.(() => {});
     return;
   }
-  // Win11 supports file-extension deep link; fall back to Default apps root.
+
   const targets = ["ms-settings:defaultapps?fileextension=.pdf", "ms-settings:defaultapps"];
-  (async () => {
-    for (const url of targets) {
-      try {
-        await shell.openExternal(url);
-        return;
-      } catch {
-        /* try next */
-      }
-    }
-    try {
-      execFileSync("cmd.exe", ["/c", "start", "", "ms-settings:defaultapps"], { windowsHide: true });
-    } catch {
-      /* ignore */
-    }
-  })();
+  for (const url of targets) {
+    const opened = spawnSync("cmd.exe", ["/c", "start", "", url], {
+      windowsHide: true,
+      stdio: "ignore",
+    });
+    if (!opened.error && opened.status === 0) return;
+  }
+
+  const electron = tryRequireElectron();
+  if (electron?.shell?.openExternal) {
+    electron.shell.openExternal(targets[0]).catch(() => {
+      electron.shell.openExternal(targets[1]).catch(() => {});
+    });
+  }
 }
 
 module.exports = {
   registerPdfFileAssociation,
   openWindowsDefaultAppsSettings,
   resolveRegisterableExePath,
+  isBareElectronExe,
   PROGID,
   APP_NAME,
+  APP_ID,
 };
+
+/** Allow: node electron/registerPdfAssociation.cjs */
+if (require.main === module) {
+  const preferred = process.argv[2] || "";
+  const result = registerPdfFileAssociation(preferred || undefined);
+  if (result.ok) {
+    openWindowsDefaultAppsSettings();
+    console.log(`OK: ${result.message}`);
+    console.log(`EXE: ${result.exePath}`);
+    process.exit(0);
+  }
+  console.error(`FAILED: ${result.message}`);
+  process.exit(1);
+}

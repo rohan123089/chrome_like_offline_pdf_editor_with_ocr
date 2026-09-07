@@ -20,6 +20,7 @@ import {
   explainSelection,
   translateSelection,
   answerQuestionLocal,
+  generateQuestions,
   splitSentences,
   runAiAction,
 } from "../js/core/ai.js";
@@ -207,6 +208,42 @@ await test("ai: runAiAction local summarize", async () => {
     preferCloud: false,
   });
   assert(result && (result.text || result.mode));
+});
+
+await test("ai: generateQuestions orders 1-3", () => {
+  const corpus =
+    "Photosynthesis converts light energy into chemical energy in chloroplasts. " +
+    "Chlorophyll absorbs photons and drives the electron transport chain. " +
+    "The Calvin cycle fixes carbon dioxide into sugars for the plant. " +
+    "Respiration later releases stored energy when sugars are oxidized. " +
+    "Together these pathways balance energy capture and energy use in living cells.";
+  const q1 = generateQuestions(corpus, { order: 1, count: 3 });
+  assert(!q1.empty);
+  assertEq(q1.order, 1);
+  assert(q1.questions.length >= 1 && q1.questions.length <= 3);
+  assert(/What is|Define|Recall|key idea/i.test(q1.text));
+  const q2 = generateQuestions(corpus, { order: 2, count: 2 });
+  assert(!q2.empty);
+  assertEq(q2.order, 2);
+  assert(/Explain|Compare|mechanism|connect/i.test(q2.text));
+  const q3 = generateQuestions(corpus, { order: 3, count: 2 });
+  assert(!q3.empty);
+  assertEq(q3.order, 3);
+  assert(/Apply|What-if|Predict|practical/i.test(q3.text));
+  const empty = generateQuestions("   ", { order: 1, count: 2 });
+  assert(empty.empty);
+});
+
+await test("ai: runAiAction questions local", async () => {
+  const result = await runAiAction({
+    action: "questions",
+    text: "Mitosis produces two identical daughter cells. Meiosis produces gametes with half the chromosomes. Errors in either process can cause disease.",
+    preferCloud: false,
+    order: 1,
+    count: 2,
+  });
+  assert(result && result.mode === "local-questions");
+  assert(result.questions?.length >= 1);
 });
 
 // ——— Google Drive pure helpers ———

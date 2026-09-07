@@ -284,7 +284,11 @@ function paintAnnotationContent(el, annotation, { selected, tool, onChange }) {
   } else if (annotation.type === "sticker") {
     const covered = annotation.covered !== false;
     el.classList.add(covered ? "covered" : "uncovered");
-    el.textContent = covered ? annotation.label || "Tap to reveal" : "Revealed";
+    el.title = covered ? "Click to reveal" : "Click to cover again";
+    // Cue text only while covered; uncovered is a blank light face (match viewer).
+    if (covered) {
+      el.textContent = annotation.label || "Tap to reveal";
+    }
   } else if (annotation.type === "formtext") {
     el.textContent = annotation.text || "";
     if (selected) el.contentEditable = "true";

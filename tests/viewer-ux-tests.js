@@ -4,6 +4,8 @@ import {
   computeFitWidthZoom,
   computeFitPageZoom,
   computeCenteredScrollLeft,
+  computeShellScrollTop,
+  shouldCenterHorizontally,
   computePreservedScrollTop,
   thumbDisplayLabel,
   createRenderGate,
@@ -18,9 +20,22 @@ import {
   shouldUseSmoothScroll,
   resolveZoomCommitDelayMs,
   resolveBoardMaxConcurrent,
+  resolveViewerMaxConcurrent,
+  resolveViewerSettleMs,
+  resolveViewerFullSettleMs,
   yieldToMain,
   resolveMostVisiblePage,
+  pagePaintOrder,
 } from "../js/core/viewerUx.js";
+import {
+  shouldExpandOutlineDepth,
+  DEFAULT_OUTLINE_COLLAPSE_BELOW,
+  resolveOutlineDestPage,
+  flattenOutlineItems,
+} from "../js/viewerCore/outline.js";
+import { planHorizontalRecenter } from "../js/viewerCore/openPolicy.js";
+import { expandPageBuffer, sizesAtScale, orderPagesByCenterPriority, isFastScrollVelocity } from "../js/viewerCore/pageLayout.js";
+import { computePreviewRenderScale } from "../js/viewerCore/pageRenderer.js";
 import {
   notePenActivity,
   notePenPointerDown,
@@ -89,6 +104,12 @@ await test("computeCenteredScrollLeft centers overflow and no-ops when content f
   assertEq(computeCenteredScrollLeft(1200, 800), 200, "overflow → mid");
   assertEq(computeCenteredScrollLeft(NaN, 800), 0, "bad scrollWidth");
   assertEq(computeCenteredScrollLeft(1200, NaN), 0, "bad clientWidth");
+});
+
+await test("pagePaintOrder prioritizes visible page then neighbors", () => {
+  assertEq(pagePaintOrder(5, 3).join(","), "3,2,4,1,5");
+  assertEq(pagePaintOrder(1, 1).join(","), "1");
+  assertEq(pagePaintOrder(0, 1).join(","), "");
 });
 
 await test("computePreservedScrollTop keeps relative position across size changes", () => {
@@ -371,6 +392,143 @@ await test("boardSpaceFromClient ignores page shells", () => {
   assertEq(pt.kind, "board");
   assertEq(pt.x, 60);
   assertEq(pt.y, 60);
+});
+
+await test("interactive zoom focal scroll keeps cursor content point stable", async () => {
+  const {
+    contentPointFromClient,
+    scrollToKeepFocal,
+    restoreZoomAnchorAfterResize,
+    recordZoomAnchor,
+  } = await import("../js/interactiveZoom.js");
+  const viewer = {
+    scrollLeft: 40,
+    scrollTop: 10,
+    getBoundingClientRect: () => ({ left: 100, top: 50, right: 500, bottom: 400 }),
+  };
+  const pagesEl = { offsetLeft: 20, offsetTop: 5 };
+  const pt = contentPointFromClient(viewer, pagesEl, 180, 90, 1);
+  assertEq(pt.x, 100);
+  assertEq(pt.y, 45);
+  const focal = { ...pt, clientX: 180, clientY: 90 };
+  scrollToKeepFocal(viewer, pagesEl, focal, 2);
+  assertEq(viewer.scrollLeft, 140);
+  assertEq(viewer.scrollTop, 55);
+  const pt2 = contentPointFromClient(viewer, pagesEl, 180, 90, 2);
+  assertApprox(pt2.x, 100, 0.01, "content x stable under cursor after scale");
+  assertApprox(pt2.y, 45, 0.01, "content y stable under cursor after scale");
+
+  // After placeholder resize by 2×, restore old-layout anchor under the cursor.
+  viewer.scrollLeft = 0;
+  viewer.scrollTop = 0;
+  const anchor = recordZoomAnchor(viewer, pagesEl, 180, 90, 1);
+  restoreZoomAnchorAfterResize(viewer, pagesEl, anchor, 2);
+  const after = contentPointFromClient(viewer, pagesEl, 180, 90, 1);
+  assertApprox(after.x, anchor.x * 2, 0.01, "resized content x under cursor");
+  assertApprox(after.y, anchor.y * 2, 0.01, "resized content y under cursor");
+});
+
+await test("expandPageBuffer includes ±N neighbors", () => {
+  const set = expandPageBuffer([5], 20, 2);
+  assertEq([...set].sort((a, b) => a - b).join(","), "3,4,5,6,7");
+  const edge = expandPageBuffer([1, 20], 20, 2);
+  assert(edge.has(1) && edge.has(3) && edge.has(18) && edge.has(20), "clamps at ends");
+  assert(!edge.has(0) && !edge.has(21), "no out-of-range pages");
+  const one = expandPageBuffer([5], 20, 1);
+  assertEq([...one].sort((a, b) => a - b).join(","), "4,5,6", "Phase 4 ±1 prerender");
+});
+
+await test("orderPagesByCenterPriority prefers page closest to viewport center", () => {
+  const metrics = new Map([
+    [1, { top: 0, bottom: 100 }],
+    [2, { top: 100, bottom: 200 }],
+    [3, { top: 200, bottom: 300 }],
+  ]);
+  // Viewport center at y=150 → page 2 center is 150
+  assertEq(orderPagesByCenterPriority([1, 2, 3], metrics, 150).join(","), "2,1,3");
+  assertEq(orderPagesByCenterPriority([3, 1], metrics, 250).join(","), "3,1");
+});
+
+await test("isFastScrollVelocity flags flings", () => {
+  assert(isFastScrollVelocity(2.0), "fast");
+  assert(!isFastScrollVelocity(0.2), "slow");
+  assert(!isFastScrollVelocity(1.25), "at threshold not fast");
+});
+
+await test("sizesAtScale multiplies base page dimensions", () => {
+  const sized = sizesAtScale(
+    [
+      { page: 1, width: 100, height: 200 },
+      { page: 2, width: 80, height: 120 },
+    ],
+    1.5
+  );
+  assertApprox(sized[0].width, 150, 0.01);
+  assertApprox(sized[0].height, 300, 0.01);
+  assertApprox(sized[1].width, 120, 0.01);
+});
+
+await test("resolveViewerMaxConcurrent stays in 2–3 range", () => {
+  assertEq(resolveViewerMaxConcurrent({ perfTier: "low", isPhoneLike: true }), 2);
+  assertEq(resolveViewerMaxConcurrent({ perfTier: "high" }), 3);
+  assert(resolveViewerSettleMs({ perfTier: "high" }) > 0, "settle ms positive");
+});
+
+await test("two-pass preview scale is cheap and full settle is ~150ms", () => {
+  assertApprox(computePreviewRenderScale(1), 0.22, 0.05);
+  assertApprox(computePreviewRenderScale(2), 0.35, 0.05, "clamped at high zoom");
+  assert(computePreviewRenderScale(0.5) >= 0.2, "floor at low zoom");
+  const fullMs = resolveViewerFullSettleMs({ perfTier: "high" });
+  assert(fullMs >= 140 && fullMs <= 200, `full settle ~150ms, got ${fullMs}`);
+});
+
+await test("shouldCenterHorizontally only allows open/fit/zoom/reset", () => {
+  assert(shouldCenterHorizontally("open"));
+  assert(shouldCenterHorizontally("fit"));
+  assert(shouldCenterHorizontally("zoom"));
+  assert(shouldCenterHorizontally("reset"));
+  assert(!shouldCenterHorizontally("sidebar"));
+  assert(!shouldCenterHorizontally("layout"));
+  assert(!shouldCenterHorizontally("resize"));
+  assertEq(planHorizontalRecenter("sidebar"), false);
+  assertEq(planHorizontalRecenter("fit"), true);
+});
+
+await test("computeShellScrollTop uses rect delta minus padding", () => {
+  const viewer = {
+    scrollTop: 40,
+    getBoundingClientRect: () => ({ top: 10, left: 0, bottom: 410, right: 400 }),
+  };
+  const shell = {
+    getBoundingClientRect: () => ({ top: 110, left: 0, bottom: 310, right: 300 }),
+  };
+  assertEq(computeShellScrollTop(viewer, shell, { paddingTop: 20 }), 120);
+  assertEq(computeShellScrollTop(null, shell), 0);
+});
+
+await test("outline collapse defaults below depth 2; dest resolve hardens", async () => {
+  assertEq(DEFAULT_OUTLINE_COLLAPSE_BELOW, 2);
+  assert(shouldExpandOutlineDepth(0));
+  assert(shouldExpandOutlineDepth(1));
+  assert(!shouldExpandOutlineDepth(2));
+  const flat = flattenOutlineItems([{ title: "A", items: [{ title: "B" }] }]);
+  assertEq(flat.length, 2);
+  assertEq(flat[1].depth, 1);
+
+  const pdfDoc = {
+    numPages: 8,
+    async getDestination(name) {
+      return name === "x" ? [{ num: 1, gen: 0 }, { name: "XYZ" }, null, null, null] : null;
+    },
+    async getPageIndex(ref) {
+      if (ref?.num === 1) return 0;
+      throw new Error("bad");
+    },
+  };
+  assertEq(await resolveOutlineDestPage(pdfDoc, "x"), 1);
+  assertEq(await resolveOutlineDestPage(pdfDoc, [2, { name: "Fit" }]), 3);
+  assertEq(await resolveOutlineDestPage(pdfDoc, null), null);
+  assertEq(await resolveOutlineDestPage(pdfDoc, [{ num: 99, gen: 0 }]), null);
 });
 
 finish("viewer-ux");

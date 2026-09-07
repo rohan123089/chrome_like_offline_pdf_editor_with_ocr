@@ -1,0 +1,236 @@
+/**
+ * Pdfium tile / page coordinate helpers.
+ *
+ * Overlay annotations stay in CSS-pt page space (origin = page top-left, Y down),
+ * matching ViewerBackend + app.js overlays. Raster tiles are an underlay only.
+ *
+ * Pdfium page space is PDF points with origin bottom-left, Y up. Device bitmaps
+ * use top-left, Y down. Tile matrices therefore scale by (zoom * dpr) and set
+ * d = -scale with f = pageHeightPts * scale - originY (see tileRenderMatrix).
+ */
+
+import {
+  pageLocalFromClient,
+  clientFromPageLocal,
+  layoutSizeAtScale,
+} from "../../backend.js";
+
+export const TILE_SIZE = 256;
+
+export { pageLocalFromClient, clientFromPageLocal, layoutSizeAtScale };
+
+/**
+ * Quantize zoom/dpr for cache keys (avoids float thrash).
+ * @param {number} n
+ * @param {number} [digits=3]
+ */
+export function quantizeScale(n, digits = 3) {
+  const x = Number(n);
+  if (!Number.isFinite(x) || x <= 0) return 1;
+  const f = 10 ** digits;
+  return Math.round(x * f) / f;
+}
+
+/**
+ * Device pixels per PDF point for the current view.
+ * @param {number} zoom layout CSS scale (1 = 100%)
+ * @param {number} dpr devicePixelRatio
+ */
+export function deviceScale(zoom, dpr) {
+  const z = Number(zoom);
+  const d = Number(dpr);
+  return (Number.isFinite(z) && z > 0 ? z : 1) * (Number.isFinite(d) && d > 0 ? d : 1);
+}
+
+/**
+ * Full page size in device pixels at zoom×dpr.
+ * @param {number} pageWidthPts
+ * @param {number} pageHeightPts
+ * @param {number} zoom
+ * @param {number} dpr
+ */
+export function pageDeviceSize(pageWidthPts, pageHeightPts, zoom, dpr) {
+  const s = deviceScale(zoom, dpr);
+  return {
+    width: Math.max(1, Math.ceil(Number(pageWidthPts) * s)),
+    height: Math.max(1, Math.ceil(Number(pageHeightPts) * s)),
+  };
+}
+
+/**
+ * Stable tile cache key.
+ * @param {number} page 1-based
+ * @param {number} tileX
+ * @param {number} tileY
+ * @param {number} zoom
+ * @param {number} dpr
+ * @param {number} [tileSize=TILE_SIZE]
+ */
+export function tileKey(page, tileX, tileY, zoom, dpr, tileSize = TILE_SIZE) {
+  const z = quantizeScale(zoom);
+  const d = quantizeScale(dpr);
+  return `${Number(page)}:${Number(tileX)}:${Number(tileY)}:${z}:${d}:${Number(tileSize)}`;
+}
+
+/**
+ * Parse a tileKey back into parts (best-effort).
+ * @param {string} key
+ */
+export function parseTileKey(key) {
+  const parts = String(key).split(":");
+  if (parts.length < 6) return null;
+  return {
+    page: Number(parts[0]),
+    tileX: Number(parts[1]),
+    tileY: Number(parts[2]),
+    zoom: Number(parts[3]),
+    dpr: Number(parts[4]),
+    tileSize: Number(parts[5]),
+  };
+}
+
+/**
+ * Tile grid covering a page at the given device size.
+ * @param {number} deviceWidth
+ * @param {number} deviceHeight
+ * @param {number} [tileSize=TILE_SIZE]
+ * @returns {{ tilesX: number, tilesY: number }}
+ */
+export function tileGrid(deviceWidth, deviceHeight, tileSize = TILE_SIZE) {
+  const t = Math.max(1, Number(tileSize) || TILE_SIZE);
+  return {
+    tilesX: Math.max(1, Math.ceil(Math.max(1, deviceWidth) / t)),
+    tilesY: Math.max(1, Math.ceil(Math.max(1, deviceHeight) / t)),
+  };
+}
+
+/**
+ * Visible rect in page-local CSS px → intersecting tile indices.
+ *
+ * @param {{
+ *   page: number,
+ *   pageWidthPts: number,
+ *   pageHeightPts: number,
+ *   zoom: number,
+ *   dpr: number,
+ *   visibleCss?: { left: number, top: number, right: number, bottom: number } | null,
+ *   tileSize?: number,
+ *   padTiles?: number,
+ * }} opts
+ * @returns {{ page: number, tileX: number, tileY: number, key: string, originX: number, originY: number, width: number, height: number }[]}
+ */
+export function tilesForVisiblePage(opts) {
+  const page = Number(opts.page);
+  const zoom = Number(opts.zoom);
+  const dpr = Number(opts.dpr);
+  const tileSize = Math.max(1, Number(opts.tileSize) || TILE_SIZE);
+  const pad = Math.max(0, Math.floor(Number(opts.padTiles) || 0));
+  const pageW = Number(opts.pageWidthPts);
+  const pageH = Number(opts.pageHeightPts);
+  if (!Number.isFinite(page) || !Number.isFinite(pageW) || !Number.isFinite(pageH)) return [];
+
+  const device = pageDeviceSize(pageW, pageH, zoom, dpr);
+  const { tilesX, tilesY } = tileGrid(device.width, device.height, tileSize);
+  const s = deviceScale(zoom, dpr);
+
+  let minTX = 0;
+  let minTY = 0;
+  let maxTX = tilesX - 1;
+  let maxTY = tilesY - 1;
+
+  const vis = opts.visibleCss;
+  if (vis && Number.isFinite(vis.left)) {
+    // CSS px → device px within the page
+    const left = Math.floor(Number(vis.left) * (dpr > 0 ? dpr : 1));
+    const top = Math.floor(Number(vis.top) * (dpr > 0 ? dpr : 1));
+    const right = Math.ceil(Number(vis.right) * (dpr > 0 ? dpr : 1));
+    const bottom = Math.ceil(Number(vis.bottom) * (dpr > 0 ? dpr : 1));
+    minTX = Math.max(0, Math.floor(left / tileSize) - pad);
+    minTY = Math.max(0, Math.floor(top / tileSize) - pad);
+    maxTX = Math.min(tilesX - 1, Math.floor((right - 1) / tileSize) + pad);
+    maxTY = Math.min(tilesY - 1, Math.floor((bottom - 1) / tileSize) + pad);
+  }
+
+  const out = [];
+  for (let ty = minTY; ty <= maxTY; ty += 1) {
+    for (let tx = minTX; tx <= maxTX; tx += 1) {
+      const originX = tx * tileSize;
+      const originY = ty * tileSize;
+      const width = Math.min(tileSize, device.width - originX);
+      const height = Math.min(tileSize, device.height - originY);
+      if (width < 1 || height < 1) continue;
+      out.push({
+        page,
+        tileX: tx,
+        tileY: ty,
+        key: tileKey(page, tx, ty, zoom, dpr, tileSize),
+        originX,
+        originY,
+        width,
+        height,
+        // CSS placement of this tile within the page shell
+        cssLeft: originX / (dpr > 0 ? dpr : 1),
+        cssTop: originY / (dpr > 0 ? dpr : 1),
+        cssWidth: width / (dpr > 0 ? dpr : 1),
+        cssHeight: height / (dpr > 0 ? dpr : 1),
+        zoom,
+        dpr,
+        scale: s,
+        pageWidthPts: pageW,
+        pageHeightPts: pageH,
+        tileSize,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * FS_MATRIX mapping PDF page space → tile bitmap device space.
+ *
+ * Y-flip: PDF Y↑ bottom-left → bitmap Y↓ top-left via d = -scale and
+ * f = pageHeightPts * scale - originY.
+ *
+ * @param {{ pageWidthPts: number, pageHeightPts: number, scale: number, originX: number, originY: number }} opts
+ * @returns {{ a: number, b: number, c: number, d: number, e: number, f: number }}
+ */
+export function tileRenderMatrix(opts) {
+  const scale = Number(opts.scale);
+  const ox = Number(opts.originX) || 0;
+  const oy = Number(opts.originY) || 0;
+  const pageH = Number(opts.pageHeightPts);
+  return {
+    a: scale,
+    b: 0,
+    c: 0,
+    d: -scale,
+    e: -ox,
+    f: pageH * scale - oy,
+  };
+}
+
+/**
+ * Clip rect in tile-bitmap device coords (full tile).
+ * @param {number} width
+ * @param {number} height
+ */
+export function tileClipRect(width, height) {
+  return {
+    left: 0,
+    top: 0,
+    right: Math.max(1, Number(width)),
+    bottom: Math.max(1, Number(height)),
+  };
+}
+
+/**
+ * Page-local CSS point from client, given the page shell/overlay client rect.
+ * @param {number} clientX
+ * @param {number} clientY
+ * @param {{ left: number, top: number }} pageRect
+ * @param {number} page 1-based
+ */
+export function pagePointFromClientRect(clientX, clientY, pageRect, page) {
+  const local = pageLocalFromClient(clientX, clientY, pageRect);
+  return { page: Number(page), x: local.x, y: local.y };
+}

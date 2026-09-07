@@ -116,6 +116,11 @@ export function isDriveConnected() {
   return true;
 }
 
+/** True when a non-expired access token is available locally. */
+export function hasLiveDriveToken() {
+  return Boolean(getStoredToken()?.access_token);
+}
+
 export function canUseGoogleDrive() {
   if (typeof window !== "undefined" && window.electronAPI) return true;
   return location.protocol === "http:" || location.protocol === "https:";
@@ -142,12 +147,13 @@ export async function ensureGisScript() {
   });
 }
 
-async function requestAccessToken(clientId, { interactive = true } = {}) {
+async function requestAccessToken(clientId, { interactive = true, forceConsent = false } = {}) {
   if (typeof window !== "undefined" && window.electronAPI?.startGoogleOAuth) {
     const response = await window.electronAPI.startGoogleOAuth({
       clientId,
       scope: DRIVE_SCOPE,
       interactive,
+      forceConsent,
     });
     if (!response?.access_token) {
       throw new Error("Google Drive authorization returned no access token.");
@@ -179,7 +185,10 @@ async function requestAccessToken(clientId, { interactive = true } = {}) {
         reject(new Error(err?.message || "Google Drive authorization cancelled."));
       },
     });
-    tokenClient.requestAccessToken({ prompt: interactive ? "consent" : "" });
+    // Silent: ""; reconnect: ""; first link / missing scopes: "consent".
+    let prompt = "";
+    if (interactive && forceConsent) prompt = "consent";
+    tokenClient.requestAccessToken({ prompt });
   });
 }
 
@@ -292,12 +301,30 @@ export async function connectGoogleDrive(clientId) {
   if (!canUseGoogleDrive()) {
     throw new Error("Google Drive needs http(s) (Start-Web.bat / hosted URL) or the desktop app with loopback OAuth.");
   }
-  // Drop any stale/partial token so Connect always re-requests Drive scopes.
-  clearDriveToken();
-  await requestAccessToken(clientId, { interactive: true });
+
+  const existingAccount = getDriveAccount();
+  const existingToken = getStoredToken();
+  const granted = String(existingToken?.scope || "");
+  const hasDriveScope = !granted || /drive\.file|auth\/drive\b/i.test(granted);
+
+  // Already linked with a live token — refresh silently and reuse (do not re-launch consent).
+  if (existingAccount?.provider === "google-drive" && existingToken?.access_token && hasDriveScope) {
+    try {
+      scheduleTokenKeepAlive(clientId);
+      await ensureAppFolder();
+      return existingAccount;
+    } catch {
+      /* fall through to interactive connect */
+    }
+  }
+
+  // Re-auth: keep account email when possible; only force consent if scopes were missing.
+  const needConsent = !existingAccount || !hasDriveScope;
+  if (!existingToken) clearDriveToken();
+  await requestAccessToken(clientId, { interactive: true, forceConsent: needConsent });
   const token = getStoredToken();
-  const granted = String(token?.scope || "");
-  if (granted && !/drive\.file|auth\/drive\b/i.test(granted)) {
+  const newGranted = String(token?.scope || "");
+  if (newGranted && !/drive\.file|auth\/drive\b/i.test(newGranted)) {
     clearDriveSession();
     throw new Error(
       "Google did not grant Drive access. On the Google permission screen, make sure Drive / file access is checked, then try Connect again."
@@ -316,7 +343,7 @@ export async function connectGoogleDrive(clientId) {
   return account;
 }
 
-export async function ensureAccessToken(clientId) {
+export async function ensureAccessToken(clientId, { interactive = false } = {}) {
   const existing = getStoredToken();
   if (existing) {
     scheduleTokenKeepAlive(clientId);
@@ -324,24 +351,36 @@ export async function ensureAccessToken(clientId) {
   }
   if (!clientId) throw new Error("googleClientId is not configured.");
   const hasAccount = getDriveAccount()?.provider === "google-drive";
-  await refreshAccessToken(clientId, { interactiveFallback: true });
-  if (!hasAccount && !getStoredToken()) {
-    throw new Error("Not connected to Google Drive.");
+  // Default silent — never popup from background refresh / library load.
+  // Pass interactive:true from Connect / user-driven Drive actions.
+  await refreshAccessToken(clientId, { interactiveFallback: Boolean(interactive && hasAccount) });
+  if (!getStoredToken()) {
+    throw new Error(
+      hasAccount
+        ? "Drive access expired. Open Account and click Connect Google Drive."
+        : "Not connected to Google Drive."
+    );
   }
   scheduleTokenKeepAlive(clientId);
   return getStoredToken();
 }
 
-/** On app boot: restore Drive session and silently refresh the access token if needed. */
+/** On app boot: restore Drive session without opening a browser unless token is still valid. */
 export async function resumeDriveSession() {
   const account = getDriveAccount();
   if (!account || account.provider !== "google-drive") return null;
   const clientId = getRuntimeConfig().googleClientId || "";
   if (!clientId) return account;
   try {
-    await ensureAccessToken(clientId);
+    const existing = getStoredToken();
+    if (existing) {
+      scheduleTokenKeepAlive(clientId);
+      return account;
+    }
+    // Silent only — never auto-launch Google UI on boot.
+    await refreshAccessToken(clientId, { interactiveFallback: false });
   } catch {
-    /* Keep account linked; next Drive action will prompt if silent refresh failed. */
+    /* Keep account linked; Account UI shows Reconnect / Connect again. */
   }
   return account;
 }

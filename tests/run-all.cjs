@@ -4,6 +4,9 @@
  *
  * Usage: node tests/run-all.cjs
  *    or: npm test
+ *
+ * Node-only suites (no Electron) run first so CI stays fast when Electron hangs
+ * or is unavailable for a subset of checks.
  */
 const http = require("node:http");
 const fs = require("node:fs");
@@ -12,6 +15,13 @@ const { spawn } = require("node:child_process");
 
 const ROOT = path.resolve(__dirname, "..");
 const PORT = Number(process.env.PDF_EDITOR_TEST_PORT) || 8765;
+
+/** Fast Node/ESM suites — no browser, no WASM render. */
+const NODE_SUITES = [
+  { name: "pdfium-tile-math", file: "tests/pdfium-tile-math-tests.mjs" },
+  { name: "viewer-core-sanity", file: "tests/viewer-core-sanity.mjs" },
+  { name: "viewer-backend-workflow", file: "tests/viewer-backend-workflow-tests.mjs" },
+];
 
 const SUITES = [
   { name: "full-sweep", path: "/tests/full-sweep-tests.html", timeoutMs: 180000 },
@@ -37,6 +47,55 @@ const MIME = {
 
 function contentType(filePath) {
   return MIME[path.extname(filePath).toLowerCase()] || "application/octet-stream";
+}
+
+function runNodeSuite(suite) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [path.join(ROOT, suite.file)], {
+      cwd: ROOT,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: process.env,
+    });
+    let out = "";
+    child.stdout.on("data", (chunk) => {
+      out += chunk;
+      process.stdout.write(chunk);
+    });
+    child.stderr.on("data", (chunk) => {
+      out += chunk;
+      process.stderr.write(chunk);
+    });
+    child.on("exit", (code) => {
+      resolve({
+        suite: suite.name,
+        ok: code === 0,
+        passed: code === 0 ? 1 : 0,
+        failed: code === 0 ? 0 : 1,
+        total: 1,
+        message: code === 0 ? undefined : `exit ${code}`,
+        results: [],
+        out,
+      });
+    });
+  });
+}
+
+async function runNodeSuites() {
+  const reports = [];
+  let failed = 0;
+  process.stdout.write(`\n── Node suites (${NODE_SUITES.length}) ──\n`);
+  for (const suite of NODE_SUITES) {
+    process.stdout.write(`\n▶ Running ${suite.name}…\n`);
+    const report = await runNodeSuite(suite);
+    reports.push(report);
+    if (!report.ok) failed += 1;
+    process.stdout.write(
+      report.ok
+        ? `✔ ${suite.name}: ok\n`
+        : `✖ ${suite.name}: failed${report.message ? ` — ${report.message}` : ""}\n`,
+    );
+  }
+  return { reports, failed };
 }
 
 function startServer() {
@@ -151,7 +210,7 @@ async function runUnderElectron(server) {
 
   const totalPassed = reports.reduce((n, r) => n + (r.passed || 0), 0);
   const totalFailed = reports.reduce((n, r) => n + (r.failed || (r.ok ? 0 : 1)), 0);
-  process.stdout.write(`\n═══ Summary: ${totalPassed} passed, ${totalFailed} failed across ${reports.length} suites ═══\n`);
+  process.stdout.write(`\n═══ Browser summary: ${totalPassed} passed, ${totalFailed} failed across ${reports.length} suites ═══\n`);
 
   server.close();
   // Give the server a moment, then quit.
@@ -162,6 +221,18 @@ async function runUnderElectron(server) {
 
 async function main() {
   const underElectron = process.argv.includes("--under-electron");
+  const skipNode = process.env.PDF_EDITOR_SKIP_NODE_TESTS === "1";
+
+  // Node suites run only in the outer process (not again under Electron).
+  if (!underElectron && !skipNode) {
+    const nodeResult = await runNodeSuites();
+    if (nodeResult.failed) {
+      process.stdout.write(`\n═══ Node suites failed (${nodeResult.failed}) — aborting browser suites ═══\n`);
+      process.exit(1);
+      return;
+    }
+  }
+
   if (!underElectron) {
     const launched = await loadElectron();
     if (launched.relaunched) {
