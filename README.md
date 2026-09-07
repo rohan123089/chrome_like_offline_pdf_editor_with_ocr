@@ -1,3 +1,30 @@
+## Status: 🟡 active
+_Last updated: 2026-09-02_
+
+**One-line:** Local/offline PDF editor — annotations, Google Drive sync, OCR, tablet-ready PWA shell. Code lives inside the vault deliberately (not `C:\Projects`) to avoid disturbing Cursor's working setup.
+
+**Built / working:**
+- (see the rest of this README below for the actual build/usage detail — this project already had
+  a real README before this status block was added)
+
+**Not built / known issues:**
+- Relationship to the separate `Canvas PDF opener` (CanvasVault) project in `C:\Projects` is
+  flagged but not confirmed — they're structurally different tools, not the same project
+- Cursor↔vault bridge pattern (piloted on Shelf) not yet set up here
+
+**Current focus:**
+- Not reviewed in depth this session — see `Projects/chrome_like_offline_pdf_editor_with_ocr.md`
+  in the vault for the fuller folder-structure notes (outer convenience-shortcut folder vs. this
+  inner repo, which is the real source of truth)
+
+**Next steps:**
+- [ ] Confirm/deny the CanvasVault relationship
+- [ ] Decide whether to pilot the Cursor↔vault bridge here
+
+---
+
+<!-- Existing README/setup content goes below this line -->
+
 # Offline PDF Editor
 
 Local / offline PDF editor with annotations, Google Drive sync, OCR, and a tablet-ready PWA shell.
@@ -37,16 +64,29 @@ npm install
 npm run web
 ```
 
-### Phone / tablet
+### Phone / tablet — install from GitHub
 
-You do **not** need to host this app. Sync goes through **your Google Drive**.
+Two install paths (both automated on push to `main`):
 
-1. Use the desktop app (or `Start-Web.bat` on a PC) and Connect Drive
-2. On phone/tablet, open the same Drive folder (`Offline PDF Editor`) or use any device where you run the app with the same Google account
+#### 1) APK (recommended on Android tablets)
 
-Optional: if you want the in-browser PWA on a phone, serve the repo yourself over HTTPS (any static host or your own machine). That is optional — Drive sync works without it.
+1. Open **[Releases](https://github.com/rohan123089/chrome_like_offline_pdf_editor_with_ocr/releases)** on the tablet (sign into GitHub if the repo is private)
+2. Tap **Offline-PDF-Editor.apk** → install (allow “unknown apps” / this browser if asked)
+3. Or: GitHub → Actions → **Build APK** → **Run workflow**
 
-See [docs/cloud-sync-setup.md](docs/cloud-sync-setup.md) for OAuth origins / redirect URIs.
+Drive sync still works inside the APK once you Connect Drive.
+
+#### 2) PWA (browser → Add to Home screen)
+
+After Pages is live:
+
+`https://rohan123089.github.io/chrome_like_offline_pdf_editor_with_ocr/`
+
+Chrome/Edge on Android: open that URL → menu → **Install app** / **Add to Home screen**.
+
+> **Private repo note:** Pages was enabled in workflow files, but this repo’s Free plan **cannot** host GitHub Pages while private (API: plan does not support Pages). To get the PWA install URL: make the repo **public**, or upgrade to Pro. Until then, use the **APK** from Releases.
+
+You do **not** need a custom host for Drive sync — PDFs live in your Drive folder either way. See [docs/cloud-sync-setup.md](docs/cloud-sync-setup.md) for OAuth origins / redirect URIs (add the Pages URL if you use the PWA).
 
 ## Commands
 
@@ -58,6 +98,8 @@ See [docs/cloud-sync-setup.md](docs/cloud-sync-setup.md) for OAuth origins / red
 | `npm start` | Electron against current source |
 | `npm run web` | Serve static app on port 8080 |
 | `npm run dist` | Build Windows installer / unpacked exe |
+| `npm run prepare:www` | Copy static app into `www/` (Capacitor / Pages) |
+| `npm run cap:sync` | Prepare www + sync Capacitor Android project |
 | `npm test` | Run in-browser test suites |
 
 ## Google Drive sync
@@ -82,7 +124,32 @@ Open, drop, or use **More → Convert → HTML → PDF** with `.html` / `.htm` f
 
 ```bat
 npm install
-npm run dist
+npm run dist:dir
 ```
 
-Then `Open PDF Editor.bat` uses the built exe.
+Then `Open PDF Editor.bat` uses the built exe. To become the Windows default PDF app: **More → Set as Default PDF** (see `docs/default-pdf-opener-notes.md`). Use `npm run dist` if you also want the installer.
+
+---
+
+## Known issues
+_From brain dump 2026-09-04. Mostly viewer-layer._
+- [x] Adding text makes the page jump
+- [ ] Clicking a specific page in the left sidebar doesn't jump to that page
+- [x] Page reorder doesn't work
+- [ ] PDF is stuck at the right of the screen — no way to scroll/pan further right
+- [x] Closing the sidebar is glitchy, not smooth
+- [ ] Outline fails on most documents, especially large ones — and when it does work it generates far too many headers. **Model the outline on Chrome's.**
+- [x] Sticker reveal: the uncovered (light) layer shouldn't have words on it
+- [x] Copy-pasting images doesn't work
+
+## Future development
+- [x] **Local AI — keep and extend.** Explicitly liked; needs a little work
+- [x] AI-generated questions from the document, selectable by order: 1st / 2nd / 3rd order
+- [ ] Auto-sticker PDFs and pages
+- [x] Ship as the **default PDF editor on the laptop** — lives locally, no subscription _(plumbing + packaging harden; user still confirms in Windows Settings)_
+- [ ] _Unresolved fragment from the same note: "raindrops on a dusty road" — sticker pack? texture? Needs clarification (Triage §1)_
+
+## Shared component
+The viewer core here is consumed by **Canvas PDF opener** and **Chat UI changer**'s PDF sidebar.
+Quality bar is already set: Chrome-grade scroll and zoom. Extract to
+`Organized/Projects/_Shared/PDF-Viewer/` before fixing viewer bugs a third time. See Triage §5①.

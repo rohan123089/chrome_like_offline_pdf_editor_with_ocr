@@ -1,0 +1,11 @@
+{
+  "appId": "com.rohanw.chromepdfeditor",
+  "appName": "Offline PDF Editor",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false
+  }
+}

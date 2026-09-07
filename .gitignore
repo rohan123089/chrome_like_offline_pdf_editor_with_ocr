@@ -1,5 +1,9 @@
 node_modules/
 dist/
+dist-fresh/
+dist-verify/
+www/
+android/
 *.log
 .DS_Store
 Thumbs.db

@@ -6,8 +6,12 @@
   "scripts": {
     "start": "electron .",
     "web": "npx --yes serve -l 8080 .",
-    "dist": "electron-builder --win --config.win.signAndEditExecutable=false",
-    "dist:portable": "electron-builder --win portable --config.win.signAndEditExecutable=false",
+    "dist": "electron-builder --win",
+    "dist:dir": "electron-builder --win --dir",
+    "dist:portable": "electron-builder --win portable",
+    "prepare:www": "node scripts/prepare-www.cjs",
+    "cap:sync": "npm run prepare:www && npx cap sync android",
+    "android:add": "npm run prepare:www && npx cap add android",
     "test": "node tests/run-all.cjs",
     "test:list": "echo Open http://127.0.0.1:8765/tests/ after starting a static server"
   },
@@ -33,7 +37,6 @@
     "asar": true,
     "win": {
       "icon": "build/icon.ico",
-      "signAndEditExecutable": false,
       "target": [
         "nsis"
       ],
@@ -59,6 +62,9 @@
   },
   "type": "commonjs",
   "devDependencies": {
+    "@capacitor/android": "^7.6.7",
+    "@capacitor/cli": "^7.6.7",
+    "@capacitor/core": "^7.6.7",
     "electron": "^42.0.0",
     "electron-builder": "^26.8.1"
   },
