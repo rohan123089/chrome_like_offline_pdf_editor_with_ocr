@@ -1,5 +1,5 @@
 /**
- * IndexedDB persistence for board mode sessions.
+ * IndexedDB persistence for board mode sessions (boardVersion 2).
  */
 
 const DB_NAME = "chromeLikePdfEditorDB";
@@ -58,26 +58,32 @@ function columnBytesKey(columnId) {
 }
 
 /**
- * Persist board metadata + per-column PDF bytes.
- * @param {object} board
+ * Persist board metadata + per-column PDF bytes (debounced by caller).
  */
 export async function persistBoardSession(board) {
   const meta = {
     mode: "board",
+    boardVersion: 2,
     name: board.name,
     driveFolderId: board.driveFolderId,
     driveBoardJsonId: board.driveBoardJsonId,
+    boardSourcePath: board.boardSourcePath || "",
+    camera: board.camera,
+    world: board.world,
+    interactionMode: board.interactionMode || "select",
     activeColumnId: board.activeColumnId,
     items: board.items,
     columns: board.columns.map((c) => ({
       id: c.id,
+      type: "pdf",
       pdfName: c.pdfName,
       pdfFingerprint: c.pdfFingerprint,
       annotations: c.annotations,
       zoom: c.zoom,
       rotation: c.rotation,
-      widthFrac: c.widthFrac,
-      scrollTop: c.scrollTop,
+      x: c.x,
+      y: c.y,
+      width: c.width,
       drivePdfFileId: c.drivePdfFileId,
       driveProjectFileId: c.driveProjectFileId,
     })),
@@ -132,9 +138,14 @@ export async function loadBoardSession() {
     });
   }
   return {
+    boardVersion: meta.boardVersion || 1,
     name: meta.name || "Untitled board",
     driveFolderId: meta.driveFolderId || null,
     driveBoardJsonId: meta.driveBoardJsonId || null,
+    boardSourcePath: meta.boardSourcePath || "",
+    camera: meta.camera || null,
+    world: meta.world || null,
+    interactionMode: meta.interactionMode || "select",
     activeColumnId: meta.activeColumnId || null,
     items: meta.items || [],
     columns,
@@ -151,7 +162,6 @@ export async function clearBoardSession() {
   localStorage.removeItem(META_KEY);
 }
 
-/** Prefer library home on next boot (do not auto-restore board). */
 export function markLastSessionLibrary() {
   localStorage.setItem(
     "chromeLikePdf.lastSession",

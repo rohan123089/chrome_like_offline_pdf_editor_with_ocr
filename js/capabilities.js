@@ -3,6 +3,7 @@
  */
 
 import { getDeviceProfile } from "./deviceProfile.js";
+import { canUseSaveFilePicker } from "./core/fileAccess.js";
 
 const HEAVY_OCR_PAGE_THRESHOLD = 3;
 const HEAVY_COMPARE_PAGE_THRESHOLD = 8;
@@ -33,9 +34,14 @@ export function getCapability(feature, ctx = {}) {
       };
     case "saveAs":
       return {
-        available: Boolean(window.electronAPI?.savePdfFile),
-        preferDesktop: true,
-        reason: "Save As… needs the desktop app. On tablet, use Download or Save to Drive.",
+        available:
+          Boolean(window.electronAPI?.savePdfFile) ||
+          Boolean(window.electronAPI?.writePdfFile) ||
+          canUseSaveFilePicker(),
+        preferDesktop: false,
+        reason: canUseSaveFilePicker() || window.electronAPI?.savePdfFile
+          ? ""
+          : "Save needs Chrome/Edge (File System Access) or the desktop app. Use Download as a fallback.",
       };
     case "ocrAll": {
       const heavy = tablet && pageCount > HEAVY_OCR_PAGE_THRESHOLD;
@@ -113,8 +119,16 @@ export function applyCapabilityUi() {
     if (!defaultCap.available) setDefault.title = defaultCap.reason;
   }
   if (saveAs) {
-    if (saveAsCap.available) saveAs.style.display = "";
-    else saveAs.style.display = "none";
+    if (saveAsCap.available) {
+      saveAs.style.display = "";
+      saveAs.disabled = false;
+      saveAs.textContent = "Save";
+      saveAs.title =
+        "Save annotated PDF back to the opened file when possible (otherwise pick a location)";
+    } else {
+      saveAs.style.display = "none";
+      saveAs.title = saveAsCap.reason || "Save unavailable in this browser";
+    }
   }
 
   const ocrAll = document.getElementById("ocrAllBtn");

@@ -70,6 +70,33 @@ function createWindow() {
     } catch {
       /* older Electron */
     }
+    // #region agent log
+    try {
+      const line = `${JSON.stringify({
+        sessionId: "57557a",
+        runId: "post-fix",
+        hypothesisId: "boot",
+        location: "electron/main.cjs:did-finish-load",
+        message: "Electron window loaded (logging alive)",
+        data: { pid: process.pid },
+        timestamp: Date.now(),
+      })}\n`;
+      for (const file of [
+        path.join(__dirname, "..", "..", ".cursor", "debug-57557a.log"),
+        path.join(__dirname, "..", "..", "debug-57557a.log"),
+        path.join(__dirname, "..", "debug-57557a.log"),
+      ]) {
+        try {
+          fs.mkdirSync(path.dirname(file), { recursive: true });
+          fs.appendFileSync(file, line, "utf8");
+        } catch {
+          /* ignore */
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+    // #endregion
   });
   mainWindow.webContents.on("before-input-event", (event, input) => {
     if (!(input.control || input.meta)) return;
@@ -288,10 +315,26 @@ ipcMain.handle("pick-pdf-file", async () => {
   return result.filePaths[0];
 });
 
-ipcMain.handle("save-pdf-file", async (_event, { defaultPath, buffer } = {}) => {
+ipcMain.handle("write-pdf-file", async (_event, { filePath, buffer } = {}) => {
+  if (!filePath || typeof filePath !== "string") throw new Error("Missing file path.");
+  const abs = path.resolve(filePath);
+  if (!/\.pdf$/i.test(abs)) throw new Error("Can only overwrite PDF files.");
+  const data = Buffer.from(buffer);
+  await fs.promises.writeFile(abs, data);
+  return abs;
+});
+
+ipcMain.handle("save-pdf-file", async (_event, { defaultPath, buffer, filePath } = {}) => {
+  // Prefer in-place overwrite when a known path is provided.
+  if (filePath && typeof filePath === "string" && /\.pdf$/i.test(filePath)) {
+    const abs = path.resolve(filePath);
+    const data = Buffer.from(buffer);
+    await fs.promises.writeFile(abs, data);
+    return abs;
+  }
   const result = await dialog.showSaveDialog({
     title: "Save annotated PDF",
-    defaultPath: defaultPath || "annotated.pdf",
+    defaultPath: defaultPath || "document.pdf",
     filters: [{ name: "PDF", extensions: ["pdf"] }],
   });
   if (result.canceled || !result.filePath) return null;
@@ -367,6 +410,29 @@ ipcMain.handle("start-google-oauth", async (_event, { clientId, scope, interacti
 ipcMain.handle("confirm-close-answer", (_event, allow) => {
   if (typeof dirtyCloseResolver === "function") {
     dirtyCloseResolver(Boolean(allow));
+  }
+  return true;
+});
+
+/** Debug-session NDJSON logger (session 57557a). */
+ipcMain.handle("agent-debug-log", (_event, payload) => {
+  try {
+    const line = `${JSON.stringify(payload && typeof payload === "object" ? payload : { payload })}\n`;
+    const targets = [
+      path.join(__dirname, "..", "..", ".cursor", "debug-57557a.log"),
+      path.join(__dirname, "..", "..", "debug-57557a.log"),
+      path.join(__dirname, "..", "debug-57557a.log"),
+    ];
+    for (const file of targets) {
+      try {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.appendFileSync(file, line, "utf8");
+      } catch {
+        /* ignore per-path failures */
+      }
+    }
+  } catch {
+    /* ignore */
   }
   return true;
 });

@@ -5,7 +5,7 @@
  * FPDF_RenderPageBitmapWithMatrix.
  *
  * Byte order: FPDF_REVERSE_BYTE_ORDER (0x10) so BGRA → RGBA for ImageData.
- * Y-flip: matrix d = -scale, f = pageHeightPts * scale - originY (see coords.js).
+ * Matrix: d = +scale, e/f = -origin (see coords.js) — matches classic RenderPageBitmap.
  */
 
 import { init } from "../../../../libs/pdfium/pdfium.js";
@@ -143,7 +143,21 @@ async function openDoc(data, password) {
       api.FPDF_ClosePage(pagePtr);
     }
   }
+  // #region agent log
+  workerDebugLog("B", "pdfiumWorker.js:openDoc", "page sizes", {
+    pageCount: pageSizes.length,
+    pages: pageSizes.slice(0, 12),
+  });
+  // #endregion
   return { pageCount: pageSizes.length, pages: pageSizes.slice() };
+}
+
+function workerDebugLog(hypothesisId, location, message, data) {
+  try {
+    self.postMessage({ type: "debugLog", hypothesisId, location, message, data, runId: "post-fix" });
+  } catch {
+    /* ignore */
+  }
 }
 
 async function closeDoc() {
@@ -239,6 +253,19 @@ async function renderTile(msg) {
 
     matrixPtr = allocFloats(api, [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f]);
     clipPtr = allocFloats(api, [clip.left, clip.top, clip.right, clip.bottom]);
+
+    // #region agent log
+    if (originX === 0 && originY === 0) {
+      workerDebugLog("A", "pdfiumWorker.js:renderTile", "tile0 matrix", {
+        page,
+        scale,
+        width,
+        height,
+        matrix,
+        positiveD: matrix.d > 0,
+      });
+    }
+    // #endregion
 
     api.FPDF_RenderPageBitmapWithMatrix(
       bitmapPtr,

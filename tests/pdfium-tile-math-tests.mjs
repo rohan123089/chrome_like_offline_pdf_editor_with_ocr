@@ -88,30 +88,23 @@ assert(deviceScale(2, 2) === 4, "deviceScale");
     originX: 256,
     originY: 128,
   });
-  assert(m.a === 2 && m.d === -2, "Y-flip scale");
+  // Positive d matches FPDF_RenderPageBitmap (see pdfium-matrix-probe.mjs).
+  assert(m.a === 2 && m.d === 2, "positive scale");
   assert(m.e === -256, "originX translate");
-  // f = 200*2 - 128 = 272
-  assert(m.f === 272, `f Y translate got ${m.f}`);
+  assert(m.f === -128, `f Y translate got ${m.f}`);
   const clip = tileClipRect(256, 128);
   assert(clip.right === 256 && clip.bottom === 128, "clip");
 }
 
 {
-  // Corner tile: PDF top-left (x=0,y=pageH) must land at device (0,0) under Y-flip.
-  const pageH = 100;
-  const scale = 1;
   const m = tileRenderMatrix({
     pageWidthPts: 50,
-    pageHeightPts: pageH,
-    scale,
+    pageHeightPts: 100,
+    scale: 1,
     originX: 0,
     originY: 0,
   });
-  // Device y = d*pdfY + f = -scale*pdfY + pageH*scale
-  const deviceYAtTop = m.d * pageH + m.f;
-  const deviceYAtBottom = m.d * 0 + m.f;
-  assert(deviceYAtTop === 0, `PDF top → device 0 got ${deviceYAtTop}`);
-  assert(deviceYAtBottom === pageH * scale, `PDF bottom → device pageH got ${deviceYAtBottom}`);
+  assert(m.a === 1 && m.d === 1 && m.e === 0 && m.f === 0, "full-page identity");
 }
 
 {
@@ -123,7 +116,7 @@ assert(deviceScale(2, 2) === 4, "deviceScale");
     originX: 256,
     originY: 512,
   });
-  assert(m.e === -256 && m.f === 792 - 512, `mid tile e/f got ${m.e},${m.f}`);
+  assert(m.e === -256 && m.f === -512, `mid tile e/f got ${m.e},${m.f}`);
 }
 
 {

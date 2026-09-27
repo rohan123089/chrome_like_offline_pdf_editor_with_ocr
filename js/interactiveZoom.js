@@ -28,22 +28,103 @@ function midpoint(a, b) {
   return { clientX: (a.clientX + b.clientX) / 2, clientY: (a.clientY + b.clientY) / 2 };
 }
 
-/** Map a client point to unscaled coordinates inside pagesEl. */
-export function contentPointFromClient(viewer, pagesEl, clientX, clientY, liveScale = 1) {
+/**
+ * Map a client point to unscaled coordinates inside pagesEl.
+ * `tx`/`ty` is the live translate applied before scale (edge compensation).
+ */
+export function contentPointFromClient(viewer, pagesEl, clientX, clientY, liveScale = 1, tx = 0, ty = 0) {
   const rect = viewer.getBoundingClientRect();
   const scale = liveScale || 1;
   const ox = pagesEl?.offsetLeft || 0;
   const oy = pagesEl?.offsetTop || 0;
   return {
-    x: (clientX - rect.left + viewer.scrollLeft - ox) / scale,
-    y: (clientY - rect.top + viewer.scrollTop - oy) / scale,
+    x: (clientX - rect.left + viewer.scrollLeft - ox - tx) / scale,
+    y: (clientY - rect.top + viewer.scrollTop - oy - ty) / scale,
   };
 }
 
 /** Record the document point under a screen position (cursor or viewport center). */
-export function recordZoomAnchor(viewer, pagesEl, clientX, clientY, liveScale = 1) {
-  const content = contentPointFromClient(viewer, pagesEl, clientX, clientY, liveScale);
+export function recordZoomAnchor(viewer, pagesEl, clientX, clientY, liveScale = 1, tx = 0, ty = 0) {
+  const content = contentPointFromClient(viewer, pagesEl, clientX, clientY, liveScale, tx, ty);
   return { ...content, clientX, clientY };
+}
+
+/**
+ * Anchor a screen point to a page-relative fraction (reads live-transformed
+ * rects). Page gaps and horizontal centering do not scale with zoom, so a
+ * page-relative anchor is the only one that survives the settle re-layout.
+ * @returns {{ page: number, fx: number, fy: number, clientX: number, clientY: number } | null}
+ */
+export function capturePageAnchor(pagesEl, clientX, clientY) {
+  if (!pagesEl?.querySelectorAll) return null;
+  let best = null;
+  let bestDist = Infinity;
+  for (const shell of pagesEl.querySelectorAll(".pageShell")) {
+    const r = shell.getBoundingClientRect();
+    if (!r.width || !r.height) continue;
+    const dx = clientX < r.left ? r.left - clientX : clientX > r.right ? clientX - r.right : 0;
+    const dy = clientY < r.top ? r.top - clientY : clientY > r.bottom ? clientY - r.bottom : 0;
+    const d = dx * dx + dy * dy;
+    if (d < bestDist) {
+      bestDist = d;
+      best = { shell, r };
+      if (d === 0) break;
+    }
+  }
+  if (!best) return null;
+  const page = Number(best.shell.dataset.page);
+  if (!Number.isFinite(page)) return null;
+  return {
+    page,
+    fx: (clientX - best.r.left) / best.r.width,
+    fy: (clientY - best.r.top) / best.r.height,
+    clientX,
+    clientY,
+  };
+}
+
+/**
+ * Scroll so the anchored page fraction sits under its original client pixel.
+ * @returns {{ dx: number, dy: number }} residual (actual − desired) when scroll clamps
+ */
+export function restorePageAnchor(viewer, pagesEl, anchor) {
+  const none = { dx: 0, dy: 0 };
+  if (!viewer || !pagesEl || !anchor) return none;
+  const shell = pagesEl.querySelector(`.pageShell[data-page="${anchor.page}"]`);
+  if (!shell) return none;
+  const at = () => {
+    const r = shell.getBoundingClientRect();
+    return { x: r.left + anchor.fx * r.width, y: r.top + anchor.fy * r.height };
+  };
+  const before = at();
+  viewer.scrollLeft += before.x - anchor.clientX;
+  viewer.scrollTop += before.y - anchor.clientY;
+  const after = at();
+  return { dx: after.x - anchor.clientX, dy: after.y - anchor.clientY };
+}
+
+/**
+ * When scroll can't fully honour the anchor (edges, centering when zoomed out),
+ * glide the remainder instead of snapping.
+ */
+export function easeResidualOffset(pagesEl, residual, ms = 200) {
+  if (!pagesEl || !residual) return;
+  if (Math.abs(residual.dx) < 1 && Math.abs(residual.dy) < 1) return;
+  pagesEl.style.transition = "none";
+  pagesEl.style.transformOrigin = "0 0";
+  pagesEl.style.transform = `translate(${-residual.dx}px, ${-residual.dy}px)`;
+  void pagesEl.offsetWidth;
+  pagesEl.style.transition = `transform ${ms}ms cubic-bezier(.2,.8,.2,1)`;
+  pagesEl.style.transform = "";
+  let finished = false;
+  const done = () => {
+    if (finished) return;
+    finished = true;
+    pagesEl.removeEventListener("transitionend", done);
+    if (!pagesEl.classList.contains("zoom-live")) pagesEl.style.transition = "";
+  };
+  pagesEl.addEventListener("transitionend", done);
+  setTimeout(done, ms + 60);
 }
 
 /** Viewport-center anchor helper. */
@@ -65,13 +146,17 @@ export function recordViewportCenterAnchor(viewer, pagesEl, liveScale = 1) {
  * are resized to the final zoom; liveScale during CSS-only live zoom).
  */
 export function scrollToKeepFocal(viewer, pagesEl, focal, scale) {
-  if (!viewer || !focal) return;
+  if (!viewer || !focal) return { dx: 0, dy: 0 };
   const rect = viewer.getBoundingClientRect();
   const s = scale || 1;
   const ox = pagesEl?.offsetLeft || 0;
   const oy = pagesEl?.offsetTop || 0;
-  viewer.scrollLeft = ox + focal.x * s - (focal.clientX - rect.left);
-  viewer.scrollTop = oy + focal.y * s - (focal.clientY - rect.top);
+  const wantLeft = ox + focal.x * s - (focal.clientX - rect.left);
+  const wantTop = oy + focal.y * s - (focal.clientY - rect.top);
+  viewer.scrollLeft = wantLeft;
+  viewer.scrollTop = wantTop;
+  // Positive when scroll clamped short of the target (e.g. at 0 while zooming out).
+  return { dx: viewer.scrollLeft - wantLeft, dy: viewer.scrollTop - wantTop };
 }
 
 /**
@@ -142,9 +227,14 @@ export function attachInteractiveZoom(opts) {
   let pendingFocal = null;
   let transformRaf = 0;
   let baseLayout = { w: 0, h: 0 };
+  let liveTx = 0;
+  let liveTy = 0;
+  let animRaf = 0;
+  /** @type {null | (() => void)} */
+  let animResolve = null;
 
   function contentPoint(clientX, clientY) {
-    return contentPointFromClient(viewer, pagesEl, clientX, clientY, liveScale || 1);
+    return contentPointFromClient(viewer, pagesEl, clientX, clientY, liveScale || 1, liveTx, liveTy);
   }
 
   function captureBaseLayout() {
@@ -190,11 +280,22 @@ export function attachInteractiveZoom(opts) {
 
   function applyLiveTransformNow(focal) {
     // Instant GPU feedback only — never re-rasterize here.
+    pagesEl.style.transition = "";
     pagesEl.style.transformOrigin = "0 0";
-    pagesEl.style.transform = liveScale === 1 ? "" : `scale(${liveScale})`;
     pagesEl.classList.toggle("zoom-live", liveScale !== 1);
     applyLiveLayoutSize();
-    if (focal) scrollToKeepFocal(viewer, pagesEl, focal, liveScale);
+    liveTx = 0;
+    liveTy = 0;
+    if (focal) {
+      // Scroll can't go past its edges (zooming out near the top/left); make up
+      // the rest with a translate so the focal point never drifts.
+      const res = scrollToKeepFocal(viewer, pagesEl, focal, liveScale);
+      liveTx = res.dx;
+      liveTy = res.dy;
+    }
+    const moved = Math.abs(liveTx) > 0.01 || Math.abs(liveTy) > 0.01;
+    pagesEl.style.transform =
+      liveScale === 1 && !moved ? "" : `translate(${liveTx}px, ${liveTy}px) scale(${liveScale})`;
   }
 
   function applyLiveTransform(focal) {
@@ -215,6 +316,7 @@ export function attachInteractiveZoom(opts) {
   }
 
   function clearLiveTransformDom() {
+    pagesEl.style.transition = "";
     pagesEl.style.transform = "";
     pagesEl.style.transformOrigin = "";
     pagesEl.style.marginRight = "";
@@ -236,8 +338,20 @@ export function attachInteractiveZoom(opts) {
     pendingFocal = null;
     liveScale = 1;
     wheelLive = 1;
+    liveTx = 0;
+    liveTy = 0;
     baseLayout = { w: 0, h: 0 };
     pinchContentFocal = null;
+  }
+
+  function cancelAnimation() {
+    if (animRaf) {
+      cancelAnimationFrame(animRaf);
+      animRaf = 0;
+    }
+    const resolve = animResolve;
+    animResolve = null;
+    resolve?.();
   }
 
   function clearLiveTransform() {
@@ -251,6 +365,11 @@ export function attachInteractiveZoom(opts) {
     committedZoom = getZoom();
     liveScale = 1;
     wheelLive = 1;
+    liveTx = 0;
+    liveTy = 0;
+    // A residual glide from the previous settle must not leak into the new gesture.
+    pagesEl.style.transition = "";
+    pagesEl.style.transform = "";
     captureBaseLayout();
   }
 
@@ -276,11 +395,50 @@ export function attachInteractiveZoom(opts) {
       await settle(next, focal);
     } finally {
       resetLiveState();
-      // Dom transform should already be cleared by settle; ensure clean.
-      if (pagesEl.classList.contains("zoom-live") || pagesEl.style.transform) {
+      // Settle clears zoom-live; any remaining transform is its residual glide.
+      if (pagesEl.classList.contains("zoom-live")) {
         clearLiveTransformDom();
       }
     }
+  }
+
+  function getEffectiveZoom() {
+    return gesturing ? clampZoom(committedZoom * liveScale) : getZoom();
+  }
+
+  /**
+   * Animate to `targetZoom` around a screen point (buttons / zoom menu), then
+   * commit through the same settle path as pinch.
+   */
+  function animateZoomTo(targetZoom, clientX, clientY, ms = 180) {
+    cancelAnimation();
+    if (!isPdfLoaded()) return Promise.resolve(settle(clampZoom(targetZoom), null));
+    window.clearTimeout(commitTimer);
+    commitTimer = 0;
+    if (!gesturing) beginInteractiveZoom();
+    const from = liveScale;
+    const to = clampZoom(targetZoom) / committedZoom;
+    if (Math.abs(to - from) < 0.0005) return commitInteractiveZoom();
+    lastFocal = recordZoomAnchor(viewer, pagesEl, clientX, clientY, liveScale || 1, liveTx, liveTy);
+    const focal = lastFocal;
+    const t0 = performance.now();
+    return new Promise((resolve) => {
+      animResolve = resolve;
+      const step = (now) => {
+        const t = Math.min(1, (now - t0) / ms);
+        const eased = 1 - (1 - t) ** 3;
+        liveScale = from + (to - from) * eased;
+        applyLiveTransformNow(focal);
+        if (t < 1) {
+          animRaf = requestAnimationFrame(step);
+          return;
+        }
+        animRaf = 0;
+        animResolve = null;
+        commitInteractiveZoom().then(resolve, resolve);
+      };
+      animRaf = requestAnimationFrame(step);
+    });
   }
 
   function scheduleCommit(delay) {
@@ -295,7 +453,7 @@ export function attachInteractiveZoom(opts) {
     const clamped = clampZoom(targetZoom);
     if (!gesturing) beginInteractiveZoom();
     // Zoom toward the cursor: refresh anchor each event at the pointer.
-    lastFocal = recordZoomAnchor(viewer, pagesEl, clientX, clientY, liveScale || 1);
+    lastFocal = recordZoomAnchor(viewer, pagesEl, clientX, clientY, liveScale || 1, liveTx, liveTy);
     liveScale = clamped / committedZoom;
     applyLiveTransform(lastFocal);
   }
@@ -304,6 +462,10 @@ export function attachInteractiveZoom(opts) {
     if (!event.ctrlKey && !event.metaKey) return;
     event.preventDefault();
     if (!isPdfLoaded()) return;
+    if (animRaf) {
+      cancelAnimation();
+      wheelLive = liveScale;
+    }
     if (!gesturing) {
       beginInteractiveZoom();
       wheelLive = 1;
@@ -316,6 +478,7 @@ export function attachInteractiveZoom(opts) {
   }
 
   function beginPinch(a, b) {
+    cancelAnimation();
     beginInteractiveZoom();
     pinchStartDist = distance(a, b);
     pinchStartLive = liveScale;
@@ -423,10 +586,14 @@ export function attachInteractiveZoom(opts) {
       viewer.removeEventListener("touchcancel", onTouchEnd);
       window.clearTimeout(commitTimer);
       if (transformRaf) cancelAnimationFrame(transformRaf);
+      cancelAnimation();
       clearLiveTransform();
     },
     beginInteractiveZoom,
     commitInteractiveZoom,
+    clearLiveTransform,
+    animateZoomTo,
+    getEffectiveZoom,
     isGesturing: () => gesturing || liveScale !== 1,
   };
 }

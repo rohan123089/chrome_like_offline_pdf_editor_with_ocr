@@ -161,7 +161,9 @@ async function run() {
     assert(p.zoom === 1.235 && p.dpr === 2 && p.tileSize === TILE_SIZE, "scales");
   });
 
-  await test("tileRenderMatrix Y-flip at origin (0,0)", () => {
+  await test("tileRenderMatrix uses positive-d scale (no double Y-flip)", () => {
+    // Empirically FPDF_RenderPageBitmapWithMatrix matches top-left Y-down with d=+scale
+    // (manual PDF Y-flip double-flips). See coords.js header + pdfium-matrix-probe.
     const m = tileRenderMatrix({
       pageWidthPts: 612,
       pageHeightPts: 792,
@@ -169,8 +171,17 @@ async function run() {
       originX: 0,
       originY: 0,
     });
-    assert(m.a === 1 && m.d === -1 && m.b === 0 && m.c === 0, "scale/flip");
-    assert(m.e === 0 && m.f === 792, "origin0 f=pageH*scale");
+    assert(m.a === 1 && m.d === 1 && m.b === 0 && m.c === 0, "uniform +scale");
+    assert(m.e === 0 && m.f === 0, "origin0 translation zero");
+    const m2 = tileRenderMatrix({
+      pageWidthPts: 612,
+      pageHeightPts: 792,
+      scale: 2,
+      originX: 256,
+      originY: 128,
+    });
+    assert(m2.a === 2 && m2.d === 2, "scale 2");
+    assert(m2.e === -256 && m2.f === -128, "origin offset");
   });
 
   await test("pageDeviceSize matches zoom×dpr", () => {

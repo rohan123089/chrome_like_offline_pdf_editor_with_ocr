@@ -17,9 +17,20 @@ import {
   scaleAnnotationList,
   rememberColumnPayload,
   clearDetachedColumnPayloads,
+  ensureBoardV2,
+  nextObjectPose,
+  refreshWorldSize,
 } from "./boardState.js";
+import {
+  panCamera,
+  zoomCameraAtClient,
+  clampScale,
+  fitCameraToBounds,
+  computeWorldBounds,
+  clientToWorld,
+} from "./boardCamera.js";
 import { mountColumnPages } from "./columnRenderer.js";
-import { hitTestBoardPoint, boardSpaceFromClient, attachPointerTracker } from "./hitTest.js";
+import { hitTestBoardPoint, boardSpaceFromClient, attachPointerTracker, setHitTestCamera } from "./hitTest.js";
 import { wireBoardClipboard } from "./clipboard.js";
 import {
   renderBoardChrome,
@@ -29,7 +40,12 @@ import {
   renderFreeformItems,
   renderColumnOverlays,
   syncBoardEmpty,
+  applyCameraDom,
+  applyWorldSize,
+  syncHandButton,
 } from "./boardView.js";
+import { buildBoardPdfBytes } from "./boardExport.js";
+import { annotationToPage } from "../core/documentSpace.js";
 import {
   notePenActivity,
   notePenPointerDown,
@@ -68,12 +84,16 @@ function cancelActiveBoardInk() {
 }
 let unwireClipboard = null;
 let unwirePointer = null;
+let unwireCamera = null;
 let persistTimer = null;
 let driveTimer = null;
 /** Bumps on exit so delayed persist/drive callbacks no-op. */
 let boardGeneration = 0;
 /** @type {object|null} */
 let hooks = null;
+let spaceDown = false;
+let cameraRaf = 0;
+let cameraMoving = false;
 
 export function isBoardMode() {
   return Boolean(board);
@@ -138,9 +158,10 @@ export async function enterBoardMode({ name = "Untitled board", restore = null }
         selectedKind: null,
         selectedColumnId: null,
         dirty: false,
-        lastPointer: { x: 40, y: 40 },
+        lastPointer: { x: 40, y: 40, clientX: 0, clientY: 0 },
       }
     : createEmptyBoard(name);
+  ensureBoardV2(board);
 
   hooks.hideSingleDoc?.();
   rootEl.classList.remove("hidden");
@@ -150,14 +171,16 @@ export async function enterBoardMode({ name = "Untitled board", restore = null }
 
   const handlers = makeViewHandlers();
   renderBoardChrome(rootEl, board, handlers);
+  setHitTestCamera(rootEl, board.camera);
+  syncBoardModeChrome();
 
   unwireClipboard?.();
   unwireClipboard = wireBoardClipboard(rootEl, {
-    onPdf: (file) => addPdfFile(file),
+    onPdf: (file, hit) => addPdfFile(file, hit),
     onImage: (payload, hit) => placeImage(payload, hit),
     getClientPoint: () => ({
-      clientX: board.lastPointer.clientX ?? rootEl.getBoundingClientRect().left + board.lastPointer.x,
-      clientY: board.lastPointer.clientY ?? rootEl.getBoundingClientRect().top + board.lastPointer.y,
+      clientX: board.lastPointer.clientX ?? rootEl.getBoundingClientRect().left + 40,
+      clientY: board.lastPointer.clientY ?? rootEl.getBoundingClientRect().top + 40,
     }),
     shouldIgnore: () => !isBoardMode(),
   });
@@ -167,9 +190,11 @@ export async function enterBoardMode({ name = "Untitled board", restore = null }
     board.lastPointer = p;
   });
 
+  unwireCamera?.();
+  unwireCamera = wireBoardCamera();
+
   rootEl.addEventListener("pointerdown", onBoardPointerDown);
 
-  // Load pdf.js docs for restored columns
   for (const col of [...board.columns]) {
     if (col.pdfBytes && !col.pdfDoc) {
       await ensurePdfDoc(col);
@@ -179,7 +204,7 @@ export async function enterBoardMode({ name = "Untitled board", restore = null }
   await remountAllColumns();
   refreshAllOverlays();
   schedulePersist({ markDirty: false });
-  hooks.status?.(`Board “${board.name}” ready.`);
+  updateBoardStatus();
 }
 
 export async function exitBoardMode({ clearSession = false } = {}) {
@@ -194,6 +219,8 @@ export async function exitBoardMode({ clearSession = false } = {}) {
   unwireClipboard = null;
   unwirePointer?.();
   unwirePointer = null;
+  unwireCamera?.();
+  unwireCamera = null;
   rootEl?.removeEventListener("pointerdown", onBoardPointerDown);
   if (clearSession) await clearBoardSession();
   board = null;
@@ -223,12 +250,14 @@ function makeViewHandlers() {
       applyColumnWidths(rootEl, board);
     },
     onZoomColumn: (id, dir) => zoomColumn(id, dir),
-    onResizeColumns: () => applyColumnWidths(rootEl, board),
-    onResizeEnd: () => {
-      pushBoardHistory(board);
-      schedulePersist();
-    },
+    onFitAll: () => fitAllCamera({ animate: true }),
+    onZoomCamera: (dir) => zoomBoardCamera(dir > 0 ? 1.12 : 1 / 1.12),
+    onToggleHand: () => toggleHandMode(),
+    onDragObjectStart: (e, id) => beginObjectDrag(e, id),
+    onResizeObjectStart: (e, id) => beginObjectResize(e, id),
     getTool: () => hooks?.getTool?.() || "select",
+    getInteractionMode: () => board?.interactionMode || "select",
+    getCameraScale: () => board?.camera?.scale || 1,
     onSelectItem: (id) => {
       board.selectedId = id;
       board.selectedKind = "item";
@@ -236,18 +265,24 @@ function makeViewHandlers() {
       refreshAllOverlays();
     },
     onSelectAnnotation: (columnId, id) => {
+      const same =
+        board.selectedId === id &&
+        board.selectedKind === "annotation" &&
+        board.selectedColumnId === columnId;
       board.selectedId = id;
       board.selectedKind = "annotation";
       board.selectedColumnId = columnId;
       board.activeColumnId = columnId;
-      refreshAllOverlays();
+      if (!same) refreshAllOverlays();
     },
     onItemChange: (id, patch) => {
       const item = findItem(board, id);
       if (!item) return;
       Object.assign(item, patch);
       board.dirty = true;
-      if (patch && ("covered" in patch || "checked" in patch || "text" in patch)) {
+      if (patch && ("covered" in patch || "checked" in patch || "text" in patch || "x" in patch || "y" in patch)) {
+        refreshWorldSize(board);
+        applyWorldSize(rootEl, board);
         refreshAllOverlays();
       }
       schedulePersist();
@@ -272,13 +307,19 @@ function makeViewHandlers() {
 async function remountAllColumns() {
   destroyMounts();
   if (!board || !rootEl) return;
-  normalizeWidthFracs(board);
+  ensureBoardV2(board);
   rebuildColumns(rootEl, board, makeViewHandlers());
+  applyCameraDom(rootEl, board);
+  applyWorldSize(rootEl, board);
+  setHitTestCamera(rootEl, board.camera);
   syncBoardEmpty(rootEl, board);
+  syncHandButton(rootEl, board);
+  syncBoardModeChrome();
 
   for (const col of board.columns) {
     await mountOneColumn(col);
   }
+  refreshVisibleAll();
 }
 
 async function mountOneColumn(col) {
@@ -286,8 +327,9 @@ async function mountOneColumn(col) {
   const els = getColumnElements(rootEl, col.id);
   if (!els?.scrollEl || !els?.pagesEl || !col.pdfDoc) return;
 
+  // Visibility root = board viewport (no inner scroll); pages stack in world space.
   const mount = await mountColumnPages({
-    scrollEl: els.scrollEl,
+    scrollEl: rootEl,
     pagesEl: els.pagesEl,
     pdfDoc: col.pdfDoc,
     zoom: col.zoom,
@@ -295,16 +337,18 @@ async function mountOneColumn(col) {
     columnId: col.id,
     onPageInfo: (info) => {
       col.pageInfo = info;
+      refreshWorldSize(board);
+      applyWorldSize(rootEl, board);
     },
     onOverlayReady: (page, overlay) => wireOverlay(col.id, page, overlay),
     onVisibleChange: () => renderColumnOverlays(rootEl, board, col.id, makeViewHandlers()),
   });
   columnMounts.set(col.id, mount);
-  els.scrollEl.scrollTop = col.scrollTop || 0;
-  els.scrollEl.addEventListener("scroll", () => {
-    col.scrollTop = els.scrollEl.scrollTop;
-  }, { passive: true });
   renderColumnOverlays(rootEl, board, col.id, makeViewHandlers());
+}
+
+function refreshVisibleAll() {
+  for (const [, m] of columnMounts) m.refreshVisible?.();
 }
 
 function destroyMounts() {
@@ -325,23 +369,29 @@ async function sha256Column(col) {
   return col.pdfFingerprint;
 }
 
-export async function addPdfFile(file) {
+export async function addPdfFile(file, hit = null) {
   if (!board) return;
   try {
     const buf = await file.arrayBuffer();
-    await addPdfBytes(file.name || "document.pdf", buf);
+    await addPdfBytes(file.name || "document.pdf", buf, hit);
   } catch (error) {
     hooks?.handleError?.(error, "Could not add PDF to board.");
   }
 }
 
-export async function addPdfBytes(pdfName, arrayBuffer) {
+export async function addPdfBytes(pdfName, arrayBuffer, hit = null) {
   if (!board) await enterBoardMode();
   const bytes = arrayBuffer.slice(0);
+  const pose =
+    hit?.kind === "board"
+      ? { x: hit.x, y: hit.y, width: 520 }
+      : nextObjectPose(board);
   const col = createColumn({
     pdfName,
     pdfBytes: bytes,
-    widthFrac: board.columns.length ? 0.35 : 1,
+    x: pose.x,
+    y: pose.y,
+    width: pose.width,
   });
   await ensurePdfDoc(col);
   await sha256Column(col);
@@ -349,12 +399,12 @@ export async function addPdfBytes(pdfName, arrayBuffer) {
   pushBoardHistory(board);
   board.columns.push(col);
   board.activeColumnId = col.id;
-  normalizeWidthFracs(board);
+  refreshWorldSize(board);
   await remountAllColumns();
   renderFreeformItems(rootEl, board, makeViewHandlers());
   syncBoardEmpty(rootEl, board);
   schedulePersist();
-  hooks?.status?.(`Added “${pdfName}” as a column.`);
+  hooks?.status?.(`Added “${pdfName}” to the board.`);
 }
 
 async function closeColumn(id) {
@@ -375,12 +425,8 @@ async function closeColumn(id) {
 }
 
 async function applyColumnZoom(col, newZoom) {
-  const oldZoom = Number(col.zoom) || 1.25;
   const next = Math.max(0.5, Math.min(3, Number(newZoom) || 1.25));
-  const scale = next / oldZoom;
-  if (Number.isFinite(scale) && scale !== 1) {
-    col.annotations = scaleAnnotationList(col.annotations, scale);
-  }
+  // Phase 1: column annotations are page points — zoom is camera only.
   col.zoom = next;
   board.activeColumnId = col.id;
   const mount = columnMounts.get(col.id);
@@ -402,19 +448,368 @@ async function zoomColumn(id, dir) {
 
 export async function zoomActiveBoardColumn(dir) {
   if (!board) return false;
-  const col = getActiveColumn(board);
-  if (!col) return false;
-  await zoomColumn(col.id, dir);
+  // Toolbar +/- zooms the shared camera (OneNote-beat: one scroll surface).
+  zoomBoardCamera(dir > 0 ? 1.12 : 1 / 1.12);
   return true;
 }
 
 export async function setActiveBoardColumnZoom(zoom) {
   if (!board) return false;
-  const col = getActiveColumn(board);
-  if (!col) return false;
-  await applyColumnZoom(col, zoom);
+  const rect = rootEl.getBoundingClientRect();
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
+  board.camera = zoomCameraAtClient(board.camera, cx, cy, zoom, rect);
+  flushCameraDom();
   return true;
 }
+
+function schedulePersist({ markDirty = true } = {}) {
+  if (!board) return;
+  if (markDirty) board.dirty = true;
+  const gen = boardGeneration;
+  const boardRef = board;
+  clearTimeout(persistTimer);
+  persistTimer = setTimeout(() => {
+    if (gen !== boardGeneration || board !== boardRef) return;
+    persistBoardSession(boardRef).catch(() => {});
+  }, 1200);
+  clearTimeout(driveTimer);
+  driveTimer = setTimeout(() => {
+    if (gen !== boardGeneration || board !== boardRef) return;
+    if (!markDirty && !boardRef.dirty) return;
+    hooks?.scheduleDriveSave?.();
+  }, 5000);
+}
+
+export async function flushBoardPersist() {
+  if (!board) return;
+  await persistBoardSession(board);
+}
+
+function syncBoardModeChrome() {
+  if (!rootEl || !board) return;
+  rootEl.classList.toggle("board-hand", board.interactionMode === "hand" || spaceDown);
+  syncHandButton(rootEl, board);
+}
+
+function updateBoardStatus() {
+  if (!board) return;
+  const mode =
+    board.interactionMode === "hand" || spaceDown
+      ? "Hand"
+      : (hooks?.getTool?.() || "select");
+  const label = typeof mode === "string" ? mode : "select";
+  hooks?.status?.(
+    `Board · ${label.charAt(0).toUpperCase()}${label.slice(1)} · ${board.columns.length} PDF(s) · scroll to move · Ctrl+scroll or +/− to zoom`,
+  );
+}
+
+function flushCameraDom({ settle = false } = {}) {
+  if (!board || !rootEl) return;
+  setHitTestCamera(rootEl, board.camera);
+  applyCameraDom(rootEl, board);
+  // During pan/zoom motion: only update transform (no raster thrash).
+  if (cameraMoving && !settle) return;
+  if (!cameraRaf) {
+    cameraRaf = requestAnimationFrame(() => {
+      cameraRaf = 0;
+      refreshVisibleAll();
+    });
+  }
+}
+
+function zoomBoardCamera(factor, clientX, clientY) {
+  if (!board || !rootEl) return;
+  const rect = rootEl.getBoundingClientRect();
+  const cx = Number.isFinite(clientX) ? clientX : rect.left + rect.width / 2;
+  const cy = Number.isFinite(clientY) ? clientY : rect.top + rect.height / 2;
+  const next = clampScale((board.camera.scale || 1) * factor);
+  board.camera = zoomCameraAtClient(board.camera, cx, cy, next, rect);
+  flushCameraDom();
+  schedulePersist({ markDirty: false });
+}
+
+function fitAllCamera({ animate = false } = {}) {
+  if (!board || !rootEl) return;
+  refreshWorldSize(board);
+  applyWorldSize(rootEl, board);
+  const bounds = computeWorldBounds(board);
+  const rect = rootEl.getBoundingClientRect();
+  const next = fitCameraToBounds(bounds, rect.width, rect.height, { padding: 56, maxScale: 1.25 });
+  board.camera = next;
+  flushCameraDom();
+  schedulePersist({ markDirty: false });
+  updateBoardStatus();
+}
+
+function toggleHandMode() {
+  if (!board) return;
+  board.interactionMode = board.interactionMode === "hand" ? "select" : "hand";
+  syncBoardModeChrome();
+  updateBoardStatus();
+}
+
+function beginCameraPan(event) {
+  if (!board || !rootEl) return;
+  event.preventDefault();
+  const pid = event.pointerId;
+  let lastX = event.clientX;
+  let lastY = event.clientY;
+  rootEl.classList.add("board-panning");
+  cameraMoving = true;
+  try {
+    rootEl.setPointerCapture(pid);
+  } catch {
+    /* ignore */
+  }
+  const move = (e) => {
+    if (e.pointerId !== pid) return;
+    const dx = e.clientX - lastX;
+    const dy = e.clientY - lastY;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    board.camera = panCamera(board.camera, dx, dy);
+    flushCameraDom();
+  };
+  const up = (e) => {
+    if (e && e.pointerId !== pid) return;
+    rootEl.removeEventListener("pointermove", move);
+    rootEl.removeEventListener("pointerup", up);
+    rootEl.removeEventListener("pointercancel", up);
+    rootEl.classList.remove("board-panning");
+    cameraMoving = false;
+    flushCameraDom({ settle: true });
+    schedulePersist({ markDirty: false });
+  };
+  rootEl.addEventListener("pointermove", move);
+  rootEl.addEventListener("pointerup", up);
+  rootEl.addEventListener("pointercancel", up);
+}
+
+function beginObjectDrag(event, columnId) {
+  if (!board || board.interactionMode === "hand") return;
+  const col = board.columns.find((c) => c.id === columnId);
+  if (!col) return;
+  event.preventDefault();
+  event.stopPropagation();
+  pushBoardHistory(board);
+  const pid = event.pointerId;
+  const startX = event.clientX;
+  const startY = event.clientY;
+  const origX = col.x;
+  const origY = col.y;
+  const snap = !(event.shiftKey);
+  const grid = 24;
+  const move = (e) => {
+    if (e.pointerId !== pid) return;
+    const s = Math.max(board.camera.scale || 1, 0.001);
+    let nx = origX + (e.clientX - startX) / s;
+    let ny = origY + (e.clientY - startY) / s;
+    if (snap && !e.shiftKey) {
+      nx = Math.round(nx / grid) * grid;
+      ny = Math.round(ny / grid) * grid;
+    }
+    col.x = nx;
+    col.y = ny;
+    applyColumnWidths(rootEl, board);
+  };
+  const up = (e) => {
+    if (e && e.pointerId !== pid) return;
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    refreshWorldSize(board);
+    applyWorldSize(rootEl, board);
+    schedulePersist();
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+}
+
+function beginObjectResize(event, columnId) {
+  const col = board?.columns.find((c) => c.id === columnId);
+  if (!col) return;
+  event.preventDefault();
+  const pid = event.pointerId;
+  const startX = event.clientX;
+  const origW = col.width || 520;
+  const move = (e) => {
+    if (e.pointerId !== pid) return;
+    const s = Math.max(board.camera.scale || 1, 0.001);
+    col.width = Math.max(240, origW + (e.clientX - startX) / s);
+    applyColumnWidths(rootEl, board);
+  };
+  const up = async (e) => {
+    if (e && e.pointerId !== pid) return;
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    // Remount pages at new display width: scale pageZoom so content fits width roughly
+    const info0 = col.pageInfo?.[0];
+    if (info0?.width && col.width) {
+      const baseZoom = col.zoom || 1.25;
+      const layoutAtZoom1 = info0.width / baseZoom;
+      if (layoutAtZoom1 > 0) {
+        const target = (col.width - 32) / layoutAtZoom1;
+        await applyColumnZoom(col, Math.max(0.5, Math.min(3, target)));
+      }
+    }
+    refreshWorldSize(board);
+    applyWorldSize(rootEl, board);
+    schedulePersist();
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+}
+
+function wireBoardCamera() {
+  /** @type {Map<number, {x:number,y:number}>} */
+  const touches = new Map();
+  let pinchStartDist = 0;
+  let pinchStartScale = 1;
+  let lastPinchMid = null;
+
+  const onWheel = (event) => {
+    if (!isBoardMode() || !board) return;
+    event.preventDefault();
+    event.stopPropagation();
+    cameraMoving = true;
+    if (event.ctrlKey || event.metaKey) {
+      // Ctrl+wheel (and trackpad pinch, which Chromium reports as ctrl+wheel) zooms at the cursor.
+      const factor = event.deltaY < 0 ? 1.08 : 1 / 1.08;
+      zoomBoardCamera(factor, event.clientX, event.clientY);
+    } else {
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rootEl.clientHeight : 1;
+      let dx = event.deltaX * unit;
+      let dy = event.deltaY * unit;
+      if (event.shiftKey && !dx) {
+        dx = dy;
+        dy = 0;
+      }
+      board.camera = panCamera(board.camera, -dx, -dy);
+      flushCameraDom();
+      schedulePersist({ markDirty: false });
+    }
+    clearTimeout(onWheel._settle);
+    onWheel._settle = setTimeout(() => {
+      cameraMoving = false;
+      flushCameraDom({ settle: true });
+    }, 140);
+  };
+  const onKeyDown = (event) => {
+    if (!isBoardMode() || !board) return;
+    if (event.target?.closest?.("input,textarea,[contenteditable=true]")) return;
+    if (event.code === "Space" && !event.repeat) {
+      spaceDown = true;
+      syncBoardModeChrome();
+      event.preventDefault();
+    }
+    if (event.key === "h" || event.key === "H") toggleHandMode();
+    if (event.key === "v" || event.key === "V") setBoardInteractionMode("select");
+    if (event.key === "0") fitAllCamera({ animate: true });
+    if (event.key === "+" || event.key === "=") zoomBoardCamera(1.12);
+    if (event.key === "-" || event.key === "_") zoomBoardCamera(1 / 1.12);
+    if (board.selectedKind === "item" && board.selectedId && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
+      const item = findItem(board, board.selectedId);
+      if (item) {
+        event.preventDefault();
+        const step = event.shiftKey ? 24 : 4;
+        if (event.key === "ArrowLeft") item.x -= step;
+        if (event.key === "ArrowRight") item.x += step;
+        if (event.key === "ArrowUp") item.y -= step;
+        if (event.key === "ArrowDown") item.y += step;
+        renderFreeformItems(rootEl, board, makeViewHandlers());
+        schedulePersist();
+      }
+    }
+  };
+  const onKeyUp = (event) => {
+    if (event.code === "Space") {
+      spaceDown = false;
+      syncBoardModeChrome();
+    }
+  };
+  const onTouchStart = (event) => {
+    if (!isBoardMode() || !board) return;
+    for (const t of event.changedTouches) touches.set(t.identifier, { x: t.clientX, y: t.clientY });
+    if (touches.size === 2) {
+      const pts = [...touches.values()];
+      pinchStartDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
+      pinchStartScale = board.camera.scale || 1;
+      lastPinchMid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+      cameraMoving = true;
+    }
+  };
+  const onTouchMove = (event) => {
+    if (!isBoardMode() || !board || touches.size < 2) return;
+    event.preventDefault();
+    for (const t of event.changedTouches) touches.set(t.identifier, { x: t.clientX, y: t.clientY });
+    const pts = [...touches.values()];
+    if (pts.length < 2) return;
+    const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
+    const midX = (pts[0].x + pts[1].x) / 2;
+    const midY = (pts[0].y + pts[1].y) / 2;
+    const next = clampScale(pinchStartScale * (dist / pinchStartDist));
+    const rect = rootEl.getBoundingClientRect();
+    board.camera = zoomCameraAtClient(board.camera, midX, midY, next, rect);
+    if (lastPinchMid) {
+      board.camera = panCamera(board.camera, midX - lastPinchMid.x, midY - lastPinchMid.y);
+    }
+    lastPinchMid = { x: midX, y: midY };
+    flushCameraDom();
+  };
+  const onTouchEnd = (event) => {
+    for (const t of event.changedTouches) touches.delete(t.identifier);
+    if (touches.size < 2) {
+      lastPinchMid = null;
+      if (cameraMoving) {
+        cameraMoving = false;
+        flushCameraDom({ settle: true });
+        schedulePersist({ markDirty: false });
+      }
+    }
+  };
+  rootEl.addEventListener("wheel", onWheel, { passive: false });
+  rootEl.addEventListener("touchstart", onTouchStart, { passive: true });
+  rootEl.addEventListener("touchmove", onTouchMove, { passive: false });
+  rootEl.addEventListener("touchend", onTouchEnd);
+  rootEl.addEventListener("touchcancel", onTouchEnd);
+  window.addEventListener("keydown", onKeyDown);
+  window.addEventListener("keyup", onKeyUp);
+  return () => {
+    rootEl.removeEventListener("wheel", onWheel);
+    rootEl.removeEventListener("touchstart", onTouchStart);
+    rootEl.removeEventListener("touchmove", onTouchMove);
+    rootEl.removeEventListener("touchend", onTouchEnd);
+    rootEl.removeEventListener("touchcancel", onTouchEnd);
+    window.removeEventListener("keydown", onKeyDown);
+    window.removeEventListener("keyup", onKeyUp);
+  };
+}
+
+export function setBoardInteractionMode(mode) {
+  if (!board) return;
+  board.interactionMode = mode === "hand" ? "hand" : "select";
+  syncBoardModeChrome();
+  updateBoardStatus();
+}
+
+export function getBoardSourcePath() {
+  return board?.boardSourcePath || "";
+}
+
+export function setBoardSourcePath(path) {
+  if (!board) return;
+  board.boardSourcePath = path || "";
+}
+
+/**
+ * Build PDF bytes for Save (same button as single-doc).
+ */
+export async function exportBoardPdfBytes() {
+  if (!board) throw new Error("No board open.");
+  return buildBoardPdfBytes(board);
+}
+
+export { fitAllCamera, toggleHandMode, zoomBoardCamera };
 
 function placeImage(payload, hit) {
   if (!board) return;
@@ -434,18 +829,23 @@ function placeAtHit(hit, partial) {
   if (hit?.kind === "page") {
     const col = board.columns.find((c) => c.id === hit.columnId);
     if (!col) return placeFreeform(hit, partial, id);
+    const z = Math.max(Number(col.zoom) || 1, 0.01);
     const ann = cleanPageAnnotation({
       id,
       page: hit.page,
-      x: hit.x,
-      y: hit.y,
+      x: hit.x / z,
+      y: hit.y / z,
       ...partial,
+      ...(Number.isFinite(partial?.w) ? { w: partial.w / z } : {}),
+      ...(Number.isFinite(partial?.h) ? { h: partial.h / z } : {}),
+      ...(Number.isFinite(partial?.fontSize) ? { fontSize: partial.fontSize / z } : {}),
+      ...(Number.isFinite(partial?.stroke) ? { stroke: partial.stroke / z } : {}),
     });
     if (!ann) return;
     // Center-ish for images
     if (ann.type === "image" || ann.type === "signature") {
-      ann.x = Math.max(0, hit.x - ann.w / 2);
-      ann.y = Math.max(0, hit.y - ann.h / 2);
+      ann.x = Math.max(0, hit.x / z - ann.w / 2);
+      ann.y = Math.max(0, hit.y / z - ann.h / 2);
     }
     col.annotations.push(ann);
     board.selectedId = id;
@@ -456,6 +856,8 @@ function placeAtHit(hit, partial) {
   } else {
     placeFreeform(hit, partial, id);
   }
+  refreshWorldSize(board);
+  applyWorldSize(rootEl, board);
   schedulePersist();
 }
 
@@ -510,10 +912,13 @@ function placeWithTool(tool, hit) {
 
 function onBoardPointerDown(event) {
   if (!board || !isBoardMode()) return;
-  if (event.target.closest(".ann") || event.target.closest(".boardColumnChrome") || event.target.closest(".boardGutter")) {
+  if (event.button === 1 || spaceDown || board.interactionMode === "hand") {
+    beginCameraPan(event);
     return;
   }
-  // Page overlays have their own handler
+  if (event.target.closest(".ann") || event.target.closest(".boardColumnChrome") || event.target.closest(".boardCamToolbar")) {
+    return;
+  }
   if (event.target.closest(".overlay")) return;
   if (!shouldAcceptInkPointer(event)) return;
   if (event.pointerType === "pen") {
@@ -549,6 +954,10 @@ function wireOverlay(columnId, page, overlay) {
   overlay.style.touchAction = overlayTouchActionForTool(hooks?.getTool?.() || "select");
   overlay.addEventListener("pointerdown", (event) => {
     if (event.target !== overlay) return;
+    if (event.button === 1 || spaceDown || board.interactionMode === "hand") {
+      beginCameraPan(event);
+      return;
+    }
     if (!shouldAcceptInkPointer(event)) return;
     if (event.pointerType === "pen") {
       cancelActiveBoardInk();
@@ -557,12 +966,13 @@ function wireOverlay(columnId, page, overlay) {
     board.activeColumnId = columnId;
     const tool = hooks?.getTool?.() || "select";
     const rect = overlay.getBoundingClientRect();
+    const s = Math.max(board.camera?.scale || 1, 0.001);
     const hit = {
       kind: "page",
       columnId,
       page,
-      x: event.clientX - rect.left,
-      y: event.clientY - rect.top,
+      x: (event.clientX - rect.left) / s,
+      y: (event.clientY - rect.top) / s,
     };
 
     if (tool === "select") {
@@ -621,7 +1031,14 @@ function beginDraw(event, hit) {
       const shell = colEls?.pagesEl?.querySelector(`.pageShell[data-page="${hit.page}"]`);
       if (shell) {
         const r = shell.getBoundingClientRect();
-        h = { kind: "page", columnId: hit.columnId, page: hit.page, x: e.clientX - r.left, y: e.clientY - r.top };
+        const s = Math.max(board.camera?.scale || 1, 0.001);
+        h = {
+          kind: "page",
+          columnId: hit.columnId,
+          page: hit.page,
+          x: (e.clientX - r.left) / s,
+          y: (e.clientY - r.top) / s,
+        };
       }
     } else {
       h = boardSpaceFromClient(e.clientX, e.clientY, rootEl);
@@ -661,7 +1078,9 @@ function beginDraw(event, hit) {
     };
     if (isPage) {
       const col = board.columns.find((c) => c.id === hit.columnId);
-      const ann = cleanPageAnnotation({ id, page: hit.page, ...partial });
+      const layoutAnn = { id, page: hit.page, ...partial };
+      const pageAnn = annotationToPage(layoutAnn, col?.zoom || 1);
+      const ann = cleanPageAnnotation(pageAnn);
       if (ann && col) {
         // remove preview if added
         col.annotations = col.annotations.filter((a) => a.id !== id);
@@ -719,12 +1138,15 @@ function previewDrawing(id, hit, points, color, stroke) {
   if (hit?.kind === "page") {
     const col = board.columns.find((c) => c.id === hit.columnId);
     if (!col) return;
+    const layoutAnn = { id, type: "drawing", page: hit.page, points: [...points], color, stroke, ...bounds };
+    const pageAnn = annotationToPage(layoutAnn, col.zoom || 1);
     let ann = col.annotations.find((a) => a.id === id);
     if (!ann) {
-      ann = { id, type: "drawing", page: hit.page, points: [], color, stroke, ...bounds };
+      ann = { ...pageAnn };
       col.annotations.push(ann);
+    } else {
+      Object.assign(ann, pageAnn);
     }
-    Object.assign(ann, bounds, { points: [...points], color, stroke });
     renderColumnOverlays(rootEl, board, col.id, makeViewHandlers());
   } else {
     let item = board.items.find((i) => i.id === id);
@@ -759,9 +1181,12 @@ function beginDragRect(event, hit, type) {
               : { text: "", fontSize: hooks.getSize?.() || 13 };
 
   const isPage = start?.kind === "page";
+  const colZoom = isPage
+    ? (board.columns.find((c) => c.id === start.columnId)?.zoom || 1)
+    : 1;
   if (isPage) {
     const col = board.columns.find((c) => c.id === start.columnId);
-    const ann = cleanPageAnnotation({
+    const layoutAnn = {
       id,
       type,
       page: start.page,
@@ -770,7 +1195,8 @@ function beginDragRect(event, hit, type) {
       w: 1,
       h: 1,
       ...extra,
-    });
+    };
+    const ann = cleanPageAnnotation(annotationToPage(layoutAnn, colZoom));
     if (ann && col) col.annotations.push(ann);
   } else {
     const item = cleanBoardItem({
@@ -793,13 +1219,18 @@ function beginDragRect(event, hit, type) {
       );
       if (!shell) return;
       const r = shell.getBoundingClientRect();
-      cur = { x: e.clientX - r.left, y: e.clientY - r.top };
+      const s = Math.max(board.camera?.scale || 1, 0.001);
+      cur = { x: (e.clientX - r.left) / s, y: (e.clientY - r.top) / s };
       const ann = board.columns.find((c) => c.id === start.columnId)?.annotations.find((a) => a.id === id);
       if (!ann) return;
-      ann.x = Math.min(start.x, cur.x);
-      ann.y = Math.min(start.y, cur.y);
-      ann.w = Math.max(4, Math.abs(cur.x - start.x));
-      ann.h = Math.max(4, Math.abs(cur.y - start.y));
+      const layout = {
+        x: Math.min(start.x, cur.x),
+        y: Math.min(start.y, cur.y),
+        w: Math.max(4, Math.abs(cur.x - start.x)),
+        h: Math.max(4, Math.abs(cur.y - start.y)),
+      };
+      const pageGeom = annotationToPage(layout, colZoom);
+      Object.assign(ann, pageGeom);
       renderColumnOverlays(rootEl, board, start.columnId, makeViewHandlers());
     } else {
       cur = boardSpaceFromClient(e.clientX, e.clientY, rootEl);
@@ -819,6 +1250,10 @@ function beginDragRect(event, hit, type) {
     board.selectedId = id;
     board.selectedKind = isPage ? "annotation" : "item";
     board.selectedColumnId = isPage ? start.columnId : null;
+    if (!isPage) {
+      refreshWorldSize(board);
+      applyWorldSize(rootEl, board);
+    }
     schedulePersist();
   };
   window.addEventListener("pointermove", move);
@@ -888,27 +1323,4 @@ export function boardDeleteSelected() {
 
 export function getActiveColumnForExport() {
   return getActiveColumn(board);
-}
-
-function schedulePersist({ markDirty = true } = {}) {
-  if (!board) return;
-  if (markDirty) board.dirty = true;
-  const gen = boardGeneration;
-  const boardRef = board;
-  clearTimeout(persistTimer);
-  persistTimer = setTimeout(() => {
-    if (gen !== boardGeneration || board !== boardRef) return;
-    persistBoardSession(boardRef).catch(() => {});
-  }, 600);
-  clearTimeout(driveTimer);
-  driveTimer = setTimeout(() => {
-    if (gen !== boardGeneration || board !== boardRef) return;
-    if (!markDirty && !boardRef.dirty) return;
-    hooks?.scheduleDriveSave?.();
-  }, 4000);
-}
-
-export async function flushBoardPersist() {
-  if (!board) return;
-  await persistBoardSession(board);
 }

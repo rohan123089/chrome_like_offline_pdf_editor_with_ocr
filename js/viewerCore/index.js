@@ -84,6 +84,7 @@ export {
   computeFitWidthZoom,
   computeFitPageZoom,
   computeCenteredScrollLeft,
+  computeShellCenterScrollLeft,
   computeShellScrollTop,
   shouldCenterHorizontally,
   computePreservedScrollTop,
@@ -116,5 +117,8 @@ export {
   recordViewportCenterAnchor,
   scrollToKeepFocal,
   restoreZoomAnchorAfterResize,
+  capturePageAnchor,
+  restorePageAnchor,
+  easeResidualOffset,
   attachInteractiveZoom,
 } from "../interactiveZoom.js";

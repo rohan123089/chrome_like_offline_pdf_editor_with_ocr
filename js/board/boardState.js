@@ -1,8 +1,9 @@
 /**
- * Board mode state: locked PDF columns + freeform board items.
+ * Board mode state: free PDF objects on infinite paper + freeform items.
+ * columns[] retained as the PDF-object array (v2 adds x/y/width/camera).
  */
 
-import { mapInkPoint } from "../core/stylus.js";
+import { defaultCamera, defaultWorld, DEFAULT_OBJECT_WIDTH, computeWorldBounds } from "./boardCamera.js";
 
 export function uid() {
   return crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -49,24 +50,9 @@ export function getDetachedColumnPayload(id) {
   return detachedColumnPayloads.get(id) || null;
 }
 
-/** Scale annotation/item geometry by zoom ratio (mirror of main-viewer scaleAnnotations). */
-export function scaleAnnotationList(annotations, scale) {
-  if (!Number.isFinite(scale) || scale === 1) return annotations || [];
-  return (annotations || []).map((annotation) => {
-    const out = {
-      ...annotation,
-      x: annotation.x * scale,
-      y: annotation.y * scale,
-      w: annotation.w * scale,
-      h: annotation.h * scale,
-    };
-    if (annotation.stroke) out.stroke = annotation.stroke * scale;
-    if (Number.isFinite(annotation.fontSize)) out.fontSize = annotation.fontSize * scale;
-    if (annotation.points) {
-      out.points = annotation.points.map((p) => mapInkPoint(p, (pt) => ({ x: pt.x * scale, y: pt.y * scale })));
-    }
-    return out;
-  });
+/** Scale annotation/item geometry by zoom ratio — page-point model (no-op). */
+export function scaleAnnotationList(annotations, _scale) {
+  return annotations || [];
 }
 
 export function cleanPageAnnotation(ann) {
@@ -96,19 +82,24 @@ function normalizeGeom(obj) {
 
 export function createEmptyBoard(name = "Untitled board") {
   return {
+    boardVersion: 2,
     name,
     driveFolderId: null,
     driveBoardJsonId: null,
+    boardSourcePath: "",
+    camera: defaultCamera(),
+    world: defaultWorld(),
+    interactionMode: "select",
     columns: [],
     items: [],
     history: [],
     redoStack: [],
     selectedId: null,
-    selectedKind: null, // "item" | "annotation"
+    selectedKind: null,
     selectedColumnId: null,
     activeColumnId: null,
     dirty: false,
-    lastPointer: { x: 40, y: 40 },
+    lastPointer: { x: 40, y: 40, clientX: 0, clientY: 0 },
   };
 }
 
@@ -126,38 +117,129 @@ export function createColumn({
   pageInfo = [],
   drivePdfFileId = null,
   driveProjectFileId = null,
+  x = null,
+  y = null,
+  width = null,
 } = {}) {
   return {
     id,
+    type: "pdf",
     pdfName: pdfName || "document.pdf",
     pdfBytes,
     pdfDoc,
     pdfFingerprint,
     annotations: annotations.map(cleanPageAnnotation).filter(Boolean),
     zoom,
+    pageZoom: zoom,
     rotation,
     widthFrac,
-    scrollTop,
+    scrollTop: 0,
     pageInfo,
     drivePdfFileId,
     driveProjectFileId,
+    x: Number.isFinite(x) ? x : 80,
+    y: Number.isFinite(y) ? y : 80,
+    width: Number.isFinite(width) ? width : DEFAULT_OBJECT_WIDTH,
+  };
+}
+
+/**
+ * Ensure v2 fields; migrate v1 widthFrac columns → free objects left-to-right.
+ */
+export function ensureBoardV2(board) {
+  if (!board) return board;
+  if (!board.camera) board.camera = defaultCamera();
+  else {
+    board.camera.scale = Number(board.camera.scale) || 1;
+    board.camera.x = Number(board.camera.x) || 0;
+    board.camera.y = Number(board.camera.y) || 0;
+  }
+  if (!board.world) board.world = defaultWorld();
+  if (!board.interactionMode) board.interactionMode = "select";
+  if (board.boardSourcePath == null) board.boardSourcePath = "";
+  if (!Array.isArray(board.columns)) board.columns = [];
+  if (!Array.isArray(board.items)) board.items = [];
+
+  const needsLayout =
+    board.boardVersion !== 2 ||
+    board.columns.some((c) => !Number.isFinite(c.x) || !Number.isFinite(c.y) || !Number.isFinite(c.width));
+
+  if (needsLayout && board.columns.length) {
+    migrateColumnsToFreeObjects(board);
+  }
+
+  board.boardVersion = 2;
+  for (const col of board.columns) {
+    col.type = "pdf";
+    if (!Number.isFinite(col.width)) col.width = DEFAULT_OBJECT_WIDTH;
+    if (!Number.isFinite(col.x)) col.x = 80;
+    if (!Number.isFinite(col.y)) col.y = 80;
+    col.pageZoom = col.zoom = Number(col.zoom) || 1.25;
+    col.scrollTop = 0;
+  }
+  refreshWorldSize(board);
+  return board;
+}
+
+export function migrateColumnsToFreeObjects(board) {
+  const n = board.columns.length;
+  if (!n) return;
+  const gap = 48;
+  let cursorX = 80;
+  const baseY = 80;
+  const totalFrac = board.columns.reduce((s, c) => s + (Number(c.widthFrac) || 1 / n), 0) || n;
+  for (const col of board.columns) {
+    const frac = (Number(col.widthFrac) || 1 / n) / totalFrac;
+    const w = Math.max(280, Math.round(frac * 1400));
+    col.x = cursorX;
+    col.y = baseY;
+    col.width = w;
+    col.scrollTop = 0;
+    cursorX += w + gap;
+  }
+}
+
+export function refreshWorldSize(board) {
+  const b = computeWorldBounds(board);
+  board.world = {
+    width: Math.max(2400, b.width + Math.max(0, b.x)),
+    height: Math.max(1800, b.height + Math.max(0, b.y)),
+    originX: b.x,
+    originY: b.y,
+  };
+  return board.world;
+}
+
+export function nextObjectPose(board) {
+  const n = board.columns.length;
+  return {
+    x: 80 + (n % 4) * 40 + n * 24,
+    y: 80 + (n % 3) * 40,
+    width: DEFAULT_OBJECT_WIDTH,
   };
 }
 
 export function snapshotBoard(board) {
   return {
+    boardVersion: 2,
     name: board.name,
     driveFolderId: board.driveFolderId,
     driveBoardJsonId: board.driveBoardJsonId,
+    boardSourcePath: board.boardSourcePath || "",
+    camera: { ...board.camera },
+    world: { ...board.world },
+    interactionMode: board.interactionMode,
     columns: board.columns.map((c) => ({
       id: c.id,
+      type: "pdf",
       pdfName: c.pdfName,
       pdfFingerprint: c.pdfFingerprint,
       annotations: clone(c.annotations),
       zoom: c.zoom,
       rotation: c.rotation,
-      widthFrac: c.widthFrac,
-      scrollTop: c.scrollTop,
+      x: c.x,
+      y: c.y,
+      width: c.width,
       drivePdfFileId: c.drivePdfFileId,
       driveProjectFileId: c.driveProjectFileId,
     })),
@@ -195,11 +277,13 @@ function applySnapshotMeta(board, snap) {
   board.name = snap.name;
   board.driveFolderId = snap.driveFolderId;
   board.driveBoardJsonId = snap.driveBoardJsonId;
+  if (snap.boardSourcePath != null) board.boardSourcePath = snap.boardSourcePath;
+  if (snap.camera) board.camera = { ...snap.camera };
+  if (snap.world) board.world = { ...snap.world };
   board.items = snap.items || [];
   board.activeColumnId = snap.activeColumnId;
 
   const liveById = new Map(board.columns.map((c) => [c.id, c]));
-  // Keep payloads for columns that fall off the live set (undo of add).
   for (const col of board.columns) rememberColumnPayload(col);
 
   const nextColumns = [];
@@ -217,48 +301,34 @@ function applySnapshotMeta(board, snap) {
         annotations: colSnap.annotations || [],
         zoom: colSnap.zoom,
         rotation: colSnap.rotation,
-        widthFrac: colSnap.widthFrac,
-        scrollTop: colSnap.scrollTop,
         pageInfo: payload.pageInfo || [],
         drivePdfFileId: colSnap.drivePdfFileId,
         driveProjectFileId: colSnap.driveProjectFileId,
+        x: colSnap.x,
+        y: colSnap.y,
+        width: colSnap.width,
       });
       rememberColumnPayload(live);
     } else {
       live.pdfName = colSnap.pdfName;
       live.pdfFingerprint = colSnap.pdfFingerprint;
       live.annotations = (colSnap.annotations || []).map(cleanPageAnnotation).filter(Boolean);
-      live.zoom = colSnap.zoom;
+      live.zoom = live.pageZoom = colSnap.zoom;
       live.rotation = colSnap.rotation;
-      live.widthFrac = colSnap.widthFrac;
-      live.scrollTop = colSnap.scrollTop;
+      live.x = colSnap.x;
+      live.y = colSnap.y;
+      live.width = colSnap.width;
       live.drivePdfFileId = colSnap.drivePdfFileId;
       live.driveProjectFileId = colSnap.driveProjectFileId;
     }
     nextColumns.push(live);
   }
   board.columns = nextColumns;
+  ensureBoardV2(board);
 }
 
-export function normalizeWidthFracs(board) {
-  const n = board.columns.length;
-  if (!n) return;
-  const sum = board.columns.reduce((s, c) => s + (Number(c.widthFrac) || 0), 0);
-  if (sum <= 0.01) {
-    const eq = 1 / n;
-    board.columns.forEach((c) => {
-      c.widthFrac = eq;
-    });
-    return;
-  }
-  board.columns.forEach((c) => {
-    c.widthFrac = Math.max(0.12, (Number(c.widthFrac) || 1 / n) / sum);
-  });
-  const sum2 = board.columns.reduce((s, c) => s + c.widthFrac, 0);
-  board.columns.forEach((c) => {
-    c.widthFrac /= sum2;
-  });
-}
+/** @deprecated gutters removed */
+export function normalizeWidthFracs(_board) {}
 
 export function getActiveColumn(board) {
   if (!board.columns.length) return null;

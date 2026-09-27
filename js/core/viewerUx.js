@@ -63,14 +63,51 @@ export function resolveMostVisiblePage(shells, viewerTop, viewerBottom) {
 
 /**
  * Horizontal scroll offset that centers overflow content in the viewer.
- * Pair with #pages { width:max-content; min-width:100% } so overflow is not
- * clipped on the start edge by justify-items:center.
+ * Pair with #pages { width:max-content; min-width:100% } and .pageShell
+ * { margin-inline:auto } so fit-case centering is CSS, overflow uses scroll.
  */
 export function computeCenteredScrollLeft(scrollWidth, clientWidth) {
   const sw = Number(scrollWidth);
   const cw = Number(clientWidth);
   if (!Number.isFinite(sw) || !Number.isFinite(cw) || sw <= cw) return 0;
   return (sw - cw) / 2;
+}
+
+/**
+ * Absolute scrollLeft that centers `shell` in the viewer's content box (padding
+ * excluded). When content fits (max scroll 0), returns 0 — fit-case centering
+ * must come from CSS (margin-inline:auto on .pageShell), not scroll.
+ * @param {Pick<HTMLElement, "scrollLeft"|"scrollWidth"|"clientWidth"|"getBoundingClientRect">} viewerEl
+ * @param {Pick<HTMLElement, "getBoundingClientRect">} shell
+ */
+export function computeShellCenterScrollLeft(viewerEl, shell) {
+  if (!viewerEl || !shell) return 0;
+  const max = Math.max(0, (Number(viewerEl.scrollWidth) || 0) - (Number(viewerEl.clientWidth) || 0));
+  if (max <= 0) return 0;
+
+  const vRect = viewerEl.getBoundingClientRect?.();
+  const sRect = shell.getBoundingClientRect?.();
+  if (!vRect || !sRect) {
+    return computeCenteredScrollLeft(viewerEl.scrollWidth, viewerEl.clientWidth);
+  }
+
+  let padL = 0;
+  let padR = 0;
+  try {
+    const cs = typeof getComputedStyle === "function" ? getComputedStyle(viewerEl) : null;
+    padL = cs ? parseFloat(cs.paddingLeft) || 0 : 0;
+    padR = cs ? parseFloat(cs.paddingRight) || 0 : 0;
+  } catch {
+    padL = 0;
+    padR = 0;
+  }
+
+  const contentWidth = Math.max(0, (Number(viewerEl.clientWidth) || 0) - padL - padR);
+  const contentLeft = vRect.left + padL;
+  const shellOffsetInContent = sRect.left - contentLeft;
+  const desiredOffset = (contentWidth - sRect.width) / 2;
+  const next = (Number(viewerEl.scrollLeft) || 0) + (shellOffsetInContent - desiredOffset);
+  return Math.max(0, Math.min(max, next));
 }
 
 /**
@@ -255,7 +292,7 @@ export function resolveProjectMerge(localProject, driveProject) {
  */
 export function overlayTouchActionForTool(tool) {
   const t = String(tool || "select");
-  if (t === "draw" || t === "erase") return "none";
+  if (t === "draw" || t === "arrow" || t === "ellipse" || t === "erase") return "none";
   if (t === "redact" || t === "sticker" || t === "formtext" || t === "formcheck" || t === "sigfield") {
     return "none";
   }

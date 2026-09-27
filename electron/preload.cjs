@@ -26,6 +26,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
   savePdfFile(payload) {
     return ipcRenderer.invoke("save-pdf-file", payload);
   },
+  writePdfFile(payload) {
+    return ipcRenderer.invoke("write-pdf-file", payload);
+  },
   registerAsDefaultPdf() {
     return ipcRenderer.invoke("register-as-default-pdf");
   },
@@ -38,5 +41,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
   preferPdfiumViewer() {
     // Opt-in hint for renderer; app also auto-enables when electronAPI exists.
     return true;
+  },
+  agentDebugLog(payload) {
+    return ipcRenderer.invoke("agent-debug-log", payload);
   },
 });

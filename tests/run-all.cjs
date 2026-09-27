@@ -21,6 +21,9 @@ const NODE_SUITES = [
   { name: "pdfium-tile-math", file: "tests/pdfium-tile-math-tests.mjs" },
   { name: "viewer-core-sanity", file: "tests/viewer-core-sanity.mjs" },
   { name: "viewer-backend-workflow", file: "tests/viewer-backend-workflow-tests.mjs" },
+  { name: "document-space", file: "tests/document-space-tests.mjs" },
+  { name: "workflow-bug-hunt", file: "tests/workflow-bug-hunt-tests.mjs" },
+  { name: "zoom-tile-regression", file: "tests/zoom-tile-regression-tests.mjs" },
 ];
 
 const SUITES = [

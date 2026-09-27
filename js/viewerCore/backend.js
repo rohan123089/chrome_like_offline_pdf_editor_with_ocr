@@ -6,9 +6,9 @@
  * - `getPageSize(page)` returns layout CSS size of the page shell at the current view scale
  *   (width/height of `.pageShell` / `.overlay`). At scale=1 this equals pdf.js
  *   `page.getViewport({ scale: 1, rotation }).{width,height}` (“CSS points”).
- * - Annotation `x`/`y`/`w`/`h` (and ink points) are **page-local CSS px** in that same
- *   layout space (origin = page top-left, Y down). They scale with zoom via app.js
- *   `scaleAnnotations` today — backends must keep overlays sized so those numbers line up.
+ * - Annotation `x`/`y`/`w`/`h` (and ink points) are **page-local points at zoom=1**
+ *   (origin = page top-left, Y down). View zoom is a camera: DOM uses pagePt × zoom.
+ *   Do not mutate annotation geometry on zoom.
  * - Client coords are viewport/`getBoundingClientRect` pixels (DOM clientX/clientY).
  *
  * @typedef {object} ViewTransform

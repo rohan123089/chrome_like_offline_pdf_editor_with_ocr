@@ -32,9 +32,30 @@ Run this checklist against at least three PDFs:
 3. Add an annotation and export; confirm the PDF downloads.
 4. Desktop: More → Open PDF / HTML picks `.html` via the native dialog and converts.
 
-## Failure/Recovery Checks
-1. Import malformed JSON and verify an actionable status message appears.
-2. Trigger export without loaded PDF and verify guarded alert.
-3. Confirm OCR buttons are disabled with explanatory tooltip when OCR engines are unavailable.
-4. Confirm search gracefully handles no matches.
-5. Confirm Cancel OCR stops a long OCR All run.
+## Board as infinite paper (Feel vs OneNote)
+
+Board mode is one camera over infinite paper — **not** nested column scrollers.
+
+### Feel vs OneNote (must pass on packaged Electron)
+1. Drag-pan a 2-PDF board for 5s — no stutter, no ink lag, no layout jump.
+2. Scroll wheel moves the board up/down (Shift+scroll sideways); Ctrl+scroll under a note zooms and the note stays under the cursor.
+3. Switch Draw → Hand → Draw — zero accidental strokes while panning (Space or Hand tool).
+4. Zoom to 25%, pan across both PDFs — still responsive.
+
+### Save = same as PDF
+1. New Board → add 2 PDFs → edit → **Save** (same `#saveAsPdfBtn`).
+2. Electron with known path: Save overwrites `boardSourcePath` with a concatenated PDF.
+3. No path / browser: Download or Save As picker — identical to single-doc.
+4. Drive sync is background only — Save must not require Drive.
+5. Reopen the saved file as a normal PDF in single-doc mode; re-enter Board restores layout from session/`board.json`.
+
+### Controls
+- **Scroll** moves the board (Shift+scroll = sideways) · **Ctrl+scroll** / trackpad pinch = cursor-anchored zoom · **+/−** keys or toolbar buttons zoom
+- **H** Hand · **V** Select · **Space** temporary drag-pan · **0** Fit all
+- PDF objects: drag title chrome to move (snap to dot grid; Shift disables); corner resize
+- No inner `overflow:auto` on PDF page stacks — camera reaches lower pages
+
+### Session / migrate
+1. Cold: New Board → 2 PDFs → zoom out → pan → draw beside → reload → layout + ink + camera restored
+2. v1 column session (`widthFrac`) migrates once to free objects on load
+

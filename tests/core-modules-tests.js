@@ -46,4 +46,21 @@ await test("account mock sign-in/out", () => {
   assert(getCurrentAccount() === null, "sign out should clear account");
 });
 
+await test("fileAccess helpers expose save capability checks", async () => {
+  const {
+    canUseFileSystemAccess,
+    canUseSaveFilePicker,
+    canSaveInPlace,
+    ensureReadWritePermission,
+    fileFromDataTransfer,
+  } = await import("../js/core/fileAccess.js");
+  assert(typeof canUseFileSystemAccess() === "boolean");
+  assert(typeof canUseSaveFilePicker() === "boolean");
+  assert(canSaveInPlace({}) === (canUseSaveFilePicker() || Boolean(window.electronAPI?.savePdfFile)));
+  assert(canSaveInPlace({ fileHandle: { createWritable: () => {} } }) === true);
+  assert((await ensureReadWritePermission(null)) === false);
+  assert((await ensureReadWritePermission({ createWritable: () => {} })) === true);
+  assert((await fileFromDataTransfer(null)) === null);
+});
+
 finish("core-modules");

@@ -4,9 +4,10 @@
  * Overlay annotations stay in CSS-pt page space (origin = page top-left, Y down),
  * matching ViewerBackend + app.js overlays. Raster tiles are an underlay only.
  *
- * Pdfium page space is PDF points with origin bottom-left, Y up. Device bitmaps
- * use top-left, Y down. Tile matrices therefore scale by (zoom * dpr) and set
- * d = -scale with f = pageHeightPts * scale - originY (see tileRenderMatrix).
+ * Device bitmaps use top-left, Y down. Empirically, FPDF_RenderPageBitmapWithMatrix
+ * in @embedpdf/pdfium matches classic FPDF_RenderPageBitmap when using a positive-d
+ * scale matrix (d = +scale, f = -originY). Manual PDF Y-flip (d = -scale) double-flips
+ * and produces upside-down tiles — see tests/pdfium-matrix-probe.mjs.
  */
 
 import {
@@ -186,10 +187,11 @@ export function tilesForVisiblePage(opts) {
 }
 
 /**
- * FS_MATRIX mapping PDF page space → tile bitmap device space.
+ * FS_MATRIX mapping page space → tile bitmap device space for
+ * FPDF_RenderPageBitmapWithMatrix.
  *
- * Y-flip: PDF Y↑ bottom-left → bitmap Y↓ top-left via d = -scale and
- * f = pageHeightPts * scale - originY.
+ * Use positive d (+scale) so orientation matches FPDF_RenderPageBitmap.
+ * Translate by tile origin: e = -originX, f = -originY.
  *
  * @param {{ pageWidthPts: number, pageHeightPts: number, scale: number, originX: number, originY: number }} opts
  * @returns {{ a: number, b: number, c: number, d: number, e: number, f: number }}
@@ -198,14 +200,13 @@ export function tileRenderMatrix(opts) {
   const scale = Number(opts.scale);
   const ox = Number(opts.originX) || 0;
   const oy = Number(opts.originY) || 0;
-  const pageH = Number(opts.pageHeightPts);
   return {
     a: scale,
     b: 0,
     c: 0,
-    d: -scale,
+    d: scale,
     e: -ox,
-    f: pageH * scale - oy,
+    f: -oy,
   };
 }
 

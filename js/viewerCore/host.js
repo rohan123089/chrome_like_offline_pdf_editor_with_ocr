@@ -28,11 +28,10 @@ export function createViewerHost(partial = {}) {
       : (page) => {
           const n = Number(page);
           if (!Number.isFinite(n)) return null;
-          return (
-            pagesEl?.querySelector(`.pageShell[data-page="${n}"]`) ||
-            document.querySelector(`#pages .pageShell[data-page="${n}"]`) ||
-            null
-          );
+          const fromPages = pagesEl?.querySelector?.(`.pageShell[data-page="${n}"]`);
+          if (fromPages) return fromPages;
+          if (typeof document === "undefined" || !document?.querySelector) return null;
+          return document.querySelector(`#pages .pageShell[data-page="${n}"]`) || null;
         };
   return {
     viewerEl,

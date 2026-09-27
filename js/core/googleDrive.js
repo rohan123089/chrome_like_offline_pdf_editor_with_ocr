@@ -997,12 +997,16 @@ export async function saveBoardBundleToDrive(board) {
     col.driveProjectFileId = projectResult.id;
     columnMetas.push({
       id: col.id,
+      type: "pdf",
       pdfName,
       pdfFingerprint: col.pdfFingerprint || "",
       zoom: col.zoom,
       rotation: col.rotation,
+      x: Number.isFinite(col.x) ? col.x : 80,
+      y: Number.isFinite(col.y) ? col.y : 80,
+      width: Number.isFinite(col.width) ? col.width : 520,
       widthFrac: col.widthFrac,
-      scrollTop: col.scrollTop || 0,
+      scrollTop: 0,
       drivePdfFileId: pdfResult.id,
       driveProjectFileId: projectResult.id,
     });
@@ -1041,9 +1045,13 @@ export async function saveBoardBundleToDrive(board) {
   }
 
   const boardJson = {
-    version: 1,
+    version: 2,
+    boardVersion: 2,
     kind: "board",
     name: boardName,
+    camera: board.camera || { x: 0, y: 0, scale: 1 },
+    world: board.world || null,
+    boardSourcePath: board.boardSourcePath || "",
     activeColumnId: board.activeColumnId,
     columns: columnMetas,
     items: itemMetas,
@@ -1101,6 +1109,7 @@ export async function openBoardFromDrive(folderId) {
     }
     columns.push({
       id: col.id,
+      type: "pdf",
       pdfName: col.pdfName,
       pdfFingerprint: col.pdfFingerprint || "",
       pdfBytes,
@@ -1108,8 +1117,11 @@ export async function openBoardFromDrive(folderId) {
       annotations,
       zoom: col.zoom || 1.25,
       rotation: col.rotation || 0,
+      x: Number.isFinite(col.x) ? col.x : undefined,
+      y: Number.isFinite(col.y) ? col.y : undefined,
+      width: Number.isFinite(col.width) ? col.width : undefined,
       widthFrac: col.widthFrac,
-      scrollTop: col.scrollTop || 0,
+      scrollTop: 0,
       pageInfo: [],
       drivePdfFileId: col.drivePdfFileId,
       driveProjectFileId: col.driveProjectFileId || null,
@@ -1137,9 +1149,13 @@ export async function openBoardFromDrive(folderId) {
   }
 
   return {
+    boardVersion: meta.boardVersion || meta.version || 1,
     name: meta.name || "Untitled board",
     driveFolderId: folderId,
     driveBoardJsonId: boardJsonFile.id,
+    boardSourcePath: meta.boardSourcePath || "",
+    camera: meta.camera || null,
+    world: meta.world || null,
     activeColumnId: meta.activeColumnId || null,
     columns,
     items,

@@ -21,6 +21,7 @@ import {
 } from "./pdfium/coords.js";
 import { createTileCache } from "./pdfium/tileCache.js";
 import { createTileScheduler } from "./pdfium/tileScheduler.js";
+import { agentLog } from "../../debugSessionLog.js";
 
 const DEFAULT_WASM_URL = new URL("../../../libs/pdfium/pdfium.wasm", import.meta.url).href;
 const DEFAULT_WORKER_URL = new URL("./pdfium/pdfiumWorker.js", import.meta.url);
@@ -66,14 +67,15 @@ export function createPdfiumWasmBackend(opts = {}) {
   let destroyed = false;
   let ready = false;
 
-  const cache = createTileCache({ maxEntries: opts.cacheEntries || 192 });
+  const cache = createTileCache({ maxEntries: opts.cacheEntries || 384 });
 
   const scheduler = createTileScheduler({
-    concurrency: 1, // one worker → one in-flight render is enough; queue in scheduler
+    // Queue depth >1 overlaps decode/blit with the next RPC while one tile renders.
+    concurrency: Math.max(1, Math.min(3, Number(opts.concurrency) || 2)),
     renderTile: (req, gen) => renderTileViaWorker(req, gen),
     onTile: (req, result, gen) => {
       if (gen !== scheduler.getGeneration()) return;
-      if (result?.data) {
+      if (result?.data && !result.fromCache) {
         cache.set(req.key, {
           width: result.width,
           height: result.height,
@@ -120,6 +122,18 @@ export function createPdfiumWasmBackend(opts = {}) {
     worker = new Worker(url, { type: "module" });
     worker.onmessage = (ev) => {
       const msg = ev.data || {};
+      // #region agent log
+      if (msg?.type === "debugLog") {
+        agentLog({
+          hypothesisId: msg.hypothesisId || "A",
+          location: msg.location || "pdfiumWorker",
+          message: msg.message || "worker",
+          data: msg.data || {},
+          runId: msg.runId || "post-fix",
+        });
+        return;
+      }
+      // #endregion
       const slot = pending.get(msg.id);
       if (!slot) return;
       pending.delete(msg.id);
@@ -178,6 +192,7 @@ export function createPdfiumWasmBackend(opts = {}) {
       height: p.height,
     }));
     cache.clear();
+    neededByPage.clear();
     scheduler.bumpGeneration("open");
     emitPaint({ reason: "open", pages: baseSizes.map((s) => s.page) });
   }
@@ -185,6 +200,7 @@ export function createPdfiumWasmBackend(opts = {}) {
   async function close() {
     scheduler.cancelPending();
     cache.clear();
+    neededByPage.clear();
     clearAllTileLayers();
     if (worker && ready) {
       try {
@@ -234,9 +250,12 @@ export function createPdfiumWasmBackend(opts = {}) {
       if (Number.isFinite(transform.scrollY)) v.scrollTop = transform.scrollY;
     }
     if (scaleChanged) {
-      cache.clear();
+      // Prune far pyramid rungs; old-zoom DOM tiles are rescaled in place as
+      // placeholders until the new-zoom tiles for that page have all landed.
+      const dpr = quantizeScale(getDpr());
+      cache.pruneFarScales(quantizeScale(transform.scale), dpr, 3);
       scheduler.bumpGeneration("zoom");
-      clearAllTileLayers();
+      markTileLayersStale(transform.scale);
     } else {
       scheduler.bumpGeneration("scroll");
     }
@@ -298,6 +317,76 @@ export function createPdfiumWasmBackend(opts = {}) {
     }
   }
 
+  /** @type {Map<number, { zoom: number, keys: Set<string> }>} */
+  const neededByPage = new Map();
+
+  function sameZoom(a, b) {
+    return Math.abs(Number(a) - Number(b)) < 1e-6;
+  }
+
+  function placeTileCanvas(canvas, left, top, width, height) {
+    canvas.style.left = `${left}px`;
+    canvas.style.top = `${top}px`;
+    canvas.style.width = `${width}px`;
+    canvas.style.height = `${height}px`;
+  }
+
+  /**
+   * Tiles rendered at another zoom cover a different CSS rect at the current
+   * zoom: rescale each from its own base geometry so it stays page-aligned
+   * underneath the fresh tiles. Tiles that match `zoom` get restored.
+   */
+  function retileLayerForZoom(layer, zoom) {
+    if (!layer?.querySelectorAll) return;
+    const qz = quantizeScale(zoom);
+    for (const canvas of [...layer.querySelectorAll("canvas[data-tile-key]")]) {
+      const z0 = Number(canvas.dataset.zoom);
+      const bl = Number(canvas.dataset.baseLeft);
+      const bt = Number(canvas.dataset.baseTop);
+      const bw = Number(canvas.dataset.baseWidth);
+      const bh = Number(canvas.dataset.baseHeight);
+      if (!(z0 > 0) || ![bl, bt, bw, bh].every(Number.isFinite)) {
+        canvas.remove();
+        continue;
+      }
+      if (sameZoom(z0, qz)) {
+        placeTileCanvas(canvas, bl, bt, bw, bh);
+        delete canvas.dataset.stale;
+        canvas.style.zIndex = "1";
+        continue;
+      }
+      const r = qz / z0;
+      placeTileCanvas(canvas, bl * r, bt * r, bw * r, bh * r);
+      canvas.dataset.stale = "1";
+      canvas.style.zIndex = "0";
+    }
+  }
+
+  function markTileLayersStale(zoom) {
+    const root = host.pagesEl || (typeof document !== "undefined" ? document : null);
+    if (!root?.querySelectorAll) return;
+    for (const layer of root.querySelectorAll(".pdfTileLayer")) {
+      retileLayerForZoom(layer, zoom);
+    }
+  }
+
+  /** Drop stale placeholders once every needed tile for the page is fresh. */
+  function maybeClearStaleTiles(page, layer) {
+    if (!layer?.querySelectorAll) return;
+    const stale = layer.querySelectorAll("canvas[data-stale='1']");
+    if (!stale.length) return;
+    const need = neededByPage.get(page);
+    if (!need) return;
+    const present = new Set();
+    for (const el of layer.querySelectorAll("canvas[data-tile-key]")) {
+      if (el.dataset.stale !== "1") present.add(el.getAttribute("data-tile-key"));
+    }
+    for (const key of need.keys) {
+      if (!present.has(key)) return;
+    }
+    for (const canvas of [...stale]) canvas.remove();
+  }
+
   /**
    * @param {object} req
    * @param {object} result
@@ -322,16 +411,27 @@ export function createPdfiumWasmBackend(opts = {}) {
       canvas.style.pointerEvents = "none";
       layer.append(canvas);
     }
+    const dpr = req.dpr || 1;
+    const left = req.cssLeft || 0;
+    const top = req.cssTop || 0;
+    const width = req.cssWidth || result.width / dpr;
+    const height = req.cssHeight || result.height / dpr;
     canvas.width = result.width;
     canvas.height = result.height;
-    canvas.style.left = `${req.cssLeft || 0}px`;
-    canvas.style.top = `${req.cssTop || 0}px`;
-    canvas.style.width = `${req.cssWidth || result.width / (req.dpr || 1)}px`;
-    canvas.style.height = `${req.cssHeight || result.height / (req.dpr || 1)}px`;
+    canvas.dataset.zoom = String(quantizeScale(req.zoom ?? transform.scale));
+    canvas.dataset.baseLeft = String(left);
+    canvas.dataset.baseTop = String(top);
+    canvas.dataset.baseWidth = String(width);
+    canvas.dataset.baseHeight = String(height);
+    placeTileCanvas(canvas, left, top, width, height);
+    canvas.style.opacity = "1";
+    canvas.style.zIndex = "1";
+    delete canvas.dataset.stale;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     const clamped = new Uint8ClampedArray(result.data);
     ctx.putImageData(new ImageData(clamped, result.width, result.height), 0, 0);
+    maybeClearStaleTiles(req.page, layer);
     shell.dataset.renderQuality = "full";
   }
 
@@ -340,6 +440,8 @@ export function createPdfiumWasmBackend(opts = {}) {
    * @param {number} gen
    */
   async function renderTileViaWorker(req, gen) {
+    // Exact key only: a tile at another zoom with the same tileX/tileY covers a
+    // different page region and must never stand in for this one.
     const cached = cache.get(req.key);
     if (cached?.data) {
       return {
@@ -351,6 +453,7 @@ export function createPdfiumWasmBackend(opts = {}) {
         originX: req.originX,
         originY: req.originY,
         gen,
+        fromCache: true,
       };
     }
     if (gen !== scheduler.getGeneration()) return null;
@@ -431,6 +534,13 @@ export function createPdfiumWasmBackend(opts = {}) {
         tileSize,
         padTiles: 1,
       });
+      if (!tiles.length) continue;
+      neededByPage.set(page, {
+        zoom: quantizeScale(zoom),
+        keys: new Set(tiles.map((t) => t.key)),
+      });
+      const existingLayer = shell?.querySelector?.(".pdfTileLayer");
+      if (existingLayer) retileLayerForZoom(existingLayer, zoom);
       for (const t of tiles) {
         const hit = cache.get(t.key);
         if (hit?.data) {

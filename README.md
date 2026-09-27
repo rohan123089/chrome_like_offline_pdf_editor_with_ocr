@@ -13,13 +13,18 @@ _Last updated: 2026-09-02_
 - Cursor↔vault bridge pattern (piloted on Shelf) not yet set up here
 
 **Current focus:**
-- Not reviewed in depth this session — see `Projects/chrome_like_offline_pdf_editor_with_ocr.md`
-  in the vault for the fuller folder-structure notes (outer convenience-shortcut folder vs. this
-  inner repo, which is the real source of truth)
+- Board infinite paper (v2) shipped: camera + free PDF objects + Save-as-PDF parity
+- Remaining single-doc: open centering, text typing layout, Obsidian open/Save
+
+**Not built / known issues:**
+- Relationship to the separate `Canvas PDF opener` (CanvasVault) project in `C:\Projects` is
+  flagged but not confirmed — they're structurally different tools, not the same project
+- Cursor↔vault bridge pattern (piloted on Shelf) not yet set up here
 
 **Next steps:**
+- [ ] Feel QA on packaged Electron (see `docs/qa-checklist.md` Board section)
+- [ ] Obsidian open/Save single-PDF track (reuse Electron overwrite helpers)
 - [ ] Confirm/deny the CanvasVault relationship
-- [ ] Decide whether to pilot the Cursor↔vault bridge here
 
 ---
 

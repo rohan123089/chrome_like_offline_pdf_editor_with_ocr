@@ -1,8 +1,10 @@
 /**
- * Board DOM: columns strip, gutters, freeform layer, empty state.
+ * Board DOM: infinite paper world, free PDF objects, freeform layer.
  */
 
 import { strokeWidthForPressure, mapInkPoint } from "../core/stylus.js";
+import { annotationToLayout } from "../core/documentSpace.js";
+import { cameraTransformStyle } from "./boardCamera.js";
 
 /**
  * @param {HTMLElement} root
@@ -13,9 +15,17 @@ export function renderBoardChrome(root, board, handlers = {}) {
   root.innerHTML = "";
   root.classList.add("boardRoot");
 
-  const strip = document.createElement("div");
-  strip.className = "boardColumnsStrip";
-  strip.id = "boardColumnsStrip";
+  const world = document.createElement("div");
+  world.className = "boardWorld";
+  world.id = "boardWorld";
+
+  const paper = document.createElement("div");
+  paper.className = "boardPaper";
+  paper.id = "boardPaper";
+
+  const objects = document.createElement("div");
+  objects.className = "boardObjects";
+  objects.id = "boardObjects";
 
   const freeform = document.createElement("div");
   freeform.className = "boardFreeform";
@@ -26,19 +36,68 @@ export function renderBoardChrome(root, board, handlers = {}) {
   empty.id = "boardEmptyHint";
   empty.innerHTML = `
     <h2>Board</h2>
-    <p>Drop PDFs into columns · Paste screenshots anywhere · Edits on a PDF stick to that page</p>
+    <p>Drop PDFs onto the paper · Draw or paste anywhere · Scroll to move · Ctrl+scroll or +/− to zoom</p>
     <div class="boardEmptyActions">
-      <button type="button" class="primary" id="boardAddPdfBtn">Add PDF column</button>
+      <button type="button" class="primary" id="boardAddPdfBtn">Add PDF</button>
+      <button type="button" id="boardFitAllBtn">Fit all</button>
     </div>
   `;
 
-  root.append(empty, strip, freeform);
+  const toolbar = document.createElement("div");
+  toolbar.className = "boardCamToolbar";
+  toolbar.id = "boardCamToolbar";
+  toolbar.innerHTML = `
+    <button type="button" class="icon-btn" id="boardHandBtn" title="Hand (H) — pan">✋</button>
+    <button type="button" class="icon-btn" id="boardZoomOutToolBtn" title="Zoom out (− or Ctrl+scroll)">−</button>
+    <button type="button" class="icon-btn" id="boardZoomInToolBtn" title="Zoom in (+ or Ctrl+scroll)">+</button>
+    <button type="button" class="icon-btn" id="boardFitAllToolBtn" title="Fit all (0)">⊡</button>
+    <button type="button" id="boardAddPdfToolBtn" title="Add PDF">Add PDF</button>
+  `;
+
+  world.append(paper, objects, freeform);
+  root.append(empty, world, toolbar);
 
   empty.querySelector("#boardAddPdfBtn")?.addEventListener("click", () => handlers.onAddPdf?.());
+  empty.querySelector("#boardFitAllBtn")?.addEventListener("click", () => handlers.onFitAll?.());
+  toolbar.querySelector("#boardHandBtn")?.addEventListener("click", () => handlers.onToggleHand?.());
+  toolbar.querySelector("#boardZoomOutToolBtn")?.addEventListener("click", () => handlers.onZoomCamera?.(-1));
+  toolbar.querySelector("#boardZoomInToolBtn")?.addEventListener("click", () => handlers.onZoomCamera?.(1));
+  toolbar.querySelector("#boardFitAllToolBtn")?.addEventListener("click", () => handlers.onFitAll?.());
+  toolbar.querySelector("#boardAddPdfToolBtn")?.addEventListener("click", () => handlers.onAddPdf?.());
 
+  applyCameraDom(root, board);
+  applyWorldSize(root, board);
   syncBoardEmpty(root, board);
+  syncHandButton(root, board);
   rebuildColumns(root, board, handlers);
   renderFreeformItems(root, board, handlers);
+}
+
+export function applyCameraDom(root, board) {
+  const world = root.querySelector("#boardWorld");
+  if (!world || !board?.camera) return;
+  world.style.transform = cameraTransformStyle(board.camera);
+  world.style.transformOrigin = "0 0";
+}
+
+export function applyWorldSize(root, board) {
+  const paper = root.querySelector("#boardPaper");
+  const world = root.querySelector("#boardWorld");
+  if (!paper || !board?.world) return;
+  const w = Math.max(2400, board.world.width || 2400);
+  const h = Math.max(1800, board.world.height || 1800);
+  paper.style.width = `${w}px`;
+  paper.style.height = `${h}px`;
+  if (world) {
+    world.style.width = `${w}px`;
+    world.style.height = `${h}px`;
+  }
+}
+
+export function syncHandButton(root, board) {
+  const btn = root.querySelector("#boardHandBtn");
+  if (!btn) return;
+  btn.classList.toggle("active", board.interactionMode === "hand");
 }
 
 export function syncBoardEmpty(root, board) {
@@ -48,50 +107,51 @@ export function syncBoardEmpty(root, board) {
 }
 
 /**
- * Rebuild column shells (keeps structure; callers remount pdf pages).
+ * Rebuild free PDF object shells (no gutters, no inner overflow scroll).
  */
 export function rebuildColumns(root, board, handlers = {}) {
-  const strip = root.querySelector("#boardColumnsStrip");
-  if (!strip) return;
-  strip.innerHTML = "";
+  const objects = root.querySelector("#boardObjects");
+  if (!objects) return;
+  objects.innerHTML = "";
 
-  board.columns.forEach((col, index) => {
+  board.columns.forEach((col) => {
     const colEl = document.createElement("section");
     colEl.className = `boardColumn${col.id === board.activeColumnId ? " active" : ""}`;
     colEl.dataset.columnId = col.id;
-    colEl.style.flex = `${col.widthFrac || 1 / Math.max(1, board.columns.length)} 1 0`;
-    colEl.style.minWidth = "180px";
+    colEl.style.left = `${col.x || 0}px`;
+    colEl.style.top = `${col.y || 0}px`;
+    colEl.style.width = `${col.width || 520}px`;
 
     const chrome = document.createElement("div");
     chrome.className = "boardColumnChrome";
     chrome.innerHTML = `
       <span class="boardColumnName" title="${escapeAttr(col.pdfName)}">${escapeHtml(col.pdfName)}</span>
       <div class="boardColumnActions">
-        <button type="button" class="icon-btn boardColZoomOut" title="Zoom out">−</button>
-        <button type="button" class="icon-btn boardColZoomIn" title="Zoom in">+</button>
-        <button type="button" class="icon-btn boardColAdd" title="Add PDF column">+</button>
-        <button type="button" class="icon-btn danger boardColClose" title="Close column">×</button>
+        <button type="button" class="icon-btn boardColZoomOut" title="Page zoom out">−</button>
+        <button type="button" class="icon-btn boardColZoomIn" title="Page zoom in">+</button>
+        <button type="button" class="icon-btn danger boardColClose" title="Remove">×</button>
       </div>
+      <div class="boardColResize" title="Resize"></div>
     `;
 
-    const scroll = document.createElement("div");
-    scroll.className = "boardColumnScroll";
+    const pagesHost = document.createElement("div");
+    pagesHost.className = "boardColumnScroll";
     const pages = document.createElement("div");
     pages.className = "boardColumnPages";
-    scroll.append(pages);
+    pagesHost.append(pages);
 
-    colEl.append(chrome, scroll);
-    strip.append(colEl);
+    colEl.append(chrome, pagesHost);
+    objects.append(colEl);
 
-    chrome.addEventListener("pointerdown", () => handlers.onActivateColumn?.(col.id));
-    scroll.addEventListener("pointerdown", () => handlers.onActivateColumn?.(col.id));
+    chrome.addEventListener("pointerdown", (e) => {
+      if (e.target.closest("button") || e.target.closest(".boardColResize")) return;
+      handlers.onActivateColumn?.(col.id);
+      handlers.onDragObjectStart?.(e, col.id);
+    });
+    pagesHost.addEventListener("pointerdown", () => handlers.onActivateColumn?.(col.id));
     chrome.querySelector(".boardColClose")?.addEventListener("click", (e) => {
       e.stopPropagation();
       handlers.onCloseColumn?.(col.id);
-    });
-    chrome.querySelector(".boardColAdd")?.addEventListener("click", (e) => {
-      e.stopPropagation();
-      handlers.onAddPdf?.();
     });
     chrome.querySelector(".boardColZoomIn")?.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -101,79 +161,21 @@ export function rebuildColumns(root, board, handlers = {}) {
       e.stopPropagation();
       handlers.onZoomColumn?.(col.id, -1);
     });
-
-    if (index < board.columns.length - 1) {
-      const gutter = document.createElement("div");
-      gutter.className = "boardGutter";
-      gutter.dataset.afterIndex = String(index);
-      strip.append(gutter);
-      wireGutter(gutter, board, index, handlers);
-    }
-  });
-
-  // Trailing add affordance when columns exist
-  if (board.columns.length) {
-    const addCol = document.createElement("button");
-    addCol.type = "button";
-    addCol.className = "boardAddColumnRail";
-    addCol.title = "Add PDF column";
-    addCol.textContent = "+";
-    addCol.addEventListener("click", () => handlers.onAddPdf?.());
-    strip.append(addCol);
-  }
-}
-
-function wireGutter(gutter, board, leftIndex, handlers) {
-  let startX = 0;
-  let leftFrac = 0;
-  let rightFrac = 0;
-
-  gutter.addEventListener("pointerdown", (event) => {
-    event.preventDefault();
-    const left = board.columns[leftIndex];
-    const right = board.columns[leftIndex + 1];
-    if (!left || !right) return;
-    startX = event.clientX;
-    leftFrac = left.widthFrac;
-    rightFrac = right.widthFrac;
-    gutter.setPointerCapture(event.pointerId);
-
-    const onMove = (e) => {
-      const strip = gutter.parentElement;
-      const width = strip?.getBoundingClientRect().width || 1;
-      const dx = e.clientX - startX;
-      const delta = dx / width;
-      const min = 0.12;
-      let nextLeft = leftFrac + delta;
-      let nextRight = rightFrac - delta;
-      if (nextLeft < min) {
-        nextRight -= min - nextLeft;
-        nextLeft = min;
-      }
-      if (nextRight < min) {
-        nextLeft -= min - nextRight;
-        nextRight = min;
-      }
-      left.widthFrac = nextLeft;
-      right.widthFrac = nextRight;
-      handlers.onResizeColumns?.();
-    };
-    const onUp = () => {
-      gutter.releasePointerCapture(event.pointerId);
-      gutter.removeEventListener("pointermove", onMove);
-      gutter.removeEventListener("pointerup", onUp);
-      handlers.onResizeEnd?.();
-    };
-    gutter.addEventListener("pointermove", onMove);
-    gutter.addEventListener("pointerup", onUp);
+    chrome.querySelector(".boardColResize")?.addEventListener("pointerdown", (e) => {
+      e.stopPropagation();
+      handlers.onResizeObjectStart?.(e, col.id);
+    });
   });
 }
 
+/** @deprecated */
 export function applyColumnWidths(root, board) {
   root.querySelectorAll(".boardColumn").forEach((el) => {
     const col = board.columns.find((c) => c.id === el.dataset.columnId);
     if (!col) return;
-    el.style.flex = `${col.widthFrac || 0.2} 1 0`;
+    el.style.left = `${col.x || 0}px`;
+    el.style.top = `${col.y || 0}px`;
+    el.style.width = `${col.width || 520}px`;
     el.classList.toggle("active", col.id === board.activeColumnId);
   });
 }
@@ -188,9 +190,6 @@ export function getColumnElements(root, columnId) {
   };
 }
 
-/**
- * Render freeform board items into #boardFreeform.
- */
 export function renderFreeformItems(root, board, handlers = {}) {
   const layer = root.querySelector("#boardFreeform");
   if (!layer) return;
@@ -213,12 +212,14 @@ export function renderFreeformItems(root, board, handlers = {}) {
     });
     el.addEventListener("pointerdown", (e) => {
       e.stopPropagation();
+      if ((handlers.getInteractionMode?.() || "select") === "hand") return;
       handlers.onSelectItem?.(item.id);
       if ((handlers.getTool?.() || "select") === "select") {
         beginDrag(e, el, item, {
           onMove: (x, y, patch) => handlers.onItemChange?.(item.id, patch || { x, y }),
           onDragStart: () => handlers.onDragStart?.(),
           onToggle: (patch) => handlers.onItemChange?.(item.id, patch),
+          getScale: () => handlers.getCameraScale?.() || 1,
         });
       }
     });
@@ -234,29 +235,87 @@ export function renderColumnOverlays(root, board, columnId, handlers = {}) {
     overlay.innerHTML = "";
     const page = Number(overlay.dataset.page);
     for (const annotation of col.annotations.filter((a) => a.page === page)) {
+      const layout = annotationToLayout(annotation, col.zoom || 1);
       const el = document.createElement("div");
-      el.className = `ann ${annotation.type}${annotation.id === board.selectedId && board.selectedKind === "annotation" ? " selected" : ""}`;
+      el.className = `ann ${layout.type}${annotation.id === board.selectedId && board.selectedKind === "annotation" ? " selected" : ""}`;
       el.dataset.id = annotation.id;
       Object.assign(el.style, {
-        left: `${annotation.x}px`,
-        top: `${annotation.y}px`,
-        width: `${annotation.w}px`,
-        height: `${annotation.h}px`,
+        left: `${layout.x}px`,
+        top: `${layout.y}px`,
+        width: `${layout.w}px`,
+        height: `${layout.h}px`,
       });
-      paintAnnotationContent(el, annotation, {
+      paintAnnotationContent(el, layout, {
         selected: annotation.id === board.selectedId && board.selectedKind === "annotation",
         tool: handlers.getTool?.() || "select",
         onChange: (patch) => handlers.onAnnotationChange?.(columnId, annotation.id, patch),
       });
       el.addEventListener("pointerdown", (e) => {
         e.stopPropagation();
+        if ((handlers.getInteractionMode?.() || "select") === "hand") return;
+        const tool = handlers.getTool?.() || "select";
+        const textEditTools = new Set(["select", "text", "note", "changetext", "formtext"]);
+        const editable =
+          annotation.type === "text" ||
+          annotation.type === "note" ||
+          annotation.type === "changetext" ||
+          annotation.type === "formtext";
+        if (editable && textEditTools.has(tool) && e.target !== el.querySelector(".resize")) {
+          handlers.onSelectAnnotation?.(columnId, annotation.id);
+          const body = el.querySelector(".annBody");
+          if (body?.isContentEditable || el.isContentEditable) return;
+          requestAnimationFrame(() => {
+            const node = overlay.querySelector(`.ann[data-id="${CSS.escape(annotation.id)}"]`);
+            const focusEl = node?.querySelector?.(".annBody") || node;
+            if (focusEl?.isContentEditable) focusEl.focus({ preventScroll: true });
+          });
+          return;
+        }
         handlers.onSelectAnnotation?.(columnId, annotation.id);
-        if ((handlers.getTool?.() || "select") === "select") {
-          beginDrag(e, el, annotation, {
-            onMove: (x, y, patch) =>
-              handlers.onAnnotationChange?.(columnId, annotation.id, patch || { x, y }),
+        if ((el.querySelector(".annBody")?.isContentEditable || el.isContentEditable) && e.target !== el.querySelector(".resize")) {
+          return;
+        }
+        if (tool === "select") {
+          // Drag in layout space; persist as page points.
+          beginDrag(e, el, layout, {
+            onMove: (x, y, patch) => {
+              const pagePatch = {};
+              if (patch) {
+                if ("x" in patch) pagePatch.x = patch.x / (col.zoom || 1);
+                if ("y" in patch) pagePatch.y = patch.y / (col.zoom || 1);
+                if (Array.isArray(patch.points)) {
+                  const z = col.zoom || 1;
+                  pagePatch.points = patch.points.map((p) => ({
+                    ...p,
+                    x: p.x / z,
+                    y: p.y / z,
+                  }));
+                }
+              } else {
+                pagePatch.x = x / (col.zoom || 1);
+                pagePatch.y = y / (col.zoom || 1);
+              }
+              handlers.onAnnotationChange?.(columnId, annotation.id, pagePatch);
+            },
             onDragStart: () => handlers.onDragStart?.(),
             onToggle: (patch) => handlers.onAnnotationChange?.(columnId, annotation.id, patch),
+            getScale: () => handlers.getCameraScale?.() || 1,
+          });
+        }
+      });
+      el.addEventListener("dblclick", (e) => {
+        e.stopPropagation();
+        if (
+          annotation.type === "text" ||
+          annotation.type === "note" ||
+          annotation.type === "changetext" ||
+          annotation.type === "formtext"
+        ) {
+          handlers.onSelectAnnotation?.(columnId, annotation.id);
+          requestAnimationFrame(() => {
+            const node = overlay.querySelector(`.ann[data-id="${CSS.escape(annotation.id)}"]`);
+            const focusEl = node?.querySelector?.(".annBody") || node;
+            if (focusEl?.isContentEditable) focusEl.focus({ preventScroll: true });
           });
         }
       });
@@ -267,15 +326,19 @@ export function renderColumnOverlays(root, board, columnId, handlers = {}) {
 
 function paintAnnotationContent(el, annotation, { selected, tool, onChange }) {
   if (annotation.type === "text" || annotation.type === "note" || annotation.type === "changetext") {
-    el.textContent = annotation.text || "";
     el.style.color = annotation.color || "#111827";
     el.style.fontSize = `${annotation.fontSize || 16}px`;
     if (annotation.type === "changetext") el.style.background = annotation.coverColor || "#ffffff";
     if (annotation.type === "note") el.style.background = "rgba(255, 248, 180, 0.95)";
+    const body = document.createElement("div");
+    body.className = "annBody";
+    body.textContent = annotation.text || "";
+    body.spellcheck = false;
     if (selected && (tool === "select" || tool === "text" || tool === "note" || tool === "changetext")) {
-      el.contentEditable = "true";
+      body.contentEditable = "true";
     }
-    el.oninput = () => onChange?.({ text: el.textContent || "" });
+    body.oninput = () => onChange?.({ text: body.textContent || "" });
+    el.append(body);
   } else if (annotation.type === "highlight") {
     el.style.background = annotation.color || "#fff200";
     el.style.opacity = String(annotation.opacity ?? 0.38);
@@ -285,14 +348,15 @@ function paintAnnotationContent(el, annotation, { selected, tool, onChange }) {
     const covered = annotation.covered !== false;
     el.classList.add(covered ? "covered" : "uncovered");
     el.title = covered ? "Click to reveal" : "Click to cover again";
-    // Cue text only while covered; uncovered is a blank light face (match viewer).
-    if (covered) {
-      el.textContent = annotation.label || "Tap to reveal";
-    }
+    if (covered) el.textContent = annotation.label || "Tap to reveal";
   } else if (annotation.type === "formtext") {
-    el.textContent = annotation.text || "";
-    if (selected) el.contentEditable = "true";
-    el.oninput = () => onChange?.({ text: el.textContent || "" });
+    const body = document.createElement("div");
+    body.className = "annBody";
+    body.textContent = annotation.text || "";
+    body.spellcheck = false;
+    if (selected) body.contentEditable = "true";
+    body.oninput = () => onChange?.({ text: body.textContent || "" });
+    el.append(body);
   } else if (annotation.type === "formcheck") {
     el.textContent = annotation.checked ? "✓" : "";
   } else if (annotation.type === "sigfield") {
@@ -332,10 +396,7 @@ function paintAnnotationContent(el, annotation, { selected, tool, onChange }) {
         path.setAttribute("d", `M${a.x - ox},${a.y - oy} L${b.x - ox},${b.y - oy}`);
         path.setAttribute("fill", "none");
         path.setAttribute("stroke", color);
-        path.setAttribute(
-          "stroke-width",
-          String(strokeWidthForPressure(base, b.p ?? a.p ?? 0.5)),
-        );
+        path.setAttribute("stroke-width", String(strokeWidthForPressure(base, b.p ?? a.p ?? 0.5)));
         path.setAttribute("stroke-linecap", "round");
         path.setAttribute("stroke-linejoin", "round");
         svg.append(path);
@@ -345,7 +406,7 @@ function paintAnnotationContent(el, annotation, { selected, tool, onChange }) {
   }
 }
 
-function beginDrag(event, el, model, { onMove, onDragStart, onToggle } = {}) {
+function beginDrag(event, el, model, { onMove, onDragStart, onToggle, getScale } = {}) {
   if (event.button != null && event.button !== 0) return;
   const startX = event.clientX;
   const startY = event.clientY;
@@ -362,9 +423,10 @@ function beginDrag(event, el, model, { onMove, onDragStart, onToggle } = {}) {
   }
   const move = (e) => {
     if (e.pointerId !== pid) return;
-    const dx = e.clientX - startX;
-    const dy = e.clientY - startY;
-    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) moved = true;
+    const s = Math.max(getScale?.() || 1, 0.001);
+    const dx = (e.clientX - startX) / s;
+    const dy = (e.clientY - startY) / s;
+    if (Math.abs(dx) > 3 / s || Math.abs(dy) > 3 / s) moved = true;
     if (!moved) return;
     if (!historyPushed) {
       onDragStart?.();
@@ -378,7 +440,6 @@ function beginDrag(event, el, model, { onMove, onDragStart, onToggle } = {}) {
     if (model.type === "drawing" && origPoints) {
       patch.points = origPoints.map((p) => mapInkPoint(p, (pt) => ({ x: pt.x + dx, y: pt.y + dy })));
       model.points = patch.points;
-      // Refresh ink relative to new origin
       el.querySelectorAll("svg").forEach((n) => n.remove());
       paintAnnotationContent(el, { ...model, x, y, points: patch.points }, {
         selected: true,

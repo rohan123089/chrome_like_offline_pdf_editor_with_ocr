@@ -1,4 +1,5 @@
 import { setFeatureFlag, isFeatureEnabled, applyDesktopPdfiumFlags } from "./core/featureFlags.js";
+import { agentLog, measureViewerCenter } from "./debugSessionLog.js";
 import { subscribeTasks, getTasks, runTask } from "./core/taskBus.js";
 import {
   mergePdfs,
@@ -49,6 +50,14 @@ import { openPhoneDrawSession, closePhoneDrawSession, getImageDataUrl, copyPhone
 import { wireOcrButtons } from "./ocr.js";
 import { burnRedactedPages, scaleRedactAnnsForBurn } from "./core/secureRedact.js";
 import {
+  canUseFileSystemAccess,
+  canUseSaveFilePicker,
+  pickOpenDocumentHandle,
+  writeToFileHandle,
+  pickSavePdfHandleAndWrite,
+  fileFromDataTransfer,
+} from "./core/fileAccess.js";
+import {
   initBoardController,
   enterBoardMode,
   exitBoardMode,
@@ -63,6 +72,9 @@ import {
   flushBoardPersist,
   zoomActiveBoardColumn,
   setActiveBoardColumnZoom,
+  exportBoardPdfBytes,
+  getBoardSourcePath,
+  setBoardSourcePath,
 } from "./board/boardController.js";
 import { initDeviceProfile, onDeviceProfileChange, getDeviceProfile } from "./deviceProfile.js";
 import { applyCapabilityUi, confirmHeavyIfNeeded } from "./capabilities.js";
@@ -77,6 +89,21 @@ import {
   maxPointStroke,
   mapInkPoint,
 } from "./core/stylus.js";
+import {
+  migrateProjectToV5,
+  buildV5ProjectData,
+  annotationToLayout,
+  layoutPointToPage,
+  layoutToPage,
+  rotateAnnotationClockwise90,
+} from "./core/documentSpace.js";
+import {
+  smoothStroke,
+  eraseStrokeNearPoint,
+  shapeDrawingFromDrag,
+  hitTestStroke,
+} from "./core/inkTools.js";
+import { resolvePerfBudgets } from "./core/perfBudgets.js";
 import { peekBoardSessionMeta, loadBoardSession, markLastSessionLibrary } from "./board/boardSession.js";
 import { readClipboardPayload } from "./board/clipboard.js";
 import {
@@ -84,6 +111,9 @@ import {
   attachInteractiveZoom,
   recordViewportCenterAnchor,
   restoreZoomAnchorAfterResize,
+  capturePageAnchor,
+  restorePageAnchor,
+  easeResidualOffset,
   movePageInOrder,
   computeFitWidthZoom,
   computeFitPageZoom,
@@ -155,6 +185,10 @@ const state = {
   renderScheduled: false,
   sigHasInk: false,
   pendingFocusAnnId: null,
+  /** @type {FileSystemFileHandle | null} */
+  pdfFileHandle: null,
+  /** Absolute path when opened via Electron (for overwrite). */
+  pdfSourcePath: "",
   driveDocs: [],
   driveBoards: [],
   driveLibraryQuery: "",
@@ -201,8 +235,8 @@ const viewerHost = createViewerHost({
     void page;
   },
   onPageChange: () => {
-    const profile = getDeviceProfile();
-    if (profile.isNarrow || profile.isTabletLike || profile.isPhoneLike) setSidebarOpen(false);
+    // Do NOT auto-close the drawer here. Closing triggers layout/fit sync that
+    // resets viewer.scrollTop and cancels thumb jump/reorder (debug 595858).
     scheduleActiveThumbSync();
   },
 });
@@ -247,6 +281,7 @@ async function destroyViewerBackend() {
 }
 
 function viewerBackendCommonOpts() {
+  const budgets = resolvePerfBudgets(getDeviceProfile());
   return {
     host: viewerHost,
     getRotation: () => state.rotation,
@@ -254,6 +289,8 @@ function viewerBackendCommonOpts() {
     onOverlay: (overlay, pageNumber) => wirePageOverlay(overlay, pageNumber),
     yieldFn: yieldToMain,
     dpr: () => resolveRenderDpr(window.devicePixelRatio || 1, getDeviceProfile()),
+    cacheEntries: budgets.tileCacheEntries,
+    concurrency: budgets.tileConcurrency,
   };
 }
 
@@ -315,8 +352,26 @@ async function tryOpenPdfiumBackend(arrayBuffer, password = "") {
       scrollY: viewer?.scrollTop || 0,
     });
     pdfiumSessionOk = true;
+    // #region agent log
+    agentLog({
+      hypothesisId: "E",
+      location: "app.js:tryOpenPdfiumBackend",
+      message: "Pdfium backend open OK",
+      data: { pageCount: viewerBackend.getPageCount?.() ?? null },
+      runId: "post-fix",
+    });
+    // #endregion
     return true;
   } catch (error) {
+    // #region agent log
+    agentLog({
+      hypothesisId: "E",
+      location: "app.js:tryOpenPdfiumBackend",
+      message: "Pdfium backend open FAILED",
+      data: { error: String(error?.message || error) },
+      runId: "post-fix",
+    });
+    // #endregion
     console.warn("[pdf-editor] Pdfium init failed — falling back to pdf.js", error);
     await destroyViewerBackend();
     if (statusEl) statusEl.textContent = "Pdfium unavailable — using pdf.js renderer.";
@@ -385,8 +440,24 @@ function cancelActivePageRender() {
   pageRenderTasks.clear();
 }
 
+/** Pending delayed clears for pages that left the buffer (page → timeout id). */
+const softRetainTimers = new Map();
+
+function cancelSoftRetain(pageNumber) {
+  const id = softRetainTimers.get(pageNumber);
+  if (id == null) return;
+  window.clearTimeout(id);
+  softRetainTimers.delete(pageNumber);
+}
+
+function cancelAllSoftRetain() {
+  for (const id of softRetainTimers.values()) window.clearTimeout(id);
+  softRetainTimers.clear();
+}
+
 function destroyPageVirtualizer() {
   cancelActivePageRender();
+  cancelAllSoftRetain();
   pageVirtualizer?.destroy();
   pageVirtualizer = null;
 }
@@ -413,19 +484,34 @@ function buildTextSpan(item, viewportCss) {
 function ensurePageVirtualizer() {
   if (pageVirtualizer) return pageVirtualizer;
   const profile = getDeviceProfile();
+  const budgets = resolvePerfBudgets(profile);
+  const softRetain = softRetainTimers;
   pageVirtualizer = createVirtualizationController({
     viewer,
     pagesEl,
-    bufferPages: 1,
+    bufferPages: budgets.bufferPages,
     maxConcurrent: resolveViewerMaxConcurrent(profile),
     fullSettleMs: resolveViewerFullSettleMs(profile),
     getNumPages: () => state.pdfDoc?.numPages || 0,
     mountPreview: async (pageNumber, { isCurrent, setTask }) => {
+      cancelSoftRetain(pageNumber);
       if (!state.pdfDoc || !isCurrent()) return;
       const shell = pagesEl?.querySelector(`.pageShell[data-page="${pageNumber}"]`);
       if (!shell) return;
-      // Prefer an instant blit from the sidebar thumb when available.
       const info = state.pageInfo.find((p) => p.page === pageNumber);
+      // Already painted (e.g. zoom settle): keep those pixels stretched to the new
+      // size rather than swapping in the blurry sidebar thumb.
+      if (isPdfiumPaintActive() && shell.querySelector(".pdfTileLayer canvas")) {
+        await paintPdfiumTiles([pageNumber], "preview");
+        return;
+      }
+      const painted = shell.querySelector("canvas.pdfCanvas");
+      if (!isPdfiumPaintActive() && painted && shell.dataset.renderQuality && info) {
+        painted.style.width = `${info.width}px`;
+        painted.style.height = `${info.height}px`;
+        return;
+      }
+      // Prefer an instant blit from the sidebar thumb when available.
       const thumbCanvas = thumbsEl?.querySelector(`.thumb[data-page="${pageNumber}"] canvas`);
       if (
         thumbCanvas &&
@@ -467,6 +553,7 @@ function ensurePageVirtualizer() {
       }
     },
     mountFull: async (pageNumber, { isCurrent, setTask }) => {
+      cancelSoftRetain(pageNumber);
       if (!state.pdfDoc || !isCurrent()) return;
       const shell = pagesEl?.querySelector(`.pageShell[data-page="${pageNumber}"]`);
       if (!shell) return;
@@ -513,8 +600,24 @@ function ensurePageVirtualizer() {
         }
         pageRenderTasks.delete(pageNumber);
       }
-      const shell = pagesEl?.querySelector(`.pageShell[data-page="${pageNumber}"]`);
-      if (shell) clearPageSlot(shell);
+      // Soft retain: delay clearing so scroll-back / resize does not flash blank.
+      const prev = softRetain.get(pageNumber);
+      if (prev) window.clearTimeout(prev);
+      softRetain.set(
+        pageNumber,
+        window.setTimeout(() => {
+          softRetain.delete(pageNumber);
+          while (softRetain.size > budgets.softRetainPages) {
+            const oldest = softRetain.keys().next().value;
+            window.clearTimeout(softRetain.get(oldest));
+            softRetain.delete(oldest);
+            const oldShell = pagesEl?.querySelector(`.pageShell[data-page="${oldest}"]`);
+            if (oldShell) clearPageSlot(oldShell);
+          }
+          const shell = pagesEl?.querySelector(`.pageShell[data-page="${pageNumber}"]`);
+          if (shell) clearPageSlot(shell);
+        }, 2800)
+      );
     },
     onAfterSync: (desired, meta) => {
       if (!isPdfiumPaintActive()) return;
@@ -581,9 +684,9 @@ function applyInkSizeForTool(tool) {
 }
 
 function updateInkToolChrome(tool) {
-  const inkTools = new Set(["draw", "text", "note", "highlight", "changetext"]);
+  const inkTools = new Set(["draw", "arrow", "ellipse", "text", "note", "highlight", "changetext"]);
   document.body.classList.toggle("ink-tool-active", inkTools.has(tool));
-  applyInkSizeForTool(tool);
+  applyInkSizeForTool(tool === "arrow" || tool === "ellipse" ? "draw" : tool);
 }
 
 function resolveDrawStrokeSize() {
@@ -718,9 +821,121 @@ function pruneEmptyTextAnnotations({ keepSelected = true } = {}) {
   if (before !== state.annotations.length) scheduleRenderAnnotations();
 }
 
-function selectAnnotation(id) {
+function isEditableTextAnnotation(annotation) {
+  if (!annotation) return false;
+  return (
+    annotation.type === "text" ||
+    annotation.type === "note" ||
+    annotation.type === "changetext" ||
+    annotation.type === "formtext"
+  );
+}
+
+/** Inner editable node — keep .resize outside contentEditable (typed text was landing in the 11px handle). */
+function annTextBody(el) {
+  return el?.querySelector?.(".annBody") || null;
+}
+
+function annIsEditing(el) {
+  const body = annTextBody(el);
+  return Boolean(body?.isContentEditable || el?.isContentEditable);
+}
+
+function focusAnnText(el, { placeCaretAtEnd = false } = {}) {
+  const body = annTextBody(el) || el;
+  if (!body || body.contentEditable !== "true") return false;
+  body.focus({ preventScroll: true });
+  if (placeCaretAtEnd) {
+    const range = document.createRange();
+    range.selectNodeContents(body);
+    range.collapse(false);
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+  }
+  return true;
+}
+
+function mountAnnTextBody(el, annotation, { canEdit, trimOnBlur = true } = {}) {
+  const body = document.createElement("div");
+  body.className = "annBody";
+  body.textContent = annotation.text || "";
+  body.spellcheck = false;
+  if (canEdit) body.contentEditable = "true";
+  body.onfocus = () => {
+    body.dataset.textSnapshot = annotation.text || "";
+    // #region agent log
+    debugProbeTextAnn(el, annotation, "focus");
+    // #endregion
+  };
+  body.oninput = () => {
+    annotation.text = body.textContent || "";
+    const nextH = Math.max(annotation.h, body.scrollHeight + 8);
+    if (nextH > annotation.h) {
+      annotation.h = nextH;
+      el.style.height = `${annotation.h}px`;
+    }
+    // #region agent log
+    debugProbeTextAnn(el, annotation, "input");
+    // #endregion
+  };
+  body.onblur = () => {
+    // Remount/wipe detaches the node and fires blur — don't prune/commit that as "user left".
+    if (!body.isConnected) {
+      // #region agent log
+      agentLog({
+        hypothesisId: "J",
+        location: "app.js:mountAnnTextBody:blur",
+        message: "blur ignored — detached",
+        runId: "post-fix",
+        data: { id: annotation.id, textLen: String(annotation.text || "").length },
+      });
+      // #endregion
+      return;
+    }
+    const raw = body.textContent || "";
+    const next = trimOnBlur ? raw.trim() : raw;
+    const prev = body.dataset.textSnapshot ?? "";
+    if (next !== prev) {
+      annotation.text = prev;
+      pushHistory();
+      annotation.text = next;
+    } else {
+      annotation.text = next;
+    }
+    pruneEmptyTextAnnotations({ keepSelected: false });
+    persistSession().catch(() => {});
+  };
+  el.append(body);
+  return body;
+}
+
+function selectAnnotation(id, { focus = false } = {}) {
+  const same = state.selectedId === id;
   state.selectedId = id;
+  if (focus && id && isEditableTextAnnotation(state.annotations.find((a) => a.id === id))) {
+    state.pendingFocusAnnId = id;
+  }
   pruneEmptyTextAnnotations({ keepSelected: true });
+  // Re-selecting the same annotation must not rebuild the DOM — that steals caret focus
+  // and blocks editing existing text on a second click / double-click.
+  if (same && !focus) return;
+  if (same && focus) {
+    const el = pagesEl?.querySelector(`.ann[data-id="${CSS.escape(String(id))}"]`);
+    if (annIsEditing(el)) {
+      state.pendingFocusAnnId = null;
+      const scrollTop = viewer?.scrollTop ?? 0;
+      const scrollLeft = viewer?.scrollLeft ?? 0;
+      requestAnimationFrame(() => {
+        focusAnnText(el, { placeCaretAtEnd: true });
+        if (viewer) {
+          viewer.scrollTop = scrollTop;
+          viewer.scrollLeft = scrollLeft;
+        }
+      });
+      return;
+    }
+  }
   scheduleRenderAnnotations();
 }
 
@@ -786,6 +1001,8 @@ function resetForNewPdf() {
   state.pageTextCache = [];
   state.pdfPassword = "";
   state.pendingFocusAnnId = null;
+  state.pdfFileHandle = null;
+  state.pdfSourcePath = "";
   state.dirty = false;
   state.zoom = 1.5;
   state.viewerFitMode = "width";
@@ -859,12 +1076,61 @@ function getVisiblePage() {
   return getVisiblePageCore(viewerHost);
 }
 
-function scrollToPage(page, smooth = true) {
-  return scrollToPageCore(viewerHost, page, {
-    smooth,
+function scrollToPage(page, smooth = false) {
+  // Suppress fit/layout sync so sidebar chrome cannot reset scroll mid-jump.
+  beginLayoutSyncSuppress();
+  window.clearTimeout(viewerLayoutSyncTimer);
+  if (viewerLayoutSyncRaf) {
+    cancelAnimationFrame(viewerLayoutSyncRaf);
+    viewerLayoutSyncRaf = 0;
+  }
+  const pageNum = Number(page);
+  const done = scrollToPageCore(viewerHost, pageNum, {
+    // Instant jump — smooth scroll races layout sync and looks like a no-op.
+    smooth: false,
     getDeviceProfile,
-    shouldUseSmoothScroll,
+    shouldUseSmoothScroll: () => false,
   });
+  Promise.resolve(done).finally(() => {
+    window.setTimeout(() => {
+      try {
+        const viewerEl = viewerHost?.viewerEl;
+        const shell = viewerHost?.getShell?.(pageNum);
+        if (viewerEl && shell) {
+          const vRect = viewerEl.getBoundingClientRect();
+          const sRect = shell.getBoundingClientRect();
+          const want = Math.max(0, (viewerEl.scrollTop || 0) + (sRect.top - vRect.top));
+          const was = viewerEl.scrollTop || 0;
+          if (Math.abs(was - want) > 48) {
+            // #region agent log
+            agentLog({
+              hypothesisId: "T2",
+              location: "app.js:scrollToPage:reassert",
+              message: "re-applying scrollTop after drift",
+              data: { pageNum, was, want },
+              runId: "thumb-nav",
+            });
+            // #endregion
+            viewerEl.scrollTop = want;
+          } else {
+            // #region agent log
+            agentLog({
+              hypothesisId: "T2",
+              location: "app.js:scrollToPage:ok",
+              message: "scroll stuck near target",
+              data: { pageNum, scrollTop: was, want },
+              runId: "thumb-nav",
+            });
+            // #endregion
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+      endLayoutSyncSuppress();
+    }, 240);
+  });
+  return done;
 }
 
 /** Reset vertical scroll and center the page(s) horizontally in the viewer. */
@@ -903,7 +1169,7 @@ function thumbsAlreadyPresent() {
 
 /**
  * After sidebar / window / presentation size changes: re-fit when in fit mode,
- * otherwise re-center horizontally and preserve vertical scroll position.
+ * and keep the page centered in the viewer when content fits (no horizontal pan to keep).
  */
 async function syncViewerLayout() {
   if (suppressViewerLayoutSync) return;
@@ -923,6 +1189,8 @@ async function syncViewerLayout() {
       scrollTop: viewer.scrollTop,
       scrollHeight: viewer.scrollHeight,
       clientHeight: viewer.clientHeight,
+      left: viewer.scrollLeft,
+      clientWidth: viewer.clientWidth,
     };
     const fitMode = state.viewerFitMode;
     if (fitMode === "width") {
@@ -937,8 +1205,34 @@ async function syncViewerLayout() {
       viewer.scrollHeight,
       viewer.clientHeight
     );
-    // Preserve horizontal pan on sidebar/resize; fit modes rarely need overflow recenter.
-    centerViewerHorizontally({ reason: "layout" });
+    const overflowX = (viewer.scrollWidth || 0) - (viewer.clientWidth || 0);
+    // Fit modes, or manual when the page fits the viewer: pin to content-box center.
+    // Manual + horizontal overflow: keep pan (user may have scrolled sideways).
+    if (fitMode === "width" || fitMode === "page" || overflowX <= 1) {
+      centerViewerHorizontally({ reason: "fit", force: true });
+    } else if (Number.isFinite(prev.left)) {
+      const maxLeft = Math.max(0, overflowX);
+      viewer.scrollLeft = Math.max(0, Math.min(maxLeft, Number(prev.left) || 0));
+    }
+    // #region agent log
+    agentLog({
+      hypothesisId: "G",
+      location: "app.js:syncViewerLayout",
+      message: "viewer layout synced to window",
+      runId: "post-fix",
+      data: {
+        fitMode,
+        overflowX,
+        prevClientWidth: prev.clientWidth,
+        winW: window.innerWidth,
+        appW: $("app")?.clientWidth ?? null,
+        toolbarW: $("toolbar")?.clientWidth ?? null,
+        layoutFitsWindow:
+          Math.abs(($("toolbar")?.clientWidth || 0) - (window.innerWidth || 0)) < 24,
+        ...measureViewerCenter(viewer, pagesEl),
+      },
+    });
+    // #endregion
   } finally {
     viewerLayoutSyncRunning = false;
     if (viewerLayoutSyncQueued) {
@@ -955,12 +1249,6 @@ function scheduleViewerLayoutSync() {
   viewerLayoutSyncRaf = requestAnimationFrame(() => {
     viewerLayoutSyncRaf = 0;
     if (suppressViewerLayoutSync) return;
-    // Instant path for sidebar / resize — do not steal horizontal pan (Wave A).
-    if (state.viewerFitMode === "manual") {
-      centerViewerHorizontally({ reason: "layout" });
-      return;
-    }
-    centerViewerHorizontally({ reason: "layout" });
     window.clearTimeout(viewerLayoutSyncTimer);
     viewerLayoutSyncTimer = window.setTimeout(() => {
       syncViewerLayout().catch(() => {});
@@ -1012,6 +1300,11 @@ function pointFromEvent(event, target) {
   return { x: cx - rect.left, y: cy - rect.top };
 }
 
+/** Overlay CSS px → page points (document space). */
+function pagePointFromEvent(event, target) {
+  return layoutPointToPage(pointFromEvent(event, target), state.zoom);
+}
+
 function inkPointFromEvent(event, target) {
   const { x, y } = pointFromEvent(event, target);
   const p = normalizePressure(event);
@@ -1019,6 +1312,11 @@ function inkPointFromEvent(event, target) {
   // Bake a small tilt influence into stored pressure so export/render stay simple.
   const boosted = Math.min(1, p + tilt * 0.5);
   return { x, y, p: boosted };
+}
+
+/** Ink sample in page points. */
+function pageInkPointFromEvent(event, target) {
+  return layoutPointToPage(inkPointFromEvent(event, target), state.zoom);
 }
 
 function cssColorToRgb(hexOrCss, rgbFn, fallback) {
@@ -1162,121 +1460,222 @@ function renderAnnotationDrawing(annotation, container) {
   container.append(canvas);
 }
 
+// #region agent log
+function debugProbeTextAnn(el, annotation, phase) {
+  try {
+    const body = annTextBody(el);
+    const resize = el.querySelector?.(".resize");
+    const cs = getComputedStyle(el);
+    const rect = el.getBoundingClientRect();
+    const sel = window.getSelection?.();
+    let caret = null;
+    if (sel && sel.rangeCount) {
+      const r = sel.getRangeAt(0).cloneRange();
+      r.collapse(true);
+      const cr = r.getBoundingClientRect();
+      caret = {
+        left: cr.left,
+        top: cr.top,
+        width: cr.width,
+        height: cr.height,
+        offsetRelX: cr.left - rect.left,
+        offsetRelY: cr.top - rect.top,
+      };
+    }
+    const kids = [...el.childNodes].map((n) => ({
+      nodeName: n.nodeName,
+      nodeType: n.nodeType,
+      className: n.className || "",
+      textLen: n.nodeType === 3 ? String(n.textContent || "").length : String(n.textContent || "").length,
+    }));
+    agentLog({
+      hypothesisId: "A,B,C,D,E",
+      location: "app.js:debugProbeTextAnn",
+      message: `text-ann ${phase}`,
+      runId: "post-fix",
+      data: {
+        phase,
+        type: annotation?.type,
+        annW: annotation?.w,
+        annH: annotation?.h,
+        fontSizeAnn: annotation?.fontSize,
+        textLen: String(annotation?.text || "").length,
+        textPreview: String(annotation?.text || "").slice(0, 40),
+        hasAnnBody: Boolean(body),
+        bodyEditable: body?.contentEditable || null,
+        textInResize: Boolean(resize && String(resize.textContent || "").trim()),
+        resizeTextLen: resize ? String(resize.textContent || "").length : 0,
+        dom: {
+          offsetW: el.offsetWidth,
+          offsetH: el.offsetHeight,
+          clientW: el.clientWidth,
+          scrollW: el.scrollWidth,
+          scrollH: el.scrollHeight,
+          contentEditable: el.contentEditable,
+          childCount: el.childNodes.length,
+          kids,
+        },
+        style: {
+          writingMode: cs.writingMode,
+          direction: cs.direction,
+          textAlign: cs.textAlign,
+          whiteSpace: cs.whiteSpace,
+          display: cs.display,
+          fontSize: cs.fontSize,
+          width: cs.width,
+          height: cs.height,
+          overflow: cs.overflow,
+          position: cs.position,
+        },
+        rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+        caret,
+      },
+    });
+  } catch {
+    /* ignore */
+  }
+}
+
+function debugProbeToolbar(reason) {
+  try {
+    const bar = document.getElementById("toolbar");
+    const left = bar?.querySelector?.(".toolbar-left");
+    const right = bar?.querySelector?.(".toolbar-right");
+    if (!bar || !left) return;
+    const bcs = getComputedStyle(bar);
+    const lcs = getComputedStyle(left);
+    agentLog({
+      hypothesisId: "F,G,H",
+      location: "app.js:debugProbeToolbar",
+      message: `toolbar ${reason}`,
+      runId: "post-fix",
+      data: {
+        reason,
+        winW: window.innerWidth,
+        bar: {
+          clientW: bar.clientWidth,
+          scrollW: bar.scrollWidth,
+          overflow: bcs.overflow,
+          overflowX: bcs.overflowX,
+          flexWrap: bcs.flexWrap,
+        },
+        left: {
+          clientW: left.clientWidth,
+          scrollW: left.scrollWidth,
+          scrollLeft: left.scrollLeft,
+          overflowX: lcs.overflowX,
+          overflowY: lcs.overflowY,
+          scrollbarWidth: lcs.scrollbarWidth,
+          canScroll: left.scrollWidth > left.clientWidth + 1,
+        },
+        right: right
+          ? { clientW: right.clientWidth, scrollW: right.scrollWidth }
+          : null,
+        bodyClasses: document.body.className,
+      },
+    });
+  } catch {
+    /* ignore */
+  }
+}
+// #endregion
+
 function renderAnnotations() {
   const root = pagesEl || document;
+  // Preserve in-progress typing across wipes (virtualizer / tool switches remount overlays).
+  const liveBody = document.activeElement?.closest?.(".annBody");
+  const liveAnn = liveBody?.closest?.(".ann");
+  const liveId = liveAnn?.dataset?.id || null;
+  if (liveId && liveBody?.isContentEditable) {
+    const live = state.annotations.find((a) => a.id === liveId);
+    if (live && isEditableTextAnnotation(live)) {
+      live.text = liveBody.textContent || "";
+      state.pendingFocusAnnId = liveId;
+    }
+    // #region agent log
+    agentLog({
+      hypothesisId: "I",
+      location: "app.js:renderAnnotations",
+      message: "preserving live edit across remount",
+      runId: "post-fix",
+      data: { liveId, textLen: String(liveBody.textContent || "").length },
+    });
+    // #endregion
+  }
   root.querySelectorAll(".overlay").forEach((overlay) => {
     overlay.innerHTML = "";
   });
   for (const annotation of state.annotations) {
     const overlay = root.querySelector(`.overlay[data-page="${annotation.page}"]`);
     if (!overlay) continue;
+    const layout = annotationToLayout(annotation, state.zoom);
     const el = document.createElement("div");
-    el.className = `ann ${annotation.type}${annotation.id === state.selectedId ? " selected" : ""}`;
-    el.dataset.id = annotation.id;
+    el.className = `ann ${layout.type}${layout.id === state.selectedId ? " selected" : ""}`;
+    if (layout.shape) el.classList.add(`shape-${layout.shape}`);
+    el.dataset.id = layout.id;
     Object.assign(el.style, {
-      left: `${annotation.x}px`,
-      top: `${annotation.y}px`,
-      width: `${annotation.w}px`,
-      height: `${annotation.h}px`,
+      left: `${layout.x}px`,
+      top: `${layout.y}px`,
+      width: `${layout.w}px`,
+      height: `${layout.h}px`,
     });
-    if (annotation.type === "text" || annotation.type === "note" || annotation.type === "changetext") {
-      el.textContent = annotation.text || "";
-      el.style.color = annotation.color || "#111827";
-      el.style.fontSize = `${annotation.fontSize || 16}px`;
-      if (annotation.type === "changetext") {
-        el.style.background = annotation.coverColor || "#ffffff";
+    if (layout.type === "text" || layout.type === "note" || layout.type === "changetext") {
+      el.style.color = layout.color || "#111827";
+      el.style.fontSize = `${layout.fontSize || 16}px`;
+      if (layout.type === "changetext") {
+        el.style.background = layout.coverColor || "#ffffff";
       }
       const canEdit =
-        annotation.id === state.selectedId &&
+        layout.id === state.selectedId &&
         (state.tool === "select" || state.tool === "text" || state.tool === "note" || state.tool === "changetext");
-      if (canEdit) {
-        el.contentEditable = "true";
-      }
-      el.onfocus = () => {
-        el.dataset.textSnapshot = annotation.text || "";
-      };
-      el.oninput = () => {
-        annotation.text = el.textContent || "";
-        annotation.h = Math.max(annotation.h, el.offsetHeight);
-      };
-      el.onblur = () => {
-        const next = (el.textContent || "").trim();
-        const prev = el.dataset.textSnapshot ?? "";
-        if (next !== prev) {
-          annotation.text = prev;
-          pushHistory();
-          annotation.text = next;
-        } else {
-          annotation.text = next;
-        }
-        pruneEmptyTextAnnotations({ keepSelected: false });
-        persistSession().catch(() => {});
-      };
-    } else if (annotation.type === "highlight") {
-      el.style.background = annotation.color || "#fff200";
-      el.style.opacity = String(annotation.opacity ?? 0.38);
+      mountAnnTextBody(el, layout, { canEdit, trimOnBlur: true });
+    } else if (layout.type === "highlight") {
+      el.style.background = layout.color || "#fff200";
+      el.style.opacity = String(layout.opacity ?? 0.38);
       // Highlights must stay clickable for erase/select; stay out of the way during text highlight.
       el.style.pointerEvents = state.tool === "highlight" || state.tool === "changetext" ? "none" : "auto";
-    } else if (annotation.type === "redact") {
-      el.style.background = annotation.color || "#111827";
-      el.style.opacity = String(annotation.opacity ?? 1);
-    } else if (annotation.type === "sticker") {
-      const covered = annotation.covered !== false;
+    } else if (layout.type === "redact") {
+      el.style.background = layout.color || "#111827";
+      el.style.opacity = String(layout.opacity ?? 1);
+    } else if (layout.type === "sticker") {
+      const covered = layout.covered !== false;
       el.classList.add(covered ? "covered" : "uncovered");
       el.title = covered ? "Click to reveal" : "Click to cover again";
       // Cue text only while covered; uncovered is a blank light face.
       if (covered) {
         const cue = document.createElement("div");
         cue.className = "stickerCue";
-        cue.textContent = annotation.label || "Tap to reveal";
+        cue.textContent = layout.label || "Tap to reveal";
         el.append(cue);
       }
-    } else if (annotation.type === "formtext") {
-      el.textContent = annotation.text || "";
-      el.style.fontSize = `${annotation.fontSize || 13}px`;
+    } else if (layout.type === "formtext") {
+      el.style.fontSize = `${layout.fontSize || 13}px`;
       const canEdit =
-        annotation.id === state.selectedId &&
+        layout.id === state.selectedId &&
         (state.tool === "select" || state.tool === "formtext");
-      if (canEdit) el.contentEditable = "true";
-      el.onfocus = () => {
-        el.dataset.textSnapshot = annotation.text || "";
-      };
-      el.oninput = () => {
-        annotation.text = el.textContent || "";
-      };
-      el.onblur = () => {
-        const next = el.textContent || "";
-        const prev = el.dataset.textSnapshot ?? "";
-        if (next !== prev) {
-          annotation.text = prev;
-          pushHistory();
-          annotation.text = next;
-        } else {
-          annotation.text = next;
-        }
-        persistSession().catch(() => {});
-      };
-    } else if (annotation.type === "formcheck") {
-      el.textContent = annotation.checked ? "✓" : "";
+      mountAnnTextBody(el, layout, { canEdit, trimOnBlur: false });
+    } else if (layout.type === "formcheck") {
+      el.textContent = layout.checked ? "✓" : "";
       el.title = "Click to toggle checkbox";
-    } else if (annotation.type === "sigfield") {
-      el.textContent = annotation.label || "Sign here";
-    } else if (annotation.type === "watermark") {
-      el.textContent = annotation.text || "WATERMARK";
-      el.style.color = annotation.color || "#111827";
-      el.style.opacity = String(annotation.opacity ?? 0.18);
-      el.style.fontSize = `${annotation.fontSize || 48}px`;
-      el.style.transform = `rotate(${annotation.angle || -32}deg)`;
-      el.style.pointerEvents = annotation.id === state.selectedId ? "auto" : "none";
-    } else if (annotation.type === "signature" || annotation.type === "image") {
+    } else if (layout.type === "sigfield") {
+      el.textContent = layout.label || "Sign here";
+    } else if (layout.type === "watermark") {
+      el.textContent = layout.text || "WATERMARK";
+      el.style.color = layout.color || "#111827";
+      el.style.opacity = String(layout.opacity ?? 0.18);
+      el.style.fontSize = `${layout.fontSize || 48}px`;
+      el.style.transform = `rotate(${layout.angle || -32}deg)`;
+      el.style.pointerEvents = layout.id === state.selectedId ? "auto" : "none";
+    } else if (layout.type === "signature" || layout.type === "image") {
       const image = document.createElement("img");
-      image.src = annotation.imageDataUrl;
+      image.src = layout.imageDataUrl;
       el.append(image);
-    } else if (annotation.type === "drawing") {
-      renderAnnotationDrawing(annotation, el);
+    } else if (layout.type === "drawing") {
+      renderAnnotationDrawing(layout, el);
     }
     const resizeHandle = document.createElement("div");
     resizeHandle.className = "resize";
+    resizeHandle.contentEditable = "false";
     el.append(resizeHandle);
     el.onclick = (event) => {
       event.stopPropagation();
@@ -1289,26 +1688,46 @@ function renderAnnotations() {
         persistSession().catch(() => {});
         return;
       }
+      // Already selected editable text: focus the body (outer .ann is not contentEditable).
+      if (annotation.id === state.selectedId && isEditableTextAnnotation(annotation)) {
+        focusAnnText(el, { placeCaretAtEnd: false });
+        return;
+      }
       selectAnnotation(annotation.id);
     };
+    el.addEventListener("dblclick", (event) => {
+      event.stopPropagation();
+      if (!isEditableTextAnnotation(annotation)) return;
+      if (state.tool === "erase") return;
+      selectAnnotation(annotation.id, { focus: true });
+    });
     el.addEventListener("pointerdown", (event) => beginMoveOrResize(event, annotation, resizeHandle));
     overlay.append(el);
-    if (state.pendingFocusAnnId === annotation.id && el.contentEditable === "true") {
+    if (state.pendingFocusAnnId === annotation.id && annIsEditing(el)) {
       state.pendingFocusAnnId = null;
       const scrollTop = viewer?.scrollTop ?? 0;
       const scrollLeft = viewer?.scrollLeft ?? 0;
       requestAnimationFrame(() => {
-        el.focus({ preventScroll: true });
+        const ok = focusAnnText(el, { placeCaretAtEnd: true });
         if (viewer) {
           viewer.scrollTop = scrollTop;
           viewer.scrollLeft = scrollLeft;
         }
-        const range = document.createRange();
-        range.selectNodeContents(el);
-        range.collapse(false);
-        const sel = window.getSelection();
-        sel?.removeAllRanges();
-        sel?.addRange(range);
+        // #region agent log
+        agentLog({
+          hypothesisId: "I",
+          location: "app.js:pending-focus",
+          message: "pending focus attempt",
+          runId: "post-fix",
+          data: {
+            id: annotation.id,
+            ok,
+            canEdit: annIsEditing(el),
+            active: document.activeElement?.className || document.activeElement?.tagName || null,
+          },
+        });
+        debugProbeTextAnn(el, annotation, "pending-focus-caret");
+        // #endregion
       });
     }
   }
@@ -1327,6 +1746,78 @@ function beginMoveOrResize(event, annotation, resizeHandle) {
   const resizing = event.target === resizeHandle;
 
   if (state.tool === "erase") {
+    const z = Math.max(state.zoom, 0.01);
+    const pagePt = pagePointFromEvent(event, el.parentElement || el);
+    // Partial stroke erase for drawings; whole-object erase otherwise.
+    if (annotation.type === "drawing" && Array.isArray(annotation.points)) {
+      const radius = layoutToPage(Math.max(10, (annotation.stroke || 3) * 3), z);
+      if (hitTestStroke(annotation.points, pagePt, radius * 1.5)) {
+        pushHistory();
+        const parts = eraseStrokeNearPoint(annotation.points, pagePt, radius);
+        if (!parts.length) {
+          state.annotations = state.annotations.filter((a) => a.id !== annotation.id);
+        } else {
+          const [first, ...rest] = parts;
+          annotation.points = first;
+          Object.assign(annotation, drawingBounds(annotation));
+          for (const pts of rest) {
+            const piece = {
+              ...annotation,
+              id: uid(),
+              points: pts,
+            };
+            Object.assign(piece, drawingBounds(piece));
+            state.annotations.push(piece);
+          }
+        }
+        if (state.selectedId === annotation.id && !state.annotations.some((a) => a.id === annotation.id)) {
+          state.selectedId = null;
+        }
+        scheduleRenderAnnotations();
+        const pid = event.pointerId;
+        function eraseMove(eventMove) {
+          if (eventMove.pointerId !== pid) return;
+          /* whole-object wipe while dragging continues below via element hit */
+          const hit = document.elementFromPoint(eventMove.clientX, eventMove.clientY)?.closest("#pages .ann");
+          const id = hit?.dataset?.id;
+          if (!id) return;
+          const target = state.annotations.find((a) => a.id === id);
+          if (!target || target.type !== "drawing") {
+            if (id && target) {
+              state.annotations = state.annotations.filter((a) => a.id !== id);
+              scheduleRenderAnnotations();
+            }
+            return;
+          }
+          const pt = pagePointFromEvent(eventMove, hit.parentElement || hit);
+          const r = layoutToPage(Math.max(10, (target.stroke || 3) * 3), z);
+          const parts2 = eraseStrokeNearPoint(target.points, pt, r);
+          if (!parts2.length) {
+            state.annotations = state.annotations.filter((a) => a.id !== id);
+          } else {
+            target.points = parts2[0];
+            Object.assign(target, drawingBounds(target));
+            for (let i = 1; i < parts2.length; i += 1) {
+              const piece = { ...target, id: uid(), points: parts2[i] };
+              Object.assign(piece, drawingBounds(piece));
+              state.annotations.push(piece);
+            }
+          }
+          scheduleRenderAnnotations();
+        }
+        function eraseStop(eventUp) {
+          if (eventUp && eventUp.pointerId !== pid) return;
+          window.removeEventListener("pointermove", eraseMove);
+          window.removeEventListener("pointerup", eraseStop);
+          window.removeEventListener("pointercancel", eraseStop);
+          persistSession().catch(() => {});
+        }
+        window.addEventListener("pointermove", eraseMove);
+        window.addEventListener("pointerup", eraseStop);
+        window.addEventListener("pointercancel", eraseStop);
+        return;
+      }
+    }
     const erased = new Set([annotation.id]);
     pushHistory();
     state.annotations = state.annotations.filter((a) => a.id !== annotation.id);
@@ -1363,14 +1854,50 @@ function beginMoveOrResize(event, annotation, resizeHandle) {
     state.tool !== "formtext" &&
     state.tool !== "formcheck" &&
     state.tool !== "sigfield" &&
-    state.tool !== "sticker"
+    state.tool !== "sticker" &&
+    state.tool !== "text" &&
+    state.tool !== "note" &&
+    state.tool !== "changetext"
   ) {
     return;
   }
 
+  // Creation tools only manipulate matching annotation types (sticky tools stay active).
+  if (
+    (state.tool === "text" && annotation.type !== "text") ||
+    (state.tool === "note" && annotation.type !== "note") ||
+    (state.tool === "changetext" && annotation.type !== "changetext") ||
+    (state.tool === "formtext" && annotation.type !== "formtext") ||
+    (state.tool === "formcheck" && annotation.type !== "formcheck") ||
+    (state.tool === "sigfield" && annotation.type !== "sigfield") ||
+    (state.tool === "sticker" && annotation.type !== "sticker") ||
+    (state.tool === "signature" && annotation.type !== "signature") ||
+    (state.tool === "image" && annotation.type !== "image")
+  ) {
+    return;
+  }
+
+  const textEditTools = new Set(["select", "text", "note", "changetext", "formtext"]);
+  // First press on editable text: select + focus caret (do not start a move drag).
+  if (!resizing && isEditableTextAnnotation(annotation) && textEditTools.has(state.tool)) {
+    if (annotation.id !== state.selectedId) {
+      selectAnnotation(annotation.id, { focus: true });
+      return;
+    }
+    if (annIsEditing(el) && event.target !== resizeHandle) {
+      // Outer shell / padding clicks must move focus into .annBody.
+      const body = annTextBody(el);
+      if (body && event.target !== body && !body.contains(event.target)) {
+        focusAnnText(el, { placeCaretAtEnd: true });
+      }
+      return;
+    }
+  }
+
   // Let contentEditable receive caret/selection unless grabbing the resize handle.
-  if (!resizing && el?.isContentEditable && event.target !== resizeHandle) {
-    selectAnnotation(annotation.id);
+  if (!resizing && annIsEditing(el) && event.target !== resizeHandle) {
+    if (annotation.id !== state.selectedId) selectAnnotation(annotation.id, { focus: true });
+    else focusAnnText(el, { placeCaretAtEnd: false });
     return;
   }
 
@@ -1386,13 +1913,14 @@ function beginMoveOrResize(event, annotation, resizeHandle) {
   function applyLiveDom() {
     const node = pagesEl?.querySelector(`.ann[data-id="${CSS.escape(annotation.id)}"]`);
     if (!node) return;
-    node.style.left = `${annotation.x}px`;
-    node.style.top = `${annotation.y}px`;
-    node.style.width = `${annotation.w}px`;
-    node.style.height = `${annotation.h}px`;
+    const layout = annotationToLayout(annotation, state.zoom);
+    node.style.left = `${layout.x}px`;
+    node.style.top = `${layout.y}px`;
+    node.style.width = `${layout.w}px`;
+    node.style.height = `${layout.h}px`;
     if (annotation.type === "drawing") {
       node.querySelectorAll("canvas").forEach((c) => c.remove());
-      renderAnnotationDrawing(annotation, node);
+      renderAnnotationDrawing(layout, node);
     }
   }
 
@@ -1400,17 +1928,18 @@ function beginMoveOrResize(event, annotation, resizeHandle) {
     if (eventMove.pointerId !== pid) return;
     if (!shouldAcceptInkPointer(eventMove, { activePointerId: pid })) return;
     if (eventMove.pointerType === "pen") notePenActivity();
-    const dx = eventMove.clientX - startX;
-    const dy = eventMove.clientY - startY;
-    if (!resizing && Math.abs(dx) <= 3 && Math.abs(dy) <= 3) return;
-    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) moved = true;
+    const z = Math.max(state.zoom, 0.01);
+    const dx = (eventMove.clientX - startX) / z;
+    const dy = (eventMove.clientY - startY) / z;
+    if (!resizing && Math.abs(dx * z) <= 3 && Math.abs(dy * z) <= 3) return;
+    if (Math.abs(dx * z) > 3 || Math.abs(dy * z) > 3) moved = true;
     if (!historyPushed) {
       pushHistory();
       historyPushed = true;
     }
     if (resizing) {
-      const nw = Math.max(20, start.w + dx);
-      const nh = Math.max(20, start.h + dy);
+      const nw = Math.max(20 / z, start.w + dx);
+      const nh = Math.max(20 / z, start.h + dy);
       annotation.w = nw;
       annotation.h = nh;
       if (annotation.type === "drawing" && Array.isArray(start.points) && start.w > 0 && start.h > 0) {
@@ -1541,31 +2070,76 @@ async function applySidebarPageReorder(order) {
     return;
   }
   const orderSnapshot = [...order];
-  const bytes = await runTask("reorder", async (update) => {
-    update({ progress: 40, message: "Applying order..." });
-    return reorderPdf(state.pdfBytes, orderSnapshot);
+  // #region agent log
+  agentLog({
+    hypothesisId: "T3",
+    location: "app.js:applySidebarPageReorder:start",
+    message: "reorder start — tear down Pdfium first",
+    data: { n, head: orderSnapshot.slice(0, 8) },
+    runId: "thumb-nav",
   });
-  await applyDocOpsBytes(bytes, () => remapAnnotationsForPageReorder(orderSnapshot));
-  docOpsOrder = orderSnapshot;
-  const modal = $("docOpsModal");
-  if (modal && !modal.classList.contains("hidden")) initDocOpsPanel();
+  // #endregion
+  try {
+    // Stop in-flight Pdfium tile work before pdf-lib + reload (native crash otherwise).
+    destroyPageVirtualizer();
+    await destroyViewerBackend();
+    const bytes = await runTask("reorder", async (update) => {
+      update({ progress: 40, message: "Applying order..." });
+      return reorderPdf(state.pdfBytes, orderSnapshot);
+    });
+    // #region agent log
+    agentLog({
+      hypothesisId: "T3",
+      location: "app.js:applySidebarPageReorder:bytes",
+      message: "reorder pdf-lib OK",
+      data: { byteLength: bytes?.byteLength ?? bytes?.length ?? null },
+      runId: "thumb-nav",
+    });
+    // #endregion
+    await applyDocOpsBytes(bytes, () => remapAnnotationsForPageReorder(orderSnapshot));
+    docOpsOrder = orderSnapshot;
+    const modal = $("docOpsModal");
+    if (modal && !modal.classList.contains("hidden")) initDocOpsPanel();
+    // #region agent log
+    agentLog({
+      hypothesisId: "T3",
+      location: "app.js:applySidebarPageReorder:done",
+      message: "reorder complete",
+      data: { pages: state.pdfDoc?.numPages ?? null },
+      runId: "thumb-nav",
+    });
+    // #endregion
+  } catch (error) {
+    // #region agent log
+    agentLog({
+      hypothesisId: "T3",
+      location: "app.js:applySidebarPageReorder:error",
+      message: "reorder failed",
+      data: { error: String(error?.message || error) },
+      runId: "thumb-nav",
+    });
+    // #endregion
+    throw error;
+  }
 }
 
-/** Pointer-based thumb click (jump) vs drag (reorder) with movement threshold. */
+/** Click = jump to page; drag past threshold = reorder. */
 function wireSidebarThumbReorder() {
   if (!thumbsEl || thumbsEl.dataset.dndWired === "1") return;
   thumbsEl.dataset.dndWired = "1";
 
-  const DRAG_THRESHOLD_PX = 8;
+  const DRAG_THRESHOLD_PX = 10;
   let session = null;
+  /** After a drag/reorder, suppress the synthetic click that follows pointerup. */
+  let suppressClickJump = false;
 
   const clearDropTarget = () => {
     thumbsEl.querySelectorAll(".thumb.drop-target").forEach((el) => el.classList.remove("drop-target"));
   };
 
-  const endSession = () => {
+  const clearSession = () => {
     if (!session) return;
-    const { pointerId, thumb, moved } = session;
+    const { pointerId, thumb } = session;
     try {
       thumb.releasePointerCapture?.(pointerId);
     } catch {
@@ -1574,15 +2148,36 @@ function wireSidebarThumbReorder() {
     thumb.classList.remove("dragging");
     clearDropTarget();
     session = null;
-    if (!moved) scrollToPage(Number(thumb.dataset.page));
   };
+
+  thumbsEl.addEventListener("click", (e) => {
+    if (suppressClickJump) {
+      suppressClickJump = false;
+      return;
+    }
+    if (thumbReorderBusy) return;
+    const thumb = e.target.closest?.(".thumb");
+    if (!thumb || !thumbsEl.contains(thumb) || !state.pdfDoc) return;
+    const page = Number(thumb.dataset.page);
+    if (!Number.isFinite(page) || page < 1) return;
+    // #region agent log
+    agentLog({
+      hypothesisId: "T1",
+      location: "app.js:wireSidebarThumbReorder:click",
+      message: "thumb click jump",
+      data: { page },
+      runId: "thumb-nav",
+    });
+    // #endregion
+    e.preventDefault();
+    scrollToPage(page);
+  });
 
   thumbsEl.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     const thumb = e.target.closest?.(".thumb");
     if (!thumb || !thumbsEl.contains(thumb) || !state.pdfDoc) return;
     if (thumbReorderBusy) return;
-    e.preventDefault();
     session = {
       pointerId: e.pointerId,
       thumb,
@@ -1590,12 +2185,8 @@ function wireSidebarThumbReorder() {
       startX: e.clientX,
       startY: e.clientY,
       moved: false,
+      toPage: null,
     };
-    try {
-      thumb.setPointerCapture(e.pointerId);
-    } catch {
-      /* ignore */
-    }
   });
 
   thumbsEl.addEventListener("pointermove", (e) => {
@@ -1603,11 +2194,31 @@ function wireSidebarThumbReorder() {
     const dx = e.clientX - session.startX;
     const dy = e.clientY - session.startY;
     if (!session.moved && dx * dx + dy * dy < DRAG_THRESHOLD_PX * DRAG_THRESHOLD_PX) return;
-    session.moved = true;
+    if (!session.moved) {
+      session.moved = true;
+      suppressClickJump = true; // drag started — don't treat release as a click-jump
+      try {
+        session.thumb.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+      e.preventDefault();
+    }
     session.thumb.classList.add("dragging");
     clearDropTarget();
-    const over = document.elementFromPoint(e.clientX, e.clientY)?.closest?.(".thumb");
-    if (over && over !== session.thumb && thumbsEl.contains(over)) {
+    const stack =
+      typeof document.elementsFromPoint === "function"
+        ? document.elementsFromPoint(e.clientX, e.clientY)
+        : [document.elementFromPoint(e.clientX, e.clientY)].filter(Boolean);
+    let over = null;
+    for (const el of stack) {
+      const t = el?.closest?.(".thumb");
+      if (t && t !== session.thumb && thumbsEl.contains(t)) {
+        over = t;
+        break;
+      }
+    }
+    if (over) {
       over.classList.add("drop-target");
       session.toPage = Number(over.dataset.page);
     } else {
@@ -1620,23 +2231,51 @@ function wireSidebarThumbReorder() {
     const { fromPage, toPage, moved, thumb } = session;
     const shouldReorder =
       moved && Number.isFinite(toPage) && toPage >= 1 && toPage !== fromPage && state.pdfDoc;
-    try {
-      thumb.releasePointerCapture?.(e.pointerId);
-    } catch {
-      /* ignore */
-    }
-    thumb.classList.remove("dragging");
-    clearDropTarget();
-    session = null;
+    clearSession();
+    // #region agent log
+    agentLog({
+      hypothesisId: "T1",
+      location: "app.js:wireSidebarThumbReorder:pointerup",
+      message: "thumb pointerup",
+      data: { fromPage, toPage: toPage ?? null, moved, shouldReorder },
+      runId: "thumb-nav",
+    });
+    // #endregion
     if (!shouldReorder) {
-      if (!moved) scrollToPage(fromPage);
+      // Plain click: let the click handler jump. Cancelled drag: jump to fromPage.
+      if (moved) {
+        suppressClickJump = true;
+        scrollToPage(fromPage);
+      }
       return;
     }
+    suppressClickJump = true;
     const order = movePageInOrder(state.pdfDoc.numPages, fromPage, toPage);
-    if (!order || order.length !== state.pdfDoc.numPages) return;
+    if (!order || order.length !== state.pdfDoc.numPages) {
+      // #region agent log
+      agentLog({
+        hypothesisId: "T3",
+        location: "app.js:wireSidebarThumbReorder:reorder",
+        message: "reorder aborted — bad order",
+        data: { fromPage, toPage, orderLen: order?.length ?? null },
+        runId: "thumb-nav",
+      });
+      // #endregion
+      scrollToPage(fromPage);
+      return;
+    }
     thumbReorderBusy = true;
     status("Reordering pages…");
     try {
+      // #region agent log
+      agentLog({
+        hypothesisId: "T3",
+        location: "app.js:wireSidebarThumbReorder:reorder",
+        message: "reorder applying",
+        data: { fromPage, toPage },
+        runId: "thumb-nav",
+      });
+      // #endregion
       await applySidebarPageReorder(order);
       status("Pages reordered.");
     } catch (error) {
@@ -1646,12 +2285,15 @@ function wireSidebarThumbReorder() {
     }
   });
 
-  thumbsEl.addEventListener("pointercancel", () => endSession());
+  thumbsEl.addEventListener("pointercancel", () => {
+    if (session?.moved) suppressClickJump = true;
+    clearSession();
+  });
 }
 
 /**
  * Layout all page placeholders (correct scroll height), then virtualize
- * canvas paints for pages near the viewport (buffer ±2).
+ * canvas paints for pages near the viewport (buffer from perf budgets, typically ±2).
  */
 function renderPages(opts = {}) {
   if (!state.pdfDoc) return Promise.resolve();
@@ -1785,7 +2427,9 @@ async function renderPagesVirtualized({
   }
 
   if (!isLatest() || !renderGate.isCurrent(token)) return;
-  applyRenderScroll({ scroll, centerScroll }, prevScroll);
+  // Preserve scroll after thumbs — do NOT re-run centerScroll (that resets scrollTop to 0
+  // and races thumb clicks during thumbnail build; debug 595858).
+  applyRenderScroll({ scroll, centerScroll: false }, prevScroll);
 }
 
 async function renderThumbnailsForDoc({ token, isLatest, deferThumbs }) {
@@ -1853,6 +2497,7 @@ function applyRenderScroll(opts, prevScroll) {
 }
 
 function addTextAt(page, x, y) {
+  const z = Math.max(state.zoom, 0.01);
   const id = uid();
   executeCommand({
     type: "add",
@@ -1862,19 +2507,19 @@ function addTextAt(page, x, y) {
       page,
       x,
       y,
-      w: 190,
-      h: 36,
+      w: 190 / z,
+      h: 36 / z,
       text: "",
       color: colorInput.value,
-      fontSize: Number(sizeInput.value) || 16,
+      fontSize: layoutToPage(Number(sizeInput.value) || 16, z),
     },
   });
   state.pendingFocusAnnId = id;
-  setCurrentTool("select");
-  selectAnnotation(id);
+  selectAnnotation(id, { focus: true });
 }
 
 function addNoteAt(page, x, y) {
+  const z = Math.max(state.zoom, 0.01);
   const id = uid();
   executeCommand({
     type: "add",
@@ -1884,16 +2529,15 @@ function addNoteAt(page, x, y) {
       page,
       x,
       y,
-      w: 190,
-      h: 110,
+      w: 190 / z,
+      h: 110 / z,
       text: "",
       color: "#111827",
-      fontSize: 14,
+      fontSize: layoutToPage(14, z),
     },
   });
   state.pendingFocusAnnId = id;
-  setCurrentTool("select");
-  selectAnnotation(id);
+  selectAnnotation(id, { focus: true });
 }
 
 function addSignatureAt(page, x, y) {
@@ -1901,30 +2545,41 @@ function addSignatureAt(page, x, y) {
     openSignatureModal();
     return;
   }
+  const z = Math.max(state.zoom, 0.01);
   executeCommand({
     type: "add",
-    annotation: { id: uid(), type: "signature", page, x, y, w: 190, h: 72, imageDataUrl: state.savedSignature },
+    annotation: {
+      id: uid(),
+      type: "signature",
+      page,
+      x,
+      y,
+      w: 190 / z,
+      h: 72 / z,
+      imageDataUrl: state.savedSignature,
+    },
   });
-  setCurrentTool("select");
 }
 
-function addImageAt(page, x, y) {
+function addImageAt(page, x, y, size = null) {
   if (!state.savedImage) {
     $("imageFileInput")?.click();
     status("Pick an image first, then click the PDF to place it.");
     return;
   }
+  const z = Math.max(state.zoom, 0.01);
+  const w = Math.max(24, Number(size?.w) || 180) / z;
+  const h = Math.max(24, Number(size?.h) || 140) / z;
   executeCommand({
     type: "add",
-    annotation: { id: uid(), type: "image", page, x, y, w: 180, h: 140, imageDataUrl: state.savedImage },
+    annotation: { id: uid(), type: "image", page, x, y, w, h, imageDataUrl: state.savedImage },
   });
-  setCurrentTool("select");
-  status("Image placed. Drag or resize with Select.");
+  status("Image placed. Drag corners to resize, or switch to Select to move.");
 }
 
 function handleOverlayClick(event, page, overlay) {
   if (event.target !== overlay) return;
-  const point = pointFromEvent(event, overlay);
+  const point = pagePointFromEvent(event, overlay);
   if (state.tool === "text") addTextAt(page, point.x, point.y);
   else if (state.tool === "note") addNoteAt(page, point.x, point.y);
   else if (state.tool === "signature") addSignatureAt(page, point.x, point.y);
@@ -1950,6 +2605,7 @@ function addHighlightsFromSelection() {
   const range = selection.getRangeAt(0);
   const rects = [...range.getClientRects()].filter((r) => r.width > 2 && r.height > 2);
   if (!rects.length) return false;
+  const z = Math.max(state.zoom, 0.01);
   const additions = [];
   for (const rect of rects) {
     const shell = document.elementFromPoint(rect.left + 1, rect.top + 1)?.closest(".pageShell");
@@ -1961,10 +2617,10 @@ function addHighlightsFromSelection() {
         id: uid(),
         type: "highlight",
         page,
-        x: rect.left - shellRect.left,
-        y: rect.top - shellRect.top,
-        w: rect.width,
-        h: rect.height,
+        x: (rect.left - shellRect.left) / z,
+        y: (rect.top - shellRect.top) / z,
+        w: rect.width / z,
+        h: rect.height / z,
         color: colorInput.value || "#fff200",
         opacity: 0.35,
       }),
@@ -1990,6 +2646,7 @@ function collectSelectionPageBoxes() {
   const range = selection.getRangeAt(0);
   const rects = [...range.getClientRects()].filter((r) => r.width > 2 && r.height > 2);
   if (!rects.length) return null;
+  const z = Math.max(state.zoom, 0.01);
   const byPage = new Map();
   for (const rect of rects) {
     const shell = document.elementFromPoint(rect.left + 1, rect.top + 1)?.closest(".pageShell");
@@ -1997,10 +2654,10 @@ function collectSelectionPageBoxes() {
     const page = Number(shell.dataset.page);
     const shellRect = shell.getBoundingClientRect();
     const box = {
-      x: rect.left - shellRect.left,
-      y: rect.top - shellRect.top,
-      w: rect.width,
-      h: rect.height,
+      x: (rect.left - shellRect.left) / z,
+      y: (rect.top - shellRect.top) / z,
+      w: rect.width / z,
+      h: rect.height / z,
     };
     if (!byPage.has(page)) byPage.set(page, []);
     byPage.get(page).push(box);
@@ -2037,12 +2694,12 @@ function addChangeTextFromSelection() {
           page,
           x: union.x,
           y: union.y,
-          w: Math.max(union.w, 40),
+          w: Math.max(union.w, 40 / Math.max(state.zoom, 0.01)),
           h: Math.max(union.h, avgH),
           text: selectedText,
           color: colorInput.value || "#111827",
           coverColor: "#ffffff",
-          fontSize: Math.max(10, Math.min(48, Math.round(avgH * 0.92))),
+          fontSize: layoutToPage(Math.max(10, Math.min(48, Math.round(avgH * state.zoom * 0.92))), state.zoom),
         }),
       );
     } else {
@@ -2054,12 +2711,12 @@ function addChangeTextFromSelection() {
           page,
           x: union.x,
           y: union.y,
-          w: Math.max(union.w, 8),
-          h: Math.max(union.h, 8),
+          w: Math.max(union.w, 8 / Math.max(state.zoom, 0.01)),
+          h: Math.max(union.h, 8 / Math.max(state.zoom, 0.01)),
           text: "",
           color: colorInput.value || "#111827",
           coverColor: "#ffffff",
-          fontSize: Math.max(10, Math.min(48, Math.round(avgH * 0.92))),
+          fontSize: layoutToPage(Math.max(10, Math.min(48, Math.round(avgH * state.zoom * 0.92))), state.zoom),
         }),
       );
     }
@@ -2075,18 +2732,22 @@ function addChangeTextFromSelection() {
   state.selectedId = firstId;
   scheduleRenderAnnotations();
   selection.removeAllRanges();
-  setCurrentTool("select");
   persistSession().catch(() => {});
-  status("Text covered. Edit the replacement, then export PDF.");
+  status("Text covered. Edit the replacement (tool stays on Change Text).");
   return true;
 }
 
 function beginDragRectAnnotation(event, page, overlay, type, extra = {}) {
   event.preventDefault();
-  const point = pointFromEvent(event, overlay);
+  const point = pagePointFromEvent(event, overlay);
   const id = uid();
   const startX = point.x;
   const startY = point.y;
+  const z = Math.max(state.zoom, 0.01);
+  const layoutExtras = { ...extra };
+  if (Number.isFinite(layoutExtras.fontSize)) {
+    layoutExtras.fontSize = layoutToPage(layoutExtras.fontSize, z);
+  }
   executeCommand({
     type: "add",
     annotation: {
@@ -2095,9 +2756,9 @@ function beginDragRectAnnotation(event, page, overlay, type, extra = {}) {
       page,
       x: startX,
       y: startY,
-      w: 1,
-      h: 1,
-      ...extra,
+      w: 1 / z,
+      h: 1 / z,
+      ...layoutExtras,
     },
   });
   const pid = event.pointerId;
@@ -2107,13 +2768,13 @@ function beginDragRectAnnotation(event, page, overlay, type, extra = {}) {
     /* ignore */
   }
   function move(eventMove) {
-    const p = pointFromEvent(eventMove, overlay);
+    const p = pagePointFromEvent(eventMove, overlay);
     const current = state.annotations.find((a) => a.id === id);
     if (!current) return;
     current.x = Math.min(startX, p.x);
     current.y = Math.min(startY, p.y);
-    current.w = Math.max(4, Math.abs(p.x - startX));
-    current.h = Math.max(4, Math.abs(p.y - startY));
+    current.w = Math.max(4 / z, Math.abs(p.x - startX));
+    current.h = Math.max(4 / z, Math.abs(p.y - startY));
     scheduleRenderAnnotations();
   }
   function stop() {
@@ -2126,7 +2787,7 @@ function beginDragRectAnnotation(event, page, overlay, type, extra = {}) {
     overlay.removeEventListener("pointerup", stop);
     overlay.removeEventListener("pointercancel", stop);
     const current = state.annotations.find((a) => a.id === id);
-    if (current && (current.w < 6 || current.h < 6)) {
+    if (current && (current.w * z < 6 || current.h * z < 6)) {
       // Revert tiny gesture without a second undo step.
       state.annotations = state.annotations.filter((a) => a.id !== id);
       if (state.history.length) state.history.pop();
@@ -2154,7 +2815,9 @@ function handleOverlayDown(event, page, overlay) {
     cancelActiveInkGesture();
     notePenPointerDown(event.pointerId);
   }
-  const point = state.tool === "draw" ? inkPointFromEvent(event, overlay) : pointFromEvent(event, overlay);
+  const point = state.tool === "draw" || state.tool === "arrow" || state.tool === "ellipse"
+    ? pageInkPointFromEvent(event, overlay)
+    : pagePointFromEvent(event, overlay);
   if (state.tool === "redact") {
     beginDragRectAnnotation(event, page, overlay, "redact", { color: "#111827", opacity: 1 });
     return;
@@ -2179,9 +2842,55 @@ function handleOverlayDown(event, page, overlay) {
     beginDragRectAnnotation(event, page, overlay, "sigfield", { label: "Sign here" });
     return;
   }
+  if (state.tool === "arrow" || state.tool === "ellipse") {
+    event.preventDefault();
+    const shape = state.tool;
+    const id = uid();
+    const start = pagePointFromEvent(event, overlay);
+    const stroke = layoutToPage(resolveDrawStrokeSize(), state.zoom);
+    const draft = shapeDrawingFromDrag(shape, {
+      id,
+      page,
+      color: colorInput.value,
+      stroke,
+    }, start, start);
+    executeCommand({ type: "add", annotation: draft });
+    const pid = event.pointerId;
+    try {
+      overlay.setPointerCapture(pid);
+    } catch {
+      /* ignore */
+    }
+    function move(eventMove) {
+      const end = pagePointFromEvent(eventMove, overlay);
+      const current = state.annotations.find((a) => a.id === id);
+      if (!current) return;
+      Object.assign(
+        current,
+        shapeDrawingFromDrag(shape, { id, page, color: colorInput.value, stroke }, start, end)
+      );
+      scheduleRenderAnnotations();
+    }
+    function stop() {
+      try {
+        overlay.releasePointerCapture(pid);
+      } catch {
+        /* ignore */
+      }
+      overlay.removeEventListener("pointermove", move);
+      overlay.removeEventListener("pointerup", stop);
+      overlay.removeEventListener("pointercancel", stop);
+      persistSession().catch(() => {});
+    }
+    overlay.addEventListener("pointermove", move);
+    overlay.addEventListener("pointerup", stop);
+    overlay.addEventListener("pointercancel", stop);
+    return;
+  }
   if (state.tool === "draw") {
     event.preventDefault();
     const id = uid();
+    const stroke = layoutToPage(resolveDrawStrokeSize(), state.zoom);
     executeCommand({
       type: "add",
       annotation: {
@@ -2190,10 +2899,10 @@ function handleOverlayDown(event, page, overlay) {
         page,
         x: point.x,
         y: point.y,
-        w: 1,
-        h: 1,
+        w: 1 / Math.max(state.zoom, 0.01),
+        h: 1 / Math.max(state.zoom, 0.01),
         color: colorInput.value,
-        stroke: resolveDrawStrokeSize(),
+        stroke,
         points: [point],
       },
     });
@@ -2210,7 +2919,7 @@ function handleOverlayDown(event, page, overlay) {
       if (!activeDraw || activeDraw !== id) return;
       if (!shouldAcceptInkPointer(eventMove, { activePointerId: pid })) return;
       if (eventMove.pointerType === "pen") notePenActivity();
-      const p = inkPointFromEvent(eventMove, overlay);
+      const p = pageInkPointFromEvent(eventMove, overlay);
       const current = state.annotations.find((a) => a.id === activeDraw);
       if (!current) return;
       current.points.push(p);
@@ -2231,7 +2940,9 @@ function handleOverlayDown(event, page, overlay) {
       overlay.removeEventListener("pointerup", stop);
       overlay.removeEventListener("pointercancel", stop);
       const current = state.annotations.find((a) => a.id === id);
-      // Drop sub-threshold tap noise only if we want — keep single-point dots (they export now).
+      if (current?.points?.length >= 3) {
+        current.points = smoothStroke(current.points, 1);
+      }
       if (current) Object.assign(current, drawingBounds(current));
       persistSession().catch(() => {});
     }
@@ -2292,33 +3003,25 @@ async function buildOutline() {
   }
 }
 
-function scaleAnnotations(scale) {
-  if (!Number.isFinite(scale) || scale === 1) return;
-  state.annotations = state.annotations.map((annotation) => {
-    const out = { ...annotation, x: annotation.x * scale, y: annotation.y * scale, w: annotation.w * scale, h: annotation.h * scale };
-    if (annotation.stroke) out.stroke = annotation.stroke * scale;
-    if (Number.isFinite(annotation.fontSize)) out.fontSize = annotation.fontSize * scale;
-    if (annotation.points) out.points = annotation.points.map((p) => mapInkPoint(p, (pt) => ({ x: pt.x * scale, y: pt.y * scale })));
-    return out;
-  });
+function scaleAnnotations(_scale) {
+  // Phase 1: annotations live in page points — zoom is camera-only (no-op).
 }
 
 function rotateAnnotationsClockwise90() {
-  // Transform overlay coords when page shell rotates +90° (top-left origin).
+  // Transform overlay coords when page shell rotates +90° (top-left origin, page points).
   state.annotations = state.annotations.map((ann) => {
-    const info = getPageInfo(ann.page);
-    if (!info) return ann;
-    const oldH = info.height;
-    const next = {
-      ...ann,
-      x: oldH - ann.y - ann.h,
-      y: ann.x,
-      w: ann.h,
-      h: ann.w,
-    };
-    if (Array.isArray(ann.points)) {
-      next.points = ann.points.map((p) => mapInkPoint(p, (pt) => ({ x: oldH - pt.y, y: pt.x })));
-    }
+    const base =
+      state.basePageSizes.find((p) => p.page === ann.page) ||
+      getPageInfo(ann.page);
+    if (!base) return ann;
+    // Prefer scale=1 size; if only layout size available, convert.
+    const pageSize =
+      state.basePageSizes.find((p) => p.page === ann.page) ||
+      {
+        width: layoutToPage(base.width, state.zoom),
+        height: layoutToPage(base.height, state.zoom),
+      };
+    const next = rotateAnnotationClockwise90(ann, pageSize);
     if (ann.type === "drawing" && next.points?.length) {
       Object.assign(next, drawingBounds(next));
     }
@@ -2359,7 +3062,8 @@ async function setZoom(zoom, { deferThumbs = true, fitMode = "manual", scroll = 
   const old = state.zoom;
   state.zoom = Math.max(0.25, Math.min(3, zoom));
   state.viewerFitMode = fitMode === "width" || fitMode === "page" ? fitMode : "manual";
-  scaleAnnotations(state.zoom / old);
+  // Page-point annotations: no scaleAnnotations — zoom is camera-only.
+  void old;
   syncZoomSelect();
   // Keep existing thumbs on zoom; build them when the sidebar is still empty (fit-on-open).
   const skipThumbs = thumbsAlreadyPresent();
@@ -2388,9 +3092,12 @@ async function settleZoomTo(nextZoom, { focal = null, fitMode = "manual" } = {})
   const next = Math.max(0.25, Math.min(3, Number(nextZoom) || old));
   const ratio = next / Math.max(old, 0.0001);
 
+  // Read while the live transform is still applied so the anchor matches what's on screen.
+  const pageAnchor =
+    focal && pagesEl ? capturePageAnchor(pagesEl, focal.clientX, focal.clientY) : null;
+
   state.zoom = next;
   state.viewerFitMode = fitMode === "width" || fitMode === "page" ? fitMode : "manual";
-  if (Math.abs(ratio - 1) > 0.0001) scaleAnnotations(ratio);
   syncZoomSelect();
 
   if (!state.pdfDoc || !pagesEl) {
@@ -2422,6 +3129,7 @@ async function settleZoomTo(nextZoom, { focal = null, fitMode = "manual" } = {})
     state.pageInfo = sizes.map((s) => ({ page: s.page, width: s.width, height: s.height }));
 
     // Same frame: drop live CSS transform and apply real placeholder sizes.
+    pagesEl.style.transition = "";
     pagesEl.style.transform = "";
     pagesEl.style.transformOrigin = "";
     pagesEl.style.marginRight = "";
@@ -2439,18 +3147,23 @@ async function settleZoomTo(nextZoom, { focal = null, fitMode = "manual" } = {})
       onOverlay: wirePageOverlay,
     });
 
-    if (focal) {
+    let residual = null;
+    if (pageAnchor) {
+      residual = restorePageAnchor(viewer, pagesEl, pageAnchor);
+    } else if (focal) {
       restoreZoomAnchorAfterResize(viewer, pagesEl, focal, ratio);
-      requestAnimationFrame(() => restoreZoomAnchorAfterResize(viewer, pagesEl, focal, ratio));
     } else {
       centerViewerHorizontally({ reason: "zoom" });
     }
 
-    // Re-raster visible pages at currentScale × dpr (preview then full).
+    syncPdfiumViewTransform();
+
+    // Re-raster visible pages at currentScale × dpr; existing paint stays as placeholder.
     ensurePageVirtualizer().refresh({ immediate: true, preservePaint: true });
     renderAnnotations();
     applyPointerMode();
     observePages();
+    easeResidualOffset(pagesEl, residual);
   } finally {
     endLayoutSyncSuppress();
     if (viewerLayoutSyncQueued) scheduleViewerLayoutSync();
@@ -2592,15 +3305,18 @@ function setSidebarOpen(open, { persist = true } = {}) {
   syncSidebarEdgeChrome();
 
   const sidebar = $("sidebar");
-  // Drawer mode uses transform, not width — do not steal horizontal pan (Wave A).
-  if (!sidebar || isDrawerSidebarMode()) {
+  if (!sidebar) {
     clearSidebarLayoutSyncPending();
-    centerViewerHorizontally({ reason: "sidebar" });
     scheduleViewerLayoutSync();
     return;
   }
 
-  // Desktop collapse/expand: suppress mid-transition refits; one sync on transitionend.
+  // Desktop: width/padding. Drawer (narrow/tablet): transform. Wait for transitionend
+  // before layout sync so mid-slide refits don't glitch (bug 5 — all surfaces).
+  const drawer = isDrawerSidebarMode();
+  const endProps = drawer
+    ? new Set(["transform"])
+    : new Set(["width", "padding"]);
   clearSidebarLayoutSyncPending();
   const token = ++sidebarLayoutSyncToken;
   beginLayoutSyncSuppress();
@@ -2612,15 +3328,26 @@ function setSidebarOpen(open, { persist = true } = {}) {
     sidebar.removeEventListener("transitionend", onEnd);
     window.clearTimeout(fallbackTimer);
     endLayoutSyncSuppress();
-    if (state.viewerFitMode === "width" || state.viewerFitMode === "page") {
-      scheduleViewerLayoutSync();
-    } else {
-      centerViewerHorizontally({ reason: "sidebar" });
-    }
+    // #region agent log
+    agentLog({
+      hypothesisId: "F",
+      location: "app.js:setSidebarOpen:finish",
+      message: "sidebar transition finished",
+      runId: "post-fix",
+      data: {
+        wantOpen,
+        drawer,
+        ...measureViewerCenter(viewer, pagesEl),
+      },
+    });
+    // #endregion
+    // reason "sidebar" is a no-op for horizontal recenter (does not fight pan).
+    centerViewerHorizontally({ reason: "sidebar" });
+    scheduleViewerLayoutSync();
   };
   const onEnd = (event) => {
     if (event.target !== sidebar) return;
-    if (event.propertyName !== "width" && event.propertyName !== "padding") return;
+    if (!endProps.has(event.propertyName)) return;
     finish();
   };
   const fallbackTimer = window.setTimeout(finish, 280);
@@ -2780,7 +3507,10 @@ function wireSidebarEdgeGestures() {
 
   sidebar.addEventListener("pointerdown", (event) => {
     if (!drawerOk() || !isSidebarCurrentlyOpen()) return;
-    if (event.target.closest("button,input,a,.thumb-handle")) return;
+    // Don't steal capture from thumb jump/reorder or other interactive chrome.
+    if (event.target.closest("button,input,a,.thumb,.thumb-handle,#thumbs,#outline,#searchResults,#recentSidebarList,#driveSidebarList")) {
+      return;
+    }
     begin(event, "close");
   });
 }
@@ -2792,6 +3522,21 @@ async function loadPdf(arrayBuffer, password = "") {
   if (viewerLayoutSyncRaf) {
     cancelAnimationFrame(viewerLayoutSyncRaf);
     viewerLayoutSyncRaf = 0;
+  }
+  // Drop any leftover pinch/wheel live transform so open fit uses real layout size.
+  try {
+    interactiveZoomController?.clearLiveTransform?.();
+  } catch {
+    /* ignore */
+  }
+  if (pagesEl) {
+    pagesEl.classList.remove("zoom-live");
+    pagesEl.style.transform = "";
+    pagesEl.style.transformOrigin = "";
+    pagesEl.style.marginRight = "";
+    pagesEl.style.marginBottom = "";
+    pagesEl.style.marginLeft = "";
+    pagesEl.style.marginTop = "";
   }
   try {
     hideDriveLibraryView();
@@ -2823,6 +3568,20 @@ async function loadPdf(arrayBuffer, password = "") {
     const pdfiumOk = await tryOpenPdfiumBackend(arrayBuffer, password);
 
     const openPolicy = planOpenRecenter(state.viewerFitMode);
+    // #region agent log
+    agentLog({
+      hypothesisId: "B",
+      location: "app.js:loadPdf:openPolicy",
+      message: "open recenter policy",
+      data: {
+        viewerFitMode: state.viewerFitMode,
+        openPolicy,
+        zoom: state.zoom,
+        twoPage: state.twoPage,
+        ...measureViewerCenter(viewer, pagesEl),
+      },
+    });
+    // #endregion
     if (openPolicy.fit === "width") {
       await fitWidthToViewer({ keepMode: true });
       if (openPolicy.centerOnOpen) centerViewerOnOpen();
@@ -2832,6 +3591,41 @@ async function loadPdf(arrayBuffer, password = "") {
     } else {
       await renderPages({ centerScroll: openPolicy.centerScroll });
     }
+    // Phase 5: first-screen tile/page prefetch after open settle.
+    const budgets = resolvePerfBudgets(getDeviceProfile());
+    if (budgets.prefetchFirstScreen) {
+      ensurePageVirtualizer().refresh({ immediate: true, preservePaint: true });
+      if (pdfiumOk && isPdfiumPaintActive()) {
+        void paintPdfiumTiles([1, 2, 3].filter((p) => p <= (state.pdfDoc?.numPages || 0)), "prefetch");
+      }
+    }
+    // #region agent log
+    const logOpenSettle = (phase) => {
+      agentLog({
+        hypothesisId: "A",
+        location: `app.js:loadPdf:afterOpen:${phase}`,
+        message: "post-open center snapshot",
+        data: {
+          phase,
+          viewerFitMode: state.viewerFitMode,
+          zoom: state.zoom,
+          ...measureViewerCenter(viewer, pagesEl),
+        },
+      });
+    };
+    logOpenSettle("sync");
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => {
+        logOpenSettle("raf1");
+        requestAnimationFrame(() => {
+          logOpenSettle("raf2");
+          setTimeout(() => logOpenSettle("t250"), 250);
+        });
+      });
+    } else {
+      setTimeout(() => logOpenSettle("t250"), 250);
+    }
+    // #endregion
     await buildOutline();
     await extractText();
     if (wantedPdfium && !pdfiumOk) {
@@ -2980,20 +3774,7 @@ async function openDriveDocInEditor(doc) {
     applyProjectAnnotationsQuiet(winner);
     if (winner) {
       try {
-        localStorage.setItem(
-          projectStorageKey(),
-          JSON.stringify({
-            app: "Chrome-like Offline PDF Editor",
-            version: 4,
-            pdfName: state.pdfName,
-            pdfFingerprint: state.pdfFingerprint,
-            zoom: state.zoom,
-            rotation: state.rotation,
-            twoPage: state.twoPage,
-            savedAt: winner.savedAt || winner.drive?.savedAt || new Date().toISOString(),
-            annotations: state.annotations,
-          }),
-        );
+        localStorage.setItem(projectStorageKey(), JSON.stringify(buildProjectData()));
       } catch {
         /* ignore quota */
       }
@@ -3257,17 +4038,14 @@ function projectStorageKey() {
 
 function buildProjectData() {
   pruneEmptyTextAnnotations();
-  return {
-    app: "Chrome-like Offline PDF Editor",
-    version: 4,
+  return buildV5ProjectData({
     pdfName: state.pdfName,
     pdfFingerprint: state.pdfFingerprint,
     zoom: state.zoom,
     rotation: state.rotation,
     twoPage: state.twoPage,
-    savedAt: new Date().toISOString(),
     annotations: state.annotations,
-  };
+  });
 }
 
 function openDb() {
@@ -3498,7 +4276,8 @@ function applyProjectAnnotationsQuiet(project) {
     scheduleRenderAnnotations();
     return;
   }
-  state.annotations = (project.annotations || []).map(cleanAnnotation).filter(Boolean);
+  const migrated = migrateProjectToV5(project);
+  state.annotations = (migrated.annotations || []).map(cleanAnnotation).filter(Boolean);
   state.history = [];
   state.redoStack = [];
   state.selectedId = null;
@@ -3532,9 +4311,8 @@ async function restoreLastSession() {
     state.zoom = session.zoom || 1.5;
     state.rotation = session.rotation || 0;
     state.twoPage = Boolean(session.twoPage);
-    state.viewerFitMode = session.viewerFitMode === "width" || session.viewerFitMode === "page"
-      ? session.viewerFitMode
-      : "manual";
+    // Fit to the current viewer on restore — a stale manual zoom ignores window size.
+    state.viewerFitMode = session.viewerFitMode === "page" ? "page" : "width";
     $("twoPageBtn").classList.toggle("active", state.twoPage);
     syncZoomSelect();
     state.pdfPassword = "";
@@ -3762,7 +4540,7 @@ async function buildAnnotatedPdfBytes({ stickerExport = "omit" } = {}) {
   let sourceBytes;
   if (hasRedacts && state.pdfDoc) {
     status("Secure redacting pages (flattening)…");
-    const scaled = scaleRedactAnnsForBurn(state.annotations, state.zoom, 2);
+    const scaled = scaleRedactAnnsForBurn(state.annotations, 1, 2);
     // Pass original bytes; burn rebuilds via pdf.js when encrypted (no ignoreEncryption).
     sourceBytes = await burnRedactedPages({
       pdfBytes: state.pdfBytes,
@@ -3788,7 +4566,8 @@ async function buildAnnotatedPdfBytes({ stickerExport = "omit" } = {}) {
     const page = output.getPage(annotation.page - 1);
     if (!page || !state.pdfDoc) continue;
     const pdfJsPage = await state.pdfDoc.getPage(annotation.page);
-    const viewport = pdfJsPage.getViewport({ scale: state.zoom, rotation: state.rotation });
+    // Annotations are page points (zoom=1 layout); bake with scale-1 viewport.
+    const viewport = pdfJsPage.getViewport({ scale: 1, rotation: state.rotation });
     const toPdf = (px, py) => {
       const pt = viewport.convertToPdfPoint(px, py);
       return { x: pt[0], y: pt[1] };
@@ -3799,7 +4578,7 @@ async function buildAnnotatedPdfBytes({ stickerExport = "omit" } = {}) {
     const y = Math.min(bl.y, tr.y);
     const w = Math.abs(tr.x - bl.x);
     const h = Math.abs(tr.y - bl.y);
-    const unit = 1 / Math.max(state.zoom, 0.01);
+    const unit = 1;
 
     if (annotation.type === "text" || annotation.type === "note" || annotation.type === "changetext") {
       if (annotation.type === "note") {
@@ -4095,11 +4874,34 @@ async function exportBoardActiveColumn() {
   }
 }
 
-async function saveAnnotatedPdfAs() {
-  if (!state.pdfBytes) return alert("Open a PDF first.");
-  if (!window.electronAPI?.savePdfFile) {
-    return exportPdf();
+/**
+ * After baking annotations to disk, adopt those bytes as the open document so a
+ * later Save does not double-apply the same overlays.
+ */
+async function adoptSavedAnnotatedPdf(bytes, { name = "", fileHandle, sourcePath } = {}) {
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const buf = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+  state.pdfBytes = buf.slice(0);
+  if (name) state.pdfName = name;
+  if (fileHandle !== undefined) state.pdfFileHandle = fileHandle;
+  if (sourcePath !== undefined) state.pdfSourcePath = sourcePath;
+  state.annotations = [];
+  state.selectedId = null;
+  state.history = [];
+  state.redoStack = [];
+  state.pendingFocusAnnId = null;
+  state.dirty = false;
+  state.pdfFingerprint = await sha256(state.pdfBytes);
+  updateFileNameLabel();
+  await loadPdf(state.pdfBytes.slice(0), state.pdfPassword || "");
+  await persistSession().catch(() => {});
+}
+
+async function saveAnnotatedPdfAs({ forcePicker = false } = {}) {
+  if (isBoardMode()) {
+    return saveBoardAsPdf({ forcePicker });
   }
+  if (!state.pdfBytes) return alert("Open a PDF first.");
   pruneEmptyTextAnnotations({ keepSelected: false });
   const stickerExport = await chooseStickerExportMode();
   if (stickerExport == null) {
@@ -4113,22 +4915,155 @@ async function saveAnnotatedPdfAs() {
   status("Saving annotated PDF…");
   try {
     const { bytes, formFieldCount } = await buildAnnotatedPdfBytes({ stickerExport });
-    const savedPath = await window.electronAPI.savePdfFile({
-      defaultPath: state.pdfName.replace(/\.pdf$/i, "") + "-annotated.pdf",
-      buffer: bytes,
-    });
-    if (!savedPath) {
-      status("Save cancelled.");
+    const blob = new Blob([bytes], { type: "application/pdf" });
+    const defaultName = state.pdfName || "document.pdf";
+    let savedLabel = "";
+    let nextHandle = state.pdfFileHandle;
+    let nextPath = state.pdfSourcePath;
+    let nextName = state.pdfName;
+
+    // 1) Electron: overwrite opened path when known (unless Save As forced).
+    if (!forcePicker && state.pdfSourcePath && window.electronAPI?.writePdfFile) {
+      const savedPath = await window.electronAPI.writePdfFile({
+        filePath: state.pdfSourcePath,
+        buffer: bytes,
+      });
+      savedLabel = savedPath || state.pdfSourcePath;
+      nextPath = savedLabel;
+    } else if (window.electronAPI?.savePdfFile) {
+      const savedPath = await window.electronAPI.savePdfFile({
+        defaultPath: defaultName,
+        buffer: bytes,
+        filePath: forcePicker ? undefined : state.pdfSourcePath || undefined,
+      });
+      if (!savedPath) {
+        status("Save cancelled.");
+        return;
+      }
+      nextPath = savedPath;
+      nextName = savedPath.split(/[/\\]/).pop() || state.pdfName;
+      nextHandle = null;
+      savedLabel = savedPath;
+    } else if (!forcePicker && state.pdfFileHandle?.createWritable) {
+      // 2) Browser: write back through the File System Access handle from open.
+      try {
+        await writeToFileHandle(state.pdfFileHandle, blob);
+        savedLabel = state.pdfName || "opened file";
+      } catch (error) {
+        if (error?.name === "AbortError") {
+          status("Save cancelled.");
+          return;
+        }
+        console.warn("In-place save failed, trying picker:", error);
+      }
+    }
+
+    if (!savedLabel && canUseSaveFilePicker()) {
+      // 3) Browser Save As picker (also establishes a handle for next Save).
+      const handle = await pickSavePdfHandleAndWrite({
+        suggestedName: defaultName,
+        data: blob,
+      });
+      if (!handle) {
+        status("Save cancelled.");
+        return;
+      }
+      nextHandle = handle;
+      if (handle.name) nextName = handle.name;
+      nextPath = "";
+      savedLabel = handle.name || defaultName;
+    }
+
+    if (!savedLabel) {
+      // 4) Last resort: download (keep in-memory overlays — file is a copy).
+      downloadBlob(blob, defaultName.replace(/\.pdf$/i, "") + "-annotated.pdf");
+      state.dirty = false;
+      status(
+        formFieldCount
+          ? `Downloaded annotated PDF with ${formFieldCount} fillable field(s) (this browser cannot overwrite the original file).`
+          : "Downloaded annotated PDF (this browser cannot overwrite the original file)."
+      );
       return;
     }
-    state.dirty = false;
+
+    await adoptSavedAnnotatedPdf(bytes, {
+      name: nextName,
+      fileHandle: nextHandle,
+      sourcePath: nextPath,
+    });
     status(
       formFieldCount
-        ? `Saved annotated PDF with ${formFieldCount} fillable field(s).`
-        : `Saved annotated PDF to ${savedPath}`
+        ? `Saved annotated PDF with ${formFieldCount} fillable field(s) to ${savedLabel}.`
+        : `Saved annotated PDF to ${savedLabel}.`
     );
   } catch (error) {
     handleError(error, "Failed to save PDF.");
+  }
+}
+
+/**
+ * Board Save — same UX as single-doc Save (Electron overwrite / FSA / Download).
+ * Artifact is a PDF; editable layout stays in session / Drive board.json.
+ */
+async function saveBoardAsPdf({ forcePicker = false } = {}) {
+  const board = getBoard();
+  if (!board) return alert("Open a board first.");
+  status("Saving board as PDF…");
+  try {
+    const bytes = await exportBoardPdfBytes();
+    const blob = new Blob([bytes], { type: "application/pdf" });
+    const defaultName = (board.name || "board").replace(/\.pdf$/i, "") + ".pdf";
+    let savedLabel = "";
+    let nextPath = getBoardSourcePath();
+
+    if (!forcePicker && nextPath && window.electronAPI?.writePdfFile) {
+      const savedPath = await window.electronAPI.writePdfFile({
+        filePath: nextPath,
+        buffer: bytes,
+      });
+      savedLabel = savedPath || nextPath;
+      nextPath = savedLabel;
+    } else if (window.electronAPI?.savePdfFile) {
+      const savedPath = await window.electronAPI.savePdfFile({
+        defaultPath: defaultName,
+        buffer: bytes,
+        filePath: forcePicker ? undefined : nextPath || undefined,
+      });
+      if (!savedPath) {
+        status("Save cancelled.");
+        return;
+      }
+      nextPath = savedPath;
+      savedLabel = savedPath;
+    }
+
+    if (!savedLabel && canUseSaveFilePicker()) {
+      const handle = await pickSavePdfHandleAndWrite({
+        suggestedName: defaultName,
+        data: blob,
+      });
+      if (!handle) {
+        status("Save cancelled.");
+        return;
+      }
+      savedLabel = handle.name || defaultName;
+      nextPath = "";
+    }
+
+    if (!savedLabel) {
+      downloadBlob(blob, defaultName.replace(/\.pdf$/i, "") + "-board.pdf");
+      board.dirty = false;
+      await flushBoardPersist();
+      status("Downloaded board PDF (this browser cannot overwrite a known path).");
+      return;
+    }
+
+    setBoardSourcePath(nextPath);
+    board.dirty = false;
+    await flushBoardPersist();
+    status(`Saved board PDF to ${savedLabel}.`);
+  } catch (error) {
+    handleError(error, "Failed to save board PDF.");
   }
 }
 
@@ -4158,11 +5093,11 @@ async function exportForSigning() {
   }
 }
 
-async function openPdfFromFile(file, password = "") {
+async function openPdfFromFile(file, password = "", { fileHandle = null, sourcePath = "" } = {}) {
   setDebugStage("openPdfFromFile:entry");
   const arrayBuffer = await file.arrayBuffer();
   setDebugStage(`openPdfFromFile:bytes:${arrayBuffer?.byteLength || 0}`);
-  await openPdfFromArrayBuffer(file.name, arrayBuffer, password);
+  await openPdfFromArrayBuffer(file.name, arrayBuffer, password, { fileHandle, sourcePath });
 }
 
 function isHtmlFile(fileOrName) {
@@ -4206,21 +5141,22 @@ async function openHtmlAsPdf(file) {
   status(`Converted HTML to PDF and opened “${htmlNameToPdfName(file.name)}”.`);
 }
 
-async function openDocumentFromFile(file, password = "") {
+async function openDocumentFromFile(file, password = "", { fileHandle = null, sourcePath = "" } = {}) {
   if (!file) return;
   if (isHtmlFile(file)) {
     setDebugStage("openDocumentFromFile:html");
+    // HTML converts to a new PDF — no writable handle for the original HTML.
     await openHtmlAsPdf(file);
     return;
   }
   if (isPdfFile(file)) {
-    await openPdfFromFile(file, password);
+    await openPdfFromFile(file, password, { fileHandle, sourcePath });
     return;
   }
   throw new Error("Unsupported file type. Open a PDF or HTML file.");
 }
 
-async function openDocumentFromElectronRead(read) {
+async function openDocumentFromElectronRead(read, sourcePath = "") {
   if (!read?.buffer) return;
   const fileName = read.fileName || "Opened.pdf";
   const bytes = new Uint8Array(read.buffer);
@@ -4241,10 +5177,15 @@ async function openDocumentFromElectronRead(read) {
     status(`Converted HTML to PDF and opened “${htmlNameToPdfName(fileName)}”.`);
     return;
   }
-  await openPdfFromArrayBuffer(fileName, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+  await openPdfFromArrayBuffer(
+    fileName,
+    bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+    "",
+    { sourcePath: sourcePath || "" },
+  );
 }
 
-async function openPdfFromArrayBuffer(fileName, arrayBuffer, password = "") {
+async function openPdfFromArrayBuffer(fileName, arrayBuffer, password = "", { fileHandle = null, sourcePath = "" } = {}) {
   if (isBoardMode()) {
     const dirty = isBoardDirty();
     const ok = !dirty || window.confirm("Leave the board and open this PDF? Unsaved board changes are kept in local session until Drive save.");
@@ -4256,6 +5197,9 @@ async function openPdfFromArrayBuffer(fileName, arrayBuffer, password = "") {
   state.pdfBytes = arrayBuffer.slice(0);
   state.pdfFingerprint = await sha256(arrayBuffer);
   resetForNewPdf();
+  // Restore open-source identity after reset (needed for Save → overwrite).
+  state.pdfFileHandle = fileHandle || null;
+  state.pdfSourcePath = sourcePath || "";
   let pw = password || "";
   try {
     state.pdfPassword = pw;
@@ -4297,10 +5241,13 @@ function setupDropZone() {
   });
   root.addEventListener("drop", async (event) => {
     if (isBoardMode()) return; // board handles its own drop/paste
-    const file = [...(event.dataTransfer?.files || [])].find((f) => isPdfFile(f) || isHtmlFile(f));
-    if (!file) return status("Drop a PDF or HTML file to open.");
     try {
-      await openDocumentFromFile(file);
+      const picked = await fileFromDataTransfer(event.dataTransfer, (f) => isPdfFile(f) || isHtmlFile(f));
+      if (!picked?.file) return status("Drop a PDF or HTML file to open.");
+      await openDocumentFromFile(picked.file, "", {
+        fileHandle: picked.handle || null,
+        sourcePath: "",
+      });
     } catch (error) {
       handleError(error, "Failed to open dropped file.");
     }
@@ -4373,7 +5320,7 @@ function wireViewerImagePaste() {
     } catch {
       /* ignore quota */
     }
-    addImageAt(point.page, point.x, point.y);
+    addImageAt(point.page, point.x, point.y, { w: payload.w, h: payload.h });
     status("Image pasted.");
   });
 }
@@ -5007,7 +5954,8 @@ $("pdfFile").onchange = async () => {
   setDebugStage(`pdfFile:onchange:${file ? "has-file" : "no-file"}`);
   if (!file) return;
   try {
-    await openDocumentFromFile(file);
+    // <input type=file> does not grant a writable handle — Save will use picker/download.
+    await openDocumentFromFile(file, "", { fileHandle: null, sourcePath: "" });
     setDebugStage("pdfFile:onchange:success");
   } catch (error) {
     setDebugStage(`pdfFile:onchange:error:${error?.name || "unknown"}`);
@@ -5017,17 +5965,30 @@ $("pdfFile").onchange = async () => {
 
 document.querySelector('label[for="pdfFile"]')?.addEventListener("click", async (event) => {
   const canUseDesktopPicker = Boolean(window.electronAPI?.pickPdfFile && window.electronAPI?.readPdfFile);
-  setDebugStage(`label:click:${canUseDesktopPicker ? "electron" : "browser"}`);
-  if (!canUseDesktopPicker) return;
-  event.preventDefault();
-  try {
-    const filePath = await window.electronAPI.pickPdfFile();
-    setDebugStage(`label:picker:${filePath ? "path" : "cancel"}`);
-    if (!filePath) return;
-    const read = await window.electronAPI.readPdfFile(filePath);
-    await openDocumentFromElectronRead(read);
-  } catch (error) {
-    handleError(error, "Desktop picker failed. Use browser file picker instead.");
+  setDebugStage(`label:click:${canUseDesktopPicker ? "electron" : canUseFileSystemAccess() ? "fs-access" : "browser"}`);
+  if (canUseDesktopPicker) {
+    event.preventDefault();
+    try {
+      const filePath = await window.electronAPI.pickPdfFile();
+      setDebugStage(`label:picker:${filePath ? "path" : "cancel"}`);
+      if (!filePath) return;
+      const read = await window.electronAPI.readPdfFile(filePath);
+      await openDocumentFromElectronRead(read, filePath);
+    } catch (error) {
+      handleError(error, "Desktop picker failed. Use browser file picker instead.");
+    }
+    return;
+  }
+  if (canUseFileSystemAccess()) {
+    event.preventDefault();
+    try {
+      const picked = await pickOpenDocumentHandle();
+      if (!picked) return;
+      await openDocumentFromFile(picked.file, "", { fileHandle: picked.handle, sourcePath: "" });
+      setDebugStage("label:fs-access:success");
+    } catch (error) {
+      handleError(error, "Could not open file. Try the file picker again.");
+    }
   }
 });
 
@@ -5131,25 +6092,36 @@ $("zoomSelect").onchange = async (event) => {
     await setActiveBoardColumnZoom(Number(event.target.value));
     return;
   }
-  const focal = recordViewportCenterAnchor(viewer, pagesEl, 1);
-  await settleZoomTo(Number(event.target.value), { focal });
+  await animateViewerZoom(() => Number(event.target.value));
 };
 $("zoomInBtn").onclick = async () => {
   if (isBoardMode()) {
     await zoomActiveBoardColumn(1);
     return;
   }
-  const focal = recordViewportCenterAnchor(viewer, pagesEl, 1);
-  await settleZoomTo(state.zoom + 0.25, { focal });
+  await animateViewerZoom((z) => z + 0.25);
 };
 $("zoomOutBtn").onclick = async () => {
   if (isBoardMode()) {
     await zoomActiveBoardColumn(-1);
     return;
   }
-  const focal = recordViewportCenterAnchor(viewer, pagesEl, 1);
-  await settleZoomTo(state.zoom - 0.25, { focal });
+  await animateViewerZoom((z) => z - 0.25);
 };
+
+/** Smoothly zoom around the viewport center (buttons / zoom menu). */
+async function animateViewerZoom(nextFromCurrent) {
+  const ctl = interactiveZoomController;
+  const current = ctl?.getEffectiveZoom?.() ?? state.zoom;
+  const target = nextFromCurrent(current);
+  if (ctl?.animateZoomTo && viewer) {
+    const r = viewer.getBoundingClientRect();
+    await ctl.animateZoomTo(target, r.left + r.width / 2, r.top + r.height / 2);
+    return;
+  }
+  const focal = recordViewportCenterAnchor(viewer, pagesEl, 1);
+  await settleZoomTo(target, { focal });
+}
 $("rotateBtn").onclick = async () => {
   if (state.pdfDoc) rotateAnnotationsClockwise90();
   state.rotation = (state.rotation + 90) % 360;
@@ -6291,18 +7263,22 @@ $("watermarkApplyBtn").onclick = () => {
   const text = ($("watermarkTextInput")?.value || "CONFIDENTIAL").trim() || "CONFIDENTIAL";
   const opacity = Math.max(0.05, Math.min(0.8, Number($("watermarkOpacity")?.value) || 0.18));
   const angle = Number($("watermarkAngle")?.value);
-  const fontSize = Math.max(18, Math.min(120, Number($("watermarkSize")?.value) || 48));
+  const fontSizeLayout = Math.max(18, Math.min(120, Number($("watermarkSize")?.value) || 48));
+  const z = Math.max(state.zoom, 0.01);
+  const fontSize = layoutToPage(fontSizeLayout, z);
   pushHistory();
   for (const info of state.pageInfo) {
-    const w = Math.max(180, info.width * 0.72);
-    const h = Math.max(80, fontSize * 2.2);
+    const pw = info.width / z;
+    const ph = info.height / z;
+    const w = Math.max(180 / z, pw * 0.72);
+    const h = Math.max(80 / z, fontSize * 2.2);
     state.annotations.push(
       cleanAnnotation({
         id: uid(),
         type: "watermark",
         page: info.page,
-        x: (info.width - w) / 2,
-        y: (info.height - h) / 2,
+        x: (pw - w) / 2,
+        y: (ph - h) / 2,
         w,
         h,
         text,
@@ -6402,6 +7378,9 @@ window.addEventListener("resize", () => {
   resizeSignaturePad();
   drawTypedSignaturePreview();
   scheduleViewerLayoutSync();
+  // #region agent log
+  debugProbeToolbar("window-resize");
+  // #endregion
 });
 function bindSigPadDrawing() {
   let activePid = null;
@@ -6475,7 +7454,7 @@ interactiveZoomController = attachInteractiveZoom({
     await settleZoomTo(z, { focal });
   },
   getTool: () => state.tool,
-  isPdfLoaded: () => Boolean(state.pdfDoc),
+  isPdfLoaded: () => Boolean(state.pdfDoc) && !isBoardMode(),
 });
 if (window.pdfEditorZoom) {
   window.pdfEditorZoom.beginInteractiveZoom = () => interactiveZoomController?.beginInteractiveZoom?.();
@@ -6557,9 +7536,16 @@ initDeviceProfile();
 bindViewerLayoutSync();
 bindPageZoomLock();
 applyCapabilityUi();
+// #region agent log
+debugProbeToolbar("boot");
+requestAnimationFrame(() => debugProbeToolbar("boot-raf"));
+// #endregion
 let lastDrawerSidebarMode = isDrawerSidebarMode();
 onDeviceProfileChange(() => {
   applyCapabilityUi();
+  // #region agent log
+  debugProbeToolbar("device-profile");
+  // #endregion
   const drawerNow = isDrawerSidebarMode();
   if (drawerNow && !lastDrawerSidebarMode) {
     // Entering drawer (narrow/tablet): don't leave an overlay covering the canvas.
@@ -6682,7 +7668,7 @@ initBoardController({
     $("twoPageBtn") && ($("twoPageBtn").disabled = true);
     syncLibrarySidebarVisibility();
     applySidebarForDocumentSurface();
-    status("Board — drop PDFs into columns, paste screenshots anywhere.");
+    status("Board — scroll to move · Ctrl+scroll or +/− to zoom · Space/Hand drag · Save = PDF");
   },
   onExited: () => {
     $("docOpsBtn") && ($("docOpsBtn").disabled = false);
@@ -6697,7 +7683,7 @@ if (window.electronAPI?.onOpenPdfPath && window.electronAPI?.readPdfFile) {
   window.electronAPI.onOpenPdfPath(async (filePath) => {
     try {
       const read = await window.electronAPI.readPdfFile(filePath);
-      await openDocumentFromElectronRead(read);
+      await openDocumentFromElectronRead(read, filePath);
     } catch (error) {
       handleError(error, "Failed to open file from association / Open with.");
     }

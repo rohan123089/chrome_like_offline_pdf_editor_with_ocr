@@ -11,6 +11,7 @@ const allowedTypes = new Set([
   "formtext",
   "formcheck",
   "sigfield",
+  "sticker",
 ]);
 
 function num(v, fallback = 0) {

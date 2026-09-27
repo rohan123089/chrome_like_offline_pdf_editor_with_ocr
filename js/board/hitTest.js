@@ -1,32 +1,39 @@
 /**
- * Hit-test board client points against column page shells.
+ * Hit-test board client points in world space (inverse camera).
  */
 
-/** Board-space coords from a client point (ignores page shells). */
+import { clientToWorld } from "./boardCamera.js";
+
+function viewportRect(boardEl) {
+  return boardEl.getBoundingClientRect();
+}
+
+function getCamera(boardEl) {
+  return boardEl.__boardCamera || { x: 0, y: 0, scale: 1 };
+}
+
+/** Attach live camera ref used by hit tests (set by controller). */
+export function setHitTestCamera(boardEl, camera) {
+  if (boardEl) boardEl.__boardCamera = camera;
+}
+
+/** Board-space (world) coords from a client point. */
 export function boardSpaceFromClient(clientX, clientY, boardEl) {
   if (!boardEl) return null;
-  const boardRect = boardEl.getBoundingClientRect();
-  return {
-    kind: "board",
-    x: clientX - boardRect.left + boardEl.scrollLeft,
-    y: clientY - boardRect.top + boardEl.scrollTop,
-  };
+  const world = clientToWorld(clientX, clientY, getCamera(boardEl), viewportRect(boardEl));
+  return { kind: "board", x: world.x, y: world.y };
 }
 
 /**
- * @param {number} clientX
- * @param {number} clientY
- * @param {HTMLElement} boardEl
- * @returns {{ kind: "page", columnId: string, page: number, x: number, y: number, shell: HTMLElement }
- *   | { kind: "board", x: number, y: number }
- *   | null}
+ * @returns {{ kind: "page", columnId, page, x, y, shell } | { kind: "board", x, y } | { kind: "chrome", columnId, x, y } | null}
  */
 export function hitTestBoardPoint(clientX, clientY, boardEl) {
   if (!boardEl) return null;
-  const boardRect = boardEl.getBoundingClientRect();
-  const boardX = clientX - boardRect.left + boardEl.scrollLeft;
-  const boardY = clientY - boardRect.top + boardEl.scrollTop;
+  const camera = getCamera(boardEl);
+  const vrect = viewportRect(boardEl);
+  const world = clientToWorld(clientX, clientY, camera, vrect);
 
+  // Page shells first (use screen rects — already camera-transformed)
   const shells = boardEl.querySelectorAll(".boardColumn .pageShell");
   for (const shell of shells) {
     const rect = shell.getBoundingClientRect();
@@ -41,28 +48,48 @@ export function hitTestBoardPoint(clientX, clientY, boardEl) {
         kind: "page",
         columnId: columnEl?.dataset.columnId || "",
         page: Number(shell.dataset.page) || 1,
-        x: clientX - rect.left,
-        y: clientY - rect.top,
+        x: ((clientX - rect.left) / Math.max(camera.scale, 0.001)),
+        y: ((clientY - rect.top) / Math.max(camera.scale, 0.001)),
         shell,
       };
     }
   }
 
-  return { kind: "board", x: boardX, y: boardY };
+  // PDF chrome (title bar)
+  const chromes = boardEl.querySelectorAll(".boardColumnChrome");
+  for (const chrome of chromes) {
+    const rect = chrome.getBoundingClientRect();
+    if (
+      clientX >= rect.left &&
+      clientX <= rect.right &&
+      clientY >= rect.top &&
+      clientY <= rect.bottom
+    ) {
+      const columnEl = chrome.closest(".boardColumn");
+      return {
+        kind: "chrome",
+        columnId: columnEl?.dataset.columnId || "",
+        x: world.x,
+        y: world.y,
+      };
+    }
+  }
+
+  return { kind: "board", x: world.x, y: world.y };
 }
 
 /**
- * Track last pointer for paste placement when no event coords exist.
+ * Track last pointer for paste placement (stores world + client).
  */
 export function attachPointerTracker(boardEl, onMove) {
   const handler = (event) => {
     if (!boardEl) return;
-    const rect = boardEl.getBoundingClientRect();
+    const world = clientToWorld(event.clientX, event.clientY, getCamera(boardEl), viewportRect(boardEl));
     onMove({
       clientX: event.clientX,
       clientY: event.clientY,
-      x: event.clientX - rect.left + boardEl.scrollLeft,
-      y: event.clientY - rect.top + boardEl.scrollTop,
+      x: world.x,
+      y: world.y,
     });
   };
   boardEl.addEventListener("pointermove", handler);

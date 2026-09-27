@@ -4,6 +4,7 @@ import {
   computeFitWidthZoom,
   computeFitPageZoom,
   computeCenteredScrollLeft,
+  computeShellCenterScrollLeft,
   computeShellScrollTop,
   shouldCenterHorizontally,
   computePreservedScrollTop,
@@ -104,6 +105,33 @@ await test("computeCenteredScrollLeft centers overflow and no-ops when content f
   assertEq(computeCenteredScrollLeft(1200, 800), 200, "overflow → mid");
   assertEq(computeCenteredScrollLeft(NaN, 800), 0, "bad scrollWidth");
   assertEq(computeCenteredScrollLeft(1200, NaN), 0, "bad clientWidth");
+});
+
+await test("computeShellCenterScrollLeft no-ops when content fits", () => {
+  const viewer = {
+    scrollLeft: 0,
+    scrollWidth: 800,
+    clientWidth: 800,
+    getBoundingClientRect: () => ({ left: 0, right: 800, width: 800, top: 0, bottom: 600 }),
+  };
+  const shell = {
+    getBoundingClientRect: () => ({ left: 100, right: 500, width: 400, top: 0, bottom: 200 }),
+  };
+  assertEq(computeShellCenterScrollLeft(viewer, shell), 0, "fits → scrollLeft stays 0");
+});
+
+await test("computeShellCenterScrollLeft scrolls to center wide shell", () => {
+  const viewer = {
+    scrollLeft: 0,
+    scrollWidth: 1200,
+    clientWidth: 800,
+    getBoundingClientRect: () => ({ left: 0, right: 800, width: 800, top: 0, bottom: 600 }),
+  };
+  // Shell currently flush-left in content box (no padding); want it centered → scroll by 200
+  const shell = {
+    getBoundingClientRect: () => ({ left: 0, right: 1200, width: 1200, top: 0, bottom: 200 }),
+  };
+  assertEq(computeShellCenterScrollLeft(viewer, shell), 200, "overflow → mid via shell geometry");
 });
 
 await test("pagePaintOrder prioritizes visible page then neighbors", () => {
@@ -344,20 +372,10 @@ await test("resolveTabletLike: large iPad vs touch laptop", () => {
   );
 });
 
-await test("scaleAnnotationList scales geometry and ink points", () => {
-  const scaled = scaleAnnotationList(
-    [{ id: "a", type: "drawing", page: 1, x: 10, y: 20, w: 30, h: 40, stroke: 2, fontSize: 16, points: [{ x: 12, y: 22, p: 0.5 }] }],
-    2,
-  );
-  assertEq(scaled[0].x, 20);
-  assertEq(scaled[0].y, 40);
-  assertEq(scaled[0].w, 60);
-  assertEq(scaled[0].h, 80);
-  assertEq(scaled[0].stroke, 4);
-  assertEq(scaled[0].fontSize, 32);
-  assertEq(scaled[0].points[0].x, 24);
-  assertEq(scaled[0].points[0].y, 44);
-  assertEq(scaled[0].points[0].p, 0.5);
+await test("scaleAnnotationList is camera-only (no geom mutation)", () => {
+  const input = [{ id: "a", type: "text", page: 1, x: 10, y: 20, w: 30, h: 40, fontSize: 12 }];
+  const scaled = scaleAnnotationList(input, 2);
+  assertEq(scaled[0].x, 10, "page-point model must not scale on zoom");
 });
 
 await test("board undo restores closed column via detached payload", () => {
