@@ -35,7 +35,7 @@ if %errorlevel% equ 0 (
 )
 
 echo No Python ^(py/python^) or Node.js found.
-echo Install Python from python.org or Node from nodejs.org, or use Start-App.bat ^(Electron^).
+echo Install Python from python.org or Node from nodejs.org, or use Open PDF Editor.bat ^(desktop app^).
 echo.
 pause
 exit /b 1

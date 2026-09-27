@@ -39,7 +39,6 @@ function resolveRegisterableExePath(preferredExePath) {
     /* app may be unavailable outside Electron */
   }
 
-  candidates.push(path.join(__dirname, "..", "dist-fresh", "win-unpacked", "Offline PDF Editor.exe"));
   candidates.push(path.join(__dirname, "..", "dist", "win-unpacked", "Offline PDF Editor.exe"));
   try {
     const localApp = process.env.LOCALAPPDATA;
@@ -80,7 +79,7 @@ function registerPdfFileAssociation(exePath) {
       ok: false,
       needsBuild: true,
       message:
-        "No Offline PDF Editor.exe found. Run “npm run dist:dir”, then Open PDF Editor.bat (or Register Default PDF.bat), then try again.",
+        "No Offline PDF Editor.exe found. Run Open PDF Editor.bat (or “npm run build:app”), then try again.",
     };
   }
 

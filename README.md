@@ -45,16 +45,12 @@ cd chrome_like_offline_pdf_editor_with_ocr
 
 ### Easiest on Windows
 
-Double-click **`Install and Run.bat`**.
+Double-click **`Open PDF Editor.bat`** — the only launcher. Each run it:
 
-That will:
-
-1. `npm install` (first run)
-2. Launch the Electron desktop app
-
-Or, if you already built / have the packaged app:
-
-- **`Open PDF Editor.bat`** — runs `dist\win-unpacked\Offline PDF Editor.exe` when present
+1. `npm install` (first run only)
+2. Rebuilds `dist\win-unpacked\Offline PDF Editor.exe` if any packaged source is newer than the build
+3. Points the Windows `.pdf` registration at that exe (so double-clicking a PDF opens the newest build)
+4. Launches the exe
 
 ### Browser (no Electron)
 
@@ -97,12 +93,12 @@ You do **not** need a custom host for Drive sync — PDFs live in your Drive fol
 
 | Command | What it does |
 |--------|----------------|
-| `Install and Run.bat` | First-time: install deps + start Electron |
-| `Open PDF Editor.bat` | Launch packaged exe (or Electron fallback) |
+| `Open PDF Editor.bat` | Install deps if needed, rebuild if stale, register `.pdf`, launch |
 | `Start-Web.bat` | Static HTTP server + open browser |
-| `npm start` | Electron against current source |
+| `npm run build:app` | Same rebuild + register as the launcher, without opening the app |
+| `npm start` | Electron against current source (dev only; not what `.pdf` opens) |
 | `npm run web` | Serve static app on port 8080 |
-| `npm run dist` | Build Windows installer / unpacked exe |
+| `npm run dist` | Build Windows installer + unpacked exe |
 | `npm run prepare:www` | Copy static app into `www/` (Capacitor / Pages) |
 | `npm run cap:sync` | Prepare www + sync Capacitor Android project |
 | `npm test` | Run in-browser test suites |
@@ -125,14 +121,7 @@ Open, drop, or use **More → Convert → HTML → PDF** with `.html` / `.htm` f
 
 ## Packaging note
 
-`dist/` is not committed. After a fresh clone:
-
-```bat
-npm install
-npm run dist:dir
-```
-
-Then `Open PDF Editor.bat` uses the built exe. To become the Windows default PDF app: **More → Set as Default PDF** (see `docs/default-pdf-opener-notes.md`). Use `npm run dist` if you also want the installer.
+`dist/` is not committed and is the only build folder — `Open PDF Editor.bat` creates and refreshes it. After changing source, run the launcher (or `npm run build:app`) so the `.pdf` default picks up the change. To become the Windows default PDF app, pick **Offline PDF Editor** for `.pdf` in Windows Settings (see `docs/default-pdf-opener-notes.md`). Use `npm run dist` if you also want the installer.
 
 ---
 

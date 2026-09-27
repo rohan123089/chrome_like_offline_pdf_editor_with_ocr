@@ -207,10 +207,6 @@ if (typeof buildOutline !== "function" || typeof resolveOutlineDestPage !== "fun
   if (left !== 300) throw new Error("fit recenter should apply");
 }
 
-// Compat stubs
-const stubLayout = await import("../js/viewer/pageLayout.js");
-if (typeof stubLayout.expandPageBuffer !== "function") throw new Error("viewer/pageLayout stub broken");
-
 // ViewerBackend coordinate helpers
 {
   const local = pageLocalFromClient(150, 80, { left: 100, top: 50 });

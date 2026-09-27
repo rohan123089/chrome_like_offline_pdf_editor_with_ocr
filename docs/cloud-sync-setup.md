@@ -15,7 +15,7 @@ Editable overlays are stored next to each PDF as `Something.edit.json`.
 
 ### 1) Run the app locally (no hosting)
 
-- Desktop: `Install and Run.bat` / packaged `.exe`
+- Desktop: `Open PDF Editor.bat` / packaged `.exe`
 - Browser on this PC: `Start-Web.bat` → `http://localhost:8080/...`
 
 The desktop app Connects Drive via **loopback OAuth** (`http://127.0.0.1:<port>/oauth/callback`).

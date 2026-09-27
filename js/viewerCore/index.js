@@ -1,7 +1,7 @@
 /**
  * viewerCore barrel — stable import surface for Waves A/B/C.
  *
- * Layout / raster / virtualization live here (moved from js/viewer/).
+ * Layout / raster / virtualization live here.
  * UX math + interactive zoom are re-exported from their existing modules.
  * Navigation / outline / open-policy helpers were pulled out of app.js.
  * ViewerBackend (pdf.js today; Pdfium later) lives under backend(s)/.

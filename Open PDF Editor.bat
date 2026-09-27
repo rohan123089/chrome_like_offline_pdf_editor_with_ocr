@@ -1,58 +1,41 @@
 @echo off
 setlocal EnableExtensions
 title Offline PDF Editor
+cd /d "%~dp0"
 
-set "APP=%~dp0"
-set "EXE_FRESH=%APP%dist-fresh\win-unpacked\Offline PDF Editor.exe"
-set "EXE=%APP%dist\win-unpacked\Offline PDF Editor.exe"
-set "SETUP=%APP%dist\Offline PDF Editor Setup 1.0.0.exe"
-set "INSTALLED=%LOCALAPPDATA%\Programs\Offline PDF Editor\Offline PDF Editor.exe"
+set "EXE=%~dp0dist\win-unpacked\Offline PDF Editor.exe"
 
-rem Prefer real Offline PDF Editor.exe only — never electron.exe (taskbar shows "Electron").
-if exist "%INSTALLED%" (
-  start "" "%INSTALLED%" %*
-  exit /b 0
-)
-if exist "%EXE_FRESH%" (
-  start "" "%EXE_FRESH%" %*
-  exit /b 0
-)
-if exist "%EXE%" (
-  start "" "%EXE%" %*
-  exit /b 0
-)
-
-if exist "%SETUP%" (
-  echo.
-  echo Offline PDF Editor is not installed yet.
-  echo Opening the installer. Finish it, then run this again.
-  echo After that use "Register Default PDF.bat" so it appears in Default apps.
-  echo.
-  start "" "%SETUP%"
-  pause
-  exit /b 0
-)
-
-echo No Offline PDF Editor.exe found. Building one...
-where npm >nul 2>&1
+where node >nul 2>&1
 if errorlevel 1 (
-  echo npm not found. Install Node.js first.
+  if exist "%EXE%" (
+    start "" "%EXE%" %*
+    exit /b 0
+  )
+  echo Node.js is required to build Offline PDF Editor: https://nodejs.org/
   pause
   exit /b 1
 )
-pushd "%APP%"
-call npx electron-builder --win --dir --config.directories.output=dist-fresh
-set "BUILD_ERR=%ERRORLEVEL%"
-popd
-if not "%BUILD_ERR%"=="0" (
-  echo Build failed. Close other Electron windows and retry.
+
+if not exist "node_modules\electron-builder" (
+  echo Installing dependencies ^(first run only^)...
+  call npm install
+  if errorlevel 1 (
+    echo npm install failed.
+    pause
+    exit /b 1
+  )
+)
+
+rem Rebuilds dist\ only when source changed, and keeps the .pdf default pointed at it.
+node scripts\ensure-build.cjs
+if errorlevel 1 (
+  if not exist "%EXE%" (
+    pause
+    exit /b 1
+  )
+  echo Opening the previous build instead.
   pause
-  exit /b %BUILD_ERR%
 )
-if exist "%EXE_FRESH%" (
-  start "" "%EXE_FRESH%" %*
-  exit /b 0
-)
-echo Build finished but exe missing.
-pause
-exit /b 1
+
+start "" "%EXE%" %*
+exit /b 0

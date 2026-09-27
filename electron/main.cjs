@@ -359,7 +359,7 @@ ipcMain.handle("register-as-default-pdf", async () => {
       usingElectron: true,
       wouldUseBareElectron: true,
       message:
-        "Default PDF only works with the built Offline PDF Editor.exe — not bare electron.exe. Run “npm run dist:dir”, then launch with Open PDF Editor.bat, then More → Set as Default PDF again.",
+        "Default PDF only works with the built Offline PDF Editor.exe — not bare electron.exe. Launch with Open PDF Editor.bat (it builds the exe), then More → Set as Default PDF again.",
     };
   }
 
@@ -386,7 +386,7 @@ ipcMain.handle("register-as-default-pdf", async () => {
     message:
       result?.message ||
       (runningBareElectron
-        ? "Default PDF only works with the built Offline PDF Editor.exe — not the Electron fallback. Run “npm run dist:dir” (or Install Desktop App), reopen Offline PDF Editor via Open PDF Editor.bat, then try Set as Default PDF again."
+        ? "Default PDF only works with the built Offline PDF Editor.exe — not the Electron fallback. Reopen Offline PDF Editor via Open PDF Editor.bat (it builds the exe), then try Set as Default PDF again."
         : "Could not register as the default PDF app."),
   };
 });
