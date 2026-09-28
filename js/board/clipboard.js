@@ -80,6 +80,30 @@ export async function readClipboardPayload(data) {
 }
 
 /**
+ * Every PDF / image in a drop, in order (a multi-file drop should land all of them).
+ * @param {DataTransfer|null} data
+ */
+export async function readAllDropPayloads(data) {
+  if (!data) return [];
+  const files = [...(data.files || [])];
+  if (!files.length) {
+    const single = await readClipboardPayload(data);
+    return single ? [single] : [];
+  }
+  const out = [];
+  for (const file of files) {
+    if (file.type === "application/pdf" || /\.pdf$/i.test(file.name)) {
+      out.push({ kind: "pdf", file });
+    } else if (file.type?.startsWith("image/")) {
+      const dataUrl = await blobToDataUrl(file);
+      const size = await imageSize(dataUrl);
+      out.push({ kind: "image", dataUrl, ...clampImageDisplay(size.w, size.h) });
+    }
+  }
+  return out;
+}
+
+/**
  * Wire paste + drop onto the board element.
  */
 export function wireBoardClipboard(boardEl, {
@@ -111,11 +135,23 @@ export function wireBoardClipboard(boardEl, {
     event.preventDefault();
     boardEl.classList.remove("boardDropActive");
     if (shouldIgnore?.()) return;
-    const payload = await readClipboardPayload(event.dataTransfer);
-    if (!payload) return;
-    const hit = hitTestBoardPoint(event.clientX, event.clientY, boardEl);
-    if (payload.kind === "pdf") onPdf?.(payload.file, hit);
-    else if (payload.kind === "image") onImage?.(payload, hit);
+    const { clientX, clientY } = event;
+    const payloads = await readAllDropPayloads(event.dataTransfer);
+    const baseHit = hitTestBoardPoint(clientX, clientY, boardEl);
+    let pdfIndex = 0;
+    let imageIndex = 0;
+    for (const payload of payloads) {
+      if (payload.kind === "pdf") {
+        // Lay dropped PDFs out side by side on paper; drops onto a page fall back to auto-placement.
+        const hit = baseHit?.kind === "board" ? { ...baseHit, x: baseHit.x + pdfIndex * 560 } : baseHit;
+        pdfIndex += 1;
+        await onPdf?.(payload.file, hit);
+      } else if (payload.kind === "image") {
+        const hit = hitTestBoardPoint(clientX + imageIndex * 32, clientY + imageIndex * 32, boardEl);
+        imageIndex += 1;
+        await onImage?.(payload, hit);
+      }
+    }
   };
 
   window.addEventListener("paste", onPaste);

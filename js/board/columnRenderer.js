@@ -29,10 +29,6 @@ function pumpQueue() {
 }
 
 function enqueueRender(key, run) {
-  // Drop stale jobs for same page key
-  for (let i = queue.length - 1; i >= 0; i -= 1) {
-    if (queue[i].key === key) queue.splice(i, 1);
-  }
   queue.push({ key, run });
   pumpQueue();
 }
@@ -41,6 +37,15 @@ function cancelQueued(prefix) {
   for (let i = queue.length - 1; i >= 0; i -= 1) {
     if (queue[i].key.startsWith(prefix)) queue.splice(i, 1);
   }
+}
+
+/** Largest canvas side (device px); beyond this a page renders softer instead of eating memory. */
+const MAX_CANVAS_SIDE = 4096;
+/** Rendered resolution within this ratio of the camera scale counts as sharp. */
+const SCALE_TOLERANCE = 0.03;
+
+function closeScale(a, b) {
+  return a > 0 && b > 0 && Math.abs(a - b) / b <= SCALE_TOLERANCE;
 }
 
 /**
@@ -53,7 +58,7 @@ function cancelQueued(prefix) {
  * @param {string} opts.columnId
  * @param {(pageInfo: {page:number,width:number,height:number}[]) => void} opts.onPageInfo
  * @param {(page:number, overlay:HTMLElement) => void} opts.onOverlayReady
- * @param {() => void} [opts.onVisibleChange]
+ * @param {() => number} [opts.getCameraScale] board camera scale; pages re-render at it once motion settles
  */
 export async function mountColumnPages({
   scrollEl,
@@ -64,30 +69,31 @@ export async function mountColumnPages({
   columnId,
   onPageInfo,
   onOverlayReady,
-  onVisibleChange,
+  getCameraScale,
 }) {
-  const dpr = resolveRenderDpr(window.devicePixelRatio || 1, getDeviceProfile());
+  const renderDpr = resolveRenderDpr(window.devicePixelRatio || 1, getDeviceProfile());
+  const cameraScale = () => Math.min(4, Math.max(0.25, Number(getCameraScale?.()) || 1));
   pagesEl.innerHTML = "";
   const pageInfo = [];
-  /** @type {Map<number, { shell: HTMLElement, rendered: boolean, task: any, generation: number }>} */
+  /** @type {Map<number, { shell: HTMLElement, rendered: boolean, renderedScale: number, pendingScale: number, task: any, generation: number }>} */
   const entries = new Map();
-  let generation = 0;
+  let destroyed = false;
 
+  // Size every page from page 1 so a 500-page PDF appears at once; odd-sized pages are
+  // corrected in the background below.
   const numPages = pdfDoc.numPages;
+  const first = (await pdfDoc.getPage(1)).getViewport({ scale: zoom, rotation });
   for (let pageNumber = 1; pageNumber <= numPages; pageNumber += 1) {
-    const page = await pdfDoc.getPage(pageNumber);
-    const viewportCss = page.getViewport({ scale: zoom, rotation });
     const shell = document.createElement("div");
     shell.className = "pageShell boardPageShell";
     shell.dataset.page = String(pageNumber);
     shell.dataset.column = columnId;
-    shell.style.width = `${viewportCss.width}px`;
-    shell.style.height = `${viewportCss.height}px`;
+    shell.style.width = `${first.width}px`;
+    shell.style.height = `${first.height}px`;
     shell.innerHTML = `<div class="pageLabel">Page ${pageNumber}</div>`;
 
     const placeholder = document.createElement("div");
     placeholder.className = "boardPagePlaceholder";
-    placeholder.textContent = "…";
 
     const overlay = document.createElement("div");
     overlay.className = "overlay";
@@ -96,31 +102,99 @@ export async function mountColumnPages({
 
     shell.append(placeholder, overlay);
     pagesEl.append(shell);
-    pageInfo.push({ page: pageNumber, width: viewportCss.width, height: viewportCss.height });
-    entries.set(pageNumber, { shell, rendered: false, task: null, generation: 0 });
+    pageInfo.push({ page: pageNumber, width: first.width, height: first.height });
+    entries.set(pageNumber, { shell, rendered: false, renderedScale: 0, pendingScale: 0, task: null, generation: 0 });
     onOverlayReady?.(pageNumber, overlay);
   }
   onPageInfo?.(pageInfo);
 
-  async function renderPage(pageNumber) {
-    const entry = entries.get(pageNumber);
-    if (!entry || entry.rendered) return;
-    const myGen = ++entry.generation;
-    const key = `${columnId}:${pageNumber}:${myGen}`;
+  (async () => {
+    let changed = false;
+    for (let pageNumber = 2; pageNumber <= numPages; pageNumber += 1) {
+      if (destroyed) return;
+      let vp;
+      try {
+        vp = (await pdfDoc.getPage(pageNumber)).getViewport({ scale: zoom, rotation });
+      } catch {
+        continue;
+      }
+      if (destroyed) return;
+      const info = pageInfo[pageNumber - 1];
+      if (Math.abs(info.width - vp.width) > 0.5 || Math.abs(info.height - vp.height) > 0.5) {
+        info.width = vp.width;
+        info.height = vp.height;
+        const shell = entries.get(pageNumber)?.shell;
+        if (shell) {
+          shell.style.width = `${vp.width}px`;
+          shell.style.height = `${vp.height}px`;
+        }
+        changed = true;
+      }
+      if (pageNumber % 40 === 0 || pageNumber === numPages) {
+        if (changed) {
+          onPageInfo?.(pageInfo);
+          syncVisible({});
+          changed = false;
+        }
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    }
+  })();
 
-    enqueueRender(key, async () => {
-      const still = entries.get(pageNumber);
-      if (!still || still.generation !== myGen) return;
+  /** Nudge a canvas so its top-left lands on a whole device pixel (sub-pixel offsets blur text). */
+  function snapCanvas(canvas, rect, scale) {
+    const dpr = window.devicePixelRatio || 1;
+    const snap = canvas._snap || { x: 0, y: 0 };
+    snap.x += (Math.round(rect.left * dpr) / dpr - rect.left) / scale;
+    snap.y += (Math.round(rect.top * dpr) / dpr - rect.top) / scale;
+    canvas._snap = snap;
+    canvas.style.transform = `translate(${snap.x}px, ${snap.y}px)`;
+  }
+
+  /** @param {number} [scale] render resolution (camera scale); lower = quick preview that sharpens on settle */
+  function renderPage(pageNumber, scale = cameraScale()) {
+    const entry = entries.get(pageNumber);
+    if (!entry) return;
+    if (entry.rendered && closeScale(entry.renderedScale, scale)) return;
+    if (closeScale(entry.pendingScale, scale)) return;
+    // A newer zoom supersedes any render still in flight for this page.
+    if (entry.task) {
+      try {
+        entry.task.cancel();
+      } catch {
+        /* ignore */
+      }
+      entry.task = null;
+    }
+    cancelQueued(`${columnId}:${pageNumber}:`);
+    const myGen = ++entry.generation;
+    entry.pendingScale = scale;
+
+    enqueueRender(`${columnId}:${pageNumber}:${myGen}`, async () => {
+      if (entry.generation !== myGen || destroyed) return;
+      try {
+        await paint(entry, myGen, scale);
+      } finally {
+        if (entry.generation === myGen) entry.pendingScale = 0;
+      }
+    });
+
+    async function paint(still, gen, targetScale) {
       const page = await pdfDoc.getPage(pageNumber);
-      if (still.generation !== myGen) return;
+      if (still.generation !== gen) return;
       const viewportCss = page.getViewport({ scale: zoom, rotation });
-      const viewportRender = page.getViewport({ scale: zoom * dpr, rotation });
+      const longest = Math.max(viewportCss.width, viewportCss.height) || 1;
+      // Device pixels per page point = zoom × camera scale × dpr → 1:1 with the screen.
+      const renderScale = Math.min(zoom * renderDpr * targetScale, (MAX_CANVAS_SIDE / longest) * zoom);
+      const viewportRender = page.getViewport({ scale: renderScale, rotation });
       const canvas = document.createElement("canvas");
       canvas.className = "pdfCanvas";
       canvas.width = Math.floor(viewportRender.width);
       canvas.height = Math.floor(viewportRender.height);
-      canvas.style.width = `${viewportCss.width}px`;
-      canvas.style.height = `${viewportCss.height}px`;
+      // CSS size from the whole-pixel canvas size (not the page size) keeps the mapping exactly 1:1.
+      const cssPerPx = zoom / renderScale;
+      canvas.style.width = `${canvas.width * cssPerPx}px`;
+      canvas.style.height = `${canvas.height * cssPerPx}px`;
 
       const task = page.render({ canvasContext: canvas.getContext("2d"), viewport: viewportRender });
       still.task = task;
@@ -132,20 +206,16 @@ export async function mountColumnPages({
       } finally {
         if (still.task === task) still.task = null;
       }
-      if (still.generation !== myGen) {
-        canvas.remove();
-        return;
-      }
+      if (still.generation !== gen || destroyed) return;
 
-      const placeholder = still.shell.querySelector(".boardPagePlaceholder");
-      if (placeholder) placeholder.remove();
-      const existing = still.shell.querySelector("canvas.pdfCanvas");
-      if (existing) existing.remove();
-      const overlay = still.shell.querySelector(".overlay");
-      still.shell.insertBefore(canvas, overlay || null);
+      // Swap in place: the old (softer) canvas stays visible until the sharp one is ready.
+      still.shell.querySelector(".boardPagePlaceholder")?.remove();
+      still.shell.querySelector("canvas.pdfCanvas")?.remove();
+      still.shell.insertBefore(canvas, still.shell.querySelector(".overlay"));
       still.rendered = true;
-      onVisibleChange?.();
-    });
+      still.renderedScale = targetScale;
+      if (closeScale(cameraScale(), targetScale)) snapCanvas(canvas, canvas.getBoundingClientRect(), targetScale);
+    }
   }
 
   function unmountPage(pageNumber) {
@@ -162,49 +232,83 @@ export async function mountColumnPages({
       entry.task = null;
     }
     entry.generation += 1;
+    entry.pendingScale = 0;
     cancelQueued(`${columnId}:${pageNumber}:`);
     if (!entry.rendered) return;
-    const canvas = entry.shell.querySelector("canvas.pdfCanvas");
-    if (canvas) canvas.remove();
+    entry.shell.querySelector("canvas.pdfCanvas")?.remove();
     if (!entry.shell.querySelector(".boardPagePlaceholder")) {
       const placeholder = document.createElement("div");
       placeholder.className = "boardPagePlaceholder";
-      placeholder.textContent = "…";
-      const overlay = entry.shell.querySelector(".overlay");
-      entry.shell.insertBefore(placeholder, overlay || null);
+      entry.shell.insertBefore(placeholder, entry.shell.querySelector(".overlay"));
     }
     entry.rendered = false;
   }
 
-  function syncVisible() {
+  /** @param {{ moving?: boolean }} [opts] moving: only fill blank pages — resolution upgrades wait for settle */
+  function syncVisible({ moving = false } = {}) {
+    if (destroyed) return;
     const rootRect = scrollEl.getBoundingClientRect();
-    const pad = rootRect.height * 0.5;
+    const cx = rootRect.left + rootRect.width / 2;
+    const cy = rootRect.top + rootRect.height / 2;
+    // Render within half a screen of the viewport; keep canvases until 1.5 screens away so
+    // panning back and forth doesn't re-render the same pages.
+    const near = (r, k) =>
+      r.bottom >= rootRect.top - rootRect.height * k &&
+      r.top <= rootRect.bottom + rootRect.height * k &&
+      r.right >= rootRect.left - rootRect.width * k &&
+      r.left <= rootRect.right + rootRect.width * k;
+
+    // Read every rect first, then write — interleaving forces a layout per page.
+    const toRender = [];
+    const toDrop = [];
+    const toSnap = [];
+    const scale = cameraScale();
     for (const [pageNumber, entry] of entries) {
+      if (moving && entry.rendered) continue;
       const rect = entry.shell.getBoundingClientRect();
-      const visible =
-        rect.bottom >= rootRect.top - pad && rect.top <= rootRect.bottom + pad;
-      if (visible) renderPage(pageNumber);
-      else unmountPage(pageNumber);
+      if (moving) {
+        // Abandon jobs the fling already passed so the render slots go to pages coming into view.
+        if (entry.pendingScale) {
+          if (!near(rect, 1)) toDrop.push(pageNumber);
+        } else if (near(rect, 0.5)) {
+          toRender.push({ pageNumber, d: Math.hypot(rect.left + rect.width / 2 - cx, rect.top + rect.height / 2 - cy) });
+        }
+        continue;
+      }
+      if (near(rect, 0.5)) {
+        const d = Math.hypot(rect.left + rect.width / 2 - cx, rect.top + rect.height / 2 - cy);
+        toRender.push({ pageNumber, d });
+        if (entry.rendered && closeScale(entry.renderedScale, scale)) {
+          const canvas = entry.shell.querySelector("canvas.pdfCanvas");
+          if (canvas) toSnap.push({ canvas, rect: canvas.getBoundingClientRect() });
+        }
+      } else if (!near(rect, 1.5)) {
+        toDrop.push(pageNumber);
+      }
     }
+    toDrop.forEach(unmountPage);
+    // In motion, blank pages get a fast low-res pass so a fling never shows white pages.
+    const renderScale = moving ? Math.max(0.2, scale * 0.4) : scale;
+    toRender.sort((a, b) => a.d - b.d).forEach(({ pageNumber }) => renderPage(pageNumber, renderScale));
+    toSnap.forEach(({ canvas, rect }) => snapCanvas(canvas, rect, scale));
   }
 
   let scrollTimer = null;
   const scrollDebounceMs = getDeviceProfile().perfTier === "low" ? 72 : 48;
   const onScroll = () => {
     clearTimeout(scrollTimer);
-    scrollTimer = setTimeout(syncVisible, scrollDebounceMs);
+    scrollTimer = setTimeout(() => syncVisible(), scrollDebounceMs);
   };
   scrollEl.addEventListener("scroll", onScroll, { passive: true });
   const ro = new ResizeObserver(() => syncVisible());
   ro.observe(scrollEl);
 
-  // Initial
-  requestAnimationFrame(syncVisible);
+  requestAnimationFrame(() => syncVisible());
 
   return {
     pageInfo,
     destroy() {
-      generation += 1;
+      destroyed = true;
       cancelQueued(`${columnId}:`);
       clearTimeout(scrollTimer);
       scrollEl.removeEventListener("scroll", onScroll);

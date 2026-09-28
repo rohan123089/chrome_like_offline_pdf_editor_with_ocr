@@ -43,10 +43,15 @@ export function worldToClient(worldX, worldY, camera, viewportRect) {
 }
 
 /** CSS transform for #boardWorld */
-export function cameraTransformStyle(camera) {
+/** @param {number} [dpr] snap the translation to whole device pixels (fractional offsets blur text) */
+export function cameraTransformStyle(camera, dpr = 0) {
   const s = clampScale(camera.scale);
-  const x = Number(camera.x) || 0;
-  const y = Number(camera.y) || 0;
+  let x = Number(camera.x) || 0;
+  let y = Number(camera.y) || 0;
+  if (dpr > 0) {
+    x = Math.round(x * dpr) / dpr;
+    y = Math.round(y * dpr) / dpr;
+  }
   return `translate3d(${x}px, ${y}px, 0) scale(${s})`;
 }
 
@@ -94,14 +99,13 @@ export const WORLD_PAD = 800;
 export const DEFAULT_OBJECT_WIDTH = 520;
 
 /**
- * Union of PDF object bounds + items + padding.
+ * Tight bounds of everything on the board (PDF objects + freeform items), or null when empty.
  */
-export function computeWorldBounds(board) {
-  let minX = 0;
-  let minY = 0;
-  let maxX = 1600;
-  let maxY = 1200;
-
+export function computeContentBounds(board) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
   for (const col of board.columns || []) {
     const x = Number(col.x) || 0;
     const y = Number(col.y) || 0;
@@ -118,7 +122,19 @@ export function computeWorldBounds(board) {
     maxX = Math.max(maxX, item.x + (item.w || 0));
     maxY = Math.max(maxY, item.y + (item.h || 0));
   }
+  if (!Number.isFinite(minX)) return null;
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+}
 
+/**
+ * Content bounds (at least the default sheet) + padding — the region the paper must cover.
+ */
+export function computeWorldBounds(board) {
+  const c = computeContentBounds(board);
+  const minX = Math.min(0, c ? c.x : 0);
+  const minY = Math.min(0, c ? c.y : 0);
+  const maxX = Math.max(1600, c ? c.x + c.width : 0);
+  const maxY = Math.max(1200, c ? c.y + c.height : 0);
   return {
     x: minX - WORLD_PAD,
     y: minY - WORLD_PAD,

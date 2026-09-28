@@ -1,6 +1,6 @@
 /**
  * Document-space ink helpers — Phase 3.
- * Stroke smoothing, partial erase, and shape constructors (arrow / ellipse).
+ * Stroke smoothing, partial erase, and shape constructors.
  */
 
 import { mapInkPoint } from "./stylus.js";
@@ -115,26 +115,102 @@ export function arrowPoints(x0, y0, x1, y1, headLen = 14) {
   ];
 }
 
+export const SHAPE_KINDS = ["line", "arrow", "doublearrow", "rect", "ellipse", "triangle", "diamond", "star"];
+
+const LINE_SHAPES = new Set(["line", "arrow", "doublearrow"]);
+
 /**
- * Build a drawing annotation from a rect drag (ellipse or arrow).
- * @param {"ellipse"|"arrow"} shape
+ * Extra points along straight edges so partial erase can trim a side instead of
+ * deleting whole corners.
+ */
+function densify(corners, step = 4) {
+  const out = [];
+  for (let i = 0; i < corners.length - 1; i += 1) {
+    const a = corners[i];
+    const b = corners[i + 1];
+    const n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / step));
+    for (let k = 0; k < n; k += 1) {
+      out.push({ x: a.x + ((b.x - a.x) * k) / n, y: a.y + ((b.y - a.y) * k) / n, p: 0.55 });
+    }
+  }
+  const last = corners[corners.length - 1];
+  out.push({ x: last.x, y: last.y, p: 0.55 });
+  return out;
+}
+
+function starCorners(cx, cy, rx, ry) {
+  const pts = [];
+  for (let i = 0; i <= 10; i += 1) {
+    const t = -Math.PI / 2 + (i * Math.PI) / 5;
+    const k = i % 2 === 0 ? 1 : 0.42;
+    pts.push({ x: cx + rx * k * Math.cos(t), y: cy + ry * k * Math.sin(t) });
+  }
+  return pts;
+}
+
+/**
+ * Shift-drag constraint: lines snap to 45° steps, box shapes become square.
+ * @param {string} shape
+ * @param {{x:number,y:number}} a
+ * @param {{x:number,y:number}} b
+ */
+export function constrainShapeEnd(shape, a, b) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  if (LINE_SHAPES.has(shape)) {
+    const len = Math.hypot(dx, dy);
+    const angle = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+    return { x: a.x + len * Math.cos(angle), y: a.y + len * Math.sin(angle) };
+  }
+  const side = Math.max(Math.abs(dx), Math.abs(dy));
+  return { x: a.x + Math.sign(dx || 1) * side, y: a.y + Math.sign(dy || 1) * side };
+}
+
+/**
+ * Build a drawing annotation from a drag.
+ * @param {"line"|"arrow"|"doublearrow"|"rect"|"ellipse"|"triangle"|"diamond"|"star"} shape
  * @param {object} base { id, page, color, stroke, ... }
  * @param {{x:number,y:number}} a
  * @param {{x:number,y:number}} b
  */
 export function shapeDrawingFromDrag(shape, base, a, b) {
+  const kind = SHAPE_KINDS.includes(shape) ? shape : "arrow";
   const minX = Math.min(a.x, b.x);
   const minY = Math.min(a.y, b.y);
   const maxX = Math.max(a.x, b.x);
   const maxY = Math.max(a.y, b.y);
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
   const stroke = Number(base.stroke) || 2;
   let points;
-  if (shape === "ellipse") {
-    const cx = (minX + maxX) / 2;
-    const cy = (minY + maxY) / 2;
-    const rx = Math.max(2, (maxX - minX) / 2);
-    const ry = Math.max(2, (maxY - minY) / 2);
-    points = ellipsePoints(cx, cy, rx, ry);
+  if (kind === "ellipse") {
+    points = ellipsePoints(cx, cy, Math.max(2, (maxX - minX) / 2), Math.max(2, (maxY - minY) / 2));
+  } else if (kind === "line") {
+    points = densify([a, b]);
+  } else if (kind === "doublearrow") {
+    // [wing, tip A, wing, tip A] then shaft to tip B and its wings.
+    const back = arrowPoints(b.x, b.y, a.x, a.y);
+    points = [...back.slice(2), back[1], ...arrowPoints(a.x, a.y, b.x, b.y).slice(1)];
+  } else if (kind === "rect") {
+    points = densify([
+      { x: minX, y: minY },
+      { x: maxX, y: minY },
+      { x: maxX, y: maxY },
+      { x: minX, y: maxY },
+      { x: minX, y: minY },
+    ]);
+  } else if (kind === "triangle") {
+    points = densify([{ x: cx, y: minY }, { x: maxX, y: maxY }, { x: minX, y: maxY }, { x: cx, y: minY }]);
+  } else if (kind === "diamond") {
+    points = densify([
+      { x: cx, y: minY },
+      { x: maxX, y: cy },
+      { x: cx, y: maxY },
+      { x: minX, y: cy },
+      { x: cx, y: minY },
+    ]);
+  } else if (kind === "star") {
+    points = densify(starCorners(cx, cy, Math.max(2, (maxX - minX) / 2), Math.max(2, (maxY - minY) / 2)));
   } else {
     points = arrowPoints(a.x, a.y, b.x, b.y);
   }
@@ -143,7 +219,7 @@ export function shapeDrawingFromDrag(shape, base, a, b) {
   return {
     ...base,
     type: "drawing",
-    shape: shape === "ellipse" ? "ellipse" : "arrow",
+    shape: kind,
     x: Math.min(...xs) - stroke - 2,
     y: Math.min(...ys) - stroke - 2,
     w: Math.max(...xs) - Math.min(...xs) + stroke * 2 + 4,
@@ -163,4 +239,46 @@ export function hitTestStroke(points, pt, threshold = 8) {
     if (dist2(p, pt) <= t2) return true;
   }
   return false;
+}
+
+function distToSegment2(p, a, b) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2)) : 0;
+  return dist2(p, { x: a.x + dx * t, y: a.y + dy * t });
+}
+
+/** True when `pt` is within `radius` of any segment of the polyline (not just its sample points). */
+export function polylineNear(points, pt, radius) {
+  if (!Array.isArray(points) || !points.length) return false;
+  const r2 = Math.max(0, Number(radius) || 0) ** 2;
+  if (points.length === 1) return dist2(points[0], pt) <= r2;
+  for (let i = 1; i < points.length; i += 1) {
+    if (distToSegment2(pt, points[i - 1], points[i]) <= r2) return true;
+  }
+  return false;
+}
+
+/**
+ * Ids of annotations on `page` touched by an eraser at `pt` (page points).
+ * Drawings hit on their actual stroke; everything else on its box.
+ */
+export function annotationIdsUnderEraser(annotations, page, pt, radius) {
+  const ids = [];
+  for (const ann of annotations || []) {
+    // Watermarks span the page; erasing near anything would wipe them.
+    if (!ann || ann.page !== page || ann.type === "watermark") continue;
+    if (ann.type === "drawing" && Array.isArray(ann.points)) {
+      if (polylineNear(ann.points, pt, radius + (Number(ann.stroke) || 3) / 2)) ids.push(ann.id);
+    } else if (
+      pt.x >= ann.x - radius &&
+      pt.x <= ann.x + ann.w + radius &&
+      pt.y >= ann.y - radius &&
+      pt.y <= ann.y + ann.h + radius
+    ) {
+      ids.push(ann.id);
+    }
+  }
+  return ids;
 }

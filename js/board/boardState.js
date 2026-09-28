@@ -278,8 +278,7 @@ function applySnapshotMeta(board, snap) {
   board.driveFolderId = snap.driveFolderId;
   board.driveBoardJsonId = snap.driveBoardJsonId;
   if (snap.boardSourcePath != null) board.boardSourcePath = snap.boardSourcePath;
-  if (snap.camera) board.camera = { ...snap.camera };
-  if (snap.world) board.world = { ...snap.world };
+  // Camera is navigation, not an edit: undo/redo must leave the view where the user is.
   board.items = snap.items || [];
   board.activeColumnId = snap.activeColumnId;
 

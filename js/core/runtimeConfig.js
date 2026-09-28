@@ -13,7 +13,30 @@ export function getRuntimeConfig() {
     authApiUrl: injected.authApiUrl || stored.authApiUrl || "",
     authToken: injected.authToken || stored.authToken || "",
     googleClientId: injected.googleClientId || stored.googleClientId || "",
+    googleClientSecret: injected.googleClientSecret || stored.googleClientSecret || "",
+    // AI engines. Every key must be listed here or setRuntimeConfig drops it on the next save.
+    aiEngine: pick("aiEngine", ""),
+    aiSetupDone: Boolean(pick("aiSetupDone", false)),
+    aiConsent: Boolean(pick("aiConsent", false)),
+    aiOllamaUrl: pick("aiOllamaUrl", ""),
+    aiOllamaModel: pick("aiOllamaModel", ""),
+    aiOllamaAutoStart: Boolean(pick("aiOllamaAutoStart", true)),
+    aiOllamaContext: Number(pick("aiOllamaContext", 4096)) || 4096,
+    aiOnlineProvider: pick("aiOnlineProvider", "gemini"),
+    aiOnlineModel: pick("aiOnlineModel", ""),
+    aiOnlineAllowed: Boolean(pick("aiOnlineAllowed", false)),
+    aiApiKeys: plainObject(pick("aiApiKeys", {})),
+    aiModel: pick("aiModel", ""),
+    aiBuiltinModel: pick("aiBuiltinModel", ""),
   };
+
+  function pick(key, fallback) {
+    return injected[key] ?? stored[key] ?? fallback;
+  }
+}
+
+function plainObject(value) {
+  return value && typeof value === "object" && !Array.isArray(value) ? { ...value } : {};
 }
 
 export function setRuntimeConfig(patch) {

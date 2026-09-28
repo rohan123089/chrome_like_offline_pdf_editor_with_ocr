@@ -1,10 +1,10 @@
 /**
  * Debug-mode logger: Electron file append + HTTP ingest (best-effort).
- * Session 57557a — do not use for production telemetry.
+ * Session 0c8a90 — do not use for production telemetry.
  */
 
 const ENDPOINT = "http://127.0.0.1:7255/ingest/cb5df9dc-520d-49d3-b4b2-7cea485e1a40";
-const SESSION = "57557a";
+const SESSION = "0c8a90";
 
 /**
  * @param {{ hypothesisId: string, location: string, message: string, data?: object, runId?: string }} payload

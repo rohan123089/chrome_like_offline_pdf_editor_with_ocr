@@ -1,0 +1,15 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Built-in AI</title>
+  </head>
+  <body>
+    <script type="module">
+      const worker = new Worker(new URL("../js/workers/aiWorker.js", location.href), { type: "module" });
+      worker.onmessage = (event) => window.aiHost.send(event.data);
+      worker.onerror = (event) => window.aiHost.send({ type: "fatal", message: event?.message || "the built-in model failed to start" });
+      window.aiHost.onMessage((msg) => worker.postMessage(msg));
+    </script>
+  </body>
+</html>

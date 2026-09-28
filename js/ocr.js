@@ -1,4 +1,4 @@
-async function renderPageToCanvas(pdfDoc, pageNumber, scale = 2) {
+export async function renderPageToCanvas(pdfDoc, pageNumber, scale = 2) {
   const page = await pdfDoc.getPage(pageNumber);
   const viewport = page.getViewport({ scale });
   const canvas = document.createElement("canvas");
@@ -14,12 +14,15 @@ async function ocrWithTextDetector(canvas) {
   return results.map((r) => r.rawValue || "").filter(Boolean).join(" ");
 }
 
+/** Absolute URLs: the worker can't resolve paths relative to the page, least of all from a blob: worker. */
 function tesseractLocalOptions() {
+  const abs = (p) => new URL(p, document.baseURI).href;
   return {
-    workerPath: "libs/worker.min.js",
-    corePath: "libs/tesseract-core.wasm.js",
-    langPath: "libs/tessdata",
+    workerPath: abs("libs/worker.min.js"),
+    corePath: abs("libs/tesseract-core.wasm.js"),
+    langPath: abs("libs/tessdata"),
     gzip: true,
+    workerBlobURL: false,
   };
 }
 
@@ -33,6 +36,44 @@ async function ocrWithTesseract(canvas, onProgress, lang = "eng") {
     },
   });
   return result?.data?.text || "";
+}
+
+export function ocrAvailable() {
+  return typeof window !== "undefined" && ("TextDetector" in window || typeof window.Tesseract !== "undefined");
+}
+
+/** An OCR engine kept warm across many pages (batch runs over whole folders). */
+export async function createRecognizer(lang = "eng") {
+  const useDetector = "TextDetector" in window && lang === "eng";
+  const hasTesseract = typeof window.Tesseract !== "undefined";
+  let worker = null;
+  if (hasTesseract && typeof window.Tesseract.createWorker === "function") {
+    try {
+      worker = await window.Tesseract.createWorker(lang, 1, tesseractLocalOptions());
+    } catch {
+      worker = null;
+    }
+  }
+  return {
+    async recognize(canvas) {
+      let text = "";
+      if (useDetector) {
+        try {
+          text = await ocrWithTextDetector(canvas);
+        } catch {
+          text = "";
+        }
+      }
+      if (!text && worker) text = (await worker.recognize(canvas))?.data?.text || "";
+      else if (!text && hasTesseract) text = await ocrWithTesseract(canvas, () => {}, lang);
+      return text.trim();
+    },
+    async close() {
+      const w = worker;
+      worker = null;
+      await w?.terminate?.().catch?.(() => {});
+    },
+  };
 }
 
 export function wireOcrButtons({

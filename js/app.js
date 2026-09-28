@@ -17,12 +17,16 @@ import {
 import { pdfToImages, imagesToPdf, markdownToPdf, htmlToPdf, makeCloudConversionAdapter } from "./core/conversion.js";
 import { comparePdfs } from "./core/compare.js";
 import { tryOpenEncryptedPdf, getSecuritySupportMessage, compressPdf, protectPdfWithPassword, exportUnlockedPdf, rebuildPdfAsPlainBytes, formatBytes } from "./core/security.js";
-import { requireConsent, runAiAction } from "./core/ai.js";
+import { createAiPanel } from "./aiPanel.js";
+import { setBuiltinProvider } from "./core/ai.js";
+import { builtinProvider, builtinSupported } from "./core/aiEngines/builtin.js";
+import { openExternalUrl } from "./home/folderSources.js";
 import { getCurrentAccount, signInMock, signOut, saveCloudProjectMock, queueDraftForSync, flushDraftQueue, makeCloudSyncAdapter } from "./core/accountSync.js";
 import { getRuntimeConfig, setRuntimeConfig } from "./core/runtimeConfig.js";
 import {
   canUseGoogleDrive,
   clearDriveSession,
+  clearDriveToken,
   connectGoogleDrive,
   ensureAccessToken,
   resumeDriveSession,
@@ -30,13 +34,18 @@ import {
   getLinkForFingerprint,
   isDriveConnected,
   hasLiveDriveToken,
-  listDriveDocuments,
+  listDriveLibrary,
   listDriveBoards,
   openDriveDocument,
   openBoardFromDrive,
   savePdfBundleToDrive,
   saveBoardBundleToDrive,
   shareDriveFile,
+  downloadDriveFile,
+  fetchDriveNotes,
+  trashDriveFiles,
+  readDriveRoots,
+  writeDriveRoots,
 } from "./core/googleDrive.js";
 import {
   listRecentPdfs,
@@ -68,13 +77,14 @@ import {
   boardUndo,
   boardRedo,
   boardDeleteSelected,
-  getActiveColumnForExport,
+  onBoardToolChanged,
   flushBoardPersist,
   zoomActiveBoardColumn,
   setActiveBoardColumnZoom,
   exportBoardPdfBytes,
   getBoardSourcePath,
   setBoardSourcePath,
+  addPdfBytes,
 } from "./board/boardController.js";
 import { initDeviceProfile, onDeviceProfileChange, getDeviceProfile } from "./deviceProfile.js";
 import { applyCapabilityUi, confirmHeavyIfNeeded } from "./capabilities.js";
@@ -99,13 +109,21 @@ import {
 } from "./core/documentSpace.js";
 import {
   smoothStroke,
-  eraseStrokeNearPoint,
   shapeDrawingFromDrag,
-  hitTestStroke,
+  constrainShapeEnd,
+  SHAPE_KINDS,
+  annotationIdsUnderEraser,
 } from "./core/inkTools.js";
 import { resolvePerfBudgets } from "./core/perfBudgets.js";
 import { peekBoardSessionMeta, loadBoardSession, markLastSessionLibrary } from "./board/boardSession.js";
 import { readClipboardPayload } from "./board/clipboard.js";
+import { initHome } from "./home/homeController.js";
+import { getOpenTarget, getRoot, listRoots, matchSourcePath, readRootFile, rootTagId, updateRoot, writeNewRootFile, FileExistsError } from "./home/folderSources.js";
+import { readNotes, writeNotes } from "./home/notesStore.js";
+import { recordOpen, updateStats } from "./home/fileStats.js";
+import { captureDocument, addOcrText } from "./home/textIndex.js";
+import { homeGet, homePut } from "./home/homeDb.js";
+import { matchRootLinks, mergeRootLists } from "./home/homeModel.js";
 import {
   // viewerCore barrel (Wave 0) — layout / zoom / nav / outline
   attachInteractiveZoom,
@@ -169,6 +187,7 @@ const state = {
   annotations: [],
   selectedId: null,
   tool: "select",
+  shapeKind: "arrow",
   dirty: false,
   redactWarningShown: false,
   zoom: 1.5,
@@ -192,8 +211,14 @@ const state = {
   driveDocs: [],
   driveBoards: [],
   driveLibraryQuery: "",
+  driveStatusText: "",
   libraryVisible: true,
+  /** Home folder the open PDF came from: { rootId, rel } (drives Drive path tags). */
+  homeSource: null,
 };
+/** Home browser controller; assigned at boot once the DOM hooks exist. */
+let homeBrowser = null;
+let editorOcrRunning = false;
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "libs/pdf.worker.min.js";
 
@@ -216,7 +241,7 @@ const sizeInput = $("size");
 const colorMoreInput = $("colorMore");
 const sizeMoreInput = $("sizeMore");
 /** Separate defaults: draw stroke px vs text/note pt. */
-const inkSizeByRole = { draw: 3, text: 16 };
+const inkSizeByRole = { draw: 3, text: 16, highlight: 14 };
 
 /** viewerCore host — DOM hooks; chrome side-effects via onPageChange. */
 const viewerHost = createViewerHost({
@@ -467,6 +492,11 @@ function wirePageOverlay(overlay, pageNumber) {
   overlay.dataset.wired = "1";
   overlay.addEventListener("click", (event) => handleOverlayClick(event, pageNumber, overlay));
   overlay.addEventListener("pointerdown", (event) => handleOverlayDown(event, pageNumber, overlay));
+  const textLayer = overlay.parentElement?.querySelector(".textLayer");
+  if (textLayer && textLayer.dataset.wired !== "1") {
+    textLayer.dataset.wired = "1";
+    textLayer.addEventListener("pointerdown", (event) => handleHighlightDown(event, pageNumber, overlay, textLayer));
+  }
 }
 
 function buildTextSpan(item, viewportCss) {
@@ -657,7 +687,7 @@ function syncInkSizeLabel() {
   const el = $("inkSizeLabel");
   if (!el || !sizeInput) return;
   const n = Number(sizeInput.value) || (state.tool === "draw" ? 3 : 16);
-  const drawLike = state.tool === "draw";
+  const drawLike = state.tool === "draw" || state.tool === "shape" || state.tool === "highlight";
   el.textContent = drawLike ? `${n}px` : `${n}pt`;
 }
 
@@ -671,7 +701,8 @@ function syncLinkedInkControls(source) {
   }
   const tool = state.tool;
   const n = Number(sizeInput?.value) || 16;
-  if (tool === "draw") inkSizeByRole.draw = n;
+  if (tool === "draw" || tool === "shape") inkSizeByRole.draw = n;
+  else if (tool === "highlight") inkSizeByRole.highlight = n;
   else if (tool === "text" || tool === "note" || tool === "changetext") inkSizeByRole.text = n;
   syncInkSizeLabel();
 }
@@ -679,14 +710,15 @@ function syncLinkedInkControls(source) {
 function applyInkSizeForTool(tool) {
   if (!sizeInput) return;
   if (tool === "draw") sizeInput.value = String(inkSizeByRole.draw);
+  else if (tool === "highlight") sizeInput.value = String(inkSizeByRole.highlight);
   else if (tool === "text" || tool === "note" || tool === "changetext") sizeInput.value = String(inkSizeByRole.text);
   syncLinkedInkControls("main");
 }
 
 function updateInkToolChrome(tool) {
-  const inkTools = new Set(["draw", "arrow", "ellipse", "text", "note", "highlight", "changetext"]);
+  const inkTools = new Set(["draw", "shape", "text", "note", "highlight", "changetext"]);
   document.body.classList.toggle("ink-tool-active", inkTools.has(tool));
-  applyInkSizeForTool(tool === "arrow" || tool === "ellipse" ? "draw" : tool);
+  applyInkSizeForTool(tool === "shape" ? "draw" : tool);
 }
 
 function resolveDrawStrokeSize() {
@@ -699,6 +731,12 @@ function setMoreMenuOpen(open) {
   const menu = $("moreMenu");
   const btn = $("moreBtn");
   if (!menu || !btn) return;
+  if (open) {
+    const r = btn.getBoundingClientRect();
+    menu.style.right = `${Math.max(8, window.innerWidth - r.right)}px`;
+    menu.style.top = `${r.bottom + 6}px`;
+    menu.style.maxHeight = `${Math.max(160, Math.min(520, window.innerHeight - r.bottom - 18))}px`;
+  }
   menu.classList.toggle("open", open);
   btn.setAttribute("aria-expanded", open ? "true" : "false");
 }
@@ -856,43 +894,32 @@ function focusAnnText(el, { placeCaretAtEnd = false } = {}) {
   return true;
 }
 
-function mountAnnTextBody(el, annotation, { canEdit, trimOnBlur = true } = {}) {
+/** Grow the box only when wrapped text no longer fits — never per keystroke. */
+function growAnnToFitText(el, body, annotation) {
+  const overflow = body.scrollHeight - body.clientHeight;
+  if (overflow <= 0) return;
+  const layoutH = el.offsetHeight + overflow;
+  el.style.height = `${layoutH}px`;
+  annotation.h = Math.max(annotation.h, layoutToPage(layoutH, state.zoom));
+}
+
+/** `annotation` is the stored (page-space) object; `layout` is its zoom-scaled render copy. */
+function mountAnnTextBody(el, annotation, layout, { canEdit, trimOnBlur = true } = {}) {
   const body = document.createElement("div");
   body.className = "annBody";
-  body.textContent = annotation.text || "";
+  body.textContent = layout.text || "";
   body.spellcheck = false;
   if (canEdit) body.contentEditable = "true";
   body.onfocus = () => {
     body.dataset.textSnapshot = annotation.text || "";
-    // #region agent log
-    debugProbeTextAnn(el, annotation, "focus");
-    // #endregion
   };
   body.oninput = () => {
     annotation.text = body.textContent || "";
-    const nextH = Math.max(annotation.h, body.scrollHeight + 8);
-    if (nextH > annotation.h) {
-      annotation.h = nextH;
-      el.style.height = `${annotation.h}px`;
-    }
-    // #region agent log
-    debugProbeTextAnn(el, annotation, "input");
-    // #endregion
+    growAnnToFitText(el, body, annotation);
   };
   body.onblur = () => {
     // Remount/wipe detaches the node and fires blur — don't prune/commit that as "user left".
-    if (!body.isConnected) {
-      // #region agent log
-      agentLog({
-        hypothesisId: "J",
-        location: "app.js:mountAnnTextBody:blur",
-        message: "blur ignored — detached",
-        runId: "post-fix",
-        data: { id: annotation.id, textLen: String(annotation.text || "").length },
-      });
-      // #endregion
-      return;
-    }
+    if (!body.isConnected) return;
     const raw = body.textContent || "";
     const next = trimOnBlur ? raw.trim() : raw;
     const prev = body.dataset.textSnapshot ?? "";
@@ -1011,16 +1038,222 @@ function resetForNewPdf() {
   docOpsAnchorSlot = null;
 }
 
+const SHAPE_KIND_STORAGE_KEY = "pdfEditor.shapeKind";
+
+function setShapeMenuOpen(open) {
+  const menu = $("shapeMenu");
+  const btn = $("shapeToolBtn");
+  if (!menu || !btn) return;
+  if (open) {
+    menu.querySelectorAll("[data-shape]").forEach((item) => {
+      const on = item.dataset.shape === state.shapeKind;
+      item.classList.toggle("active", on);
+      item.setAttribute("aria-checked", on ? "true" : "false");
+    });
+    menu.hidden = false;
+    const anchor = btn.closest("#toolsMenu") ? $("toolsMoreBtn") || btn : btn;
+    const r = anchor.getBoundingClientRect();
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8));
+    menu.style.left = `${left}px`;
+    menu.style.top = `${r.bottom + 6}px`;
+  } else {
+    menu.hidden = true;
+  }
+  btn.setAttribute("aria-expanded", open ? "true" : "false");
+}
+
+function setShapeKind(kind) {
+  if (!SHAPE_KINDS.includes(kind)) return;
+  state.shapeKind = kind;
+  try {
+    localStorage.setItem(SHAPE_KIND_STORAGE_KEY, kind);
+  } catch {
+    /* ignore */
+  }
+  const item = $("shapeMenu")?.querySelector(`[data-shape="${kind}"]`);
+  const icon = $("shapeToolBtn")?.querySelector(".shapeToolIcon");
+  const label = item?.getAttribute("title") || "Shape";
+  if (item && icon) icon.innerHTML = item.querySelector("svg").outerHTML.replace(/width="18" height="18"/, 'width="16" height="16"');
+  $("shapeToolBtn")?.setAttribute("title", `Shapes (${label})`);
+  syncToolsMoreButton();
+  if (state.tool === "shape") status(`Shapes: drag on the page to draw a ${label.toLowerCase()}. Hold Shift to keep it straight or even.`);
+}
+
+function onShapeToolButtonClick() {
+  const menu = $("shapeMenu");
+  if (state.tool !== "shape") {
+    setCurrentTool("shape");
+    setShapeMenuOpen(true);
+  } else {
+    setShapeMenuOpen(Boolean(menu?.hidden));
+  }
+}
+
+const TOOLBAR_PINS_STORAGE_KEY = "pdfEditor.toolbarPins";
+const DEFAULT_PINNED_TOOLS = ["select", "text", "note", "highlight", "draw", "shape", "erase"];
+let pinnedTools = new Set(DEFAULT_PINNED_TOOLS);
+let toolsMoreDefaultIcon = "";
+
+function toolbarItems() {
+  return [...document.querySelectorAll("[data-tb-item]")].sort(
+    (a, b) => Number(a.dataset.tbOrder) - Number(b.dataset.tbOrder),
+  );
+}
+
+function toolbarItemIcon(btn) {
+  return btn.querySelector(".shapeToolIcon svg") || btn.querySelector(":scope > svg");
+}
+
+function initToolbarItems() {
+  const strip = $("toolStrip");
+  if (!strip) return;
+  [...strip.children].forEach((btn, index) => {
+    btn.dataset.tbItem = btn.dataset.tool || btn.id;
+    btn.dataset.tbOrder = String(index);
+    if (!btn.querySelector(".tbLabel")) {
+      const label = document.createElement("span");
+      label.className = "tbLabel";
+      label.textContent = btn.getAttribute("aria-label") || btn.title || btn.dataset.tbItem;
+      btn.append(label);
+    }
+  });
+  try {
+    const saved = JSON.parse(localStorage.getItem(TOOLBAR_PINS_STORAGE_KEY) || "null");
+    if (Array.isArray(saved)) pinnedTools = new Set(saved.filter((key) => typeof key === "string"));
+  } catch {
+    /* ignore */
+  }
+}
+
+function savePinnedTools() {
+  try {
+    localStorage.setItem(TOOLBAR_PINS_STORAGE_KEY, JSON.stringify([...pinnedTools]));
+  } catch {
+    /* ignore */
+  }
+}
+
+function syncToolsMoreButton() {
+  const btn = $("toolsMoreBtn");
+  const icon = btn?.querySelector(".toolsMoreIcon");
+  if (!btn || !icon) return;
+  if (!toolsMoreDefaultIcon) toolsMoreDefaultIcon = icon.innerHTML;
+  const activeInMenu = $("toolsMenuList")?.querySelector(".tool.active");
+  const activeIcon = activeInMenu ? toolbarItemIcon(activeInMenu) : null;
+  icon.innerHTML = activeIcon ? activeIcon.outerHTML : toolsMoreDefaultIcon;
+  btn.classList.toggle("active", Boolean(activeInMenu));
+  const label = activeInMenu?.querySelector(".tbLabel")?.textContent;
+  btn.title = label ? `More tools (${label} selected)` : "More tools";
+}
+
+function applyToolbarPins() {
+  const strip = $("toolStrip");
+  const list = $("toolsMenuList");
+  if (!strip || !list) return;
+  for (const btn of toolbarItems()) (pinnedTools.has(btn.dataset.tbItem) ? strip : list).append(btn);
+  strip.hidden = strip.children.length === 0;
+  const empty = $("toolsMenuEmpty");
+  if (empty) empty.hidden = list.children.length > 0 || !$("toolsCustomize")?.hidden;
+  syncToolsMoreButton();
+}
+
+function positionPopover(menu, anchor) {
+  const r = anchor.getBoundingClientRect();
+  menu.style.maxHeight = `${Math.max(160, window.innerHeight - r.bottom - 16)}px`;
+  menu.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8))}px`;
+  menu.style.top = `${r.bottom + 6}px`;
+}
+
+function renderToolsCustomizeList() {
+  const host = $("toolsCustomizeList");
+  if (!host) return;
+  host.replaceChildren();
+  for (const btn of toolbarItems()) {
+    const key = btn.dataset.tbItem;
+    const row = document.createElement("label");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = pinnedTools.has(key);
+    box.addEventListener("change", () => {
+      if (box.checked) pinnedTools.add(key);
+      else pinnedTools.delete(key);
+      savePinnedTools();
+      applyToolbarPins();
+    });
+    const name = document.createElement("span");
+    name.textContent = btn.querySelector(".tbLabel")?.textContent || key;
+    const icon = toolbarItemIcon(btn)?.cloneNode(true);
+    row.append(box, ...(icon ? [icon] : []), name);
+    host.append(row);
+  }
+}
+
+function setToolsCustomizing(on) {
+  const panel = $("toolsCustomize");
+  if (!panel) return;
+  panel.hidden = !on;
+  $("toolsCustomizeBtn").hidden = on;
+  $("toolsMenuList").hidden = on;
+  if (on) renderToolsCustomizeList();
+  applyToolbarPins();
+  const menu = $("toolsMenu");
+  if (menu && !menu.hidden) positionPopover(menu, $("toolsMoreBtn"));
+}
+
+function setToolsMenuOpen(open) {
+  const menu = $("toolsMenu");
+  const btn = $("toolsMoreBtn");
+  if (!menu || !btn) return;
+  if (open) {
+    setViewMenuOpen(false);
+    setShapeMenuOpen(false);
+    setMoreMenuOpen(false);
+    menu.hidden = false;
+    setToolsCustomizing(false);
+    positionPopover(menu, btn);
+  } else {
+    menu.hidden = true;
+  }
+  btn.setAttribute("aria-expanded", open ? "true" : "false");
+}
+
+function setViewMenuOpen(open) {
+  const menu = $("viewMenu");
+  const btn = $("viewMenuBtn");
+  if (!menu || !btn) return;
+  if (open) {
+    setToolsMenuOpen(false);
+    setShapeMenuOpen(false);
+    setMoreMenuOpen(false);
+    menu.hidden = false;
+    positionPopover(menu, btn);
+  } else {
+    menu.hidden = true;
+  }
+  btn.setAttribute("aria-expanded", open ? "true" : "false");
+}
+
 function setCurrentTool(tool) {
   cancelActiveInkGesture();
+  if (tool === "arrow" || tool === "ellipse") {
+    setShapeKind(tool);
+    tool = "shape";
+  }
+  if (tool !== "shape") setShapeMenuOpen(false);
   state.tool = tool;
   document.querySelectorAll(".tool").forEach((button) => {
     button.classList.toggle("active", button.dataset.tool === tool);
   });
+  syncToolsMoreButton();
   applyPointerMode();
   updateInkToolChrome(tool);
+  if (isBoardMode()) onBoardToolChanged(tool);
   if (tool === "image" && !state.savedImage) {
     status("Image tool: pick an image, then click the PDF to place it.");
+  } else if (tool === "shape") {
+    status("Shapes: pick a shape, then drag on the page. Hold Shift to keep it straight or even.");
+  } else if (tool === "highlight") {
+    status("Highlight: drag across words to highlight text, or draw freely anywhere else (pen, touch, or Alt+drag always draws).");
   } else if (tool === "changetext") {
     status("Change Text: select PDF words, then release to cover & edit them.");
   } else if (tool === "redact") {
@@ -1048,14 +1281,20 @@ function applyPointerMode() {
   const touchAction = overlayTouchActionForTool(state.tool);
   const dragRectTools = new Set(["redact", "sticker", "formtext", "formcheck", "sigfield"]);
   const root = pagesEl || document;
+  // Draw/shape/erase act on the page itself, so existing marks must not catch the pointer.
+  const passThrough = state.tool === "draw" || state.tool === "shape" || state.tool === "erase";
   root.querySelectorAll(".overlay").forEach((overlay) => {
     overlay.style.pointerEvents = allowTextSelection ? "none" : "auto";
     overlay.style.touchAction = touchAction;
     overlay.style.cursor = dragRectTools.has(state.tool) ? "crosshair" : "";
+    overlay.classList.toggle("annPassThrough", passThrough);
+    overlay.classList.toggle("eraseMode", state.tool === "erase");
   });
   root.querySelectorAll(".textLayer").forEach((layer) => {
     layer.style.pointerEvents = allowTextSelection ? "auto" : "none";
+    layer.style.touchAction = allowTextSelection ? touchAction : "";
     layer.classList.toggle("changetextMode", state.tool === "changetext");
+    layer.classList.toggle("highlightMode", state.tool === "highlight");
   });
 }
 
@@ -1439,6 +1678,22 @@ function renderAnnotationDrawing(annotation, container) {
   context.strokeStyle = annotation.color || "#111827";
   const points = annotation.points || [];
   const base = annotation.stroke || 3;
+  if (annotation.highlighter) {
+    // One opaque path faded as a whole, so overlapping passes don't darken.
+    canvas.style.opacity = String(annotation.opacity ?? 0.38);
+    context.lineWidth = base;
+    context.beginPath();
+    points.forEach((pt, i) => {
+      const x = pt.x - annotation.x;
+      const y = pt.y - annotation.y;
+      if (i === 0) context.moveTo(x, y);
+      else context.lineTo(x, y);
+    });
+    if (points.length === 1) context.lineTo(points[0].x - annotation.x + 0.01, points[0].y - annotation.y);
+    context.stroke();
+    container.append(canvas);
+    return;
+  }
   if (points.length === 1) {
     const pt = points[0];
     const w = strokeWidthForPressure(base, pt.p ?? 0.5);
@@ -1460,126 +1715,6 @@ function renderAnnotationDrawing(annotation, container) {
   container.append(canvas);
 }
 
-// #region agent log
-function debugProbeTextAnn(el, annotation, phase) {
-  try {
-    const body = annTextBody(el);
-    const resize = el.querySelector?.(".resize");
-    const cs = getComputedStyle(el);
-    const rect = el.getBoundingClientRect();
-    const sel = window.getSelection?.();
-    let caret = null;
-    if (sel && sel.rangeCount) {
-      const r = sel.getRangeAt(0).cloneRange();
-      r.collapse(true);
-      const cr = r.getBoundingClientRect();
-      caret = {
-        left: cr.left,
-        top: cr.top,
-        width: cr.width,
-        height: cr.height,
-        offsetRelX: cr.left - rect.left,
-        offsetRelY: cr.top - rect.top,
-      };
-    }
-    const kids = [...el.childNodes].map((n) => ({
-      nodeName: n.nodeName,
-      nodeType: n.nodeType,
-      className: n.className || "",
-      textLen: n.nodeType === 3 ? String(n.textContent || "").length : String(n.textContent || "").length,
-    }));
-    agentLog({
-      hypothesisId: "A,B,C,D,E",
-      location: "app.js:debugProbeTextAnn",
-      message: `text-ann ${phase}`,
-      runId: "post-fix",
-      data: {
-        phase,
-        type: annotation?.type,
-        annW: annotation?.w,
-        annH: annotation?.h,
-        fontSizeAnn: annotation?.fontSize,
-        textLen: String(annotation?.text || "").length,
-        textPreview: String(annotation?.text || "").slice(0, 40),
-        hasAnnBody: Boolean(body),
-        bodyEditable: body?.contentEditable || null,
-        textInResize: Boolean(resize && String(resize.textContent || "").trim()),
-        resizeTextLen: resize ? String(resize.textContent || "").length : 0,
-        dom: {
-          offsetW: el.offsetWidth,
-          offsetH: el.offsetHeight,
-          clientW: el.clientWidth,
-          scrollW: el.scrollWidth,
-          scrollH: el.scrollHeight,
-          contentEditable: el.contentEditable,
-          childCount: el.childNodes.length,
-          kids,
-        },
-        style: {
-          writingMode: cs.writingMode,
-          direction: cs.direction,
-          textAlign: cs.textAlign,
-          whiteSpace: cs.whiteSpace,
-          display: cs.display,
-          fontSize: cs.fontSize,
-          width: cs.width,
-          height: cs.height,
-          overflow: cs.overflow,
-          position: cs.position,
-        },
-        rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
-        caret,
-      },
-    });
-  } catch {
-    /* ignore */
-  }
-}
-
-function debugProbeToolbar(reason) {
-  try {
-    const bar = document.getElementById("toolbar");
-    const left = bar?.querySelector?.(".toolbar-left");
-    const right = bar?.querySelector?.(".toolbar-right");
-    if (!bar || !left) return;
-    const bcs = getComputedStyle(bar);
-    const lcs = getComputedStyle(left);
-    agentLog({
-      hypothesisId: "F,G,H",
-      location: "app.js:debugProbeToolbar",
-      message: `toolbar ${reason}`,
-      runId: "post-fix",
-      data: {
-        reason,
-        winW: window.innerWidth,
-        bar: {
-          clientW: bar.clientWidth,
-          scrollW: bar.scrollWidth,
-          overflow: bcs.overflow,
-          overflowX: bcs.overflowX,
-          flexWrap: bcs.flexWrap,
-        },
-        left: {
-          clientW: left.clientWidth,
-          scrollW: left.scrollWidth,
-          scrollLeft: left.scrollLeft,
-          overflowX: lcs.overflowX,
-          overflowY: lcs.overflowY,
-          scrollbarWidth: lcs.scrollbarWidth,
-          canScroll: left.scrollWidth > left.clientWidth + 1,
-        },
-        right: right
-          ? { clientW: right.clientWidth, scrollW: right.scrollWidth }
-          : null,
-        bodyClasses: document.body.className,
-      },
-    });
-  } catch {
-    /* ignore */
-  }
-}
-// #endregion
-
 function renderAnnotations() {
   const root = pagesEl || document;
   // Preserve in-progress typing across wipes (virtualizer / tool switches remount overlays).
@@ -1592,15 +1727,6 @@ function renderAnnotations() {
       live.text = liveBody.textContent || "";
       state.pendingFocusAnnId = liveId;
     }
-    // #region agent log
-    agentLog({
-      hypothesisId: "I",
-      location: "app.js:renderAnnotations",
-      message: "preserving live edit across remount",
-      runId: "post-fix",
-      data: { liveId, textLen: String(liveBody.textContent || "").length },
-    });
-    // #endregion
   }
   root.querySelectorAll(".overlay").forEach((overlay) => {
     overlay.innerHTML = "";
@@ -1628,12 +1754,16 @@ function renderAnnotations() {
       const canEdit =
         layout.id === state.selectedId &&
         (state.tool === "select" || state.tool === "text" || state.tool === "note" || state.tool === "changetext");
-      mountAnnTextBody(el, layout, { canEdit, trimOnBlur: true });
+      mountAnnTextBody(el, annotation, layout, { canEdit, trimOnBlur: true });
     } else if (layout.type === "highlight") {
       el.style.background = layout.color || "#fff200";
       el.style.opacity = String(layout.opacity ?? 0.38);
       // Highlights must stay clickable for erase/select; stay out of the way during text highlight.
       el.style.pointerEvents = state.tool === "highlight" || state.tool === "changetext" ? "none" : "auto";
+    } else if (layout.type === "drawing" && layout.highlighter) {
+      el.style.mixBlendMode = "multiply";
+      el.style.pointerEvents = state.tool === "highlight" || state.tool === "changetext" ? "none" : "auto";
+      renderAnnotationDrawing(layout, el);
     } else if (layout.type === "redact") {
       el.style.background = layout.color || "#111827";
       el.style.opacity = String(layout.opacity ?? 1);
@@ -1653,7 +1783,7 @@ function renderAnnotations() {
       const canEdit =
         layout.id === state.selectedId &&
         (state.tool === "select" || state.tool === "formtext");
-      mountAnnTextBody(el, layout, { canEdit, trimOnBlur: false });
+      mountAnnTextBody(el, annotation, layout, { canEdit, trimOnBlur: false });
     } else if (layout.type === "formcheck") {
       el.textContent = layout.checked ? "✓" : "";
       el.title = "Click to toggle checkbox";
@@ -1679,10 +1809,6 @@ function renderAnnotations() {
     el.append(resizeHandle);
     el.onclick = (event) => {
       event.stopPropagation();
-      if (state.tool === "erase") {
-        executeCommand({ type: "removeById", id: annotation.id });
-        return;
-      }
       if (annotation.type === "formcheck" && (state.tool === "select" || state.tool === "formcheck")) {
         executeCommand({ type: "updateById", id: annotation.id, patch: { checked: !annotation.checked } });
         persistSession().catch(() => {});
@@ -1698,7 +1824,6 @@ function renderAnnotations() {
     el.addEventListener("dblclick", (event) => {
       event.stopPropagation();
       if (!isEditableTextAnnotation(annotation)) return;
-      if (state.tool === "erase") return;
       selectAnnotation(annotation.id, { focus: true });
     });
     el.addEventListener("pointerdown", (event) => beginMoveOrResize(event, annotation, resizeHandle));
@@ -1708,26 +1833,11 @@ function renderAnnotations() {
       const scrollTop = viewer?.scrollTop ?? 0;
       const scrollLeft = viewer?.scrollLeft ?? 0;
       requestAnimationFrame(() => {
-        const ok = focusAnnText(el, { placeCaretAtEnd: true });
+        focusAnnText(el, { placeCaretAtEnd: true });
         if (viewer) {
           viewer.scrollTop = scrollTop;
           viewer.scrollLeft = scrollLeft;
         }
-        // #region agent log
-        agentLog({
-          hypothesisId: "I",
-          location: "app.js:pending-focus",
-          message: "pending focus attempt",
-          runId: "post-fix",
-          data: {
-            id: annotation.id,
-            ok,
-            canEdit: annIsEditing(el),
-            active: document.activeElement?.className || document.activeElement?.tagName || null,
-          },
-        });
-        debugProbeTextAnn(el, annotation, "pending-focus-caret");
-        // #endregion
       });
     }
   }
@@ -1744,108 +1854,6 @@ function beginMoveOrResize(event, annotation, resizeHandle) {
   }
   const el = event.currentTarget;
   const resizing = event.target === resizeHandle;
-
-  if (state.tool === "erase") {
-    const z = Math.max(state.zoom, 0.01);
-    const pagePt = pagePointFromEvent(event, el.parentElement || el);
-    // Partial stroke erase for drawings; whole-object erase otherwise.
-    if (annotation.type === "drawing" && Array.isArray(annotation.points)) {
-      const radius = layoutToPage(Math.max(10, (annotation.stroke || 3) * 3), z);
-      if (hitTestStroke(annotation.points, pagePt, radius * 1.5)) {
-        pushHistory();
-        const parts = eraseStrokeNearPoint(annotation.points, pagePt, radius);
-        if (!parts.length) {
-          state.annotations = state.annotations.filter((a) => a.id !== annotation.id);
-        } else {
-          const [first, ...rest] = parts;
-          annotation.points = first;
-          Object.assign(annotation, drawingBounds(annotation));
-          for (const pts of rest) {
-            const piece = {
-              ...annotation,
-              id: uid(),
-              points: pts,
-            };
-            Object.assign(piece, drawingBounds(piece));
-            state.annotations.push(piece);
-          }
-        }
-        if (state.selectedId === annotation.id && !state.annotations.some((a) => a.id === annotation.id)) {
-          state.selectedId = null;
-        }
-        scheduleRenderAnnotations();
-        const pid = event.pointerId;
-        function eraseMove(eventMove) {
-          if (eventMove.pointerId !== pid) return;
-          /* whole-object wipe while dragging continues below via element hit */
-          const hit = document.elementFromPoint(eventMove.clientX, eventMove.clientY)?.closest("#pages .ann");
-          const id = hit?.dataset?.id;
-          if (!id) return;
-          const target = state.annotations.find((a) => a.id === id);
-          if (!target || target.type !== "drawing") {
-            if (id && target) {
-              state.annotations = state.annotations.filter((a) => a.id !== id);
-              scheduleRenderAnnotations();
-            }
-            return;
-          }
-          const pt = pagePointFromEvent(eventMove, hit.parentElement || hit);
-          const r = layoutToPage(Math.max(10, (target.stroke || 3) * 3), z);
-          const parts2 = eraseStrokeNearPoint(target.points, pt, r);
-          if (!parts2.length) {
-            state.annotations = state.annotations.filter((a) => a.id !== id);
-          } else {
-            target.points = parts2[0];
-            Object.assign(target, drawingBounds(target));
-            for (let i = 1; i < parts2.length; i += 1) {
-              const piece = { ...target, id: uid(), points: parts2[i] };
-              Object.assign(piece, drawingBounds(piece));
-              state.annotations.push(piece);
-            }
-          }
-          scheduleRenderAnnotations();
-        }
-        function eraseStop(eventUp) {
-          if (eventUp && eventUp.pointerId !== pid) return;
-          window.removeEventListener("pointermove", eraseMove);
-          window.removeEventListener("pointerup", eraseStop);
-          window.removeEventListener("pointercancel", eraseStop);
-          persistSession().catch(() => {});
-        }
-        window.addEventListener("pointermove", eraseMove);
-        window.addEventListener("pointerup", eraseStop);
-        window.addEventListener("pointercancel", eraseStop);
-        return;
-      }
-    }
-    const erased = new Set([annotation.id]);
-    pushHistory();
-    state.annotations = state.annotations.filter((a) => a.id !== annotation.id);
-    if (state.selectedId === annotation.id) state.selectedId = null;
-    scheduleRenderAnnotations();
-    const pid = event.pointerId;
-    function eraseMove(eventMove) {
-      if (eventMove.pointerId !== pid) return;
-      const hit = document.elementFromPoint(eventMove.clientX, eventMove.clientY)?.closest("#pages .ann");
-      const id = hit?.dataset?.id;
-      if (!id || erased.has(id)) return;
-      erased.add(id);
-      state.annotations = state.annotations.filter((a) => a.id !== id);
-      if (state.selectedId === id) state.selectedId = null;
-      scheduleRenderAnnotations();
-    }
-    function eraseStop(eventUp) {
-      if (eventUp && eventUp.pointerId !== pid) return;
-      window.removeEventListener("pointermove", eraseMove);
-      window.removeEventListener("pointerup", eraseStop);
-      window.removeEventListener("pointercancel", eraseStop);
-      persistSession().catch(() => {});
-    }
-    window.addEventListener("pointermove", eraseMove);
-    window.addEventListener("pointerup", eraseStop);
-    window.addEventListener("pointercancel", eraseStop);
-    return;
-  }
 
   if (
     state.tool !== "select" &&
@@ -2011,6 +2019,7 @@ function scheduleActiveThumbSync() {
 }
 
 function syncActiveThumb() {
+  scheduleStatsPage();
   const page = String(getVisiblePage());
   const thumbs = thumbsEl?.querySelectorAll(".thumb") || [];
   thumbs.forEach((thumb) => {
@@ -2570,11 +2579,14 @@ function addImageAt(page, x, y, size = null) {
   const z = Math.max(state.zoom, 0.01);
   const w = Math.max(24, Number(size?.w) || 180) / z;
   const h = Math.max(24, Number(size?.h) || 140) / z;
+  const id = uid();
   executeCommand({
     type: "add",
-    annotation: { id: uid(), type: "image", page, x, y, w, h, imageDataUrl: state.savedImage },
+    annotation: { id, type: "image", page, x, y, w, h, imageDataUrl: state.savedImage },
   });
-  status("Image placed. Drag corners to resize, or switch to Select to move.");
+  selectAnnotation(id);
+  status("Image placed. Drag to move, or drag the corner dot to resize.");
+  return id;
 }
 
 function handleOverlayClick(event, page, overlay) {
@@ -2806,6 +2818,169 @@ function beginDragRectAnnotation(event, page, overlay, type, extra = {}) {
   overlay.addEventListener("pointercancel", stop);
 }
 
+/**
+ * Highlight tool on the text layer: a mouse press on a word falls through to native
+ * text selection (highlighted on release); pen, touch, Alt+drag, or a press on
+ * blank page area draws a freeform highlighter stroke instead.
+ */
+function handleHighlightDown(event, page, overlay, textLayer) {
+  if (state.tool !== "highlight") return;
+  if (event.pointerType === "mouse" && event.button !== 0) return;
+  if (!shouldAcceptInkPointer(event)) return;
+  const span = event.target?.closest?.("span");
+  const onText = Boolean(span && textLayer.contains(span) && span.textContent.trim());
+  const freeform = event.pointerType === "pen" || event.pointerType === "touch" || event.altKey || !onText;
+  if (!freeform) return;
+  event.preventDefault();
+  window.getSelection()?.removeAllRanges();
+  if (event.pointerType === "pen") {
+    cancelActiveInkGesture();
+    notePenPointerDown(event.pointerId);
+  }
+  const id = uid();
+  const start = pageInkPointFromEvent(event, overlay);
+  const stroke = layoutToPage(resolveDrawStrokeSize(), state.zoom);
+  const base = {
+    id,
+    type: "drawing",
+    highlighter: true,
+    page,
+    color: colorInput.value || "#fff200",
+    opacity: 0.38,
+    stroke,
+  };
+  executeCommand({
+    type: "add",
+    annotation: { ...base, points: [start], ...drawingBounds({ stroke, points: [start] }) },
+  });
+  activeDraw = id;
+  const pid = event.pointerId;
+  try {
+    textLayer.setPointerCapture(pid);
+  } catch {
+    /* ignore */
+  }
+  function move(eventMove) {
+    if (activeDraw !== id) return;
+    if (!shouldAcceptInkPointer(eventMove, { activePointerId: pid })) return;
+    if (eventMove.pointerType === "pen") notePenActivity();
+    const current = state.annotations.find((a) => a.id === id);
+    if (!current) return;
+    current.points.push(pageInkPointFromEvent(eventMove, overlay));
+    Object.assign(current, drawingBounds(current));
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed) selection.removeAllRanges();
+    scheduleRenderAnnotations();
+  }
+  function detach() {
+    activeDraw = null;
+    activeDrawCleanup = null;
+    try {
+      textLayer.releasePointerCapture(pid);
+    } catch {
+      /* ignore */
+    }
+    textLayer.removeEventListener("pointermove", move);
+    textLayer.removeEventListener("pointerup", stop);
+    textLayer.removeEventListener("pointercancel", stop);
+  }
+  function stop(eventUp) {
+    if (eventUp && eventUp.pointerId !== pid) return;
+    if (event.pointerType === "pen") notePenPointerUp(pid);
+    detach();
+    window.getSelection()?.removeAllRanges();
+    const current = state.annotations.find((a) => a.id === id);
+    if (!current) return;
+    const xs = current.points.map((p) => p.x);
+    const ys = current.points.map((p) => p.y);
+    const extent = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+    if (extent * state.zoom < 3) {
+      // A click without a drag shouldn't leave a dot behind.
+      state.annotations = state.annotations.filter((a) => a.id !== id);
+      if (state.history.length) state.history.pop();
+      scheduleRenderAnnotations();
+      return;
+    }
+    if (current.points.length >= 3) current.points = smoothStroke(current.points, 1);
+    Object.assign(current, drawingBounds(current));
+    scheduleRenderAnnotations();
+    persistSession().catch(() => {});
+  }
+  activeDrawCleanup = () => {
+    if (event.pointerType === "pen") notePenPointerUp(pid);
+    detach();
+  };
+  textLayer.addEventListener("pointermove", move);
+  textLayer.addEventListener("pointerup", stop);
+  textLayer.addEventListener("pointercancel", stop);
+}
+
+const ERASER_RADIUS_PX = 10;
+
+/** Eraser: every mark the drag path touches is deleted whole — one undo step per gesture. */
+function beginEraseGesture(event, page, overlay) {
+  event.preventDefault();
+  const radius = layoutToPage(ERASER_RADIUS_PX, state.zoom);
+  const pid = event.pointerId;
+  let historyPushed = false;
+  let last = pagePointFromEvent(event, overlay);
+  function eraseAt(pt) {
+    const ids = annotationIdsUnderEraser(state.annotations, page, pt, radius);
+    if (!ids.length) return;
+    if (!historyPushed) {
+      pushHistory();
+      historyPushed = true;
+    }
+    const gone = new Set(ids);
+    state.annotations = state.annotations.filter((a) => !gone.has(a.id));
+    if (gone.has(state.selectedId)) state.selectedId = null;
+    scheduleRenderAnnotations();
+  }
+  function eraseAlong(to) {
+    // Sample between pointer events so a fast swipe can't skip over a thin line.
+    const steps = Math.max(1, Math.ceil(Math.hypot(to.x - last.x, to.y - last.y) / (radius / 2)));
+    for (let i = 1; i <= steps; i += 1) {
+      eraseAt({ x: last.x + ((to.x - last.x) * i) / steps, y: last.y + ((to.y - last.y) * i) / steps });
+    }
+    last = to;
+  }
+  eraseAt(last);
+  try {
+    overlay.setPointerCapture(pid);
+  } catch {
+    /* ignore */
+  }
+  function move(eventMove) {
+    if (!shouldAcceptInkPointer(eventMove, { activePointerId: pid })) return;
+    if (eventMove.pointerType === "pen") notePenActivity();
+    eraseAlong(pagePointFromEvent(eventMove, overlay));
+  }
+  function detach() {
+    activeDrawCleanup = null;
+    try {
+      overlay.releasePointerCapture(pid);
+    } catch {
+      /* ignore */
+    }
+    overlay.removeEventListener("pointermove", move);
+    overlay.removeEventListener("pointerup", stop);
+    overlay.removeEventListener("pointercancel", stop);
+  }
+  function stop(eventUp) {
+    if (eventUp && eventUp.pointerId !== pid) return;
+    if (event.pointerType === "pen") notePenPointerUp(pid);
+    detach();
+    if (historyPushed) persistSession().catch(() => {});
+  }
+  activeDrawCleanup = () => {
+    if (event.pointerType === "pen") notePenPointerUp(pid);
+    detach();
+  };
+  overlay.addEventListener("pointermove", move);
+  overlay.addEventListener("pointerup", stop);
+  overlay.addEventListener("pointercancel", stop);
+}
+
 function handleOverlayDown(event, page, overlay) {
   if (state.tool === "highlight" || state.tool === "changetext") return;
   if (event.target !== overlay) return;
@@ -2815,7 +2990,11 @@ function handleOverlayDown(event, page, overlay) {
     cancelActiveInkGesture();
     notePenPointerDown(event.pointerId);
   }
-  const point = state.tool === "draw" || state.tool === "arrow" || state.tool === "ellipse"
+  if (state.tool === "erase") {
+    beginEraseGesture(event, page, overlay);
+    return;
+  }
+  const point = state.tool === "draw" || state.tool === "shape"
     ? pageInkPointFromEvent(event, overlay)
     : pagePointFromEvent(event, overlay);
   if (state.tool === "redact") {
@@ -2842,9 +3021,10 @@ function handleOverlayDown(event, page, overlay) {
     beginDragRectAnnotation(event, page, overlay, "sigfield", { label: "Sign here" });
     return;
   }
-  if (state.tool === "arrow" || state.tool === "ellipse") {
+  if (state.tool === "shape") {
     event.preventDefault();
-    const shape = state.tool;
+    setShapeMenuOpen(false);
+    const shape = state.shapeKind;
     const id = uid();
     const start = pagePointFromEvent(event, overlay);
     const stroke = layoutToPage(resolveDrawStrokeSize(), state.zoom);
@@ -2861,8 +3041,10 @@ function handleOverlayDown(event, page, overlay) {
     } catch {
       /* ignore */
     }
+    let end = start;
     function move(eventMove) {
-      const end = pagePointFromEvent(eventMove, overlay);
+      const raw = pagePointFromEvent(eventMove, overlay);
+      end = eventMove.shiftKey ? constrainShapeEnd(shape, start, raw) : raw;
       const current = state.annotations.find((a) => a.id === id);
       if (!current) return;
       Object.assign(
@@ -2880,6 +3062,12 @@ function handleOverlayDown(event, page, overlay) {
       overlay.removeEventListener("pointermove", move);
       overlay.removeEventListener("pointerup", stop);
       overlay.removeEventListener("pointercancel", stop);
+      if (Math.hypot(end.x - start.x, end.y - start.y) * state.zoom < 4) {
+        state.annotations = state.annotations.filter((a) => a.id !== id);
+        if (state.history.length) state.history.pop();
+        scheduleRenderAnnotations();
+        return;
+      }
       persistSession().catch(() => {});
     }
     overlay.addEventListener("pointermove", move);
@@ -2983,11 +3171,11 @@ async function extractText() {
 
 function upsertOcrText(pageNumber, ocrText) {
   const idx = state.pageTextCache.findIndex((p) => p.page === pageNumber);
-  if (idx < 0) {
-    state.pageTextCache.push({ page: pageNumber, text: "", ocrText });
-    return;
-  }
-  state.pageTextCache[idx].ocrText = ocrText || "";
+  if (idx < 0) state.pageTextCache.push({ page: pageNumber, text: "", ocrText });
+  else state.pageTextCache[idx].ocrText = ocrText || "";
+  updateHomeStats({ ocrPages: ocrPageCount() });
+  const loc = currentHomeLocation();
+  if (loc) addOcrText(loc.root.id, loc.rel, pageNumber, ocrText).catch(() => {});
 }
 
 async function buildOutline() {
@@ -3680,13 +3868,14 @@ function showDriveLibraryView({ refresh = true } = {}) {
   document.body.classList.remove("boardMode");
   markLastSessionLibrary();
   syncLibrarySidebarVisibility();
-  updateDriveLibraryChrome();
-  if (refresh) refreshDriveLibraryViews().catch((error) => handleError(error, "Could not load workspace."));
-  status(isDriveConnected() ? "Workspace — choose a document to continue." : "Workspace — open a document or connect sync when you’re ready.");
+  homeBrowser?.show();
+  if (refresh && isDriveConnected()) refreshDriveLibraryViews({ quiet: true }).catch(() => {});
+  status("Home");
 }
 
 function hideDriveLibraryView() {
   state.libraryVisible = false;
+  homeBrowser?.hide();
   emptyEl.classList.add("hidden");
   if (!isBoardMode()) pagesEl.classList.remove("hidden");
   syncLibrarySidebarVisibility();
@@ -3715,47 +3904,314 @@ async function continueFromLibrary() {
 }
 
 function updateDriveLibraryChrome() {
+  if (state.libraryVisible) homeBrowser?.render();
+}
+
+function homeDriveState() {
   const account = getDriveAccount();
   const connected = isDriveConnected();
-  const statusEl = $("driveLibraryStatus");
-  const connectBtn = $("driveLibraryConnectBtn");
-  const lead = $("driveLibraryLead");
-  const continueBtn = $("libraryContinueBtn");
-  if (continueBtn) {
-    const canContinue = Boolean(state.pdfDoc) || Boolean(peekBoardSessionMeta()?.columns?.length);
-    continueBtn.classList.toggle("hidden", !canContinue);
-    continueBtn.disabled = !canContinue;
+  let statusText = state.driveStatusText;
+  if (!statusText) {
+    if (connected && account) statusText = `Signed in as ${account.email}`;
+    else if (account?.email) statusText = `Signed in as ${account.email} — refreshing…`;
   }
-  if (connectBtn) {
-    connectBtn.textContent = connected ? "Account" : "Connect sync";
-    connectBtn.classList.toggle("primary", !connected);
+  return {
+    connected,
+    available: canUseGoogleDrive() || Boolean(window.electronAPI),
+    docs: state.driveDocs || [],
+    boards: state.driveBoards || [],
+    usage: state.driveUsage || null,
+    remoteRoots: driveRootsCache,
+    email: account?.email || "",
+    statusText,
+  };
+}
+
+const DRIVE_LIBRARY_CACHE_KEY = "drive:library";
+const DEVICE_LABEL_KEY = "chromeLikePdf.home.deviceLabel";
+/** Pinned folders every device has listed in Drive's roots.json. */
+let driveRootsCache = [];
+
+/** Last Drive listing from this account, so Drive copies show in folders offline and before the first refresh. */
+async function loadDriveLibraryCache() {
+  const account = getDriveAccount();
+  if (!account || (state.driveDocs || []).length) return;
+  const cached = await homeGet("scans", DRIVE_LIBRARY_CACHE_KEY).catch(() => null);
+  if (!Array.isArray(cached?.docs) || (cached.email && account.email && cached.email !== account.email)) return;
+  if ((state.driveDocs || []).length) return;
+  state.driveDocs = cached.docs;
+  state.driveBoards = cached.boards || [];
+  state.driveUsage = cached.usage || null;
+  renderDriveLibraryGrid();
+  renderDriveSidebarList();
+}
+
+function deviceLabel() {
+  let label = localStorage.getItem(DEVICE_LABEL_KEY);
+  if (!label) {
+    const kind = window.electronAPI ? "desktop" : /Android/i.test(navigator.userAgent || "") ? "tablet" : "browser";
+    label = `${kind}-${Math.random().toString(36).slice(2, 6)}`;
+    localStorage.setItem(DEVICE_LABEL_KEY, label);
   }
-  if (statusEl) {
-    if (!canUseGoogleDrive() && !window.electronAPI) {
-      statusEl.textContent = "Open via Start-Web.bat or the desktop app for cloud sync.";
-    } else if (connected && account) {
-      statusEl.textContent = `Signed in as ${account.email}`;
-    } else if (account?.email) {
-      statusEl.textContent = `Signed in as ${account.email} — refreshing…`;
-    } else {
-      statusEl.textContent = "Not connected — sync is optional.";
+  return label;
+}
+
+/**
+ * Keep roots.json in the Drive app folder current and auto-link pinned
+ * folders that another device pinned under the same name, so Drive copies
+ * land in the same folder on every device.
+ */
+async function syncDriveRoots() {
+  if (!isDriveConnected()) return;
+  const remote = await readDriveRoots();
+  driveRootsCache = remote.roots;
+  const links = matchRootLinks(listRoots(), remote.roots);
+  for (const link of links) updateRoot(link.localId, { linkId: link.remoteId });
+  const merged = mergeRootLists(remote.roots, listRoots(), { device: deviceLabel() });
+  if (merged.changed) {
+    await writeDriveRoots(merged.roots, remote.fileId);
+    driveRootsCache = merged.roots;
+  }
+  if (links.length) {
+    status(links.length === 1 ? `Linked “${links[0].name}” to the same folder on your other device.` : `Linked ${links.length} folders to the same folders on your other devices.`);
+    homeBrowser?.render();
+  }
+}
+
+/** Manually pair a pinned folder with another device's (remoteId), or unlink it (null). */
+async function linkHomeRoot(rootId, remoteId) {
+  updateRoot(rootId, { linkId: remoteId || null });
+  homeBrowser?.render();
+  await syncDriveRoots();
+}
+
+async function trashHomeDriveFiles(fileIds) {
+  const done = await trashDriveFiles(fileIds);
+  await refreshDriveLibraryViews({ quiet: true }).catch(() => {});
+  return done;
+}
+
+function homeContinueTarget() {
+  if (state.pdfDoc) return { title: state.pdfName || "Current document", kind: "pdf" };
+  const meta = peekBoardSessionMeta();
+  if (meta?.columns?.length) return { title: meta.name || "Untitled board", kind: "board" };
+  return null;
+}
+
+/** `page`/`query` come from a search hit on Home: land on that page with the words found. */
+async function openHomeFile(root, file, { page = 0, query = "" } = {}) {
+  const target = await getOpenTarget(root, file.rel);
+  if (target.kind === "electron") {
+    await openDocumentFromElectronRead(target.read, target.absPath);
+  } else {
+    await openPdfFromFile(target.file, "", { fileHandle: target.handle, sourcePath: "" });
+  }
+  if (!state.pdfDoc || state.pdfName !== file.name) return;
+  state.homeSource = { rootId: root.id, rel: file.rel };
+  hideDriveLibraryView();
+  showSidebarTab("thumbs");
+  recordRecentPdf({ edited: false, cacheBytes: true }).catch(() => {});
+  await trackHomeOpen();
+  pullNewerDriveNotes().catch(() => {});
+  if (page || query) revealSearchHit(page, query);
+}
+
+function revealSearchHit(page, query) {
+  const q = String(query || "").trim();
+  if (q) {
+    searchInput.value = q;
+    searchPdf();
+    const words = q.split(/\s+/).filter(Boolean);
+    if (words.length > 1 && !resultsEl.querySelector(".resultItem")) {
+      searchInput.value = [...words].sort((a, b) => b.length - a.length)[0];
+      searchPdf();
     }
   }
-  if (lead) {
-    lead.textContent = connected
-      ? "Your synced documents are ready. Open one to edit, or save from the editor anytime."
-      : "Pick up where you left off, or open a document to start editing.";
+  if (page > 0 && page <= (state.pdfDoc?.numPages || 0)) requestAnimationFrame(() => scrollToPage(page));
+}
+
+/**
+ * A file that's only on Drive so far: save it into its folder (then Syncthing
+ * carries it to the other devices) and open it from there. If the folder
+ * can't be written, open the Drive copy directly.
+ */
+async function openHomeCloudFile(root, file, opts = {}) {
+  const doc = file.cloud;
+  if (!doc?.id) return;
+  status(`Downloading “${file.name}” from Drive…`);
+  const bytes = await downloadDriveFile(doc.id);
+  const local = { ...file, cloud: undefined };
+  try {
+    await writeNewRootFile(root, file.rel, bytes.slice(0));
+  } catch (error) {
+    if (!(error instanceof FileExistsError)) {
+      await openDriveDocInEditor(doc);
+      status(`Opened “${file.name}” from Drive — couldn't save it into “${root.name}”: ${error?.message || error}`);
+      return;
+    }
   }
+  await openHomeFile(root, local, opts);
+  homeBrowser?.rescanRoot(root.id);
+  const folder = file.rel.includes("/") ? file.rel.slice(0, file.rel.lastIndexOf("/")).split("/").join(" / ") : root.name;
+  status(`Downloaded “${file.name}” into ${folder}.`);
+}
+
+/** Where the open PDF lives inside a pinned folder on this device. */
+function currentHomeLocation() {
+  if (state.homeSource) {
+    const root = getRoot(state.homeSource.rootId);
+    if (root) return { root, rel: state.homeSource.rel };
+  }
+  if (state.pdfSourcePath) {
+    const match = matchSourcePath(state.pdfSourcePath);
+    if (match?.root && match.rel) return match;
+  }
+  return null;
+}
+
+function ocrPageCount() {
+  return (state.pageTextCache || []).filter((p) => String(p.ocrText || "").trim()).length;
+}
+
+function updateHomeStats(patch) {
+  const loc = currentHomeLocation();
+  if (loc) updateStats(loc.root.id, loc.rel, patch);
+}
+
+async function trackHomeOpen() {
+  const loc = currentHomeLocation();
+  if (!loc || !state.pdfDoc) return;
+  recordOpen(loc.root.id, loc.rel, {
+    fingerprint: state.pdfFingerprint,
+    pageCount: state.pdfDoc.numPages || 0,
+    size: state.pdfBytes?.byteLength || 0,
+  });
+  const driveId = state._drivePdfFileId || getLinkForFingerprint(state.pdfFingerprint)?.pdfFileId || null;
+  updateStats(loc.root.id, loc.rel, {
+    annotationCount: (state.annotations || []).length,
+    unsaved: false,
+    ocrPages: ocrPageCount(),
+    ...(driveId ? { driveId } : {}),
+  });
+  await indexOpenDocument(loc).catch(() => {});
+}
+
+/** Give Home's search the text this PDF just yielded, and bring back OCR done on an earlier visit. */
+async function indexOpenDocument(loc) {
+  const fp = state.pdfFingerprint;
+  const onDisk = homeBrowser?.fileInfo(loc.root.id, loc.rel);
+  const pages = [];
+  for (const p of state.pageTextCache) pages[p.page - 1] = p.text || "";
+  const ocr = await captureDocument(loc.root.id, loc.rel, {
+    name: state.pdfName,
+    pages: Array.from(pages, (t) => t || ""),
+    pageCount: state.pdfDoc.numPages || 0,
+    size: onDisk?.size || state.pdfBytes?.byteLength || 0,
+  });
+  if (state.pdfFingerprint !== fp) return;
+  let restored = 0;
+  for (const [page, text] of Object.entries(ocr || {})) {
+    const entry = state.pageTextCache.find((p) => p.page === Number(page));
+    if (entry && !entry.ocrText && text) {
+      entry.ocrText = text;
+      restored += 1;
+    }
+  }
+  if (restored) updateHomeStats({ ocrPages: ocrPageCount() });
+}
+
+let statsPageTimer = 0;
+function scheduleStatsPage() {
+  if (!state.pdfDoc || (!state.homeSource && !state.pdfSourcePath)) return;
+  clearTimeout(statsPageTimer);
+  statsPageTimer = setTimeout(() => {
+    const page = Number(getVisiblePage()) || 0;
+    if (page) updateHomeStats({ lastPage: page, pageCount: state.pdfDoc?.numPages || 0 });
+  }, 1200);
+}
+
+/**
+ * Notes saved for this exact PDF on another device (the tablet) reach Drive's
+ * sidecar first. When that copy is newer than the local notes, take it.
+ */
+async function pullNewerDriveNotes() {
+  if (!isDriveConnected() || (typeof navigator !== "undefined" && navigator.onLine === false) || !state.pdfDoc) return;
+  const fp = state.pdfFingerprint;
+  const doc = (state.driveDocs || []).find((d) => d.appProperties?.fingerprint === fp);
+  const projectFileId = doc?.projectFileId || getLinkForFingerprint(fp)?.projectFileId;
+  if (!projectFileId) return;
+  const remote = await fetchDriveNotes(projectFileId);
+  if (!remote || state.pdfFingerprint !== fp || state.dirty) return;
+  const local = readNotes(fp);
+  if (resolveProjectMerge(local, remote) !== remote || !Array.isArray(remote.annotations)) return;
+  if (local && JSON.stringify(local.annotations || []) === JSON.stringify(remote.annotations)) return;
+  applyProjectAnnotationsQuiet(remote);
+  try {
+    writeNotes(fp, buildProjectData());
+  } catch {
+    /* ignore quota */
+  }
+  if (doc?.id) state._drivePdfFileId = doc.id;
+  state._driveProjectFileId = projectFileId;
+  updateHomeStats({ annotationCount: (state.annotations || []).length });
+  status("Loaded newer notes for this PDF from Drive (saved on another device).");
+}
+
+function openDriveDocFromHome(doc) {
+  const fp = doc.appProperties?.fingerprint || "";
+  if (state.pdfDoc && (doc.id === state._drivePdfFileId || (fp && fp === state.pdfFingerprint))) {
+    hideDriveLibraryView();
+    showSidebarTab("thumbs");
+    status(`${doc.name || "PDF"} is already open.`);
+    return Promise.resolve();
+  }
+  return openDriveDocInEditor(doc);
+}
+
+function openDriveBoardFromHome(board) {
+  if (isBoardMode() && getBoard()?.driveFolderId && board.id === getBoard().driveFolderId) {
+    hideDriveLibraryView();
+    status(`Board “${board.name || "Untitled board"}” is already open.`);
+    return Promise.resolve();
+  }
+  return openDriveBoardInEditor(board);
+}
+
+function initHomeBrowser() {
+  homeBrowser = initHome({
+    openLocalFile: openHomeFile,
+    openRecent: (item) => openRecentPdf(item),
+    openDriveDoc: openDriveDocFromHome,
+    openDriveBoard: openDriveBoardFromHome,
+    continueEditing: () => continueFromLibrary(),
+    canContinue: homeContinueTarget,
+    newBoard: () => startNewBoard(),
+    openFilePicker: () => document.querySelector('label[for="pdfFile"]')?.click(),
+    openAccount: () => {
+      openModal("accountModal");
+      updateAccountStatus();
+      if (isDriveConnected()) refreshDriveLibraryViews({ quiet: true }).catch(() => {});
+    },
+    listRecent: () => listRecentPdfs(),
+    getDriveState: homeDriveState,
+    refreshDrive: () => (isDriveConnected() ? refreshDriveLibraryViews({ quiet: true }) : Promise.resolve([])),
+    handleError,
+    status,
+    addToBoard: addHomeFileToBoard,
+    isModalOpen: () => PANEL_MODAL_IDS.some((id) => isPanelModalOpen(id)),
+    openCloudFile: openHomeCloudFile,
+    downloadDrive: (doc) => downloadDriveFile(doc.id),
+    trashDriveFiles: trashHomeDriveFiles,
+    linkRoot: linkHomeRoot,
+    isBusy: () => editorOcrRunning || getTasks().some((t) => t.status === "running"),
+  });
+  loadDriveLibraryCache().catch(() => {});
 }
 
 function filteredDriveDocs() {
   const q = String(state.driveLibraryQuery || "").trim().toLowerCase();
   if (!q) return state.driveDocs || [];
   return (state.driveDocs || []).filter((doc) => String(doc.name || "").toLowerCase().includes(q));
-}
-
-function driveDocIconSvg() {
-  return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4"/></svg>`;
 }
 
 async function openDriveDocInEditor(doc) {
@@ -3765,8 +4221,7 @@ async function openDriveDocInEditor(doc) {
     await openPdfFromArrayBuffer(opened.pdfName, opened.pdfBytes);
     let localProject = null;
     try {
-      const raw = localStorage.getItem(projectStorageKey());
-      localProject = raw ? JSON.parse(raw) : null;
+      localProject = readNotes(state.pdfFingerprint);
     } catch {
       localProject = null;
     }
@@ -3774,7 +4229,7 @@ async function openDriveDocInEditor(doc) {
     applyProjectAnnotationsQuiet(winner);
     if (winner) {
       try {
-        localStorage.setItem(projectStorageKey(), JSON.stringify(buildProjectData()));
+        writeNotes(state.pdfFingerprint, buildProjectData());
       } catch {
         /* ignore quota */
       }
@@ -3829,74 +4284,7 @@ async function openDriveBoardInEditor(boardMeta) {
 }
 
 function renderDriveLibraryGrid() {
-  const grid = $("driveLibraryGrid");
-  if (!grid) return;
-  const docs = filteredDriveDocs();
-  const boards = filteredDriveBoards();
-  if (!isDriveConnected()) {
-    grid.innerHTML = `<div class="driveCard" style="cursor:default;grid-column:1/-1">
-      <div class="driveCardName">Sync is optional</div>
-      <div class="driveCardMeta">Connect from Account when you want the same documents on phone and desktop. Or just open something from this device.</div>
-    </div>`;
-    return;
-  }
-  if (!(state.driveDocs || []).length && !(state.driveBoards || []).length) {
-    grid.innerHTML = `<div class="driveCard" style="cursor:default;grid-column:1/-1">
-      <div class="driveCardName">Nothing here yet</div>
-      <div class="driveCardMeta">Open a document or start a board, then save — it will show up in your workspace.</div>
-    </div>`;
-    return;
-  }
-  if (!docs.length && !boards.length) {
-    grid.innerHTML = `<div class="driveCard" style="cursor:default;grid-column:1/-1">
-      <div class="driveCardName">No matches</div>
-      <div class="driveCardMeta">Try another search term.</div>
-    </div>`;
-    return;
-  }
-  grid.innerHTML = "";
-  for (const board of boards) {
-    const card = document.createElement("button");
-    card.type = "button";
-    card.className = "driveCard";
-    card.innerHTML = `
-      <div class="driveCardIcon">${driveDocIconSvg()}<span class="driveCardBadge">board</span></div>
-      <div class="driveCardName"></div>
-      <div class="driveCardMeta"></div>`;
-    card.querySelector(".driveCardName").textContent = board.name || "Untitled board";
-    card.querySelector(".driveCardMeta").textContent = `${board.modifiedTime ? new Date(board.modifiedTime).toLocaleString() : "Unknown date"} · board`;
-    card.onclick = () => {
-      if (isBoardMode() && getBoard()?.driveFolderId && board.id === getBoard().driveFolderId) {
-        hideDriveLibraryView();
-        status(`Board “${board.name || "Untitled board"}” is already open.`);
-        return;
-      }
-      openDriveBoardInEditor(board).catch((error) => handleError(error, "Failed to open Drive board."));
-    };
-    grid.append(card);
-  }
-  for (const doc of docs) {
-    const card = document.createElement("button");
-    card.type = "button";
-    card.className = "driveCard";
-    card.innerHTML = `
-      <div class="driveCardIcon">${driveDocIconSvg()}${doc.projectFileId ? '<span class="driveCardBadge">editable</span>' : ""}</div>
-      <div class="driveCardName"></div>
-      <div class="driveCardMeta"></div>`;
-    card.querySelector(".driveCardName").textContent = doc.name || "Untitled.pdf";
-    card.querySelector(".driveCardMeta").textContent = `${doc.modifiedTime ? new Date(doc.modifiedTime).toLocaleString() : "Unknown date"} · ${formatDriveBytes(doc.size)}`;
-    card.onclick = () => {
-      const fp = doc.appProperties?.fingerprint || "";
-      if (state.pdfDoc && (doc.id === state._drivePdfFileId || (fp && fp === state.pdfFingerprint))) {
-        hideDriveLibraryView();
-        showSidebarTab("thumbs");
-        status(`${doc.name || "PDF"} is already open.`);
-        return;
-      }
-      openDriveDocInEditor(doc).catch((error) => handleError(error, "Failed to open Drive PDF."));
-    };
-    grid.append(card);
-  }
+  if (state.libraryVisible) homeBrowser?.render();
 }
 
 function renderDriveSidebarList() {
@@ -3985,43 +4373,39 @@ function renderAccountDriveFileList() {
 }
 
 async function refreshDriveLibraryViews({ quiet = false } = {}) {
-  updateDriveLibraryChrome();
   if (!isDriveConnected()) {
     state.driveDocs = [];
     state.driveBoards = [];
+    state.driveStatusText = "";
     renderDriveLibraryGrid();
     renderDriveSidebarList();
     renderAccountDriveFileList();
     return [];
   }
   if (!quiet) {
-    const statusEl = $("driveLibraryStatus");
-    if (statusEl) statusEl.textContent = "Loading Drive files…";
     const listEl = $("driveFileList");
     if (listEl) listEl.innerHTML = `<p class="mini">Loading Drive files…</p>`;
   }
   try {
     const cfg = getRuntimeConfig();
     await ensureAccessToken(cfg.googleClientId, { interactive: !quiet });
-    const [docs, boards] = await Promise.all([listDriveDocuments(), listDriveBoards().catch(() => [])]);
+    const [library, boards] = await Promise.all([listDriveLibrary(), listDriveBoards().catch(() => [])]);
+    const docs = library.docs;
     state.driveDocs = docs;
     state.driveBoards = boards;
+    state.driveUsage = library.usage;
+    const account = getDriveAccount();
+    state.driveStatusText = `${docs.length} PDF${docs.length === 1 ? "" : "s"} · ${boards.length} board${boards.length === 1 ? "" : "s"}${account?.email ? ` · ${account.email}` : ""}`;
+    homePut("scans", DRIVE_LIBRARY_CACHE_KEY, { docs, boards, usage: library.usage, email: account?.email || "", at: Date.now() }).catch(() => {});
+    syncDriveRoots().catch(() => {});
     renderDriveLibraryGrid();
     renderDriveSidebarList();
     renderAccountDriveFileList();
-    updateDriveLibraryChrome();
-    if (!quiet) {
-      const statusEl = $("driveLibraryStatus");
-      const account = getDriveAccount();
-      if (statusEl && account) {
-        statusEl.textContent = `${docs.length} PDF${docs.length === 1 ? "" : "s"} · ${boards.length} board${boards.length === 1 ? "" : "s"} · ${account.email}`;
-      }
-    }
     return docs;
   } catch (error) {
     const msg = error?.message || String(error);
-    const statusEl = $("driveLibraryStatus");
-    if (statusEl) statusEl.textContent = `Could not load Drive: ${msg}`;
+    state.driveStatusText = `Could not load Drive: ${msg}`;
+    updateDriveLibraryChrome();
     const listEl = $("driveFileList");
     if (listEl) listEl.innerHTML = `<p class="mini">Could not list Drive files: ${msg}</p>`;
     throw error;
@@ -4030,10 +4414,6 @@ async function refreshDriveLibraryViews({ quiet = false } = {}) {
 
 async function refreshDriveFileList() {
   return refreshDriveLibraryViews();
-}
-
-function projectStorageKey() {
-  return `chromeLikePdf.project.${state.pdfFingerprint}`;
 }
 
 function buildProjectData() {
@@ -4249,16 +4629,16 @@ async function persistSession() {
     twoPage: state.twoPage,
     viewerFitMode: state.viewerFitMode || "manual",
   }));
-  localStorage.setItem(projectStorageKey(), JSON.stringify(buildProjectData()));
+  writeNotes(state.pdfFingerprint, buildProjectData());
   scheduleDriveAutoSave();
   recordRecentPdf({ edited: Boolean(state.dirty), cacheBytes: true }).catch(() => {});
+  updateHomeStats({ annotationCount: (state.annotations || []).length, unsaved: Boolean(state.dirty) });
 }
 
 async function autoLoadProject() {
-  const raw = localStorage.getItem(projectStorageKey());
-  if (!raw) return;
   try {
-    const parsed = JSON.parse(raw);
+    const parsed = readNotes(state.pdfFingerprint);
+    if (!parsed) return;
     applyProjectAnnotationsQuiet(parsed);
   } catch (error) {
     handleError(error, "Saved local project is corrupted. Ignored.");
@@ -4455,8 +4835,8 @@ function readFileAsDataUrl(file) {
   });
 }
 
-async function chooseStickerExportMode() {
-  const stickers = state.annotations.filter((a) => a.type === "sticker");
+async function chooseStickerExportMode(annotations = state.annotations) {
+  const stickers = annotations.filter((a) => a.type === "sticker");
   if (!stickers.length) return "omit";
   const modal = $("stickerExportModal");
   if (!modal) return "omit";
@@ -4535,7 +4915,7 @@ async function ensurePlainPdfSourceBytes(pdfBytes) {
 }
 
 async function buildAnnotatedPdfBytes({ stickerExport = "omit" } = {}) {
-  const { PDFDocument, rgb, StandardFonts } = PDFLib;
+  const { PDFDocument, rgb, StandardFonts, LineCapStyle, BlendMode } = PDFLib;
   const hasRedacts = state.annotations.some((a) => a.type === "redact");
   let sourceBytes;
   if (hasRedacts && state.pdfDoc) {
@@ -4678,6 +5058,20 @@ async function buildAnnotatedPdfBytes({ stickerExport = "omit" } = {}) {
     } else if ((annotation.type === "signature" || annotation.type === "image") && annotation.imageDataUrl) {
       const image = await embedAnnotationImage(output, annotation.imageDataUrl);
       page.drawImage(image, { x, y, width: w, height: h });
+    } else if (annotation.type === "drawing" && annotation.highlighter && annotation.points?.length) {
+      const pts = annotation.points.map((p) => toPdf(p.x, p.y));
+      if (pts.length === 1) pts.push({ x: pts[0].x + 0.01, y: pts[0].y });
+      // drawSvgPath flips y, so feed it negated PDF-space y at origin 0,0.
+      const d = pts.map((p, i) => `${i ? "L" : "M"}${p.x} ${-p.y}`).join(" ");
+      page.drawSvgPath(d, {
+        x: 0,
+        y: 0,
+        borderColor: cssColorToRgb(annotation.color || "#fff200", rgb, rgb(1, 0.92, 0)),
+        borderWidth: Math.max(0.5, (annotation.stroke || 14) * unit),
+        borderOpacity: annotation.opacity ?? 0.38,
+        borderLineCap: LineCapStyle.Round,
+        blendMode: BlendMode.Multiply,
+      });
     } else if (annotation.type === "drawing" && annotation.points?.length) {
       const strokeRgb = cssColorToRgb(annotation.color || "#111827", rgb, rgb(0.06, 0.09, 0.16));
       const base = annotation.stroke || 3;
@@ -4778,15 +5172,16 @@ function buildSigningRequestManifest() {
   };
 }
 
-function confirmSecureRedactExportIfNeeded() {
-  const redactPages = new Set(state.annotations.filter((a) => a.type === "redact").map((a) => a.page));
+/** @param {{ type: string, page: number|string }[]} [annotations] page may be a composite key (board: "colId:page") */
+function confirmSecureRedactExportIfNeeded(annotations = state.annotations) {
+  const redactPages = new Set(annotations.filter((a) => a.type === "redact").map((a) => a.page));
   if (!redactPages.size) return true;
   return confirmHeavyIfNeeded("secureRedactExport", { redactPageCount: redactPages.size });
 }
 
 async function exportPdf() {
   if (isBoardMode()) {
-    await exportBoardActiveColumn();
+    await downloadBoardPdf();
     return;
   }
   if (!state.pdfBytes) return alert("Open a PDF first.");
@@ -4815,62 +5210,91 @@ async function exportPdf() {
   }
 }
 
-async function exportBoardActiveColumn() {
-  const col = getActiveColumnForExport();
-  if (!col?.pdfBytes) return alert("Add a PDF column first.");
-  const prev = {
-    pdfBytes: state.pdfBytes,
-    pdfName: state.pdfName,
-    annotations: state.annotations,
-    pdfDoc: state.pdfDoc,
-    pageInfo: state.pageInfo,
-    dirty: state.dirty,
-    pdfFingerprint: state.pdfFingerprint,
-    zoom: state.zoom,
-    rotation: state.rotation,
-  };
-  state.pdfBytes = col.pdfBytes;
-  state.pdfName = col.pdfName;
-  state.annotations = col.annotations || [];
-  state.pdfDoc = col.pdfDoc;
-  state.pageInfo = col.pageInfo || [];
-  state.pdfFingerprint = col.pdfFingerprint || "";
-  state.zoom = Number(col.zoom) || state.zoom || 1.25;
-  state.rotation = Number(col.rotation) || 0;
+/**
+ * Run the single-document exporter against another document (a board PDF or the board paper)
+ * by temporarily swapping it into `state`. The password is cleared so the open single
+ * document's password is never applied to (or leaked into) a board export.
+ */
+async function withExportDocument(doc, fn) {
+  const keys = ["pdfBytes", "pdfName", "annotations", "pdfDoc", "pageInfo", "dirty", "pdfFingerprint", "zoom", "rotation", "pdfPassword"];
+  const prev = Object.fromEntries(keys.map((k) => [k, state[k]]));
+  Object.assign(state, {
+    pdfBytes: doc.pdfBytes,
+    pdfName: doc.pdfName || "document.pdf",
+    annotations: (doc.annotations || []).filter(
+      (a) => !["text", "note", "changetext"].includes(a.type) || String(a.text || "").trim().length > 0,
+    ),
+    pdfDoc: doc.pdfDoc,
+    pageInfo: doc.pageInfo || [],
+    pdfFingerprint: doc.pdfFingerprint || "",
+    zoom: Number(doc.zoom) || 1,
+    rotation: Number(doc.rotation) || 0,
+    pdfPassword: "",
+  });
   try {
-    pruneEmptyTextAnnotations({ keepSelected: false });
-    const stickerExport = await chooseStickerExportMode();
-    if (stickerExport == null) {
+    return await fn();
+  } finally {
+    Object.assign(state, prev);
+  }
+}
+
+/**
+ * One PDF for the whole board: each PDF baked with the full exporter (secure redact, images,
+ * fillable fields, Unicode-safe text), then a paper page for freeform items.
+ * Prompts once for stickers / secure redaction. Returns null when the user cancels.
+ */
+async function buildBoardPdfForExport() {
+  const board = getBoard();
+  if (!board) {
+    alert("Open a board first.");
+    return null;
+  }
+  const combined = [
+    ...board.columns.flatMap((c) => (c.annotations || []).map((a) => ({ ...a, page: `${c.id}:${a.page}` }))),
+    ...(board.items || []).map((a) => ({ ...a, page: "paper" })),
+  ];
+  const stickerExport = await chooseStickerExportMode(combined);
+  if (stickerExport == null) return null;
+  if (!confirmSecureRedactExportIfNeeded(combined)) return null;
+
+  const result = await exportBoardPdfBytes({
+    buildColumnBytes: (col) => withExportDocument(col, () => buildAnnotatedPdfBytes({ stickerExport })),
+    buildPaperBytes: async (paper) => {
+      const blank = await PDFLib.PDFDocument.create();
+      blank.addPage([paper.width, paper.height]);
+      const blankBytes = await blank.save();
+      const pdfDoc = await pdfjsLib.getDocument({ data: blankBytes.slice(0) }).promise;
+      try {
+        return await withExportDocument(
+          { pdfBytes: blankBytes, pdfName: "board-paper.pdf", annotations: paper.annotations, pdfDoc },
+          () => buildAnnotatedPdfBytes({ stickerExport }),
+        );
+      } finally {
+        pdfDoc.destroy?.();
+      }
+    },
+  });
+  const note = result.skipped.length ? ` Skipped (see console): ${result.skipped.join(", ")}.` : "";
+  return { ...result, board, note };
+}
+
+async function downloadBoardPdf() {
+  try {
+    status("Building board PDF…");
+    const built = await buildBoardPdfForExport();
+    if (!built) {
       status("Export cancelled.");
       return;
     }
-    if (!confirmSecureRedactExportIfNeeded()) {
-      status("Export cancelled.");
-      return;
-    }
-    status("Exporting active board column…");
-    const { bytes, formFieldCount } = await buildAnnotatedPdfBytes({ stickerExport });
-    downloadBlob(
-      new Blob([bytes], { type: "application/pdf" }),
-      (col.pdfName || "column").replace(/\.pdf$/i, "") + "-annotated.pdf"
-    );
+    const name = (built.board.name || "board").replace(/\.pdf$/i, "");
+    downloadBlob(new Blob([built.bytes], { type: "application/pdf" }), `${name}.pdf`);
     status(
-      formFieldCount
-        ? `Downloaded column with ${formFieldCount} fillable field(s).`
-        : `Downloaded annotated column “${col.pdfName}”.`
+      (built.formFieldCount
+        ? `Downloaded board PDF with ${built.formFieldCount} fillable field(s).`
+        : "Downloaded board PDF.") + built.note,
     );
   } catch (error) {
-    handleError(error, "Failed to export board column.");
-  } finally {
-    state.pdfBytes = prev.pdfBytes;
-    state.pdfName = prev.pdfName;
-    state.annotations = prev.annotations;
-    state.pdfDoc = prev.pdfDoc;
-    state.pageInfo = prev.pageInfo;
-    state.dirty = prev.dirty;
-    state.pdfFingerprint = prev.pdfFingerprint;
-    state.zoom = prev.zoom;
-    state.rotation = prev.rotation;
+    handleError(error, "Failed to export board PDF.");
   }
 }
 
@@ -5010,11 +5434,19 @@ async function saveBoardAsPdf({ forcePicker = false } = {}) {
   if (!board) return alert("Open a board first.");
   status("Saving board as PDF…");
   try {
-    const bytes = await exportBoardPdfBytes();
+    const built = await buildBoardPdfForExport();
+    if (!built) {
+      status("Save cancelled.");
+      return;
+    }
+    const { bytes, formFieldCount, note } = built;
+    const fieldsNote = formFieldCount ? ` (${formFieldCount} fillable field(s))` : "";
     const blob = new Blob([bytes], { type: "application/pdf" });
     const defaultName = (board.name || "board").replace(/\.pdf$/i, "") + ".pdf";
     let savedLabel = "";
     let nextPath = getBoardSourcePath();
+    // FSA handle lives on the in-memory board only (handles can't go in localStorage).
+    let nextHandle = board._saveHandle || null;
 
     if (!forcePicker && nextPath && window.electronAPI?.writePdfFile) {
       const savedPath = await window.electronAPI.writePdfFile({
@@ -5035,6 +5467,18 @@ async function saveBoardAsPdf({ forcePicker = false } = {}) {
       }
       nextPath = savedPath;
       savedLabel = savedPath;
+    } else if (!forcePicker && nextHandle?.createWritable) {
+      try {
+        await writeToFileHandle(nextHandle, blob);
+        savedLabel = nextHandle.name || defaultName;
+      } catch (error) {
+        if (error?.name === "AbortError") {
+          status("Save cancelled.");
+          return;
+        }
+        console.warn("In-place board save failed, trying picker:", error);
+        nextHandle = null;
+      }
     }
 
     if (!savedLabel && canUseSaveFilePicker()) {
@@ -5046,6 +5490,7 @@ async function saveBoardAsPdf({ forcePicker = false } = {}) {
         status("Save cancelled.");
         return;
       }
+      nextHandle = handle;
       savedLabel = handle.name || defaultName;
       nextPath = "";
     }
@@ -5054,14 +5499,15 @@ async function saveBoardAsPdf({ forcePicker = false } = {}) {
       downloadBlob(blob, defaultName.replace(/\.pdf$/i, "") + "-board.pdf");
       board.dirty = false;
       await flushBoardPersist();
-      status("Downloaded board PDF (this browser cannot overwrite a known path).");
+      status(`Downloaded board PDF${fieldsNote} (this browser cannot overwrite a known path).${note}`);
       return;
     }
 
     setBoardSourcePath(nextPath);
+    board._saveHandle = nextPath ? null : nextHandle;
     board.dirty = false;
     await flushBoardPersist();
-    status(`Saved board PDF to ${savedLabel}.`);
+    status(`Saved board PDF${fieldsNote} to ${savedLabel}.${note}`);
   } catch (error) {
     handleError(error, "Failed to save board PDF.");
   }
@@ -5192,6 +5638,7 @@ async function openPdfFromArrayBuffer(fileName, arrayBuffer, password = "", { fi
     if (!ok) return;
     await exitBoardMode({ clearSession: false });
   }
+  state.homeSource = null;
   state.pdfName = fileName;
   updateFileNameLabel();
   state.pdfBytes = arrayBuffer.slice(0);
@@ -5215,6 +5662,8 @@ async function openPdfFromArrayBuffer(fileName, arrayBuffer, password = "", { fi
   await autoLoadProject();
   state.dirty = false;
   await persistSession();
+  trackHomeOpen().catch(() => {});
+  if (sourcePath || fileHandle) pullNewerDriveNotes().catch(() => {});
 }
 
 function pdfLibLoadOptions() {
@@ -5320,8 +5769,10 @@ function wireViewerImagePaste() {
     } catch {
       /* ignore quota */
     }
+    // Move/resize only responds under Select or Image; a leftover pen/highlight tool would lock the image.
+    if (state.tool !== "select" && state.tool !== "image") setCurrentTool("select");
     addImageAt(point.page, point.x, point.y, { w: payload.w, h: payload.h });
-    status("Image pasted.");
+    status("Image pasted. Drag to move, or drag the corner dot to resize.");
   });
 }
 
@@ -5441,7 +5892,7 @@ function openModal(id) {
 function closeModal(id) {
   const el = $(id);
   if (el) el.style.display = "none";
-  if (id === "aiModal") aiSelectionStash = "";
+  if (id === "aiModal") aiPanel.onClose();
 }
 
 function isPanelModalOpen(id) {
@@ -5477,8 +5928,6 @@ function closeTopPanelModal() {
   }
   return false;
 }
-
-let aiSelectionStash = "";
 
 /**
  * Apply Doc Ops PDF bytes, then remap annotations only after load succeeds.
@@ -5732,6 +6181,8 @@ function updateAccountStatus() {
   if (hintEl) {
     if (!canUseGoogleDrive() && !window.electronAPI) {
       hintEl.textContent = "Drive sync needs Start-Web.bat (http://localhost) or the desktop app.";
+    } else if (window.electronAPI?.startGoogleOAuth && !getRuntimeConfig().googleClientSecret) {
+      hintEl.textContent = "Add your OAuth Client secret below so the desktop app stays signed in to Drive (without it Google access lasts about an hour).";
     } else if (driveAccount?.provider === "google-drive" && !hasLiveDriveToken()) {
       hintEl.textContent = "Your Google account is still linked. Click Connect once to refresh access — the app will not auto-open Google on launch.";
     } else {
@@ -5828,7 +6279,7 @@ async function saveBoardToDrive({ quiet = false } = {}) {
   }
   const cfg = getRuntimeConfig();
   if (!cfg.googleClientId) throw new Error("Paste and save a Google OAuth Client ID first.");
-  await ensureAccessToken(cfg.googleClientId, { interactive: true });
+  await ensureAccessToken(cfg.googleClientId, { interactive: !quiet });
   await flushBoardPersist();
   const result = await saveBoardBundleToDrive(board);
   board.dirty = false;
@@ -5839,6 +6290,13 @@ async function saveBoardToDrive({ quiet = false } = {}) {
     status(`Drive auto-saved board “${result.name}”.`);
   }
   return result;
+}
+
+/** Where the open PDF lives inside a Home folder, for tagging its Drive copy. */
+function currentDriveSourceTag() {
+  const match = currentHomeLocation();
+  if (!match) return null;
+  return { rootId: rootTagId(match.root), rootName: match.root.name, rel: match.rel };
 }
 
 async function saveCurrentPdfToDrive({ quiet = false } = {}) {
@@ -5857,10 +6315,12 @@ async function saveCurrentPdfToDrive({ quiet = false } = {}) {
     fingerprint: state.pdfFingerprint,
     existingPdfFileId: state._drivePdfFileId || getLinkForFingerprint(state.pdfFingerprint)?.pdfFileId,
     existingProjectFileId: state._driveProjectFileId || getLinkForFingerprint(state.pdfFingerprint)?.projectFileId,
+    sourceTag: currentDriveSourceTag(),
   });
   state._drivePdfFileId = result.pdfFileId;
   state._driveProjectFileId = result.projectFileId;
   recordRecentPdf({ edited: true, cacheBytes: true }).catch(() => {});
+  updateHomeStats({ driveId: result.pdfFileId });
   if (!quiet) {
     status(`Saved “${result.pdfName}” to your Google Drive.`);
     await refreshDriveFileList();
@@ -5938,7 +6398,11 @@ async function runGooglePopupSignIn() {
   }
 }
 
-document.querySelectorAll(".tool").forEach((button) => (button.onclick = () => setCurrentTool(button.dataset.tool)));
+document.querySelectorAll(".tool").forEach((button) => {
+  button.onclick = button.dataset.tool === "shape"
+    ? onShapeToolButtonClick
+    : () => setCurrentTool(button.dataset.tool);
+});
 $("undoBtn").onclick = () => undoState();
 $("redoBtn").onclick = () => redoState();
 $("deleteBtn").onclick = () => {
@@ -5963,7 +6427,7 @@ $("pdfFile").onchange = async () => {
   }
 };
 
-document.querySelector('label[for="pdfFile"]')?.addEventListener("click", async (event) => {
+document.querySelectorAll('label[for="pdfFile"]').forEach((label) => label.addEventListener("click", async (event) => {
   const canUseDesktopPicker = Boolean(window.electronAPI?.pickPdfFile && window.electronAPI?.readPdfFile);
   setDebugStage(`label:click:${canUseDesktopPicker ? "electron" : canUseFileSystemAccess() ? "fs-access" : "browser"}`);
   if (canUseDesktopPicker) {
@@ -5990,7 +6454,7 @@ document.querySelector('label[for="pdfFile"]')?.addEventListener("click", async 
       handleError(error, "Could not open file. Try the file picker again.");
     }
   }
-});
+}));
 
 $("projectFile").onchange = async () => {
   const file = $("projectFile").files?.[0];
@@ -6019,7 +6483,7 @@ $("saveProjectBtn").onclick = async () => {
   }
   if (!state.pdfFingerprint) return alert("Open a PDF first.");
   try {
-    localStorage.setItem(projectStorageKey(), JSON.stringify(buildProjectData()));
+    writeNotes(state.pdfFingerprint, buildProjectData());
     await persistSession();
     status("Editable project saved in this browser.");
   } catch (error) {
@@ -6069,22 +6533,6 @@ $("libraryBtn")?.addEventListener("click", async () => {
   }
   showDriveLibraryView({ refresh: true });
   status(plan.message);
-});
-$("libraryContinueBtn")?.addEventListener("click", () => {
-  continueFromLibrary().catch((error) => handleError(error, "Could not continue editing."));
-});
-$("driveLibraryRefreshBtn")?.addEventListener("click", () => {
-  refreshDriveLibraryViews().catch((error) => handleError(error, "Refresh failed."));
-});
-$("driveLibraryConnectBtn")?.addEventListener("click", () => {
-  openModal("accountModal");
-  updateAccountStatus();
-  if (isDriveConnected()) refreshDriveLibraryViews().catch(() => {});
-});
-$("driveLibrarySearch")?.addEventListener("input", (event) => {
-  state.driveLibraryQuery = String(event.target.value || "");
-  renderDriveLibraryGrid();
-  renderDriveSidebarList();
 });
 
 $("zoomSelect").onchange = async (event) => {
@@ -6241,10 +6689,7 @@ $("docOpsBtn").onclick = () => {
 $("convertBtn").onclick = () => openModal("convertModal");
 $("securityBtn").onclick = () => openModal("securityModal");
 $("aiBtn").onclick = () => {
-  const cfg = getRuntimeConfig();
-  if ($("aiPreferCloud") && cfg.aiApiUrl) $("aiPreferCloud").checked = true;
-  aiSelectionStash = normalizeAiCorpus(window.getSelection()?.toString() || "");
-  openModal("aiModal");
+  aiPanel.open(normalizeAiCorpus(window.getSelection()?.toString() || ""));
 };
 $("accountBtn").onclick = () => {
   openModal("accountModal");
@@ -6822,127 +7267,62 @@ $("batesApplyBtn").onclick = async () => {
   status("Bates numbers applied to the open document.");
 };
 
-function getVisiblePageText() {
-  const page = getVisiblePage();
-  const entry = state.pageTextCache.find((p) => p.page === page);
-  return normalizeAiCorpus(`${entry?.text || ""} ${entry?.ocrText || ""}`);
-}
-
-function getDocumentText() {
-  return normalizeAiCorpus(
-    state.pageTextCache.map((p) => `${p.text || ""}\n${p.ocrText || ""}`).join("\n"),
-  );
-}
-
 function normalizeAiCorpus(text) {
   return String(text || "")
     .replace(/\s+/g, " ")
     .trim();
 }
 
-function getAiScopeText() {
-  const scope = $("aiScope")?.value || "document";
+function aiPageEntry(p) {
+  return { page: p.page, text: normalizeAiCorpus(`${p.text || ""} ${p.ocrText || ""}`) };
+}
+
+/** Text for the chosen AI scope, with page numbers kept so answers can cite them. */
+function getAiScopeContent(scope, selectionStash) {
   if (scope === "selection") {
     const live = normalizeAiCorpus(window.getSelection()?.toString() || "");
-    return live || aiSelectionStash;
+    return { text: live || selectionStash || "", pages: null };
   }
-  if (scope === "page") return getVisiblePageText();
-  return getDocumentText();
+  const entries =
+    scope === "page"
+      ? state.pageTextCache.filter((p) => p.page === getVisiblePage())
+      : [...state.pageTextCache].sort((a, b) => a.page - b.page);
+  const pages = entries.map(aiPageEntry).filter((p) => p.text);
+  return { text: pages.map((p) => p.text).join("\n"), pages };
 }
 
-function setAiOutput(result) {
-  const text = typeof result === "string" ? result : result?.text || "";
-  $("aiOutput").value = text;
-  const engine = $("aiEngineMsg");
-  if (engine) {
-    const mode = typeof result === "object" && result?.mode ? result.mode : "local";
-    engine.textContent = `Engine: ${mode}${result?.empty ? " · no usable text" : ""}`;
-  }
+const aiBuiltin = builtinSupported() ? builtinProvider : null;
+setBuiltinProvider(aiBuiltin);
+const aiPanel = createAiPanel({
+  $,
+  builtin: aiBuiltin,
+  runTask,
+  status,
+  openModal,
+  getScopeContent: getAiScopeContent,
+  getLiveSelection: () => normalizeAiCorpus(window.getSelection()?.toString() || ""),
+  getDocumentKey: () => state.pdfFingerprint || state.pdfName || "",
+  openExternal: (url) => Promise.resolve(openExternalUrl(url)).catch(() => status("Couldn't open that link.")),
+});
+
+function aiActionHandler(action, failMessage) {
+  return async () => {
+    try {
+      await aiPanel.run(action);
+    } catch (error) {
+      handleError(error, failMessage);
+    }
+  };
 }
 
-async function runAiUi(action) {
-  requireConsent($("aiConsent")?.checked);
-  const cfg = getRuntimeConfig();
-  const preferCloud = Boolean($("aiPreferCloud")?.checked);
-  let text = getAiScopeText();
-  if (action === "explain" || action === "translate") {
-    const selected = normalizeAiCorpus(window.getSelection()?.toString() || "") || aiSelectionStash;
-    if (selected) text = selected;
-  }
-  if ((action === "summarize" || action === "ask" || action === "explain" || action === "questions") && !text) {
-    setAiOutput({
-      mode: "none",
-      empty: true,
-      text: "No text available for this scope. Open a text PDF, run OCR, or select text.",
-    });
-    return;
-  }
-  const question = ($("aiQuestionInput")?.value || "").trim();
-  if (action === "ask" && !question) {
-    setAiOutput({ mode: "none", empty: true, text: "Type a question, then click Ask." });
-    return;
-  }
-  status("Running AI…");
-  const result = await runTask(`ai-${action}`, async (update) => {
-    update({ progress: 35, message: preferCloud && cfg.aiApiUrl ? "Calling cloud AI…" : "Running local AI…" });
-    return runAiAction({
-      action,
-      text,
-      question,
-      targetLang: $("aiTargetLang")?.value || "es",
-      preferCloud,
-      order: Number($("aiQuestionOrder")?.value || 1),
-      count: Number($("aiQuestionCount")?.value || 5),
-      config: {
-        ...cfg,
-        enableOnlineModules: Boolean(cfg.enableOnlineModules),
-        onlineModulesEnabled: Boolean(cfg.enableOnlineModules && navigator.onLine),
-      },
-    });
-  });
-  setAiOutput(result);
-  status(result?.empty ? "AI finished (no usable text)." : "AI finished.");
-}
-
-$("aiSummarizeBtn").onclick = async () => {
-  try {
-    await runAiUi("summarize");
-  } catch (error) {
-    handleError(error, "AI summarize blocked.");
-  }
-};
-
-$("aiExplainBtn").onclick = async () => {
-  try {
-    await runAiUi("explain");
-  } catch (error) {
-    handleError(error, "AI explain blocked.");
-  }
-};
-
-$("aiTranslateBtn").onclick = async () => {
-  try {
-    await runAiUi("translate");
-  } catch (error) {
-    handleError(error, "AI translate blocked.");
-  }
-};
-
-$("aiAskBtn").onclick = async () => {
-  try {
-    await runAiUi("ask");
-  } catch (error) {
-    handleError(error, "AI ask blocked.");
-  }
-};
-
-$("aiGenerateQuestionsBtn").onclick = async () => {
-  try {
-    await runAiUi("questions");
-  } catch (error) {
-    handleError(error, "AI generate questions blocked.");
-  }
-};
+$("aiSummarizeBtn").onclick = aiActionHandler("summarize", "AI summarize blocked.");
+$("aiExplainBtn").onclick = aiActionHandler("explain", "AI explain blocked.");
+$("aiTranslateBtn").onclick = aiActionHandler("translate", "AI translate blocked.");
+$("aiAskBtn").onclick = aiActionHandler("ask", "AI ask blocked.");
+$("aiGenerateQuestionsBtn").onclick = aiActionHandler("questions", "AI generate questions blocked.");
+$("aiQuestionInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !aiPanel.isBusy()) $("aiAskBtn").click();
+});
 
 $("accountSignInBtn").onclick = () => {
   const email = $("accountEmailInput").value.trim();
@@ -6954,10 +7334,16 @@ $("accountSignInBtn").onclick = () => {
 $("googleDriveConnectBtn").onclick = () => {
   const cfg = getRuntimeConfig();
   const clientId = $("cfgGoogleClientId").value.trim() || cfg.googleClientId;
+  const clientSecret = $("cfgGoogleClientSecret")?.value.trim() ?? cfg.googleClientSecret;
   runTask("driveConnect", async () => {
     if (clientId && clientId !== cfg.googleClientId) {
       setRuntimeConfig({ googleClientId: clientId });
       $("cfgGoogleClientId").value = clientId;
+    }
+    if (clientSecret !== cfg.googleClientSecret) {
+      setRuntimeConfig({ googleClientSecret: clientSecret });
+      // Drop the short-lived token so Connect runs the sign-in that issues a refresh token.
+      if (clientSecret) clearDriveToken();
     }
     const account = await connectGoogleDrive(clientId || getRuntimeConfig().googleClientId);
     applyOnlineModuleState(getRuntimeConfig());
@@ -7040,6 +7426,8 @@ $("cloudFlushBtn").onclick = () => {
 
 $("saveRuntimeConfigBtn").onclick = () => {
   const clientId = $("cfgGoogleClientId").value.trim();
+  const clientSecret = $("cfgGoogleClientSecret")?.value.trim() || "";
+  if (clientSecret && clientSecret !== getRuntimeConfig().googleClientSecret) clearDriveToken();
   const cfg = setRuntimeConfig({
     enableOnlineModules: Boolean($("cfgEnableOnlineModules")?.checked),
     driveAutoSave: Boolean($("driveAutoSave")?.checked),
@@ -7049,6 +7437,7 @@ $("saveRuntimeConfigBtn").onclick = () => {
     authApiUrl: $("cfgAuthApiUrl").value.trim(),
     authToken: $("cfgAuthToken").value.trim(),
     googleClientId: clientId,
+    googleClientSecret: clientSecret,
   });
   applyOnlineModuleState(cfg);
   updateAccountStatus();
@@ -7378,9 +7767,6 @@ window.addEventListener("resize", () => {
   resizeSignaturePad();
   drawTypedSignaturePreview();
   scheduleViewerLayoutSync();
-  // #region agent log
-  debugProbeToolbar("window-resize");
-  // #endregion
 });
 function bindSigPadDrawing() {
   let activePid = null;
@@ -7463,6 +7849,8 @@ if (window.pdfEditorZoom) {
 }
 
 document.addEventListener("keydown", (event) => {
+  // Home covers the document; undo, find and delete must not act on it unseen.
+  if (state.libraryVisible) return;
   const editing = document.activeElement?.isContentEditable;
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z" && !event.shiftKey) {
     if (editing) return; // let the browser undo typing inside notes/text
@@ -7519,10 +7907,12 @@ async function initOcrButtons() {
       upsertOcrText(page, text);
     },
     onBeforeRun: () => {
+      editorOcrRunning = true;
       $("ocrPageBtn").classList.add("active");
       $("ocrAllBtn").classList.add("active");
     },
     onAfterRun: () => {
+      editorOcrRunning = false;
       $("ocrPageBtn").classList.remove("active");
       $("ocrAllBtn").classList.remove("active");
     },
@@ -7536,16 +7926,9 @@ initDeviceProfile();
 bindViewerLayoutSync();
 bindPageZoomLock();
 applyCapabilityUi();
-// #region agent log
-debugProbeToolbar("boot");
-requestAnimationFrame(() => debugProbeToolbar("boot-raf"));
-// #endregion
 let lastDrawerSidebarMode = isDrawerSidebarMode();
 onDeviceProfileChange(() => {
   applyCapabilityUi();
-  // #region agent log
-  debugProbeToolbar("device-profile");
-  // #endregion
   const drawerNow = isDrawerSidebarMode();
   if (drawerNow && !lastDrawerSidebarMode) {
     // Entering drawer (narrow/tablet): don't leave an overlay covering the canvas.
@@ -7589,6 +7972,8 @@ if ($("cfgAiApiUrl")) $("cfgAiApiUrl").value = runtimeCfg.aiApiUrl || "";
 $("cfgAuthApiUrl").value = runtimeCfg.authApiUrl || "";
 $("cfgAuthToken").value = runtimeCfg.authToken || "";
 $("cfgGoogleClientId").value = runtimeCfg.googleClientId || "";
+if ($("cfgGoogleClientSecret")) $("cfgGoogleClientSecret").value = runtimeCfg.googleClientSecret || "";
+if ($("cfgGoogleClientSecretRow") && !window.electronAPI?.startGoogleOAuth) $("cfgGoogleClientSecretRow").hidden = true;
 if ($("cfgEnableOnlineModules")) $("cfgEnableOnlineModules").checked = Boolean(runtimeCfg.enableOnlineModules);
 if ($("driveAutoSave")) $("driveAutoSave").checked = Boolean(runtimeCfg.driveAutoSave);
 applyOnlineModuleState(runtimeCfg);
@@ -7614,13 +7999,7 @@ async function startNewBoard() {
       if (!ok) return;
     }
     if (isBoardMode()) await exitBoardMode({ clearSession: false });
-    state.pdfBytes = null;
-    state.pdfDoc = null;
-    state.annotations = [];
-    pagesEl.innerHTML = "";
-    thumbsEl.innerHTML = "";
-    destroyPageVirtualizer();
-    void destroyViewerBackend();
+    closeSingleDocumentForBoard();
     hideDriveLibraryView();
     setMoreMenuOpen(false);
     await enterBoardMode({ name: "Untitled board" });
@@ -7629,8 +8008,35 @@ async function startNewBoard() {
   }
 }
 
+function closeSingleDocumentForBoard() {
+  state.pdfBytes = null;
+  state.pdfDoc = null;
+  state.annotations = [];
+  pagesEl.innerHTML = "";
+  thumbsEl.innerHTML = "";
+  destroyPageVirtualizer();
+  void destroyViewerBackend();
+}
+
+/** Home → board: adds a local PDF to the open board, else the last board on this device, else a new one. */
+async function addHomeFileToBoard(root, file) {
+  const bytes = file.cloud?.id ? await downloadDriveFile(file.cloud.id) : await readRootFile(root, file.rel, { interactive: true });
+  if (!isBoardMode()) {
+    if (state.pdfDoc || state.pdfBytes) {
+      if (state.dirty && !window.confirm(`Leave “${state.pdfName || "the current PDF"}” and add “${file.name}” to your board?`)) return;
+      closeSingleDocumentForBoard();
+    }
+    const meta = peekBoardSessionMeta();
+    const saved = meta?.columns?.length ? await loadBoardSession() : null;
+    hideDriveLibraryView();
+    await enterBoardMode(saved?.columns?.length ? { restore: saved } : { name: "Untitled board" });
+  } else {
+    hideDriveLibraryView();
+  }
+  await addPdfBytes(file.name, bytes);
+}
+
 $("newBoardBtn")?.addEventListener("click", () => startNewBoard());
-$("emptyNewBoardBtn")?.addEventListener("click", () => startNewBoard());
 $("boardToolbarBtn")?.addEventListener("click", () => startNewBoard());
 
 initBoardController({
@@ -7701,6 +8107,8 @@ if (window.electronAPI?.onConfirmCloseIfDirty) {
   });
 }
 
+initHomeBrowser();
+
 restoreLastSession().then(async (restored) => {
   updateFileNameLabel();
   if (restored) {
@@ -7742,8 +8150,68 @@ document.addEventListener("click", (e) => {
   if (!wrap) setMoreMenuOpen(false);
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") setMoreMenuOpen(false);
+  if (e.key === "Escape") {
+    setMoreMenuOpen(false);
+    setShapeMenuOpen(false);
+    setToolsMenuOpen(false);
+    setViewMenuOpen(false);
+  }
 });
+initToolbarItems();
+applyToolbarPins();
+$("toolsMoreBtn")?.addEventListener("click", () => setToolsMenuOpen(Boolean($("toolsMenu")?.hidden)));
+$("viewMenuBtn")?.addEventListener("click", () => setViewMenuOpen(Boolean($("viewMenu")?.hidden)));
+$("toolsMenu")?.addEventListener("click", (e) => {
+  if (e.target.closest?.("#toolsMenuList > button")) setToolsMenuOpen(false);
+});
+$("viewMenu")?.addEventListener("click", (e) => {
+  if (e.target.closest?.(".tbMenuRow")) setViewMenuOpen(false);
+});
+$("toolsCustomizeBtn")?.addEventListener("click", () => setToolsCustomizing(true));
+$("toolsCustomizeDoneBtn")?.addEventListener("click", () => setToolsMenuOpen(false));
+$("toolsCustomizeResetBtn")?.addEventListener("click", () => {
+  pinnedTools = new Set(DEFAULT_PINNED_TOOLS);
+  savePinnedTools();
+  renderToolsCustomizeList();
+  applyToolbarPins();
+});
+document.addEventListener("pointerdown", (e) => {
+  if (!$("toolsMenu")?.hidden && !e.target.closest?.("#toolsMenu, #toolsMoreBtn")) setToolsMenuOpen(false);
+  if (!$("viewMenu")?.hidden && !e.target.closest?.("#viewMenu, #viewMenuBtn")) setViewMenuOpen(false);
+});
+try {
+  const savedShape = localStorage.getItem(SHAPE_KIND_STORAGE_KEY);
+  if (savedShape) setShapeKind(savedShape);
+} catch {
+  /* ignore */
+}
+$("shapeMenu")?.addEventListener("click", (e) => {
+  const item = e.target.closest?.("[data-shape]");
+  if (!item) return;
+  setShapeKind(item.dataset.shape);
+  if (state.tool !== "shape") setCurrentTool("shape");
+  setShapeMenuOpen(false);
+});
+document.addEventListener("pointerdown", (e) => {
+  if ($("shapeMenu")?.hidden) return;
+  if (e.target.closest?.("#shapeMenu, #shapeToolBtn")) return;
+  setShapeMenuOpen(false);
+});
+window.addEventListener("resize", () => {
+  setShapeMenuOpen(false);
+  setMoreMenuOpen(false);
+  setToolsMenuOpen(false);
+  setViewMenuOpen(false);
+});
+$("toolbar")?.querySelector(".toolbar-left")?.addEventListener(
+  "scroll",
+  () => {
+    setShapeMenuOpen(false);
+    setToolsMenuOpen(false);
+    setViewMenuOpen(false);
+  },
+  { passive: true },
+);
 $("moreMenu")?.addEventListener("click", (e) => {
   const row = e.target.closest?.(".menu-row, button.menu-row, label.menu-row");
   if (row) setTimeout(() => setMoreMenuOpen(false), 0);

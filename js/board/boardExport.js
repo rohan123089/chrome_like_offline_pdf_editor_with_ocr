@@ -1,283 +1,157 @@
 /**
-
- * Build a single PDF from all board PDF objects (concatenated pages + burned page annotations).
-
- * Freeform paper items stay editable in session; a summary page notes their count.
-
+ * Build a single PDF from a board: every PDF object (baked by the caller's full-fidelity
+ * single-document exporter) followed by one "paper" page holding the freeform items.
  */
 
-
-
-function hexToRgb(hex, fallback = { r: 0.1, g: 0.1, b: 0.1 }) {
-
-  const m = String(hex || "").match(/^#?([0-9a-f]{6})$/i);
-
-  if (!m) return fallback;
-
-  const n = parseInt(m[1], 16);
-
-  return { r: ((n >> 16) & 255) / 255, g: ((n >> 8) & 255) / 255, b: (n & 255) / 255 };
-
-}
-
-
+const PAPER_MARGIN = 36;
+/** PDF user-space limit per page side (points). */
+const MAX_PAGE_SIDE = 14400;
 
 /**
-
- * Burn simple page annotations onto a pdf-lib document using page-point coords (zoom=1).
-
- * Full fidelity remains in the board session; this is the vault/Save artifact.
-
+ * Lay freeform items out on one page: bounding box + margin, items shifted into page points
+ * (top-left origin, like page annotations). Oversized boards are scaled down to fit.
+ * @returns {{ width: number, height: number, annotations: object[] } | null}
  */
-
-async function burnColumnAnnotations(outDoc, pageOffset, col, { rgb }) {
-
-  const anns = col.annotations || [];
-
-  if (!anns.length || !col.pdfDoc) return;
-
-  for (const annotation of anns) {
-
-    if (!annotation?.page || annotation.type === "sticker" || annotation.type === "sigfield") continue;
-
-    const pageIndex = pageOffset + annotation.page - 1;
-
-    if (pageIndex < 0 || pageIndex >= outDoc.getPageCount()) continue;
-
-    const page = outDoc.getPage(pageIndex);
-
-    let viewport;
-
-    try {
-
-      const pdfJsPage = await col.pdfDoc.getPage(annotation.page);
-
-      viewport = pdfJsPage.getViewport({ scale: 1, rotation: col.rotation || 0 });
-
-    } catch {
-
-      continue;
-
+export function layoutPaperPage(items) {
+  const list = (items || []).filter(Boolean);
+  if (!list.length) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const item of list) {
+    minX = Math.min(minX, item.x);
+    minY = Math.min(minY, item.y);
+    maxX = Math.max(maxX, item.x + (item.w || 0));
+    maxY = Math.max(maxY, item.y + (item.h || 0));
+    for (const p of item.points || []) {
+      minX = Math.min(minX, p.x);
+      minY = Math.min(minY, p.y);
+      maxX = Math.max(maxX, p.x);
+      maxY = Math.max(maxY, p.y);
     }
-
-    const toPdf = (px, py) => {
-
-      const pt = viewport.convertToPdfPoint(px, py);
-
-      return { x: pt[0], y: pt[1] };
-
-    };
-
-    const bl = toPdf(annotation.x, annotation.y + annotation.h);
-
-    const tr = toPdf(annotation.x + annotation.w, annotation.y);
-
-    const x = Math.min(bl.x, tr.x);
-
-    const y = Math.min(bl.y, tr.y);
-
-    const w = Math.abs(tr.x - bl.x);
-
-    const h = Math.abs(tr.y - bl.y);
-
-    const color = hexToRgb(annotation.color);
-
-
-
-    if (annotation.type === "highlight") {
-
-      page.drawRectangle({
-
-        x,
-
-        y,
-
-        width: w,
-
-        height: h,
-
-        color: rgb(color.r, color.g, color.b),
-
-        opacity: annotation.opacity ?? 0.38,
-
-      });
-
-    } else if (annotation.type === "redact") {
-
-      page.drawRectangle({
-
-        x,
-
-        y,
-
-        width: w,
-
-        height: h,
-
-        color: rgb(color.r, color.g, color.b),
-
-      });
-
-    } else if (annotation.type === "text" || annotation.type === "note" || annotation.type === "changetext") {
-
-      if (annotation.type === "note" || annotation.type === "changetext") {
-
-        page.drawRectangle({
-
-          x,
-
-          y,
-
-          width: w,
-
-          height: h,
-
-          color: rgb(1, 0.97, 0.7),
-
-          opacity: 0.92,
-
-        });
-
-      }
-
-      const text = String(annotation.text || "").slice(0, 500);
-
-      if (text) {
-
-        page.drawText(text, {
-
-          x: x + 2,
-
-          y: y + Math.max(4, h - (annotation.fontSize || 12)),
-
-          size: Math.min(annotation.fontSize || 12, 24),
-
-          color: rgb(color.r, color.g, color.b),
-
-          maxWidth: Math.max(8, w - 4),
-
-        });
-
-      }
-
-    } else if (annotation.type === "drawing" && Array.isArray(annotation.points) && annotation.points.length > 1) {
-
-      for (let i = 1; i < annotation.points.length; i += 1) {
-
-        const a = annotation.points[i - 1];
-
-        const b = annotation.points[i];
-
-        const pa = toPdf(a.x, a.y);
-
-        const pb = toPdf(b.x, b.y);
-
-        page.drawLine({
-
-          start: pa,
-
-          end: pb,
-
-          thickness: Math.max(0.5, (annotation.stroke || 3) * 0.6),
-
-          color: rgb(color.r, color.g, color.b),
-
-        });
-
-      }
-
-    }
-
   }
-
+  const rawW = maxX - minX + PAPER_MARGIN * 2;
+  const rawH = maxY - minY + PAPER_MARGIN * 2;
+  const s = Math.min(1, MAX_PAGE_SIDE / Math.max(rawW, rawH, 1));
+  const tx = (v) => (v - minX + PAPER_MARGIN) * s;
+  const ty = (v) => (v - minY + PAPER_MARGIN) * s;
+  const annotations = list.map((item) => {
+    const ann = {
+      ...item,
+      page: 1,
+      x: tx(item.x),
+      y: ty(item.y),
+      w: (item.w || 0) * s,
+      h: (item.h || 0) * s,
+    };
+    if (Array.isArray(item.points)) ann.points = item.points.map((p) => ({ ...p, x: tx(p.x), y: ty(p.y) }));
+    if (item.fontSize) ann.fontSize = item.fontSize * s;
+    if (item.stroke) ann.stroke = item.stroke * s;
+    return ann;
+  });
+  return {
+    width: Math.max(72, Math.ceil(rawW * s)),
+    height: Math.max(72, Math.ceil(rawH * s)),
+    annotations,
+  };
 }
 
+/**
+ * Register form fields that arrived via copyPages. pdf-lib copies the widgets (and their
+ * parent field dicts) but not the AcroForm /Fields entry, which leaves them unfillable.
+ */
+function adoptCopiedFormFields(out, pages) {
+  const { PDFName, PDFDict, PDFArray, PDFRef } = PDFLib;
+  let acroForm = null;
+  const seen = new Set();
+  for (const page of pages) {
+    const annots = page.node.lookup(PDFName.of("Annots"));
+    if (!(annots instanceof PDFArray)) continue;
+    for (let i = 0; i < annots.size(); i += 1) {
+      let ref = annots.get(i);
+      let dict = out.context.lookup(ref);
+      if (!(dict instanceof PDFDict)) continue;
+      if (String(dict.get(PDFName.of("Subtype"))) !== "/Widget") continue;
+      let parent = dict.get(PDFName.of("Parent"));
+      while (parent instanceof PDFRef) {
+        ref = parent;
+        dict = out.context.lookup(ref);
+        parent = dict instanceof PDFDict ? dict.get(PDFName.of("Parent")) : null;
+      }
+      if (!(ref instanceof PDFRef) || seen.has(ref.toString())) continue;
+      seen.add(ref.toString());
+      acroForm ||= out.getForm().acroForm;
+      acroForm.addField(ref);
+    }
+  }
+}
 
+async function appendPdf(out, bytes) {
+  const { PDFDocument } = PDFLib;
+  const src = await PDFDocument.load(bytes instanceof ArrayBuffer ? bytes.slice(0) : bytes);
+  const pages = await out.copyPages(src, src.getPageIndices());
+  pages.forEach((p) => out.addPage(p));
+  try {
+    adoptCopiedFormFields(out, pages);
+  } catch (err) {
+    console.warn("Board export: form fields not re-registered", err);
+  }
+  return pages.length;
+}
 
-export async function buildBoardPdfBytes(board) {
-
+/**
+ * @param {object} board
+ * @param {object} opts
+ * @param {(col: object) => Promise<{ bytes: Uint8Array, formFieldCount?: number }>} opts.buildColumnBytes
+ * @param {(paper: { width: number, height: number, annotations: object[] }) => Promise<{ bytes: Uint8Array, formFieldCount?: number }>} opts.buildPaperBytes
+ * @returns {Promise<{ bytes: Uint8Array, formFieldCount: number, skipped: string[] }>}
+ */
+export async function buildBoardPdfBytes(board, { buildColumnBytes, buildPaperBytes }) {
   const { PDFDocument, StandardFonts, rgb } = PDFLib;
-
   const out = await PDFDocument.create();
-
   let copied = 0;
+  let formFieldCount = 0;
+  const skipped = [];
 
   for (const col of board.columns || []) {
-
     if (!col.pdfBytes) continue;
-
-    const pageOffset = out.getPageCount();
-
     try {
-
-      const src = await PDFDocument.load(
-
-        col.pdfBytes instanceof ArrayBuffer ? col.pdfBytes.slice(0) : col.pdfBytes,
-
-        { ignoreEncryption: true },
-
-      );
-
-      const pages = await out.copyPages(src, src.getPageIndices());
-
-      pages.forEach((p) => out.addPage(p));
-
-      copied += pages.length;
-
-      await burnColumnAnnotations(out, pageOffset, col, { rgb });
-
+      const built = await buildColumnBytes(col);
+      copied += await appendPdf(out, built.bytes);
+      formFieldCount += built.formFieldCount || 0;
     } catch (err) {
-
-      console.warn("Board export skip column", col.pdfName, err);
-
+      console.warn("Board export skip PDF", col.pdfName, err);
+      skipped.push(col.pdfName || "PDF");
     }
+  }
 
+  const paper = layoutPaperPage(board.items);
+  if (paper) {
+    try {
+      const built = await buildPaperBytes(paper);
+      copied += await appendPdf(out, built.bytes);
+      formFieldCount += built.formFieldCount || 0;
+    } catch (err) {
+      console.warn("Board export skip paper page", err);
+      skipped.push("board paper");
+    }
   }
 
   if (!copied) {
-
+    if (skipped.length) throw new Error(`Could not export: ${skipped.join(", ")}.`);
     const page = out.addPage([612, 792]);
-
     const font = await out.embedFont(StandardFonts.Helvetica);
-
-    page.drawText(board.name || "Empty board", { x: 72, y: 720, size: 18, font, color: rgb(0.2, 0.2, 0.2) });
-
-    page.drawText("Add PDFs to this board, then Save again.", {
-
+    page.drawText("Empty board", { x: 72, y: 720, size: 18, font, color: rgb(0.2, 0.2, 0.2) });
+    page.drawText("Add PDFs or draw on the paper, then Save again.", {
       x: 72,
-
       y: 690,
-
       size: 12,
-
       font,
-
       color: rgb(0.4, 0.4, 0.4),
-
     });
-
-  } else if ((board.items || []).length) {
-
-    const page = out.addPage([612, 792]);
-
-    const font = await out.embedFont(StandardFonts.Helvetica);
-
-    page.drawText("Board paper notes", { x: 72, y: 720, size: 16, font, color: rgb(0.15, 0.15, 0.15) });
-
-    page.drawText(
-
-      `${board.items.length} freeform item(s) live on the editable board (reopen Board to edit).`,
-
-      { x: 72, y: 690, size: 11, font, color: rgb(0.35, 0.35, 0.35) },
-
-    );
-
   }
 
   const bytes = await out.save();
-
-  return bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-
+  return { bytes: bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), formFieldCount, skipped };
 }
-
-

@@ -34,9 +34,12 @@ Hosting the static HTML elsewhere is optional and not used by this repo’s CI.
    - `https://your-hosted-domain.com` (production)
 7. Under **Authorized redirect URIs**, add:
    - `http://127.0.0.1:17345/oauth/callback` (desktop Electron loopback)
-8. Copy the **Client ID** (looks like `123456789-abc.apps.googleusercontent.com`)
+8. Copy the **Client ID** (looks like `123456789-abc.apps.googleusercontent.com`) and, for the desktop app, the **Client secret**
+9. On the OAuth consent screen, set Publishing status to **In production**. While it is in *Testing*, Google expires refresh tokens after 7 days, so the desktop app would ask you to sign in again weekly. (`drive.file` + email are non-sensitive scopes, so no verification review is needed.)
 
-Paste the Client ID in Account → Save Client ID → Connect Google Drive.
+Paste the Client ID (and Client secret in the desktop app) in Account → Save Client ID → Connect Google Drive.
+
+With the secret, the desktop app uses the authorization-code + PKCE flow and keeps a refresh token (encrypted with Windows `safeStorage` in the app's user-data folder), so Drive stays connected across restarts without opening a browser. Without it, Google access lasts about an hour and you'll be asked to Connect again.
 
 ## Desktop vs web
 
@@ -51,4 +54,4 @@ Paste the Client ID in Account → Save Client ID → Connect Google Drive.
 - Share via Drive creates an **anyone with the link** permission when you use Share.
 - Access tokens are stored in **localStorage** and silently refreshed (~hourly) while the app is open.
 - If a request gets 401, the app renews the token (silent when possible, otherwise a short Google prompt) and retries — you should not need to Disconnect/Connect for normal use.
-- Explicit **Disconnect** clears the linked account.
+- Explicit **Disconnect** clears the linked account and revokes/deletes the desktop refresh token.

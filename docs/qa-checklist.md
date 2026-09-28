@@ -41,13 +41,20 @@ Board mode is one camera over infinite paper — **not** nested column scrollers
 2. Scroll wheel moves the board up/down (Shift+scroll sideways); Ctrl+scroll under a note zooms and the note stays under the cursor.
 3. Switch Draw → Hand → Draw — zero accidental strokes while panning (Space or Hand tool).
 4. Zoom to 25%, pan across both PDFs — still responsive.
+5. Zoom to 250% on a page — text re-sharpens once motion stops (not a blurry upscale).
+6. Pan far up/left of the first PDF — dot grid continues; paste/draw there lands under the cursor.
+7. Touch: one finger in Select pans (items/title bars still drag); two fingers pinch; Draw on a page with a finger draws.
 
 ### Save = same as PDF
 1. New Board → add 2 PDFs → edit → **Save** (same `#saveAsPdfBtn`).
 2. Electron with known path: Save overwrites `boardSourcePath` with a concatenated PDF.
-3. No path / browser: Download or Save As picker — identical to single-doc.
-4. Drive sync is background only — Save must not require Drive.
+3. No path / browser: Download or Save As picker — identical to single-doc; the second Save in the same browser session writes in place (no picker).
+4. Drive sync is background only — Save must not require Drive; Drive autosave never pops a Google sign-in.
 5. Reopen the saved file as a normal PDF in single-doc mode; re-enter Board restores layout from session/`board.json`.
+6. Board PDF fidelity: redacted text is gone (not just covered), images/signatures appear, form fields stay fillable, non-Latin text doesn't abort the save; freeform paper items appear on a final "paper" page. **Download** produces the same file.
+
+### Drop / paste
+- Drop 3 PDFs at once → all 3 land side by side. Paste an image before moving the mouse → lands mid-screen.
 
 ### Controls
 - **Scroll** moves the board (Shift+scroll = sideways) · **Ctrl+scroll** / trackpad pinch = cursor-anchored zoom · **+/−** keys or toolbar buttons zoom

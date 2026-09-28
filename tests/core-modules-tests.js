@@ -31,6 +31,34 @@ await test("ai helpers return structured results", async () => {
   assert(/Explain|Compare|mechanism|connect/i.test(generated.text), "2nd-order stems expected");
 });
 
+await test("AI engine layer: Quick engine answers with page citations in the browser", async () => {
+  const { runAiAction, legacyAiMigration } = await import("../js/core/ai.js");
+  const pages = [
+    { page: 1, text: "The glomerulus filters plasma into Bowman's space." },
+    { page: 2, text: "Loop diuretics such as furosemide block NKCC2 in the thick ascending limb." },
+  ];
+  const tokens = [];
+  const res = await runAiAction({ action: "ask", engine: "basic", config: {}, pages, question: "What blocks NKCC2?", onToken: (t) => tokens.push(t) });
+  assert(res.engine === "basic", `expected basic engine, got ${res.engine}`);
+  assert(/furosemide|NKCC2/i.test(res.text), "answer should quote the matching page");
+  const migrated = legacyAiMigration({ aiApiUrl: "https://example.com/v1/chat/completions", enableOnlineModules: false });
+  assert(migrated?.aiEngine === "online" && migrated.aiOnlineAllowed === false, "old custom endpoint migrates without enabling online");
+});
+
+await test("AI device check and built-in availability report sane values", async () => {
+  const { getDeviceProfile, recommendEngine } = await import("../js/core/aiRecommend.js");
+  const { builtinSupported, detectVariant } = await import("../js/core/aiEngines/builtin.js");
+  const profile = await getDeviceProfile(window);
+  assert(typeof profile.tablet === "boolean" && typeof profile.hasWebGpu === "boolean", "profile flags are booleans");
+  assert(profile.memoryGB === null || profile.memoryGB > 0, "memoryGB is null or positive");
+  const variant = await detectVariant();
+  assert(variant === "webgpu" || variant === "wasm", `unexpected variant ${variant}`);
+  assert(typeof builtinSupported() === "boolean");
+  const rec = recommendEngine({ ollamaAvailable: false, builtinAvailable: builtinSupported(), profile });
+  assert(["builtin-smarter", "builtin-smart", "online", "basic"].includes(rec.recommended), `recommended ${rec.recommended}`);
+  assert(rec.preselect !== "online", "online is never preselected");
+});
+
 await test("feature flags toggle", () => {
   setFeatureFlag("aiEnabled", false);
   assert(!isFeatureEnabled("aiEnabled"), "aiEnabled should be false after update");

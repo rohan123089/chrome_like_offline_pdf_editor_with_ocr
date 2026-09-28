@@ -38,6 +38,7 @@ jobs:
         run: |
           npx cap add android || true
           npx cap sync android
+          node scripts/android-network-config.cjs
 
       - name: Version it
         id: v

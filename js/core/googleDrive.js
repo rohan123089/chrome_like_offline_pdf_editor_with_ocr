@@ -8,6 +8,7 @@
  */
 
 import { getRuntimeConfig } from "./runtimeConfig.js";
+import { sourceTagProperties, propertiesMatch } from "./driveSourceTag.js";
 
 const TOKEN_KEY = "chromeLikePdf.drive.token";
 const FOLDER_KEY = "chromeLikePdf.drive.folderId";
@@ -65,6 +66,9 @@ export function clearDriveToken() {
 export function clearDriveSession() {
   clearDriveToken();
   localStorage.removeItem(ACCOUNT_KEY);
+  if (typeof window !== "undefined" && window.electronAPI?.clearGoogleOAuth) {
+    window.electronAPI.clearGoogleOAuth({ clientId: getRuntimeConfig().googleClientId || "" }).catch(() => {});
+  }
 }
 
 function getStoredToken() {
@@ -149,12 +153,19 @@ export async function ensureGisScript() {
 
 async function requestAccessToken(clientId, { interactive = true, forceConsent = false } = {}) {
   if (typeof window !== "undefined" && window.electronAPI?.startGoogleOAuth) {
-    const response = await window.electronAPI.startGoogleOAuth({
-      clientId,
-      scope: DRIVE_SCOPE,
-      interactive,
-      forceConsent,
-    });
+    let response;
+    try {
+      response = await window.electronAPI.startGoogleOAuth({
+        clientId,
+        clientSecret: getRuntimeConfig().googleClientSecret || "",
+        scope: DRIVE_SCOPE,
+        interactive,
+        forceConsent,
+      });
+    } catch (err) {
+      const message = String(err?.message || err).replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, "");
+      throw new Error(message);
+    }
     if (!response?.access_token) {
       throw new Error("Google Drive authorization returned no access token.");
     }
@@ -527,26 +538,182 @@ async function uploadOrUpdateBinary({ folderId, fileId, name, mimeType, bytes, a
   );
 }
 
-export async function listDriveDocuments() {
+const LIST_PAGE_SIZE = 1000;
+const LIST_MAX_PAGES = 50;
+
+function driveQueryValue(value) {
+  return String(value ?? "").replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+}
+
+/**
+ * Every PDF in the app folder (all pages), each with its notes sidecar id, plus
+ * usage totals: { docs, usage: { pdfBytes, pdfCount, notesBytes, notesCount } }.
+ */
+export async function listDriveLibrary() {
   const folderId = await ensureAppFolder();
   const q = encodeURIComponent(`'${folderId}' in parents and trashed=false`);
-  const listed = await driveFetch(
-    `/drive/v3/files?q=${q}&orderBy=modifiedTime desc&pageSize=100&fields=files(id,name,mimeType,modifiedTime,size,appProperties)`
-  );
-  const files = listed?.files || [];
+  const fields = encodeURIComponent("nextPageToken,files(id,name,mimeType,modifiedTime,viewedByMeTime,size,appProperties,thumbnailLink)");
+  const files = [];
+  let pageToken = "";
+  for (let page = 0; page < LIST_MAX_PAGES; page += 1) {
+    const listed = await driveFetch(
+      `/drive/v3/files?q=${q}&orderBy=modifiedTime desc&pageSize=${LIST_PAGE_SIZE}&fields=${fields}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}`
+    );
+    files.push(...(listed?.files || []));
+    pageToken = listed?.nextPageToken || "";
+    if (!pageToken) break;
+  }
   const pdfs = files.filter((f) => f.mimeType === "application/pdf" || /\.pdf$/i.test(f.name));
-  const sidecars = new Map(
-    files
-      .filter((f) => /\.edit\.json$/i.test(f.name))
-      .map((f) => [f.name.toLowerCase(), f])
-  );
-  return pdfs.map((pdf) => {
-    const sideName = projectSidecarName(pdf.name).toLowerCase();
-    return {
-      ...pdf,
-      projectFileId: sidecars.get(sideName)?.id || pdf.appProperties?.projectFileId || null,
-    };
-  });
+  const sidecarFiles = files.filter((f) => /\.edit\.json$/i.test(f.name));
+  const sidecars = new Map(sidecarFiles.map((f) => [f.name.toLowerCase(), f]));
+  const sidecarsByPdf = new Map(sidecarFiles.filter((f) => f.appProperties?.pdfFileId).map((f) => [f.appProperties.pdfFileId, f]));
+  const docs = pdfs.map((pdf) => ({
+    ...pdf,
+    projectFileId:
+      sidecarsByPdf.get(pdf.id)?.id || sidecars.get(projectSidecarName(pdf.name).toLowerCase())?.id || pdf.appProperties?.projectFileId || null,
+  }));
+  const sum = (list) => list.reduce((n, f) => n + (Number(f.size) || 0), 0);
+  return {
+    docs,
+    usage: { pdfBytes: sum(pdfs), pdfCount: pdfs.length, notesBytes: sum(sidecarFiles), notesCount: sidecarFiles.length },
+  };
+}
+
+export async function listDriveDocuments() {
+  return (await listDriveLibrary()).docs;
+}
+
+/** Move Drive files to the Drive trash (recoverable there for 30 days). */
+export async function trashDriveFiles(fileIds) {
+  const done = [];
+  for (const id of fileIds || []) {
+    if (!id) continue;
+    await driveFetch(`/drive/v3/files/${id}?fields=id`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ trashed: true }),
+    });
+    done.push(id);
+  }
+  const map = getLinkMap();
+  let changed = false;
+  for (const [fp, link] of Object.entries(map)) {
+    if (done.includes(link?.pdfFileId)) {
+      map[fp] = { ...link, pdfFileId: null };
+      changed = true;
+    }
+  }
+  if (changed) writeJson(LINK_MAP_KEY, map);
+  return done;
+}
+
+/* ---------- notes sidecars (gzip) ---------- */
+
+/** Sidecar bytes for upload: gzipped JSON when the runtime can compress, else plain JSON. */
+async function encodeSidecar(payload) {
+  const json = JSON.stringify(payload);
+  if (typeof CompressionStream === "function") {
+    try {
+      const stream = new Blob([json]).stream().pipeThrough(new CompressionStream("gzip"));
+      const gz = await new Response(stream).blob();
+      return { blob: new Blob([gz], { type: "application/gzip" }), mimeType: "application/gzip", enc: "gzip" };
+    } catch {
+      /* fall through to plain JSON */
+    }
+  }
+  return { blob: new Blob([json], { type: "application/json" }), mimeType: "application/json", enc: "" };
+}
+
+/** Parse a sidecar download, gzipped (new) or plain JSON (older uploads). */
+export async function decodeSidecar(bytes) {
+  const u8 = new Uint8Array(bytes);
+  if (u8[0] === 0x1f && u8[1] === 0x8b) {
+    if (typeof DecompressionStream !== "function") throw new Error("This device can't read compressed notes.");
+    const stream = new Blob([u8]).stream().pipeThrough(new DecompressionStream("gzip"));
+    return JSON.parse(await new Response(stream).text());
+  }
+  return JSON.parse(new TextDecoder().decode(u8));
+}
+
+/** Download and parse a notes sidecar; null when it's missing or unreadable. */
+export async function fetchDriveNotes(projectFileId) {
+  if (!projectFileId) return null;
+  try {
+    return await decodeSidecar(await downloadDriveFile(projectFileId));
+  } catch {
+    return null;
+  }
+}
+
+/* ---------- finding an existing copy ---------- */
+
+async function findOne(folderId, clauses, fields = "id,name,mimeType,modifiedTime,size,trashed,appProperties") {
+  const q = encodeURIComponent([`'${folderId}' in parents`, "trashed=false", ...clauses].join(" and "));
+  const listed = await driveFetch(`/drive/v3/files?q=${q}&pageSize=5&fields=files(${fields})`);
+  return listed?.files?.[0] || null;
+}
+
+function appPropClause(key, value) {
+  return `appProperties has { key='${driveQueryValue(key)}' and value='${driveQueryValue(value)}' }`;
+}
+
+/** A PDF already on Drive with exactly these bytes (stored once, whatever its name). */
+function findPdfByFingerprint(folderId, fingerprint) {
+  if (!fingerprint) return Promise.resolve(null);
+  return findOne(folderId, ["mimeType='application/pdf'", appPropClause("fingerprint", fingerprint)]);
+}
+
+/** The Drive copy of the file at this pinned-folder path, even if its bytes changed since. */
+function findPdfBySourceTag(folderId, tag) {
+  const props = sourceTagProperties(tag);
+  const n = Number(props.pn);
+  if (!props.r || !n) return Promise.resolve(null);
+  const clauses = ["mimeType='application/pdf'", appPropClause("r", props.r), appPropClause("pn", props.pn)];
+  for (let i = 0; i < n; i += 1) clauses.push(appPropClause(`p${i}`, props[`p${i}`]));
+  return findOne(folderId, clauses);
+}
+
+function findSidecarForPdf(folderId, pdfFileId) {
+  return findOne(folderId, [appPropClause("pdfFileId", pdfFileId)]);
+}
+
+/* ---------- pinned folders known to every device (roots.json) ---------- */
+
+const ROOTS_FILE = "roots.json";
+
+export async function readDriveRoots() {
+  const folderId = await ensureAppFolder();
+  const file = await findChildByName(folderId, ROOTS_FILE);
+  if (!file?.id) return { roots: [], fileId: null };
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(await downloadDriveFile(file.id)));
+    return { roots: Array.isArray(parsed?.roots) ? parsed.roots : [], fileId: file.id };
+  } catch {
+    return { roots: [], fileId: file.id };
+  }
+}
+
+export async function writeDriveRoots(roots, fileId = null) {
+  const folderId = await ensureAppFolder();
+  const bytes = new Blob([JSON.stringify({ version: 1, roots }, null, 2)], { type: "application/json" });
+  return uploadOrUpdateBinary({ folderId, fileId, name: ROOTS_FILE, mimeType: "application/json", bytes, appProperties: { app: "offline-pdf-editor" } });
+}
+
+/**
+ * Existing Drive PDF whose bytes already match `fingerprint`, or null. A file
+ * that is gone or trashed clears the id so the caller re-resolves by name.
+ */
+async function fetchUnchangedPdf(fileId, fingerprint) {
+  let meta;
+  try {
+    meta = await driveFetch(`/drive/v3/files/${fileId}?fields=id,name,modifiedTime,size,trashed,appProperties`);
+  } catch (error) {
+    if (/\b404\b|not ?found/i.test(String(error?.message || ""))) return { missing: true };
+    throw error;
+  }
+  if (!meta?.id || meta.trashed) return { missing: true };
+  if (fingerprint && meta.appProperties?.fingerprint === fingerprint) return { unchanged: meta };
+  return {};
 }
 
 export async function savePdfBundleToDrive({
@@ -556,6 +723,7 @@ export async function savePdfBundleToDrive({
   fingerprint,
   existingPdfFileId,
   existingProjectFileId,
+  sourceTag = null,
 }) {
   const folderId = await ensureAppFolder();
   let name = safeFileName(pdfName.endsWith(".pdf") ? pdfName : `${pdfName}.pdf`);
@@ -564,6 +732,38 @@ export async function savePdfBundleToDrive({
   let pdfFileId = existingPdfFileId || getLinkForFingerprint(fingerprint)?.pdfFileId || null;
   let projectFileId = existingProjectFileId || getLinkForFingerprint(fingerprint)?.projectFileId || null;
 
+  let unchangedPdf = null;
+  if (pdfFileId) {
+    const check = await fetchUnchangedPdf(pdfFileId, fingerprint);
+    if (check.missing) {
+      pdfFileId = null;
+      projectFileId = null;
+    } else if (check.unchanged) {
+      unchangedPdf = check.unchanged;
+      name = unchangedPdf.name || name;
+      sideName = projectSidecarName(name);
+    }
+  }
+
+  if (!pdfFileId) {
+    const sameBytes = await findPdfByFingerprint(folderId, fingerprint).catch(() => null);
+    if (sameBytes?.id) {
+      pdfFileId = sameBytes.id;
+      unchangedPdf = sameBytes;
+      name = sameBytes.name || name;
+      sideName = projectSidecarName(name);
+      projectFileId = null;
+    }
+  }
+  if (!pdfFileId && sourceTag) {
+    const samePath = await findPdfBySourceTag(folderId, sourceTag).catch(() => null);
+    if (samePath?.id) {
+      pdfFileId = samePath.id;
+      name = samePath.name || name;
+      sideName = projectSidecarName(name);
+      projectFileId = null;
+    }
+  }
   if (!pdfFileId) {
     const found = await findChildByName(folderId, name);
     const resolved = resolveNamedFileReuse(found, name, fingerprint);
@@ -572,6 +772,13 @@ export async function savePdfBundleToDrive({
       name = resolved.name;
       sideName = projectSidecarName(name);
       projectFileId = null;
+    }
+  }
+  if (!projectFileId && pdfFileId) {
+    const side = await findSidecarForPdf(folderId, pdfFileId).catch(() => null);
+    if (side?.id) {
+      projectFileId = side.id;
+      sideName = side.name || sideName;
     }
   }
   if (!projectFileId) {
@@ -583,37 +790,53 @@ export async function savePdfBundleToDrive({
     }
   }
 
-  const pdfResult = await uploadOrUpdateBinary({
-    folderId,
-    fileId: pdfFileId,
-    name,
-    mimeType: "application/pdf",
-    bytes: pdfBytes,
-    appProperties: {
-      fingerprint: fingerprint || "",
-      app: "offline-pdf-editor",
-    },
-  });
+  const pdfProps = {
+    fingerprint: fingerprint || "",
+    app: "offline-pdf-editor",
+    ...sourceTagProperties(sourceTag, { clearUnused: Boolean(pdfFileId) }),
+  };
+  let pdfResult;
+  if (unchangedPdf) {
+    // Same bytes already on Drive: only refresh the path tag if it moved.
+    pdfResult = propertiesMatch(unchangedPdf.appProperties, pdfProps)
+      ? unchangedPdf
+      : await driveFetch(`/drive/v3/files/${unchangedPdf.id}?fields=id,name,modifiedTime,size`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ appProperties: pdfProps }),
+        });
+  } else {
+    pdfResult = await uploadOrUpdateBinary({
+      folderId,
+      fileId: pdfFileId,
+      name,
+      mimeType: "application/pdf",
+      bytes: pdfBytes,
+      appProperties: pdfProps,
+    });
+  }
 
   const projectPayload = {
     ...projectData,
+    ...(sourceTag?.rootId && sourceTag.rel ? { source: { rootId: sourceTag.rootId, rootName: sourceTag.rootName || "", rel: sourceTag.rel } } : {}),
     drive: {
       pdfFileId: pdfResult.id,
       pdfName: name,
       savedAt: new Date().toISOString(),
     },
   };
-  const projectBytes = new Blob([JSON.stringify(projectPayload, null, 2)], { type: "application/json" });
+  const sidecar = await encodeSidecar(projectPayload);
   const projectResult = await uploadOrUpdateBinary({
     folderId,
     fileId: projectFileId,
     name: sideName,
-    mimeType: "application/json",
-    bytes: projectBytes,
+    mimeType: sidecar.mimeType,
+    bytes: sidecar.blob,
     appProperties: {
       fingerprint: fingerprint || "",
       pdfFileId: pdfResult.id,
       app: "offline-pdf-editor",
+      enc: sidecar.enc,
     },
   });
 
@@ -669,16 +892,7 @@ export async function shareDriveFile(fileId, { role = "reader" } = {}) {
 
 export async function openDriveDocument(doc) {
   const pdfBytes = await downloadDriveFile(doc.id);
-  let project = null;
-  if (doc.projectFileId) {
-    try {
-      const raw = await downloadDriveFile(doc.projectFileId);
-      const text = new TextDecoder().decode(raw);
-      project = JSON.parse(text);
-    } catch {
-      project = null;
-    }
-  }
+  const project = await fetchDriveNotes(doc.projectFileId);
   return { pdfBytes, pdfName: doc.name, project, pdfFileId: doc.id, projectFileId: doc.projectFileId || null };
 }
 
@@ -907,6 +1121,9 @@ export async function listDriveBoards() {
  * Save full board bundle under Offline PDF Editor/Boards/<name>/.
  * @param {object} board — live board state (with pdfBytes / items)
  */
+/** Board column → pdfBytes last uploaded, so autosave only re-sends PDFs that changed. */
+const boardBytesUploaded = new WeakMap();
+
 export async function saveBoardBundleToDrive(board) {
   if (!board) throw new Error("No board to save.");
   const appFolder = await ensureAppFolder();
@@ -954,18 +1171,22 @@ export async function saveBoardBundleToDrive(board) {
       }
     }
 
-    const pdfResult = await uploadOrUpdateBinary({
-      folderId,
-      fileId: pdfFileId,
-      name: pdfName,
-      mimeType: "application/pdf",
-      bytes: col.pdfBytes,
-      appProperties: {
-        fingerprint: col.pdfFingerprint || "",
-        app: "offline-pdf-editor",
-        kind: "board-column",
-      },
-    });
+    const unchanged = pdfFileId && boardBytesUploaded.get(col) === col.pdfBytes;
+    const pdfResult = unchanged
+      ? { id: pdfFileId }
+      : await uploadOrUpdateBinary({
+          folderId,
+          fileId: pdfFileId,
+          name: pdfName,
+          mimeType: "application/pdf",
+          bytes: col.pdfBytes,
+          appProperties: {
+            fingerprint: col.pdfFingerprint || "",
+            app: "offline-pdf-editor",
+            kind: "board-column",
+          },
+        });
+    boardBytesUploaded.set(col, col.pdfBytes);
 
     const projectPayload = {
       version: 1,
@@ -1100,8 +1321,7 @@ export async function openBoardFromDrive(folderId) {
     let annotations = [];
     if (col.driveProjectFileId) {
       try {
-        const sideRaw = await downloadDriveFile(col.driveProjectFileId);
-        const side = JSON.parse(new TextDecoder().decode(sideRaw));
+        const side = await decodeSidecar(await downloadDriveFile(col.driveProjectFileId));
         annotations = side.annotations || [];
       } catch {
         annotations = [];

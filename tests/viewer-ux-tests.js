@@ -60,7 +60,7 @@ import {
   rememberColumnPayload,
   clearDetachedColumnPayloads,
 } from "../js/board/boardState.js";
-import { boardSpaceFromClient } from "../js/board/hitTest.js";
+import { boardSpaceFromClient, setHitTestCamera } from "../js/board/hitTest.js";
 
 const out = document.getElementById("out");
 const { test, finish, assert, assertEq, assertApprox } = createHarness(out);
@@ -234,7 +234,7 @@ await test("overlayTouchActionForTool allows pan in select mode", () => {
   assertEq(overlayTouchActionForTool("select"), "pan-x pan-y");
   assertEq(overlayTouchActionForTool("draw"), "none");
   assertEq(overlayTouchActionForTool("redact"), "none");
-  assertEq(overlayTouchActionForTool("highlight"), "pan-x pan-y");
+  assertEq(overlayTouchActionForTool("highlight"), "none");
 });
 
 await test("shouldHideSidebarForLibraryHome when library is showing", () => {
@@ -400,16 +400,22 @@ await test("board undo restores closed column via detached payload", () => {
   clearDetachedColumnPayloads();
 });
 
-await test("boardSpaceFromClient ignores page shells", () => {
+await test("boardSpaceFromClient maps client → world through the inverse camera", () => {
   const boardEl = {
+    // Board is a fixed viewport now; scroll offsets must be ignored.
     scrollLeft: 10,
     scrollTop: 20,
     getBoundingClientRect: () => ({ left: 100, top: 50, right: 500, bottom: 400 }),
   };
-  const pt = boardSpaceFromClient(150, 90, boardEl);
-  assertEq(pt.kind, "board");
-  assertEq(pt.x, 60);
-  assertEq(pt.y, 60);
+  const identity = boardSpaceFromClient(150, 90, boardEl);
+  assertEq(identity.kind, "board");
+  assertEq(identity.x, 50, "default camera: client − viewport origin");
+  assertEq(identity.y, 40);
+
+  setHitTestCamera(boardEl, { x: 20, y: 10, scale: 2 });
+  const panned = boardSpaceFromClient(150, 90, boardEl);
+  assertEq(panned.x, 15, "(150 − 100 − 20) / 2");
+  assertEq(panned.y, 15, "(90 − 50 − 10) / 2");
 });
 
 await test("interactive zoom focal scroll keeps cursor content point stable", async () => {

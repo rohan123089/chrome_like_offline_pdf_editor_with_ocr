@@ -119,6 +119,21 @@ Annotate pocket → study sticker → drag a cover → click to reveal. On Downl
 
 Open, drop, or use **More → Convert → HTML → PDF** with `.html` / `.htm` files. The app converts them offline to a multi-page PDF, then you annotate/export like any other PDF. Best with self-contained HTML (inline CSS/images); external relative assets may not resolve from a single file.
 
+## AI Tools
+
+**More → AI Tools** summarizes, explains, translates, answers questions about the document (with page citations), and writes study questions with answers and source pages. The first time it opens, a setup screen offers the engines this device can run and recommends one:
+
+| Engine | Where it runs | Notes |
+| --- | --- | --- |
+| **Ollama** | This computer | Best private answers. Install from [ollama.com](https://ollama.com/download) and `ollama pull llama3.2`. The desktop app starts Ollama hidden when needed. |
+| **Built-in model** (Smart ≈500 MB, Smarter ≈1 GB) | This device | One-time download, then offline. Uses the graphics card through WebGPU when available, otherwise the processor. Desktop keeps models in `%APPDATA%\Offline PDF Editor\ai-models` and runs them in a separate hidden process, so running out of memory can't close the editor. Needs roughly 1.5 GB (Smart) or 2.5 GB (Smarter) of free RAM. |
+| **Online AI** | Google Gemini, OpenAI, Anthropic, OpenRouter, or a custom OpenAI-compatible URL | Bring your own key. Sends document text to that company. It asks once per document, and free Gemini keys let Google use your text, so don't use it for patient or private documents. |
+| **Quick** | This device | Instant, no download. Summaries pick key sentences with TextRank; Ask ranks passages with BM25. |
+
+Change the engine any time from **Using: … · Change** or **AI settings** in the panel. **Auto** tries Ollama, then a downloaded built-in model, then Quick, and never uses Online AI unless you pick it. On desktop, online keys are encrypted with the OS keychain (`safeStorage`) and requests go through the main process.
+
+**Ollama on a PC from a tablet:** AI settings → Ollama → *Use Ollama running on another computer* has the setup steps (`OLLAMA_HOST=0.0.0.0`, a private-network firewall rule) and the warning that Ollama has no password. The Android app reaches `http://` addresses through Capacitor's native HTTP (answers arrive in one piece rather than streaming); `scripts/android-network-config.cjs` allows that cleartext traffic and runs after `cap add` / `cap sync` locally and in CI.
+
 ## Packaging note
 
 `dist/` is not committed and is the only build folder — `Open PDF Editor.bat` creates and refreshes it. After changing source, run the launcher (or `npm run build:app`) so the `.pdf` default picks up the change. To become the Windows default PDF app, pick **Offline PDF Editor** for `.pdf` in Windows Settings (see `docs/default-pdf-opener-notes.md`). Use `npm run dist` if you also want the installer.
@@ -139,6 +154,7 @@ _From brain dump 2026-09-04. Mostly viewer-layer._
 ## Future development
 - [x] **Local AI — keep and extend.** Explicitly liked; needs a little work
 - [x] AI-generated questions from the document, selectable by order: 1st / 2nd / 3rd order
+- [ ] Notability-style study mode: quizzes and flashcards from AI-generated questions _(Generate questions already returns `{ order, type, prompt, answer, choices?, sourcePage, sourceText }`)_
 - [ ] Auto-sticker PDFs and pages
 - [x] Ship as the **default PDF editor on the laptop** — lives locally, no subscription _(plumbing + packaging harden; user still confirms in Windows Settings)_
 - [ ] _Unresolved fragment from the same note: "raindrops on a dusty road" — sticker pack? texture? Needs clarification (Triage §1)_

@@ -1,5 +1,5 @@
 /* Minimal app-shell service worker. Does not cache user PDFs. */
-const CACHE_NAME = "pdf-editor-shell-v1";
+const CACHE_NAME = "pdf-editor-shell-v7";
 const SHELL_URLS = [
   "./",
   "./chrome_like_offline_pdf_editor.html",
@@ -13,6 +13,8 @@ const SHELL_URLS = [
   "./libs/pdf-lib.min.js",
   "./libs/qrcode.min.js",
   "./libs/tesseract.min.js",
+  "./libs/marked.esm.js",
+  "./libs/purify.es.js",
   "./js/app.js",
   "./js/deviceProfile.js",
   "./js/capabilities.js",
@@ -33,8 +35,30 @@ const SHELL_URLS = [
   "./js/core/compare.js",
   "./js/core/security.js",
   "./js/core/ai.js",
+  "./js/core/aiText.js",
+  "./js/core/aiPrompts.js",
+  "./js/core/aiRecommend.js",
+  "./js/core/aiEngines/basic.js",
+  "./js/core/aiEngines/transport.js",
+  "./js/core/aiEngines/ollama.js",
+  "./js/core/aiEngines/online.js",
+  "./js/core/aiEngines/builtin.js",
+  "./js/workers/aiWorker.js",
+  "./js/aiPanel.js",
   "./js/core/secureRedact.js",
   "./js/core/recentPdfs.js",
+  "./js/core/driveSourceTag.js",
+  "./js/home/homeController.js",
+  "./js/home/homeView.js",
+  "./js/home/homeModel.js",
+  "./js/home/homeDb.js",
+  "./js/home/folderSources.js",
+  "./js/home/thumbnails.js",
+  "./js/home/notesStore.js",
+  "./js/home/quickLook.js",
+  "./js/home/quickOpen.js",
+  "./js/home/fileStats.js",
+  "./js/home/textIndex.js",
 ];
 
 self.addEventListener("install", (event) => {

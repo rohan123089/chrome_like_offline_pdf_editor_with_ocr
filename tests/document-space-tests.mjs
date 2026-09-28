@@ -16,7 +16,10 @@ import {
   smoothStroke,
   eraseStrokeNearPoint,
   shapeDrawingFromDrag,
+  constrainShapeEnd,
+  SHAPE_KINDS,
   hitTestStroke,
+  annotationIdsUnderEraser,
 } from "../js/core/inkTools.js";
 import {
   resolvePerfBudgets,
@@ -101,6 +104,38 @@ await test("shapeDrawingFromDrag arrow/ellipse", () => {
   assert(arrow.points.length >= 3);
   const ell = shapeDrawingFromDrag("ellipse", { id: "2", page: 1, stroke: 2 }, { x: 0, y: 0 }, { x: 40, y: 20 });
   assertEq(ell.shape, "ellipse");
+});
+
+await test("shapeDrawingFromDrag covers every shape kind with finite bounds", () => {
+  for (const kind of SHAPE_KINDS) {
+    const d = shapeDrawingFromDrag(kind, { id: kind, page: 1, stroke: 2 }, { x: 10, y: 10 }, { x: 90, y: 50 });
+    assertEq(d.shape, kind);
+    assert(d.points.length >= 2, `${kind} has points`);
+    assert(d.points.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)), `${kind} finite`);
+    assert(d.w > 0 && d.h > 0, `${kind} bounds`);
+  }
+  const rect = shapeDrawingFromDrag("rect", { id: "r", page: 1, stroke: 2 }, { x: 0, y: 0 }, { x: 40, y: 20 });
+  assert(rect.points.length > 5, "straight edges are densified for partial erase");
+});
+
+await test("annotationIdsUnderEraser hits strokes between sample points, not their empty box", () => {
+  const anns = [
+    { id: "line", type: "drawing", page: 1, stroke: 2, x: 0, y: 0, w: 100, h: 100, points: [{ x: 0, y: 0 }, { x: 100, y: 100 }] },
+    { id: "note", type: "text", page: 1, x: 200, y: 200, w: 50, h: 20 },
+    { id: "wm", type: "watermark", page: 1, x: 0, y: 0, w: 600, h: 800 },
+    { id: "other", type: "drawing", page: 2, stroke: 2, points: [{ x: 0, y: 0 }, { x: 100, y: 100 }] },
+  ];
+  assertEq(annotationIdsUnderEraser(anns, 1, { x: 50, y: 52 }, 4).join(), "line");
+  assertEq(annotationIdsUnderEraser(anns, 1, { x: 80, y: 20 }, 4).length, 0, "empty corner of the box is a miss");
+  assertEq(annotationIdsUnderEraser(anns, 1, { x: 220, y: 210 }, 4).join(), "note");
+});
+
+await test("constrainShapeEnd snaps lines to 45° and boxes to squares", () => {
+  const line = constrainShapeEnd("line", { x: 0, y: 0 }, { x: 100, y: 8 });
+  assert(Math.abs(line.y) < 1e-9 && Math.abs(line.x - Math.hypot(100, 8)) < 1e-9);
+  const box = constrainShapeEnd("rect", { x: 0, y: 0 }, { x: -30, y: 10 });
+  assertEq(box.x, -30);
+  assertEq(box.y, 30);
 });
 
 await test("perf budgets expose buffer + cache", () => {

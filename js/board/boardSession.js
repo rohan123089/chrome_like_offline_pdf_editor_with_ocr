@@ -57,10 +57,18 @@ function columnBytesKey(columnId) {
   return `boardColumnBytes:${columnId}`;
 }
 
+const META_DB_KEY = "boardSessionMeta";
+
+/** columnId → pdfBytes buffer already written, so autosave doesn't rewrite every PDF each tick. */
+const writtenBytes = new Map();
+
 /**
  * Persist board metadata + per-column PDF bytes (debounced by caller).
+ * Full meta (items can carry large image data URLs) lives in IndexedDB;
+ * localStorage keeps a copy for synchronous peeks, minus items if over quota.
  */
 export async function persistBoardSession(board) {
+  const previous = peekBoardSessionMeta();
   const meta = {
     mode: "board",
     boardVersion: 2,
@@ -89,13 +97,29 @@ export async function persistBoardSession(board) {
     })),
     savedAt: new Date().toISOString(),
   };
-  localStorage.setItem(META_KEY, JSON.stringify(meta));
+  for (const col of board.columns) {
+    if (!col.pdfBytes || writtenBytes.get(col.id) === col.pdfBytes) continue;
+    await putDb(columnBytesKey(col.id), col.pdfBytes instanceof ArrayBuffer ? col.pdfBytes.slice(0) : col.pdfBytes);
+    writtenBytes.set(col.id, col.pdfBytes);
+  }
+
+  await putDb(META_DB_KEY, meta);
+  try {
+    localStorage.setItem(META_KEY, JSON.stringify(meta));
+  } catch {
+    try {
+      localStorage.setItem(META_KEY, JSON.stringify({ ...meta, items: [], itemsInDb: true }));
+    } catch {
+      /* IndexedDB copy is authoritative */
+    }
+  }
   localStorage.setItem("chromeLikePdf.lastSession", JSON.stringify({ mode: "board", savedAt: meta.savedAt }));
 
-  for (const col of board.columns) {
-    if (col.pdfBytes) {
-      await putDb(columnBytesKey(col.id), col.pdfBytes instanceof ArrayBuffer ? col.pdfBytes.slice(0) : col.pdfBytes);
-    }
+  const liveIds = new Set(board.columns.map((c) => c.id));
+  for (const col of previous?.columns || []) {
+    if (liveIds.has(col.id)) continue;
+    writtenBytes.delete(col.id);
+    await deleteDb(columnBytesKey(col.id)).catch(() => {});
   }
 }
 
@@ -123,16 +147,25 @@ export function lastSessionWasBoard() {
  * @returns {Promise<object|null>} board-like object with pdfBytes filled (no pdfDoc)
  */
 export async function loadBoardSession() {
-  const meta = peekBoardSessionMeta();
-  if (!meta || meta.mode !== "board") return null;
+  const light = peekBoardSessionMeta();
+  if (!light || light.mode !== "board") return null;
+  let meta = light;
+  try {
+    const full = await getDb(META_DB_KEY);
+    if (full?.mode === "board" && String(full.savedAt || "") >= String(light.savedAt || "")) meta = full;
+  } catch {
+    /* fall back to localStorage meta */
+  }
   const columns = [];
   for (const col of meta.columns || []) {
     const bytes = await getDb(columnBytesKey(col.id));
     if (!bytes) continue;
     const arrayBuffer = bytes instanceof ArrayBuffer ? bytes : bytes.buffer;
+    const pdfBytes = arrayBuffer.slice(0);
+    writtenBytes.set(col.id, pdfBytes);
     columns.push({
       ...col,
-      pdfBytes: arrayBuffer.slice(0),
+      pdfBytes,
       pdfDoc: null,
       pageInfo: [],
     });
@@ -159,6 +192,8 @@ export async function clearBoardSession() {
       await deleteDb(columnBytesKey(col.id)).catch(() => {});
     }
   }
+  writtenBytes.clear();
+  await deleteDb(META_DB_KEY).catch(() => {});
   localStorage.removeItem(META_KEY);
 }
 

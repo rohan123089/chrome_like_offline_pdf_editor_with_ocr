@@ -10,7 +10,6 @@ import {
   pushBoardHistory,
   undoBoard,
   redoBoard,
-  normalizeWidthFracs,
   getActiveColumn,
   findItem,
   uid,
@@ -26,8 +25,7 @@ import {
   zoomCameraAtClient,
   clampScale,
   fitCameraToBounds,
-  computeWorldBounds,
-  clientToWorld,
+  computeContentBounds,
 } from "./boardCamera.js";
 import { mountColumnPages } from "./columnRenderer.js";
 import { hitTestBoardPoint, boardSpaceFromClient, attachPointerTracker, setHitTestCamera } from "./hitTest.js";
@@ -35,6 +33,7 @@ import { wireBoardClipboard } from "./clipboard.js";
 import {
   renderBoardChrome,
   rebuildColumns,
+  appendColumnEl,
   applyColumnWidths,
   getColumnElements,
   renderFreeformItems,
@@ -55,7 +54,6 @@ import {
   tiltWidthBoost,
   maxPointStroke,
 } from "../core/stylus.js";
-import { overlayTouchActionForTool } from "../core/viewerUx.js";
 import {
   persistBoardSession,
   loadBoardSession,
@@ -94,6 +92,10 @@ let hooks = null;
 let spaceDown = false;
 let cameraRaf = 0;
 let cameraMoving = false;
+/** Ends the in-progress pointer pan (set while one is active). */
+let activeCameraPanEnd = null;
+let zoomSettleTimer = null;
+let lastMovingFill = 0;
 
 export function isBoardMode() {
   return Boolean(board);
@@ -178,10 +180,13 @@ export async function enterBoardMode({ name = "Untitled board", restore = null }
   unwireClipboard = wireBoardClipboard(rootEl, {
     onPdf: (file, hit) => addPdfFile(file, hit),
     onImage: (payload, hit) => placeImage(payload, hit),
-    getClientPoint: () => ({
-      clientX: board.lastPointer.clientX ?? rootEl.getBoundingClientRect().left + 40,
-      clientY: board.lastPointer.clientY ?? rootEl.getBoundingClientRect().top + 40,
-    }),
+    getClientPoint: () => {
+      // Paste at the cursor when it's over the board; otherwise the viewport centre (never off-screen).
+      const r = rootEl.getBoundingClientRect();
+      const { clientX, clientY } = board.lastPointer || {};
+      const inside = clientX > r.left && clientX < r.right && clientY > r.top && clientY < r.bottom;
+      return inside ? { clientX, clientY } : { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+    },
     shouldIgnore: () => !isBoardMode(),
   });
 
@@ -202,7 +207,7 @@ export async function enterBoardMode({ name = "Untitled board", restore = null }
     if (col.pdfBytes) rememberColumnPayload(col);
   }
   await remountAllColumns();
-  refreshAllOverlays();
+  onBoardToolChanged(hooks?.getTool?.() || "select");
   schedulePersist({ markDirty: false });
   updateBoardStatus();
 }
@@ -256,7 +261,7 @@ function makeViewHandlers() {
     onDragObjectStart: (e, id) => beginObjectDrag(e, id),
     onResizeObjectStart: (e, id) => beginObjectResize(e, id),
     getTool: () => hooks?.getTool?.() || "select",
-    getInteractionMode: () => board?.interactionMode || "select",
+    getInteractionMode: () => (spaceDown ? "hand" : board?.interactionMode || "select"),
     getCameraScale: () => board?.camera?.scale || 1,
     onSelectItem: (id) => {
       board.selectedId = id;
@@ -337,11 +342,15 @@ async function mountOneColumn(col) {
     columnId: col.id,
     onPageInfo: (info) => {
       col.pageInfo = info;
+      // Frame hugs the pages (16px padding each side) so page zoom never spills outside it.
+      const widest = info.reduce((m, p) => Math.max(m, p.width || 0), 0);
+      if (widest > 0) col.width = Math.round(widest + 32);
+      applyColumnWidths(rootEl, board);
       refreshWorldSize(board);
       applyWorldSize(rootEl, board);
     },
+    getCameraScale: () => board?.camera?.scale || 1,
     onOverlayReady: (page, overlay) => wireOverlay(col.id, page, overlay),
-    onVisibleChange: () => renderColumnOverlays(rootEl, board, col.id, makeViewHandlers()),
   });
   columnMounts.set(col.id, mount);
   renderColumnOverlays(rootEl, board, col.id, makeViewHandlers());
@@ -400,8 +409,12 @@ export async function addPdfBytes(pdfName, arrayBuffer, hit = null) {
   board.columns.push(col);
   board.activeColumnId = col.id;
   refreshWorldSize(board);
-  await remountAllColumns();
-  renderFreeformItems(rootEl, board, makeViewHandlers());
+  // Mount only the new PDF — re-rendering every open PDF on each add is slow on big boards.
+  appendColumnEl(rootEl, board, col, makeViewHandlers());
+  applyColumnWidths(rootEl, board);
+  applyWorldSize(rootEl, board);
+  await mountOneColumn(col);
+  col.pdfDoc && columnMounts.get(col.id)?.refreshVisible?.();
   syncBoardEmpty(rootEl, board);
   schedulePersist();
   hooks?.status?.(`Added “${pdfName}” to the board.`);
@@ -417,9 +430,10 @@ async function closeColumn(id) {
   columnMounts.delete(id);
   board.columns = board.columns.filter((c) => c.id !== id);
   if (board.activeColumnId === id) board.activeColumnId = board.columns[0]?.id || null;
-  normalizeWidthFracs(board);
-  await remountAllColumns();
-  renderFreeformItems(rootEl, board, makeViewHandlers());
+  getColumnElements(rootEl, id)?.colEl.remove();
+  applyColumnWidths(rootEl, board);
+  refreshWorldSize(board);
+  applyWorldSize(rootEl, board);
   syncBoardEmpty(rootEl, board);
   schedulePersist();
 }
@@ -508,8 +522,17 @@ function flushCameraDom({ settle = false } = {}) {
   if (!board || !rootEl) return;
   setHitTestCamera(rootEl, board.camera);
   applyCameraDom(rootEl, board);
-  // During pan/zoom motion: only update transform (no raster thrash).
-  if (cameraMoving && !settle) return;
+  const moving = cameraMoving && !settle;
+  rootEl.querySelector("#boardWorld")?.classList.toggle("moving", moving);
+  // During pan/zoom motion: no re-rasterizing, but fill newly exposed blank pages (throttled).
+  if (moving) {
+    const now = performance.now();
+    if (now - lastMovingFill > 90) {
+      lastMovingFill = now;
+      for (const [, m] of columnMounts) m.refreshVisible?.({ moving: true });
+    }
+    return;
+  }
   if (!cameraRaf) {
     cameraRaf = requestAnimationFrame(() => {
       cameraRaf = 0;
@@ -525,7 +548,14 @@ function zoomBoardCamera(factor, clientX, clientY) {
   const cy = Number.isFinite(clientY) ? clientY : rect.top + rect.height / 2;
   const next = clampScale((board.camera.scale || 1) * factor);
   board.camera = zoomCameraAtClient(board.camera, cx, cy, next, rect);
+  // Repeated +/−/Ctrl+wheel steps re-render pages once, after the last step.
+  cameraMoving = true;
   flushCameraDom();
+  clearTimeout(zoomSettleTimer);
+  zoomSettleTimer = setTimeout(() => {
+    cameraMoving = false;
+    flushCameraDom({ settle: true });
+  }, 160);
   schedulePersist({ markDirty: false });
 }
 
@@ -533,10 +563,11 @@ function fitAllCamera({ animate = false } = {}) {
   if (!board || !rootEl) return;
   refreshWorldSize(board);
   applyWorldSize(rootEl, board);
-  const bounds = computeWorldBounds(board);
+  const bounds = computeContentBounds(board);
   const rect = rootEl.getBoundingClientRect();
-  const next = fitCameraToBounds(bounds, rect.width, rect.height, { padding: 56, maxScale: 1.25 });
-  board.camera = next;
+  board.camera = bounds
+    ? fitCameraToBounds(bounds, rect.width, rect.height, { padding: 56, maxScale: 1.25 })
+    : { x: 0, y: 0, scale: 1 };
   flushCameraDom();
   schedulePersist({ markDirty: false });
   updateBoardStatus();
@@ -549,10 +580,14 @@ function toggleHandMode() {
   updateBoardStatus();
 }
 
-function beginCameraPan(event) {
+function beginCameraPan(event, { tapDeselects = false } = {}) {
   if (!board || !rootEl) return;
+  // A second finger becomes a pinch (touch handlers), not a second concurrent pan.
+  if (activeCameraPanEnd) return;
   event.preventDefault();
   const pid = event.pointerId;
+  const startX = event.clientX;
+  const startY = event.clientY;
   let lastX = event.clientX;
   let lastY = event.clientY;
   rootEl.classList.add("board-panning");
@@ -573,6 +608,7 @@ function beginCameraPan(event) {
   };
   const up = (e) => {
     if (e && e.pointerId !== pid) return;
+    activeCameraPanEnd = null;
     rootEl.removeEventListener("pointermove", move);
     rootEl.removeEventListener("pointerup", up);
     rootEl.removeEventListener("pointercancel", up);
@@ -580,32 +616,42 @@ function beginCameraPan(event) {
     cameraMoving = false;
     flushCameraDom({ settle: true });
     schedulePersist({ markDirty: false });
+    if (tapDeselects && e?.type === "pointerup" && Math.hypot(e.clientX - startX, e.clientY - startY) < 6) {
+      board.selectedId = null;
+      board.selectedKind = null;
+      refreshAllOverlays();
+    }
   };
+  activeCameraPanEnd = up;
   rootEl.addEventListener("pointermove", move);
   rootEl.addEventListener("pointerup", up);
   rootEl.addEventListener("pointercancel", up);
 }
 
 function beginObjectDrag(event, columnId) {
-  if (!board || board.interactionMode === "hand") return;
+  if (!board || isPanGesture(event)) return;
   const col = board.columns.find((c) => c.id === columnId);
   if (!col) return;
   event.preventDefault();
   event.stopPropagation();
-  pushBoardHistory(board);
   const pid = event.pointerId;
   const startX = event.clientX;
   const startY = event.clientY;
   const origX = col.x;
   const origY = col.y;
-  const snap = !(event.shiftKey);
   const grid = 24;
+  let moved = false;
   const move = (e) => {
     if (e.pointerId !== pid) return;
     const s = Math.max(board.camera.scale || 1, 0.001);
+    if (!moved) {
+      if (Math.hypot(e.clientX - startX, e.clientY - startY) < 3) return;
+      moved = true;
+      pushBoardHistory(board);
+    }
     let nx = origX + (e.clientX - startX) / s;
     let ny = origY + (e.clientY - startY) / s;
-    if (snap && !e.shiftKey) {
+    if (!e.shiftKey) {
       nx = Math.round(nx / grid) * grid;
       ny = Math.round(ny / grid) * grid;
     }
@@ -617,12 +663,15 @@ function beginObjectDrag(event, columnId) {
     if (e && e.pointerId !== pid) return;
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
+    window.removeEventListener("pointercancel", up);
+    if (!moved) return;
     refreshWorldSize(board);
     applyWorldSize(rootEl, board);
     schedulePersist();
   };
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
+  window.addEventListener("pointercancel", up);
 }
 
 function beginObjectResize(event, columnId) {
@@ -632,8 +681,14 @@ function beginObjectResize(event, columnId) {
   const pid = event.pointerId;
   const startX = event.clientX;
   const origW = col.width || 520;
+  let resized = false;
   const move = (e) => {
     if (e.pointerId !== pid) return;
+    if (!resized) {
+      if (Math.abs(e.clientX - startX) < 3) return;
+      resized = true;
+      pushBoardHistory(board);
+    }
     const s = Math.max(board.camera.scale || 1, 0.001);
     col.width = Math.max(240, origW + (e.clientX - startX) / s);
     applyColumnWidths(rootEl, board);
@@ -642,6 +697,8 @@ function beginObjectResize(event, columnId) {
     if (e && e.pointerId !== pid) return;
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
+    window.removeEventListener("pointercancel", up);
+    if (!resized) return;
     // Remount pages at new display width: scale pageZoom so content fits width roughly
     const info0 = col.pageInfo?.[0];
     if (info0?.width && col.width) {
@@ -658,6 +715,7 @@ function beginObjectResize(event, columnId) {
   };
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
+  window.addEventListener("pointercancel", up);
 }
 
 function wireBoardCamera() {
@@ -702,9 +760,10 @@ function wireBoardCamera() {
       syncBoardModeChrome();
       event.preventDefault();
     }
-    if (event.key === "h" || event.key === "H") toggleHandMode();
-    if (event.key === "v" || event.key === "V") setBoardInteractionMode("select");
-    if (event.key === "0") fitAllCamera({ animate: true });
+    const plain = !event.ctrlKey && !event.metaKey && !event.altKey;
+    if (plain && (event.key === "h" || event.key === "H")) toggleHandMode();
+    if (plain && (event.key === "v" || event.key === "V")) setBoardInteractionMode("select");
+    if (plain && event.key === "0") fitAllCamera({ animate: true });
     if (event.key === "+" || event.key === "=") zoomBoardCamera(1.12);
     if (event.key === "-" || event.key === "_") zoomBoardCamera(1 / 1.12);
     if (board.selectedKind === "item" && board.selectedId && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
@@ -723,14 +782,27 @@ function wireBoardCamera() {
   };
   const onKeyUp = (event) => {
     if (event.code === "Space") {
+      // A focused toolbar button would otherwise "click" on Space release after a pan.
+      if (isBoardMode() && !event.target?.closest?.("input,textarea,[contenteditable=true]")) {
+        event.preventDefault();
+      }
       spaceDown = false;
       syncBoardModeChrome();
     }
+  };
+  // Alt-tab while holding Space never delivers keyup; don't leave the board stuck in pan mode.
+  const onBlur = () => {
+    if (!spaceDown) return;
+    spaceDown = false;
+    syncBoardModeChrome();
   };
   const onTouchStart = (event) => {
     if (!isBoardMode() || !board) return;
     for (const t of event.changedTouches) touches.set(t.identifier, { x: t.clientX, y: t.clientY });
     if (touches.size === 2) {
+      // The first finger may already have started a stroke or a pan; the pinch takes over.
+      cancelActiveBoardInk();
+      activeCameraPanEnd?.();
       const pts = [...touches.values()];
       pinchStartDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
       pinchStartScale = board.camera.scale || 1;
@@ -774,7 +846,9 @@ function wireBoardCamera() {
   rootEl.addEventListener("touchcancel", onTouchEnd);
   window.addEventListener("keydown", onKeyDown);
   window.addEventListener("keyup", onKeyUp);
+  window.addEventListener("blur", onBlur);
   return () => {
+    window.removeEventListener("blur", onBlur);
     rootEl.removeEventListener("wheel", onWheel);
     rootEl.removeEventListener("touchstart", onTouchStart);
     rootEl.removeEventListener("touchmove", onTouchMove);
@@ -804,9 +878,13 @@ export function setBoardSourcePath(path) {
 /**
  * Build PDF bytes for Save (same button as single-doc).
  */
-export async function exportBoardPdfBytes() {
+/**
+ * @param {{ buildColumnBytes: Function, buildPaperBytes: Function }} builders full-fidelity page bakers from the app
+ */
+export async function exportBoardPdfBytes(builders) {
   if (!board) throw new Error("No board open.");
-  return buildBoardPdfBytes(board);
+  cancelActiveBoardInk();
+  return buildBoardPdfBytes(board, builders);
 }
 
 export { fitAllCamera, toggleHandMode, zoomBoardCamera };
@@ -866,8 +944,8 @@ function placeFreeform(hit, partial, id = uid()) {
   const y = hit?.kind === "board" ? hit.y : board.lastPointer.y || 40;
   const item = cleanBoardItem({
     id,
-    x: Math.max(0, x - (partial.w || 40) / 4),
-    y: Math.max(0, y - (partial.h || 40) / 4),
+    x: x - (partial.w || 40) / 4,
+    y: y - (partial.h || 40) / 4,
     ...partial,
   });
   if (!item) return;
@@ -910,13 +988,46 @@ function placeWithTool(tool, hit) {
   }
 }
 
+function isPanGesture(event) {
+  return event.button === 1 || spaceDown || board?.interactionMode === "hand";
+}
+
+/** One finger in Select mode moves the paper (like any touch canvas); items handle their own drags first. */
+function isTouchSelectPan(event) {
+  return event.pointerType === "touch" && (hooks?.getTool?.() || "select") === "select";
+}
+
+/**
+ * App tool changed while on the board: leave Hand mode so the tool actually works, drop any
+ * half-drawn stroke, and re-render overlays (text boxes are editable only in some tools).
+ */
+export function onBoardToolChanged(tool) {
+  if (!board || !rootEl) return;
+  cancelActiveBoardInk();
+  if (tool !== "select" && board.interactionMode === "hand") {
+    board.interactionMode = "select";
+    syncBoardModeChrome();
+  }
+  const crosshair = ["draw", "highlight", "redact", "sticker", "formtext", "formcheck", "sigfield", "shape", "erase"];
+  rootEl.classList.toggle("board-crosshair", crosshair.includes(tool));
+  refreshAllOverlays();
+}
+
 function onBoardPointerDown(event) {
   if (!board || !isBoardMode()) return;
-  if (event.button === 1 || spaceDown || board.interactionMode === "hand") {
+  // Buttons must stay clickable in Hand mode: pointer capture would retarget the click.
+  if (event.button !== 1 && event.target.closest("button, .boardCamToolbar, .boardEmptyActions, .boardColResize")) {
+    return;
+  }
+  if (isPanGesture(event)) {
     beginCameraPan(event);
     return;
   }
-  if (event.target.closest(".ann") || event.target.closest(".boardColumnChrome") || event.target.closest(".boardCamToolbar")) {
+  if (event.target.closest(".ann") || event.target.closest(".boardColumnChrome")) {
+    return;
+  }
+  if (isTouchSelectPan(event)) {
+    beginCameraPan(event, { tapDeselects: true });
     return;
   }
   if (event.target.closest(".overlay")) return;
@@ -951,13 +1062,12 @@ function onBoardPointerDown(event) {
 }
 
 function wireOverlay(columnId, page, overlay) {
-  overlay.style.touchAction = overlayTouchActionForTool(hooks?.getTool?.() || "select");
+  // The board has no native scroll: touch pans/pinches are handled here, never by the browser.
+  overlay.style.touchAction = "none";
   overlay.addEventListener("pointerdown", (event) => {
     if (event.target !== overlay) return;
-    if (event.button === 1 || spaceDown || board.interactionMode === "hand") {
-      beginCameraPan(event);
-      return;
-    }
+    // Let the board root own panning so the gesture isn't started twice.
+    if (isPanGesture(event) || isTouchSelectPan(event)) return;
     if (!shouldAcceptInkPointer(event)) return;
     if (event.pointerType === "pen") {
       cancelActiveBoardInk();
@@ -1268,24 +1378,43 @@ function refreshAllOverlays() {
   renderFreeformItems(rootEl, board, makeViewHandlers());
 }
 
+/** Columns that need a fresh page mount (added/removed, re-zoomed, rotated). */
+function columnMountSignature(b) {
+  return b.columns.map((c) => `${c.id}:${c.zoom}:${c.rotation || 0}`).join("|");
+}
+
 export function boardUndo() {
   if (!board) return false;
+  cancelActiveBoardInk();
+  const before = columnMountSignature(board);
   const ok = undoBoard(board);
-  if (ok) remountAfterHistoryChange();
+  if (ok) remountAfterHistoryChange(before);
   return ok;
 }
 
 export function boardRedo() {
   if (!board) return false;
+  cancelActiveBoardInk();
+  const before = columnMountSignature(board);
   const ok = redoBoard(board);
-  if (ok) remountAfterHistoryChange();
+  if (ok) remountAfterHistoryChange(before);
   return ok;
 }
 
-async function remountAfterHistoryChange() {
+async function remountAfterHistoryChange(beforeSignature = null) {
   const gen = boardGeneration;
   const boardRef = board;
   if (!boardRef) return;
+  if (beforeSignature !== null && beforeSignature === columnMountSignature(boardRef)) {
+    // Only annotations/items/poses changed — re-rasterizing every PDF would flash the board.
+    applyColumnWidths(rootEl, boardRef);
+    refreshWorldSize(boardRef);
+    applyWorldSize(rootEl, boardRef);
+    refreshAllOverlays();
+    syncBoardEmpty(rootEl, boardRef);
+    schedulePersist();
+    return;
+  }
   for (const col of boardRef.columns) {
     if (col.pdfBytes && !col.pdfDoc) {
       try {

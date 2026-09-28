@@ -24,6 +24,8 @@ const NODE_SUITES = [
   { name: "document-space", file: "tests/document-space-tests.mjs" },
   { name: "workflow-bug-hunt", file: "tests/workflow-bug-hunt-tests.mjs" },
   { name: "zoom-tile-regression", file: "tests/zoom-tile-regression-tests.mjs" },
+  { name: "home-model", file: "tests/home-model-tests.mjs" },
+  { name: "ai-engines", file: "tests/ai-engines-tests.mjs" },
 ];
 
 const SUITES = [

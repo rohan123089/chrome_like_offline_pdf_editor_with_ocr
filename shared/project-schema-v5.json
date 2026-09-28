@@ -39,7 +39,7 @@
               }
             }
           },
-          "shape": { "enum": ["arrow", "ellipse"] },
+          "shape": { "enum": ["line", "arrow", "doublearrow", "rect", "ellipse", "triangle", "diamond", "star"] },
           "stroke": { "type": "number" },
           "fontSize": { "type": "number" },
           "color": { "type": "string" },

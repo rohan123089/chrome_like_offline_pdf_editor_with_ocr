@@ -292,11 +292,13 @@ export function resolveProjectMerge(localProject, driveProject) {
  */
 export function overlayTouchActionForTool(tool) {
   const t = String(tool || "select");
-  if (t === "draw" || t === "arrow" || t === "ellipse" || t === "erase") return "none";
+  if (t === "draw" || t === "shape" || t === "arrow" || t === "ellipse" || t === "erase") return "none";
   if (t === "redact" || t === "sticker" || t === "formtext" || t === "formcheck" || t === "sigfield") {
     return "none";
   }
-  if (t === "highlight" || t === "changetext") return "pan-x pan-y";
+  // Highlight draws freeform strokes with pen/touch, so it can't hand drags to panning.
+  if (t === "highlight") return "none";
+  if (t === "changetext") return "pan-x pan-y";
   // select, text, note, image, signature — allow native pan/scroll
   return "pan-x pan-y";
 }

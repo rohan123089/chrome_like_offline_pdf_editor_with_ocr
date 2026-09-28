@@ -127,6 +127,7 @@ const REQUIRED_TOOLS = [
   "highlight",
   "redact",
   "draw",
+  "shape",
   "erase",
   "image",
   "signature",
@@ -237,7 +238,9 @@ await test("inventory: editor HTML reachable", async () => {
   assert(html.includes('id="exportSignPkgBtn"'));
   assert(html.includes('id="shareDriveBtn"'));
   assert(html.includes('id="stickerExportModal"'));
-  assert(html.includes('id="driveLibraryGrid"'));
+  assert(html.includes('id="homeBrowser"'));
+  assert(html.includes('id="homeContent"'));
+  assert(html.includes('id="homePathBar"'));
   assert(html.includes('id="driveTab"'));
   assert(html.includes('id="recentTab"'));
   assert(html.includes('id="recentSidebarList"'));

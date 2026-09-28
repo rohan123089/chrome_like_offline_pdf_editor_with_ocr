@@ -76,8 +76,13 @@ export function renderBoardChrome(root, board, handlers = {}) {
 export function applyCameraDom(root, board) {
   const world = root.querySelector("#boardWorld");
   if (!world || !board?.camera) return;
-  world.style.transform = cameraTransformStyle(board.camera);
+  world.style.transform = cameraTransformStyle(board.camera, window.devicePixelRatio || 1);
   world.style.transformOrigin = "0 0";
+  // Dot grid lives on the viewport so the paper is infinite in every direction.
+  const s = board.camera.scale || 1;
+  const cell = 24 * s;
+  root.style.backgroundSize = `${cell}px ${cell}px`;
+  root.style.backgroundPosition = `${board.camera.x || 0}px ${board.camera.y || 0}px`;
 }
 
 export function applyWorldSize(root, board) {
@@ -113,8 +118,14 @@ export function rebuildColumns(root, board, handlers = {}) {
   const objects = root.querySelector("#boardObjects");
   if (!objects) return;
   objects.innerHTML = "";
+  board.columns.forEach((col) => appendColumnEl(root, board, col, handlers));
+}
 
-  board.columns.forEach((col) => {
+/** Build one PDF object's frame (chrome + empty pages host) without touching the others. */
+export function appendColumnEl(root, board, col, handlers = {}) {
+  const objects = root.querySelector("#boardObjects");
+  if (!objects) return;
+  {
     const colEl = document.createElement("section");
     colEl.className = `boardColumn${col.id === board.activeColumnId ? " active" : ""}`;
     colEl.dataset.columnId = col.id;
@@ -165,7 +176,7 @@ export function rebuildColumns(root, board, handlers = {}) {
       e.stopPropagation();
       handlers.onResizeObjectStart?.(e, col.id);
     });
-  });
+  }
 }
 
 /** @deprecated */
@@ -211,8 +222,8 @@ export function renderFreeformItems(root, board, handlers = {}) {
       onChange: (patch) => handlers.onItemChange?.(item.id, patch),
     });
     el.addEventListener("pointerdown", (e) => {
+      if (isPanPointer(e, handlers)) return;
       e.stopPropagation();
-      if ((handlers.getInteractionMode?.() || "select") === "hand") return;
       handlers.onSelectItem?.(item.id);
       if ((handlers.getTool?.() || "select") === "select") {
         beginDrag(e, el, item, {
@@ -230,11 +241,19 @@ export function renderFreeformItems(root, board, handlers = {}) {
 export function renderColumnOverlays(root, board, columnId, handlers = {}) {
   const col = board.columns.find((c) => c.id === columnId);
   if (!col) return;
+  const byPage = new Map();
+  for (const a of col.annotations) {
+    if (!byPage.has(a.page)) byPage.set(a.page, []);
+    byPage.get(a.page).push(a);
+  }
   const overlays = root.querySelectorAll(`.overlay[data-column="${CSS.escape(columnId)}"]`);
   overlays.forEach((overlay) => {
-    overlay.innerHTML = "";
     const page = Number(overlay.dataset.page);
-    for (const annotation of col.annotations.filter((a) => a.page === page)) {
+    const pageAnns = byPage.get(page) || [];
+    // Big PDFs: most pages have no annotations — don't churn their DOM on every refresh.
+    if (!pageAnns.length && !overlay.firstChild) return;
+    overlay.innerHTML = "";
+    for (const annotation of pageAnns) {
       const layout = annotationToLayout(annotation, col.zoom || 1);
       const el = document.createElement("div");
       el.className = `ann ${layout.type}${annotation.id === board.selectedId && board.selectedKind === "annotation" ? " selected" : ""}`;
@@ -251,8 +270,8 @@ export function renderColumnOverlays(root, board, columnId, handlers = {}) {
         onChange: (patch) => handlers.onAnnotationChange?.(columnId, annotation.id, patch),
       });
       el.addEventListener("pointerdown", (e) => {
+        if (isPanPointer(e, handlers)) return;
         e.stopPropagation();
-        if ((handlers.getInteractionMode?.() || "select") === "hand") return;
         const tool = handlers.getTool?.() || "select";
         const textEditTools = new Set(["select", "text", "note", "changetext", "formtext"]);
         const editable =
@@ -324,6 +343,11 @@ export function renderColumnOverlays(root, board, columnId, handlers = {}) {
   });
 }
 
+/** Hand mode, held Space, or middle button: let the event bubble to the board so it pans. */
+function isPanPointer(event, handlers) {
+  return event.button === 1 || (handlers.getInteractionMode?.() || "select") === "hand";
+}
+
 function paintAnnotationContent(el, annotation, { selected, tool, onChange }) {
   if (annotation.type === "text" || annotation.type === "note" || annotation.type === "changetext") {
     el.style.color = annotation.color || "#111827";
@@ -380,7 +404,19 @@ function paintAnnotationContent(el, annotation, { selected, tool, onChange }) {
     const base = annotation.stroke || 3;
     const pts = annotation.points;
     const color = annotation.color || "#111827";
-    if (pts.length === 1) {
+    if (annotation.highlighter) {
+      svg.style.opacity = String(annotation.opacity ?? 0.38);
+      el.style.mixBlendMode = "multiply";
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      const d = pts.map((p, i) => `${i ? "L" : "M"}${p.x - ox},${p.y - oy}`).join(" ");
+      path.setAttribute("d", pts.length === 1 ? `${d} l0.01,0` : d);
+      path.setAttribute("fill", "none");
+      path.setAttribute("stroke", color);
+      path.setAttribute("stroke-width", String(base));
+      path.setAttribute("stroke-linecap", "round");
+      path.setAttribute("stroke-linejoin", "round");
+      svg.append(path);
+    } else if (pts.length === 1) {
       const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
       const w = strokeWidthForPressure(base, pts[0].p ?? 0.5);
       circle.setAttribute("cx", String(pts[0].x - ox));
