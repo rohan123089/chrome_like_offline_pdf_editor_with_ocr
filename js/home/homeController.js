@@ -22,6 +22,7 @@ import {
   jumpChip,
   statusDots,
   textHitRow,
+  showFolderPicker,
 } from "./homeView.js";
 import {
   listRoots,
@@ -45,13 +46,27 @@ import {
   absPathFor,
   watchRoots,
   startWatching,
+  statRootFile,
   FolderPermissionError,
+  readNoteImage,
+  vaultIndexRawFor,
+  openVaultNoteInObsidian,
+  canChangeFiles,
+  canChangeFolders,
+  canMoveBetween,
+  moveRootEntries,
+  deleteRootEntries,
+  rootEntryInfo,
 } from "./folderSources.js";
-import { thumbKey, peekThumb, requestThumb, cancelThumb, peekNoteMeta, requestNoteMeta } from "./thumbnails.js";
+import { buildVaultIndex, resolveInIndex } from "../core/vaultLinks.js";
+import { studyFileName } from "../core/studyDeck.js";
+import { quickStudyCounts } from "../studyStore.js";
+import { thumbKey, peekThumb, requestThumb, cancelThumb, peekNoteMeta, requestNoteMeta, preloadThumbMemo, renameThumbKeys, dropThumbKeys } from "./thumbnails.js";
+import { reconcileChildren, keyed, carryThumbnail } from "./reconcile.js";
 import { createQuickLook } from "./quickLook.js";
 import { createQuickOpen } from "./quickOpen.js";
-import { loadStats, getStats, onStatsChange, noteFingerprint, localFingerprints, allStats, updateStats } from "./fileStats.js";
-import { configureTextIndex, syncRootText, searchText, scannedDocs, ocrDocuments, onTextIndexChange, textIndexProgress } from "./textIndex.js";
+import { loadStats, getStats, onStatsChange, noteFingerprint, localFingerprints, allStats, updateStats, movedRel, renameStatsKeys, dropStatsKeys } from "./fileStats.js";
+import { configureTextIndex, syncRootText, searchText, scannedDocs, ocrDocuments, onTextIndexChange, textIndexProgress, renameTextKeys, dropTextKeys } from "./textIndex.js";
 import { ocrAvailable } from "../ocr.js";
 import { readSourceTag } from "../core/driveSourceTag.js";
 
@@ -120,7 +135,11 @@ function inTextField(target) {
  *   status: (message: string) => void,
  *   addToBoard: (root: object, file: object) => Promise<unknown>,
  *   isModalOpen: () => boolean,
+ *   beforeFileOps?: (paths: string[]) => Promise<void>,
+ *   fileMoved?: (move: { fromPath: string, toPath: string, isDir: boolean, toRoot: object, toRel: string, handle?: object }) => void,
+ *   fileDeleted?: (gone: { path: string, isDir: boolean }) => void,
  * }} hooks
+ *   `beforeFileOps` saves open documents under those paths before Home moves or deletes them.
  */
 export function initHome(hooks) {
   const $ = (id) => document.getElementById(id);
@@ -148,6 +167,13 @@ export function initHome(hooks) {
   /** thumbKey → { root, file } for cards currently on screen */
   const thumbTargets = new Map();
   let selectedRel = null;
+  /** Extra files picked with Ctrl/Shift-click; `selectedRel` (the previewed one) counts as picked too. */
+  const picked = new Set();
+  let pickAnchor = null;
+  let modifierPress = false;
+  /** What's being dragged out of Home: { rootId, rels, dirs } */
+  let dragging = null;
+  let fileOpBusy = false;
   let query = "";
   let layout = "wide";
   let visible = false;
@@ -175,6 +201,12 @@ export function initHome(hooks) {
   let indexedDocs = 0;
   /** Running "make scanned PDFs searchable" job: { rootId, cancelled, text } */
   let batchOcr = null;
+  /** Times the file area was actually rebuilt (tests count these). */
+  let contentRenders = 0;
+  let scanCount = 0;
+  let lastContentSig = "";
+  let statsRev = 0;
+  let styleRev = 0;
 
   /* ---------- folder colors ---------- */
 
@@ -194,6 +226,7 @@ export function initHome(hooks) {
     } catch {
       /* best-effort */
     }
+    styleRev += 1;
     render();
   }
 
@@ -262,7 +295,23 @@ export function initHome(hooks) {
     entry.tree = merged.tree;
     entry.index = model.indexTree(entry.tree);
     entry.cloudCount = merged.cloudCount;
+    entry.rev = (entry.rev || 0) + 1;
     flatFiles.delete(root.id);
+  }
+
+  /** Cheap fingerprint of what a scan found (names, sizes, dates), to skip no-op re-renders. */
+  function treeStamp(node) {
+    if (!node) return "";
+    let h = 0;
+    const mix = (s) => {
+      for (let i = 0; i < s.length; i += 1) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0;
+    };
+    (function walk(n) {
+      mix(`d${n.rel || ""}`);
+      for (const f of n.files || []) mix(`${f.rel}|${f.size}|${f.mtime}`);
+      for (const d of n.dirs || []) walk(d);
+    })(node);
+    return String(h);
   }
 
   function countsOf(node) {
@@ -337,6 +386,8 @@ export function initHome(hooks) {
     if (entry.scanning) return entry.scanning;
     const fresh = entry.tree && Date.now() - entry.scannedAt < RESCAN_MIN_MS;
     if (fresh && !force && !(entry.error && interactive)) return undefined;
+    const before = `${treeStamp(entry.base)}|${entry.error ? String(entry.error?.message || entry.error) : ""}`;
+    scanCount += 1;
     entry.scanning = (async () => {
       try {
         applyScan(root, entry, await scanRoot(root, { interactive }));
@@ -346,15 +397,98 @@ export function initHome(hooks) {
         entry.error = error;
       } finally {
         entry.scanning = null;
-        if (currentRootId() === root.id) renderMain();
-        renderPlaces();
+        const after = `${treeStamp(entry.base)}|${entry.error ? String(entry.error?.message || entry.error) : ""}`;
+        if (after !== before) {
+          if (currentRootId() === root.id) renderMain();
+          renderPlaces();
+        } else if (currentRootId() === root.id && visible) {
+          renderStatus();
+        }
       }
     })();
     if (currentRootId() === root.id) renderStatus();
     return entry.scanning;
   }
 
+  /**
+   * Files whose contents changed (size/date) without anything being added or removed: update
+   * them in the tree and redraw just their cards. Falls back to a rescan when a file is new or
+   * gone. `updates`: [{ rel, size, mtime }] — size/mtime omitted = look them up.
+   */
+  async function patchFiles(root, updates) {
+    const entry = trees.get(root.id);
+    if (!entry?.base || !entry.baseIndex) return;
+    const changed = [];
+    for (const u of updates) {
+      const folder = entry.baseIndex.get(model.parentRel(u.rel));
+      const file = folder?.files.find((f) => f.rel === u.rel);
+      const info = u.size != null && u.mtime != null ? u : await statRootFile(root, u.rel);
+      if (!file || !info) {
+        ensureTree(root, { force: true });
+        return;
+      }
+      if (file.size === info.size && file.mtime === info.mtime) continue;
+      file.size = info.size;
+      file.mtime = info.mtime;
+      changed.push(u.rel);
+    }
+    if (!changed.length) return;
+    remerge(root, entry);
+    if (visible && currentRootId() === root.id) refreshFileItems(root, changed);
+  }
+
+  /** Redraw the cards/rows of these files in place (their thumbnail stays until the new one is ready). */
+  function refreshFileItems(root, rels) {
+    const entry = trees.get(root.id);
+    for (const rel of rels) {
+      const file = findFile(entry, rel);
+      const old = fileNodeFor(rel);
+      if (!file || !old) continue;
+      const oldKey = old.querySelector(".homeThumb[data-key]")?.dataset.key || "";
+      const target = thumbTargets.get(oldKey);
+      const showFolder = Boolean(target?.showFolder);
+      const placed = { ...file, dirRel: target?.file?.dirRel || "" };
+      const key = thumbKey(root.id, placed);
+      const opts = {
+        thumbKey: key,
+        thumb: peekThumb(key),
+        noteMeta: model.isNoteName(file.name) ? peekNoteMeta(key) : null,
+        selected: isSelected(rel),
+        showFolder,
+        tintName: null,
+        stats: statsOf(root, file),
+      };
+      const next = keyed(old.classList.contains("homeRow") ? fileRow(placed, opts) : fileCard(placed, opts), old.dataset.rkey || `file:${root.id}|${rel}`);
+      const badge = old.querySelector(".homeStudyBadge");
+      if (badge) next.querySelector(".homeCardMeta, .homeRowNameLine")?.append(" ", badge);
+      carryThumbnail(old, next);
+      const hadFocus = old.contains(document.activeElement);
+      old.replaceWith(next);
+      if (hadFocus) next.focus({ preventScroll: true });
+      thumbTargets.delete(oldKey);
+      thumbTargets.set(key, { root, file: placed, showFolder });
+      const box = next.querySelector(".homeThumb[data-key]:not(.loaded):not(.noimg)");
+      if (box && thumbObserver) thumbObserver.observe(box);
+    }
+    if (selectedRel && rels.includes(selectedRel)) renderPreview();
+  }
+
   /* ---------- thumbnails ---------- */
+
+  /** Swap a thumbnail in once it's decoded; fade only when the card had no picture yet. */
+  function showThumbImage(box, url) {
+    const img = el("img", { src: url, alt: "", draggable: "false" });
+    const swap = () => {
+      if (!box.isConnected && !box.parentNode) return;
+      const hadPicture = Boolean(box.querySelector("img"));
+      if (!hadPicture) img.classList.add("fadeIn");
+      box.replaceChildren(img);
+      delete box.dataset.staleImg;
+      box.classList.add("loaded");
+    };
+    if (typeof img.decode === "function") img.decode().then(swap, swap);
+    else swap();
+  }
 
   function applyThumb(key, thumb) {
     const target = thumbTargets.get(key);
@@ -362,9 +496,11 @@ export function initHome(hooks) {
       delete box.dataset.loading;
       if (!thumb) continue;
       if (thumb.url) {
-        box.replaceChildren(el("img", { src: thumb.url, alt: "", draggable: "false" }));
         box.classList.add("loaded");
+        showThumbImage(box, thumb.url);
       } else {
+        box.replaceChildren(iconSpan("doc", "homeThumbIco"));
+        delete box.dataset.staleImg;
         box.classList.add("noimg");
       }
       const card = box.closest(".homeCard");
@@ -413,7 +549,7 @@ export function initHome(hooks) {
   function loadThumb(key) {
     const target = thumbTargets.get(key);
     if (!target || target.file.cloud) return;
-    if (model.isMdName(target.file.name)) {
+    if (model.isNoteName(target.file.name)) {
       loadNoteMeta(target.root, target.file, key).then((meta) => applyNote(key, meta));
       return;
     }
@@ -445,6 +581,29 @@ export function initHome(hooks) {
       )
     : null;
 
+  const studyCounts = new Map();
+
+  /** "Study 5/12" on a PDF whose "- Study.md" sits next to it (counts come from the note's frontmatter). */
+  function addStudyBadge(item, root, study) {
+    const host = item.querySelector(".homeCardMeta, .homeRowNameLine");
+    if (!host) return;
+    const badge = el("span", { class: "homeStudyBadge", text: "Study", title: study.name });
+    host.append(" ", badge);
+    const key = `${root.id}:${study.rel}:${study.mtime || 0}`;
+    const show = (counts) => {
+      if (counts) badge.textContent = `Study ${counts.mastered}/${counts.total}`;
+      if (counts) badge.title = `${counts.mastered} of ${counts.total} questions mastered · ${study.name}`;
+    };
+    if (studyCounts.has(key)) return show(studyCounts.get(key));
+    readRootText(root, study.rel, { maxBytes: 2048 })
+      .then((r) => {
+        const counts = quickStudyCounts(r.text);
+        studyCounts.set(key, counts);
+        show(counts);
+      })
+      .catch(() => {});
+  }
+
   function observeThumbs() {
     if (!thumbObserver) return;
     thumbObserver.disconnect();
@@ -453,12 +612,25 @@ export function initHome(hooks) {
 
   /* ---------- opening ---------- */
 
+  function obsidianFor(root, file) {
+    return model.isMdName(file.name) && canOpenInObsidian(root);
+  }
+
+  /** Notes open in the app's note view; Obsidian is the fallback, then Quick Look. */
   async function openNote(root, file) {
-    if (!canOpenInObsidian(root)) {
-      hooks.status("Notes open in Obsidian from the desktop app — showing a preview instead.");
+    if (canViewInApp(root)) {
+      await viewNote(root, file);
+      return;
+    }
+    if (!obsidianFor(root, file)) {
+      hooks.status("Notes open in the desktop app — showing a preview instead.");
       openQuickLook(root, file, null);
       return;
     }
+    await openNoteInObsidian(root, file);
+  }
+
+  async function openNoteInObsidian(root, file) {
     try {
       const via = await openInObsidian(root, file.rel);
       hooks.status(via === "obsidian" ? `Opened “${model.displayName(file.name)}” in Obsidian.` : `Obsidian isn't installed — opened “${file.name}” with the default app.`);
@@ -467,8 +639,25 @@ export function initHome(hooks) {
     }
   }
 
+  function canViewInApp(root) {
+    return Boolean(hooks.viewNote) && (root.kind === "electron" || root.kind === "handle");
+  }
+
+  /** Read a note in the app's own note view (outline, links, images) instead of Obsidian. */
+  async function viewNote(root, file) {
+    try {
+      if (root.kind === "electron") await hooks.viewNote({ path: absPathFor(root, file.rel), name: file.name });
+      else {
+        const read = await readRootText(root, file.rel, { interactive: true });
+        await hooks.viewNote({ text: read.text, name: file.name });
+      }
+    } catch (error) {
+      hooks.handleError(error, `Could not open ${file.name}.`);
+    }
+  }
+
   function openLocal(root, file) {
-    if (model.isMdName(file.name)) {
+    if (model.isNoteName(file.name)) {
       openNote(root, file);
       return;
     }
@@ -486,8 +675,8 @@ export function initHome(hooks) {
 
   function openLabel(root, file) {
     if (file.cloud) return "Download and open";
-    if (!model.isMdName(file.name)) return "Open";
-    return canOpenInObsidian(root) ? "Open in Obsidian" : "Close";
+    if (!model.isNoteName(file.name)) return "Open";
+    return canViewInApp(root) ? "Open" : obsidianFor(root, file) ? "Open in Obsidian" : "Close";
   }
 
   function addToBoard(root, file) {
@@ -546,10 +735,28 @@ export function initHome(hooks) {
       const rel = model.resolveWikilink(target, allFilesOf(root), fromRel);
       return rel ? findFile(trees.get(root.id), rel) : null;
     },
+    resolveOutside: async (root, target, fromRel) => {
+      const raw = await vaultIndexRawFor(root, fromRel).catch(() => null);
+      if (!raw) return false;
+      const index = buildVaultIndex(raw);
+      const note = resolveInIndex(index, target, model.parentRel(raw.pdfRel));
+      if (!note) return false;
+      const rootAbs = absPathFor(root, "").replace(/\\/g, "/").toLowerCase();
+      const noteAbs = `${raw.vaultRoot.replace(/\\/g, "/")}/${note.path}`;
+      if (noteAbs.toLowerCase().startsWith(`${rootAbs}/`)) {
+        const inRoot = findFile(trees.get(root.id), noteAbs.slice(rootAbs.length + 1));
+        if (inRoot) return inRoot;
+      }
+      const via = await openVaultNoteInObsidian(raw.vaultRoot, note.path);
+      hooks.status(via === "obsidian" ? `Opened “${note.title}” in Obsidian.` : `Opened “${note.title}” with the default app.`);
+      return true;
+    },
+    readImage: (root, noteRel, src) => readNoteImage(root, noteRel, src),
     openFile: (root, file) => {
-      if (model.isMdName(file.name) && !canOpenInObsidian(root)) return;
+      if (model.isNoteName(file.name) && !obsidianFor(root, file) && !canViewInApp(root)) return;
       openLocal(root, file);
     },
+    openPdfAt: (root, file, page) => openHit(root, file, page, ""),
     addToBoard,
     openLabel,
     openExternal: (url) => openExternalUrl(url).catch(() => hooks.status("Couldn't open that link.")),
@@ -601,7 +808,7 @@ export function initHome(hooks) {
           });
         }
         for (const f of node.files) {
-          const isNote = model.isMdName(f.name);
+          const isNote = model.isNoteName(f.name);
           const meta = isNote ? peekNoteMeta(thumbKey(root.id, f)) : null;
           const stats = statsOf(root, f);
           const used = model.frecencyScore(stats?.opens, now);
@@ -722,7 +929,7 @@ export function initHome(hooks) {
       const rel = currentLocation(root);
       if (!rel || file.rel.startsWith(`${rel}/`)) p += 500;
     }
-    if (model.isMdName(file.name)) p += 50;
+    if (model.isNoteName(file.name)) p += 50;
     return p;
   }
 
@@ -738,7 +945,7 @@ export function initHome(hooks) {
 
   function openHit(root, file, page, q) {
     if (!file) return;
-    if (model.isMdName(file.name)) {
+    if (model.isNoteName(file.name)) {
       openNote(root, file);
       return;
     }
@@ -1074,7 +1281,7 @@ export function initHome(hooks) {
 
   function goPlace(place) {
     ui.place = place;
-    selectedRel = null;
+    clearSelection();
     setQuery("", { render: false });
     validatePlace();
     saveUi();
@@ -1103,7 +1310,7 @@ export function initHome(hooks) {
       if (!root) return;
       startWatching(root);
       ui.place = `root:${root.id}`;
-      selectedRel = null;
+      clearSelection();
       saveUi();
       render({ slide: true });
       await ensureTree(root, { force: true, interactive: true });
@@ -1179,7 +1386,7 @@ export function initHome(hooks) {
       out.push(
         el(
           "span",
-          { class: `homeCrumb${isCurrent ? " current" : ""}`, style: tintStyle(item.name, style) },
+          { class: `homeCrumb${isCurrent ? " current" : ""}`, style: tintStyle(item.name, style), dataset: { rel: item.rel } },
           el("button", {
             type: "button",
             class: "homeCrumbName",
@@ -1315,7 +1522,7 @@ export function initHome(hooks) {
     const root = currentRoot();
     if (!root) return;
     ui.locations[root.id] = rel;
-    selectedRel = null;
+    clearSelection();
     setQuery("", { render: false });
     saveUi();
     renderMain({ slide: true });
@@ -1372,7 +1579,7 @@ export function initHome(hooks) {
       if (!entry.tree) return [msg];
       parts.push(msg);
     }
-    if (!entry?.tree) return [skeletonCards(10)];
+    if (!entry?.tree) return [keyed(skeletonCards(10), "skeleton")];
 
     const rel = currentLocation(root);
     const node = entry.index.get(rel) || entry.tree;
@@ -1381,33 +1588,38 @@ export function initHome(hooks) {
     const mode = viewModeFor(root, rel);
 
     if (entry.truncated) {
-      parts.push(el("div", { class: "homeBanner", text: "This folder is very large — showing the first 20,000 files." }));
+      parts.push(keyed(el("div", { class: "homeBanner", text: "This folder is very large — showing the first 20,000 files." }), "banner"));
     }
 
     if (!q && !deep && node.dirs.length) {
       const jump = jumpBackInSection(root, node);
-      if (jump) parts.push(jump);
+      if (jump) parts.push(keyed(jump, "jump"));
     }
 
     const dirs = (q ? matchingFoldersBelow(node, q) : deep ? [] : node.dirs).filter((d) => countOf(d) > 0);
     if (dirs.length) {
       const dense = dirs.length > model.DENSE_FOLDER_MIN;
-      parts.push(sectionHead(q ? "Matching folders" : "Folders", String(dirs.length)));
+      parts.push(keyed(sectionHead(q ? "Matching folders" : "Folders", String(dirs.length)), "head:folders"));
       parts.push(
-        el(
-          "div",
-          { class: `homeFolders${dense ? " dense" : ""}` },
-          dirs.map((d) => {
-            const chain = q ? { node: d, label: d.name } : model.compactChain(d);
-            const tile = folderTile(chain.node, { label: chain.label, dense, style: styleFor(root.id, chain.node.rel), ...countsOf(chain.node) });
-            if (q && d.rel.includes("/")) tile.title = d.rel.split("/").join(" / ");
-            return tile;
-          }),
+        keyed(
+          el(
+            "div",
+            { class: `homeFolders${dense ? " dense" : ""}` },
+            dirs.map((d) => {
+              const chain = q ? { node: d, label: d.name } : model.compactChain(d);
+              const tile = folderTile(chain.node, { label: chain.label, dense, style: styleFor(root.id, chain.node.rel), ...countsOf(chain.node) });
+              if (q && d.rel.includes("/")) tile.title = d.rel.split("/").join(" / ");
+              return keyed(tile, `dir:${chain.node.rel}`);
+            }),
+          ),
+          "folders",
+          { box: true },
         ),
       );
     }
 
     let files = deep ? model.collectDeep(node) : node.files.map((f) => ({ ...f, dirRel: "" }));
+    const studyFiles = new Map(files.filter((f) => /\s-\sStudy\.md$/i.test(f.name)).map((f) => [f.rel.toLowerCase(), f]));
     files = model.filterFiles(model.filterByKind(files, ui.kind), q);
     const groups = model.groupFiles(files, { sort: ui.sort, deep });
     renderedGroups = groups;
@@ -1426,25 +1638,30 @@ export function initHome(hooks) {
 
     if (files.length) {
       const label = q ? "Matching names" : deep ? `${files.length} ${noun} in this folder and below` : null;
-      if (!groups.some((g) => g.label) || label) parts.push(sectionHead(label || "Files", label && !q ? null : String(files.length)));
+      if (!groups.some((g) => g.label) || label) parts.push(keyed(sectionHead(label || "Files", label && !q ? null : String(files.length)), "head:files"));
       for (const group of groups) {
-        const box = el("section", { class: "homeGroup", dataset: { group: group.key } });
+        const box = keyed(el("section", { class: "homeGroup", dataset: { group: group.key } }), `group:${group.key}`, { box: true });
         const soleGroup = groups.length === 1 && group.key === "dir:";
-        if (group.label && !soleGroup) box.append(el("div", { class: `homeGroupHead${group.letter ? " letter" : ""}`, text: group.label }));
-        const container = el("div", { class: mode === "list" ? "homeList" : "homeGrid" });
+        if (group.label && !soleGroup) box.append(keyed(el("div", { class: `homeGroupHead${group.letter ? " letter" : ""}`, text: group.label }), "groupHead"));
+        const container = keyed(el("div", { class: mode === "list" ? "homeList" : "homeGrid" }), `items:${mode}`, { box: true });
         for (const file of group.files) {
           const key = thumbKey(root.id, file);
           thumbTargets.set(key, { root, file, showFolder: deep && !group.key.startsWith("dir:") });
           const opts = {
             thumbKey: key,
             thumb: peekThumb(key),
-            noteMeta: model.isMdName(file.name) ? peekNoteMeta(key) : null,
-            selected: file.rel === selectedRel,
+            noteMeta: model.isNoteName(file.name) ? peekNoteMeta(key) : null,
+            selected: isSelected(file.rel),
             showFolder: deep && !group.key.startsWith("dir:"),
             tintName: null,
             stats: statsOf(root, file),
           };
-          container.append(mode === "list" ? fileRow(file, opts) : fileCard(file, opts));
+          const item = mode === "list" ? fileRow(file, opts) : fileCard(file, opts);
+          if (studyFiles.size && model.isPdfName(file.name)) {
+            const study = studyFiles.get(`${model.parentRel(file.rel) ? `${model.parentRel(file.rel)}/` : ""}${studyFileName(file.name)}`.toLowerCase());
+            if (study) addStudyBadge(item, root, study);
+          }
+          container.append(keyed(item, `file:${root.id}|${file.rel}`));
         }
         box.append(container);
         parts.push(box);
@@ -1476,7 +1693,7 @@ export function initHome(hooks) {
     for (const { file, lastOpenedAt } of files) {
       const key = thumbKey(root.id, file);
       const stats = statsOf(root, file);
-      const isNote = model.isMdName(file.name);
+      const isNote = model.isNoteName(file.name);
       const where = file.dirRel ? file.dirRel.split("/").pop() : "";
       chips.push(
         jumpChip({
@@ -1758,9 +1975,21 @@ export function initHome(hooks) {
     return [sectionHead("Boards"), el("div", { class: "homeGrid" }, cards)];
   }
 
-  function renderContent({ slide = false } = {}) {
+  /** Everything the file area of a pinned folder shows; null for places that always redraw. */
+  function contentSignature(root, key) {
+    if (!root) return null;
+    const entry = trees.get(root.id);
+    const rel = currentLocation(root);
+    return [key, entry?.rev || 0, entry?.error ? 1 : 0, statsRev, styleRev, selectedRel || "", viewModeFor(root, rel), layout].join("\u0001");
+  }
+
+  function renderContent({ slide = false, passive = false } = {}) {
     const root = currentRoot();
     const key = root ? `${ui.place}|${currentLocation(root)}|${ui.deep}|${ui.sort}|${ui.kind}|${query}` : `${ui.place}|${query}`;
+    const sig = contentSignature(root, key);
+    if (passive && sig && sig === lastContentSig && content.childElementCount) return false;
+    lastContentSig = sig || "";
+    contentRenders += 1;
     const keepScroll = key === lastContentKey ? content.scrollTop : 0;
     let parts;
     renderedGroups = [];
@@ -1775,8 +2004,8 @@ export function initHome(hooks) {
     }
     const focused = document.activeElement;
     const focusedRel = focused && content.contains(focused) ? focused.dataset?.rel : null;
-    content.replaceChildren(...parts.filter(Boolean));
-    content.scrollTop = keepScroll;
+    reconcileChildren(content, parts);
+    if (content.scrollTop !== keepScroll) content.scrollTop = keepScroll;
     if (focusedRel != null && key === lastContentKey) {
       const again = [...content.querySelectorAll(NAV_ITEM_SEL)].find((n) => n.dataset.rel === focusedRel);
       (again || content).focus({ preventScroll: true });
@@ -1802,6 +2031,7 @@ export function initHome(hooks) {
     if (!showPane) {
       preview.replaceChildren();
       delete preview.dataset.key;
+      delete preview.dataset.rel;
       return;
     }
     const entry = trees.get(root.id);
@@ -1810,6 +2040,7 @@ export function initHome(hooks) {
     const file = findFile(entry, selectedRel);
     if (!file) {
       delete preview.dataset.key;
+      delete preview.dataset.rel;
       const name = rel ? model.baseName(rel) : root.name;
       const style = styleFor(root.id, rel);
       preview.replaceChildren(
@@ -1826,7 +2057,8 @@ export function initHome(hooks) {
     }
     const key = thumbKey(root.id, file);
     preview.dataset.key = key;
-    if (model.isMdName(file.name)) {
+    if (model.isNoteName(file.name)) {
+      delete preview.dataset.rel;
       renderNotePreview(root, file, key);
       return;
     }
@@ -1856,7 +2088,17 @@ export function initHome(hooks) {
         { class: `homePreviewThumb homeThumb${thumb?.url ? " loaded" : ""}`, dataset: { key } },
         thumb?.url ? el("img", { src: thumb.url, alt: "" }) : iconSpan("doc", "homeThumbIco"),
       );
+      // Same file redrawn (stats, rescan, autosave): keep its picture instead of re-decoding it.
+      const prevImg = preview.dataset.rel === file.rel ? preview.querySelector(".homePreviewThumb img") : null;
+      const newImg = thumbBox.querySelector("img");
+      if (prevImg && newImg && newImg.getAttribute("src") === prevImg.getAttribute("src")) {
+        newImg.replaceWith(prevImg);
+      } else if (prevImg && !newImg) {
+        thumbBox.replaceChildren(prevImg);
+        thumbBox.dataset.staleImg = "1";
+      }
     }
+    preview.dataset.rel = file.rel;
     const dots = statusDots(file, stats, "homeDots inline homePreviewDots");
     preview.replaceChildren(
       thumbBox,
@@ -1906,7 +2148,7 @@ export function initHome(hooks) {
         "dl",
         { class: "homePreviewFacts" },
         el("dt", { text: "Kind" }),
-        el("dd", { text: "Markdown note" }),
+        el("dd", { text: model.isTextName(file.name) ? "Text file" : "Markdown note" }),
         el("dt", { text: "Modified" }),
         el("dd", { text: file.mtime ? new Date(file.mtime).toLocaleString() : "—" }),
         el("dt", { text: "Size" }),
@@ -1915,11 +2157,12 @@ export function initHome(hooks) {
       el(
         "div",
         { class: "homePreviewActions" },
-        canOpenInObsidian(root) ? actionButton("Open in Obsidian", () => openNote(root, file), true) : null,
-        actionButton("Quick Look", () => openQuickLook(root, file, paper), !canOpenInObsidian(root)),
+        canViewInApp(root) ? actionButton("Open", () => viewNote(root, file), true) : null,
+        obsidianFor(root, file) ? actionButton("Open in Obsidian", () => openNoteInObsidian(root, file), !canViewInApp(root)) : null,
+        actionButton("Quick Look", () => openQuickLook(root, file, paper), !obsidianFor(root, file) && !canViewInApp(root)),
         canShowInFolder() ? actionButton("Show in Explorer", () => showInFolder(root, file.rel)) : null,
       ),
-      canOpenInObsidian(root) ? null : el("div", { class: "homePreviewHint", text: "Opening notes in Obsidian needs the desktop app." }),
+      canViewInApp(root) || obsidianFor(root, file) ? null : el("div", { class: "homePreviewHint", text: "Opening notes needs the desktop app." }),
     );
     if (!meta) {
       loadNoteMeta(root, file, key).then((loaded) => {
@@ -1932,13 +2175,60 @@ export function initHome(hooks) {
     }
   }
 
+  function isSelected(rel) {
+    return rel != null && (rel === selectedRel || picked.has(rel));
+  }
+
+  function selectedRels() {
+    return [...new Set([selectedRel, ...picked])].filter((rel) => rel != null);
+  }
+
+  function clearSelection() {
+    selectedRel = null;
+    picked.clear();
+    pickAnchor = null;
+  }
+
+  function paintSelection() {
+    for (const node of content.querySelectorAll(FILE_ITEM_SEL)) node.classList.toggle("selected", isSelected(node.dataset.rel));
+    renderPreview();
+  }
+
   function select(rel) {
     selectedRel = rel;
-    for (const node of content.querySelectorAll(".homeCard.selected, .homeRow.selected")) node.classList.remove("selected");
-    for (const node of content.querySelectorAll(`[data-rel="${CSS.escape(rel)}"]`)) {
-      if (node.classList.contains("homeCard") || node.classList.contains("homeRow")) node.classList.add("selected");
+    picked.clear();
+    pickAnchor = rel;
+    paintSelection();
+  }
+
+  /** Ctrl-click: add or remove one file; the last one added is the previewed one. */
+  function togglePick(rel) {
+    if (isSelected(rel)) {
+      picked.delete(rel);
+      if (selectedRel === rel) selectedRel = [...picked].pop() ?? null;
+      picked.delete(selectedRel);
+    } else {
+      if (selectedRel != null) picked.add(selectedRel);
+      selectedRel = rel;
     }
-    renderPreview();
+    pickAnchor = rel;
+    paintSelection();
+  }
+
+  /** Shift-click: every file on screen between the anchor and this one. */
+  function rangePick(rel) {
+    const rels = [...content.querySelectorAll(FILE_ITEM_SEL)].map((n) => n.dataset.rel);
+    const a = rels.indexOf(pickAnchor ?? selectedRel);
+    const b = rels.indexOf(rel);
+    if (a < 0 || b < 0) {
+      select(rel);
+      return;
+    }
+    picked.clear();
+    for (const r of rels.slice(Math.min(a, b), Math.max(a, b) + 1)) picked.add(r);
+    selectedRel = rel;
+    picked.delete(rel);
+    paintSelection();
   }
 
   /* ---------- status ---------- */
@@ -1967,9 +2257,22 @@ export function initHome(hooks) {
 
   /* ---------- render ---------- */
 
-  function renderMain({ slide = false } = {}) {
+  /** `passive`: a background refresh (rescan, stats) — skipped when nothing it shows changed. */
+  function renderMain({ slide = false, passive = false } = {}) {
     if (!visible) return;
     syncDriveCopies();
+    if (passive && contentSignature(currentRoot(), null) !== null) {
+      const drew = renderContent({ passive: true });
+      if (drew === false) {
+        renderStatus();
+        return;
+      }
+      renderHeader();
+      renderPathRow();
+      renderPreview();
+      renderStatus();
+      return;
+    }
     renderHeader();
     renderPathRow();
     renderContent({ slide });
@@ -1992,7 +2295,7 @@ export function initHome(hooks) {
     }
   }
 
-  function updateLayout() {
+  function updateLayout({ draw = true } = {}) {
     const w = rootEl.clientWidth;
     if (!w) return;
     const next = w >= WIDE_MIN ? "wide" : w >= MEDIUM_MIN ? "medium" : "narrow";
@@ -2000,7 +2303,7 @@ export function initHome(hooks) {
       layout = next;
       rootEl.dataset.layout = next;
       if (next !== "narrow") setPlacesOpen(false);
-      renderMain();
+      if (draw) renderMain();
     } else {
       fitPathBar();
     }
@@ -2045,9 +2348,16 @@ export function initHome(hooks) {
     const root = currentRoot();
     const file = root && findFile(trees.get(root.id), card.dataset.rel);
     if (!file) return;
-    if (layout === "wide") select(file.rel);
+    if (event.ctrlKey || event.metaKey) togglePick(file.rel);
+    else if (event.shiftKey) rangePick(file.rel);
+    else if (layout === "wide") select(file.rel);
+    else if (picked.size) select(file.rel);
     else openLocal(root, file);
   });
+  // A Ctrl/Shift-click focuses the card before the click lands; that focus mustn't reset the selection.
+  content.addEventListener("pointerdown", (event) => {
+    modifierPress = event.ctrlKey || event.metaKey || event.shiftKey;
+  }, true);
 
   content.addEventListener("dblclick", (event) => {
     const card = cardFromEvent(event);
@@ -2077,7 +2387,8 @@ export function initHome(hooks) {
   function noteFocused(node) {
     const file = fileOfItem(node);
     if (!file) return;
-    if (layout === "wide" && selectedRel !== file.rel) select(file.rel);
+    if (layout === "wide" && selectedRel !== file.rel && !modifierPress) select(file.rel);
+    modifierPress = false;
     schedulePreload(currentRoot(), file);
   }
 
@@ -2164,6 +2475,30 @@ export function initHome(hooks) {
     }
     const item = currentItem();
     const root = currentRoot();
+    if (k === "Delete" && root && !mod && !event.altKey && !event.shiftKey) {
+      const targets = item?.matches(".homeFolder[data-rel]")
+        ? [{ rel: item.dataset.rel, isDir: true }]
+        : opTargets(root, item?.matches(FILE_ITEM_SEL) ? item.dataset.rel : selectedRel);
+      if (!targets.length) return;
+      event.preventDefault();
+      deleteItems(root, targets);
+      return;
+    }
+    if (mod && !event.altKey && !event.shiftKey && k.toLowerCase() === "a" && root) {
+      const rels = [...content.querySelectorAll(FILE_ITEM_SEL)].map((n) => n.dataset.rel);
+      if (!rels.length) return;
+      event.preventDefault();
+      if (!rels.includes(selectedRel)) selectedRel = item?.matches(FILE_ITEM_SEL) ? item.dataset.rel : rels[0];
+      picked.clear();
+      for (const rel of rels) if (rel !== selectedRel) picked.add(rel);
+      paintSelection();
+      return;
+    }
+    if (k === "Escape" && picked.size) {
+      event.preventDefault();
+      select(selectedRel);
+      return;
+    }
     if (k === "Enter") {
       if (!item || event.altKey) return;
       if (item.classList.contains("homeHit")) {
@@ -2253,23 +2588,89 @@ export function initHome(hooks) {
   });
 
   content.addEventListener("dragstart", (event) => {
-    const card = cardFromEvent(event);
     const root = currentRoot();
+    const folder = event.target.closest?.(".homeFolder[data-rel]");
+    if (folder) {
+      if (!root || !event.dataTransfer || !canChangeFolders(root)) {
+        event.preventDefault();
+        return;
+      }
+      dragging = { rootId: root.id, rels: [folder.dataset.rel], dirs: true };
+      event.dataTransfer.setData(DRAG_TYPE, JSON.stringify({ rootId: root.id, rels: dragging.rels, dirs: true }));
+      event.dataTransfer.setData("text/plain", model.baseName(folder.dataset.rel));
+      event.dataTransfer.effectAllowed = "move";
+      rootEl.classList.add("movingFiles");
+      return;
+    }
+    const card = cardFromEvent(event);
     const file = card && root && findFile(trees.get(root.id), card.dataset.rel);
-    if (!file || !model.isPdfName(file.name) || !event.dataTransfer) {
+    const isPdf = Boolean(file && model.isPdfName(file.name));
+    const movable = Boolean(file && !file.cloud && canChangeFiles(root));
+    if (!file || !event.dataTransfer || (!isPdf && !movable)) {
       event.preventDefault();
       return;
     }
-    event.dataTransfer.setData(DRAG_TYPE, JSON.stringify({ rootId: root.id, rel: file.rel }));
+    const rels = movable ? opTargets(root, file.rel).map((t) => t.rel) : [];
+    dragging = { rootId: root.id, rels, dirs: false, pdf: isPdf };
+    event.dataTransfer.setData(DRAG_TYPE, JSON.stringify({ rootId: root.id, rel: isPdf ? file.rel : "", rels }));
     event.dataTransfer.setData("text/plain", file.name);
-    event.dataTransfer.effectAllowed = "copy";
-    rootEl.classList.add("dragging");
+    event.dataTransfer.effectAllowed = !movable ? "copy" : isPdf ? "copyMove" : "move";
+    if (isPdf) rootEl.classList.add("dragging");
+    if (movable) rootEl.classList.add("movingFiles");
   });
-  content.addEventListener("dragend", () => rootEl.classList.remove("dragging"));
+  content.addEventListener("dragend", endDrag);
+
+  function endDrag() {
+    dragging = null;
+    rootEl.classList.remove("dragging", "movingFiles");
+    for (const node of rootEl.querySelectorAll(".moveTarget")) node.classList.remove("moveTarget");
+  }
+
+  /** The folder under the pointer that the dragged files could move into, or null. */
+  function moveDropTarget(event) {
+    if (!dragging?.rels.length || !event.dataTransfer?.types?.includes(DRAG_TYPE)) return null;
+    const node = event.target.closest?.('.homeFolder[data-rel], .homeCrumb[data-rel], .homePlace[data-place^="root:"]');
+    if (!node) return null;
+    const fromRoot = getRoot(dragging.rootId);
+    const destRoot = node.dataset.place ? getRoot(node.dataset.place.slice(5)) : currentRoot();
+    const destRel = node.dataset.place ? "" : node.dataset.rel;
+    if (!fromRoot || !destRoot || !canMoveBetween(fromRoot, destRoot)) return null;
+    const same = fromRoot.id === destRoot.id;
+    const useful = dragging.rels.some((rel) => !(same && (model.parentRel(rel) === destRel || (dragging.dirs && movedRel(destRel, rel, rel) != null))));
+    return useful ? { node, fromRoot, destRoot, destRel } : null;
+  }
+
+  function onMoveDragOver(event) {
+    const target = moveDropTarget(event);
+    if (!target) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    target.node.classList.add("moveTarget");
+  }
+
+  function onMoveDragLeave(event) {
+    const node = event.target.closest?.(".moveTarget");
+    if (node && !node.contains(event.relatedTarget)) node.classList.remove("moveTarget");
+  }
+
+  function onMoveDrop(event) {
+    const target = moveDropTarget(event);
+    if (!target) return;
+    event.preventDefault();
+    const { rels, dirs } = dragging;
+    endDrag();
+    moveItems(target.fromRoot, rels.map((rel) => ({ rel, isDir: dirs })), target.destRoot, target.destRel);
+  }
+
+  for (const zone of [content, pathBar, placesList]) {
+    zone.addEventListener("dragover", onMoveDragOver);
+    zone.addEventListener("dragleave", onMoveDragLeave);
+    zone.addEventListener("drop", onMoveDrop);
+  }
 
   function boardsDropTarget(event) {
     const target = event.target.closest?.('[data-place="boards"]');
-    return target && event.dataTransfer?.types?.includes(DRAG_TYPE) ? target : null;
+    return target && event.dataTransfer?.types?.includes(DRAG_TYPE) && dragging?.pdf !== false && !dragging?.dirs ? target : null;
   }
   placesList.addEventListener("dragover", (event) => {
     const target = boardsDropTarget(event);
@@ -2299,6 +2700,306 @@ export function initHome(hooks) {
     if (file) addToBoard(root, file);
   });
 
+  /* ---------- move / delete ---------- */
+
+  /** Local files an action applies to: the whole selection when `rel` is part of it, else just `rel`. */
+  function opTargets(root, rel) {
+    if (rel == null) return [];
+    const entry = trees.get(root.id);
+    const rels = isSelected(rel) ? selectedRels() : [rel];
+    return rels
+      .map((r) => findFile(entry, r))
+      .filter((f) => f && !f.cloud)
+      .map((f) => ({ rel: f.rel, isDir: false }));
+  }
+
+  function opBlockReason(root, targets) {
+    if (targets.some((t) => t.isDir)) return canChangeFolders(root) ? "" : "Moving and deleting folders needs the desktop app.";
+    return canChangeFiles(root) ? "" : "This browser can't change files in this folder.";
+  }
+
+  /** Each target plus the "<name> - Study.md" sitting next to it; a selected study file rides along with its PDF. */
+  function withCompanions(root, targets) {
+    const entry = trees.get(root.id);
+    const items = targets.map((t) => {
+      if (t.isDir || !model.isPdfName(t.rel)) return { ...t, companions: [] };
+      const parent = model.parentRel(t.rel);
+      const study = `${parent ? `${parent}/` : ""}${studyFileName(model.baseName(t.rel))}`;
+      return { ...t, companions: entry?.baseIndex?.get(parent)?.files.some((f) => f.rel === study) ? [study] : [] };
+    });
+    const riders = new Set(items.flatMap((i) => i.companions));
+    return items.filter((i) => !riders.has(i.rel));
+  }
+
+  function affectedEntries(root, items) {
+    return items.flatMap((i) => [i.rel, ...i.companions].map((rel) => ({ root, rel, path: absPathFor(root, rel) || "", isDir: rel === i.rel && i.isDir })));
+  }
+
+  function nameList(names) {
+    const shown = names.slice(0, 6).map((n) => `• ${n}`);
+    if (names.length > shown.length) shown.push(`…and ${names.length - shown.length} more`);
+    return shown.join("\n");
+  }
+
+  function contentsText(info) {
+    if (!info.files && !info.folders) return "nothing";
+    const parts = [];
+    if (info.files) parts.push(`${info.truncated ? "more than " : ""}${info.files.toLocaleString()} file${info.files === 1 ? "" : "s"}`);
+    if (info.folders) parts.push(`${info.folders.toLocaleString()} folder${info.folders === 1 ? "" : "s"}`);
+    return parts.join(" in ");
+  }
+
+  /** A scan that started before the change would bring the old listing back, so wait it out first. */
+  async function rescan(root) {
+    await trees.get(root.id)?.scanning?.catch?.(() => {});
+    await ensureTree(root, { force: true });
+  }
+
+  /** Colors and view modes of a moved folder (and the folders inside it) follow it; no `toRootId` drops them. */
+  function moveFolderPrefs(fromRootId, fromRel, toRootId, toRel) {
+    let changed = false;
+    for (const map of [styles, ui.views]) {
+      for (const key of Object.keys(map)) {
+        if (!key.startsWith(`${fromRootId}:`)) continue;
+        const next = movedRel(key.slice(fromRootId.length + 1), fromRel, toRel || "");
+        if (next == null) continue;
+        if (toRootId) map[`${toRootId}:${next}`] = map[key];
+        delete map[key];
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    try {
+      localStorage.setItem(STYLES_KEY, JSON.stringify(styles));
+    } catch {
+      /* best-effort */
+    }
+    saveUi();
+    styleRev += 1;
+  }
+
+  async function forgetMoved(fromRoot, toRoot, move) {
+    const { rel, toRel, isDir } = move;
+    await Promise.all(
+      [renameStatsKeys, renameTextKeys, renameThumbKeys].map((fn) => fn(fromRoot.id, rel, toRoot.id, toRel).catch(() => {})),
+    );
+    if (isDir) moveFolderPrefs(fromRoot.id, rel, toRoot.id, toRel);
+    try {
+      hooks.fileMoved?.({
+        fromRoot,
+        fromRel: rel,
+        fromPath: move.fromPath || absPathFor(fromRoot, rel) || "",
+        toRoot,
+        toRel,
+        toPath: move.toPath || absPathFor(toRoot, toRel) || "",
+        isDir: Boolean(isDir),
+        handle: move.handle || null,
+      });
+    } catch (error) {
+      console.warn("[home] fileMoved hook failed", error);
+    }
+  }
+
+  async function forgetDeleted(root, gone) {
+    await Promise.all([dropStatsKeys, dropTextKeys, dropThumbKeys].map((fn) => fn(root.id, gone.rel).catch(() => {})));
+    if (gone.isDir) moveFolderPrefs(root.id, gone.rel, null, null);
+    try {
+      hooks.fileDeleted?.({ root, rel: gone.rel, path: gone.path || absPathFor(root, gone.rel) || "", isDir: Boolean(gone.isDir) });
+    } catch (error) {
+      console.warn("[home] fileDeleted hook failed", error);
+    }
+  }
+
+  function unselect(rels) {
+    for (const rel of rels) picked.delete(rel);
+    if (rels.includes(selectedRel)) selectedRel = null;
+  }
+
+  function failureText(failed, verb) {
+    if (!failed.length) return "";
+    const first = failed[0];
+    const more = failed.length > 1 ? ` (and ${failed.length - 1} more)` : "";
+    return `Couldn't ${verb} “${model.baseName(first.rel)}”${more}: ${first.error || "unknown error"}`;
+  }
+
+  async function deleteItems(root, targets) {
+    if (fileOpBusy || !targets.length) return;
+    const blocked = opBlockReason(root, targets);
+    if (blocked) {
+      hooks.status(blocked);
+      return;
+    }
+    const items = withCompanions(root, targets);
+    const desktop = root.kind === "electron";
+    const names = items.map((i) => model.baseName(i.rel));
+    const companions = items.flatMap((i) => i.companions);
+    const notes = [];
+    if (companions.length) {
+      notes.push(
+        companions.length === 1 && items.length === 1
+          ? `Its study notes (“${model.baseName(companions[0])}”) go with it.`
+          : `${companions.length} study note file${companions.length === 1 ? "" : "s"} go with them.`,
+      );
+    }
+    for (const dir of items.filter((i) => i.isDir)) {
+      const info = await rootEntryInfo(root, dir.rel).catch(() => null);
+      if (info?.exists) notes.push(`“${model.baseName(dir.rel)}” holds ${contentsText(info)}, all deleted with it.`);
+    }
+    const what = items.length === 1 ? `“${names[0]}”` : `these ${items.length} items`;
+    const body = [items.length > 1 ? nameList(names) : "", notes.join("\n")].filter(Boolean).join("\n\n");
+    const message = desktop
+      ? `Move ${what} to the Recycle Bin?${body ? `\n\n${body}` : ""}\n\nTo undo, restore ${items.length === 1 && !companions.length ? "it" : "them"} from the Recycle Bin.`
+      : `Delete ${what} for good?${body ? `\n\n${body}` : ""}\n\nThis can't be undone: the browser deletes files permanently, not to the Recycle Bin.`;
+    if (!window.confirm(message)) return;
+
+    const order = navItems().map((n) => n.dataset.rel);
+    const focusAt = order.findIndex((rel) => items.some((i) => i.rel === rel));
+    const hadFocus = content.contains(document.activeElement);
+    const entries = affectedEntries(root, items);
+    fileOpBusy = true;
+    try {
+      await hooks.beforeFileOps?.(entries);
+      const results = await deleteRootEntries(root, entries.map((e) => e.rel));
+      const done = results.filter((r) => r.ok);
+      for (const r of done) {
+        const entry = entries.find((e) => e.rel === r.rel);
+        await forgetDeleted(root, { rel: r.rel, path: r.path || entry?.path, isDir: r.isDir ?? entry?.isDir });
+      }
+      unselect(done.map((r) => r.rel));
+      await rescan(root);
+      const failed = results.filter((r) => !r.ok);
+      const mainDone = done.filter((r) => items.some((i) => i.rel === r.rel));
+      const doneText = !mainDone.length
+        ? ""
+        : desktop
+          ? `Moved ${mainDone.length === 1 ? `“${model.baseName(mainDone[0].rel)}”` : `${mainDone.length} items`} to the Recycle Bin.`
+          : `Deleted ${mainDone.length === 1 ? `“${model.baseName(mainDone[0].rel)}”` : `${mainDone.length} items`}.`;
+      hooks.status([doneText, failureText(failed, "delete")].filter(Boolean).join(" "));
+      if (focusAt >= 0 && hadFocus && currentRootId() === root.id) {
+        const now = navItems();
+        focusItem(now[Math.min(focusAt, now.length - 1)]);
+      }
+    } catch (error) {
+      hooks.handleError(error, "Couldn't delete that.");
+    } finally {
+      fileOpBusy = false;
+    }
+  }
+
+  function numberedExample(name) {
+    const dot = name.lastIndexOf(".");
+    return dot > 0 ? `${name.slice(0, dot)} (2)${name.slice(dot)}` : `${name} (2)`;
+  }
+
+  async function moveItems(root, targets, destRoot, destRel) {
+    if (fileOpBusy || !targets.length || !destRoot) return;
+    const blocked = opBlockReason(root, targets) || (canMoveBetween(root, destRoot) ? "" : "Files can't be moved between those folders here.");
+    if (blocked) {
+      hooks.status(blocked);
+      return;
+    }
+    const same = root.id === destRoot.id;
+    const usable = targets.filter((t) => !(same && (model.parentRel(t.rel) === destRel || (t.isDir && movedRel(destRel, t.rel, t.rel) != null))));
+    const destName = destRel ? model.baseName(destRel) : destRoot.name;
+    if (!usable.length) {
+      hooks.status(`Already in “${destName}”.`);
+      return;
+    }
+    const items = withCompanions(root, usable);
+    const request = (list, onConflict) => moveRootEntries(root, list.map(({ rel, companions }) => ({ rel, companions })), destRoot, destRel, { onConflict });
+    fileOpBusy = true;
+    try {
+      await hooks.beforeFileOps?.(affectedEntries(root, items));
+      let results = await request(items, "ask");
+      const taken = results.filter((r) => r.exists);
+      if (taken.length) {
+        const one = taken.length === 1;
+        const keepBoth = window.confirm(
+          `${one ? `“${taken[0].name}” is` : `${taken.length} of these are`} already in “${destName}”.\n\n` +
+            `OK keeps both: the moved ${one ? "one gets" : "ones get"} a number, like “${numberedExample(taken[0].name || "file.pdf")}”.\n` +
+            `Cancel leaves ${one ? "it" : "them"} where ${one ? "it is" : "they are"}. Nothing is overwritten either way.`,
+        );
+        if (keepBoth) {
+          const retry = await request(items.filter((i) => taken.some((t) => t.rel === i.rel)), "rename");
+          results = results.map((r) => (r.exists ? retry.find((x) => x.rel === r.rel) || r : r));
+        }
+      }
+      const done = results.filter((r) => r.ok);
+      for (const r of done) {
+        await forgetMoved(root, destRoot, r);
+        for (const c of r.companions || []) await forgetMoved(root, destRoot, { ...c, isDir: false });
+      }
+      unselect(done.map((r) => r.rel));
+      await Promise.all([rescan(root), same ? null : rescan(destRoot)]);
+      const failed = results.filter((r) => !r.ok && !r.exists);
+      const skipped = results.filter((r) => r.exists).length;
+      const doneText = done.length
+        ? `Moved ${done.length === 1 ? `“${model.baseName(done[0].toRel)}”` : `${done.length} items`} to “${destName}”.`
+        : "";
+      const skipText = skipped ? `Left ${skipped} where ${skipped === 1 ? "it was" : "they were"} (name already taken).` : "";
+      hooks.status([doneText, skipText, failureText(failed, "move")].filter(Boolean).join(" "));
+    } catch (error) {
+      hooks.handleError(error, "Couldn't move that.");
+    } finally {
+      fileOpBusy = false;
+    }
+  }
+
+  /** Every folder on disk in a pinned folder, depth-first and alphabetical, for the "Move to…" picker. */
+  function folderList(root) {
+    const out = [];
+    const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+    (function walk(node, depth) {
+      for (const d of [...(node?.dirs || [])].sort(byName)) {
+        out.push({ rel: d.rel, name: d.name, depth });
+        walk(d, depth + 1);
+      }
+    })(trees.get(root.id)?.base, 0);
+    return out;
+  }
+
+  async function pickMoveTarget(root, targets) {
+    const blocked = opBlockReason(root, targets);
+    if (blocked) {
+      hooks.status(blocked);
+      return;
+    }
+    const roots = listRoots().filter((r) => r.id === root.id || canMoveBetween(root, r));
+    for (const r of roots) if (!trees.get(r.id)?.base) await ensureTree(r).catch(() => {});
+    const dirs = targets.filter((t) => t.isDir).map((t) => t.rel);
+    const parents = new Set(targets.map((t) => model.parentRel(t.rel)));
+    const pick = await showFolderPicker({
+      title: targets.length === 1 ? `Move “${model.baseName(targets[0].rel)}” to…` : `Move ${targets.length} items to…`,
+      groups: roots.map((r) => ({ rootId: r.id, name: r.name, dirs: folderList(r) })),
+      whyNot: (rootId, rel) => {
+        if (rootId !== root.id) return "";
+        if (dirs.some((d) => movedRel(rel, d, d) != null)) return "being moved";
+        return parents.size === 1 && parents.has(rel) ? "already here" : "";
+      },
+    });
+    const destRoot = pick && getRoot(pick.rootId);
+    if (destRoot) await moveItems(root, targets, destRoot, pick.rel);
+  }
+
+  function fileOpMenuItems(root, targets, { cloud = false } = {}) {
+    const n = targets.length;
+    const reason = cloud ? "On Drive only: download it first." : opBlockReason(root, targets);
+    const desktop = root.kind === "electron";
+    return [
+      { divider: true },
+      { label: n > 1 ? `Move ${n} items to…` : "Move to…", icon: "folder", disabled: Boolean(reason), title: reason, onClick: () => pickMoveTarget(root, targets) },
+      {
+        label: `${desktop ? "Delete" : "Delete for good"}${n > 1 ? ` ${n} items` : ""}`,
+        icon: "trash",
+        hint: "Del",
+        danger: true,
+        disabled: Boolean(reason),
+        title: reason || (desktop ? "Moves to the Recycle Bin" : "The browser can't use the Recycle Bin"),
+        onClick: () => deleteItems(root, targets),
+      },
+    ];
+  }
+
   content.addEventListener("contextmenu", (event) => {
     const root = currentRoot();
     if (!root) return;
@@ -2315,27 +3016,29 @@ export function initHome(hooks) {
         { label: "Set color or emoji…", icon: "palette", onClick: () => pickStyle(point, root, rel) },
         batchOcrMenuItem(root, rel),
         canShowInFolder() && onDisk ? { label: "Show in Explorer", icon: "folder", onClick: () => showInFolder(root, rel) } : null,
+        ...(onDisk ? fileOpMenuItems(root, [{ rel, isDir: true }]) : []),
       ].filter(Boolean));
       return;
     }
     const file = findFile(trees.get(root.id), card.dataset.rel);
     if (!file) return;
-    if (layout === "wide") select(file.rel);
-    const isNote = model.isMdName(file.name);
+    if (!isSelected(file.rel)) select(file.rel);
+    const isNote = model.isNoteName(file.name);
     if (file.cloud) {
       showMenu(point, [
         { label: "Download and open", icon: "cloudDown", hint: "Enter", onClick: () => openLocal(root, file) },
         { label: "Quick Look", icon: "eye", hint: "Space", onClick: () => openQuickLook(root, file, card) },
         isNote ? null : { label: "Add to board", icon: "boardAdd", hint: "Ctrl+Enter", onClick: () => addToBoard(root, file) },
+        ...fileOpMenuItems(root, [{ rel: file.rel, isDir: false }], { cloud: true }),
       ].filter(Boolean));
       return;
     }
+    const targets = opTargets(root, file.rel);
     showMenu(point, [
-      isNote
-        ? canOpenInObsidian(root)
-          ? { label: "Open in Obsidian", icon: "external", hint: "Enter", onClick: () => openNote(root, file) }
-          : null
-        : { label: "Open", icon: "doc", hint: "Enter", onClick: () => openLocal(root, file) },
+      !isNote || canViewInApp(root) ? { label: "Open", icon: "doc", hint: "Enter", onClick: () => openLocal(root, file) } : null,
+      isNote && obsidianFor(root, file)
+        ? { label: "Open in Obsidian", icon: "external", hint: canViewInApp(root) ? "" : "Enter", onClick: () => openNoteInObsidian(root, file) }
+        : null,
       { label: "Quick Look", icon: "eye", hint: "Space", onClick: () => openQuickLook(root, file, card) },
       isNote ? null : { label: "Add to board", icon: "boardAdd", hint: "Ctrl+Enter", onClick: () => addToBoard(root, file) },
       root.kind === "electron" ? { divider: true } : null,
@@ -2343,6 +3046,7 @@ export function initHome(hooks) {
       root.kind === "electron"
         ? { label: "Copy path", icon: "list", onClick: () => navigator.clipboard?.writeText(absPathFor(root, file.rel)).then(() => hooks.status("Path copied.")) }
         : null,
+      ...fileOpMenuItems(root, targets),
     ].filter(Boolean));
   });
 
@@ -2409,22 +3113,39 @@ export function initHome(hooks) {
   });
 
   if (typeof ResizeObserver === "function") new ResizeObserver(() => updateLayout()).observe(rootEl);
-  watchRoots((rootId) => {
+  watchRoots((rootId, { changed = [], structural = true } = {}) => {
     const root = getRoot(rootId);
-    if (root) ensureTree(root, { force: true });
+    if (!root) return;
+    if (structural || !changed.length || !trees.get(root.id)?.base) ensureTree(root, { force: true });
+    else patchFiles(root, changed.map((rel) => ({ rel }))).catch(() => ensureTree(root, { force: true }));
   });
 
-  Promise.all([loadStats(), ...listRoots().map((r) => loadCache(r))]).then(() => {
+  // Thumbnails and the cached scans are read before the first paint, so Home opens with its
+  // pictures instead of icons that swap one by one.
+  let homeReady = false;
+  let capHit = false;
+  const loaded = Promise.all([loadStats(), preloadThumbMemo().catch(() => {}), ...listRoots().map((r) => loadCache(r))]);
+  const firstPaintCap = new Promise((resolve) => setTimeout(() => { capHit = true; resolve(); }, 1500));
+  Promise.race([loaded, firstPaintCap]).then(() => {
+    homeReady = true;
     renderPlaces();
-    if (currentRoot()) renderMain();
+    if (visible) render();
+  });
+  // Slow disk: Home was drawn at the cap; catch up once everything is in.
+  loaded.then(() => {
+    if (!capHit) return;
+    renderPlaces();
+    if (visible) renderMain({ passive: true });
   });
 
   // Fingerprint-only updates (from thumbnails) don't change what a card shows; opens, pages and flags do.
   onStatsChange((rec) => {
-    if (!visible || !rec?.touchedAt || Date.now() - rec.touchedAt > 5000) return;
+    if (!rec?.touchedAt || Date.now() - rec.touchedAt > 5000) return;
+    statsRev += 1;
+    if (!visible) return;
     clearTimeout(statsRenderTimer);
     statsRenderTimer = setTimeout(() => {
-      if (visible && !quickLook.isOpen()) renderMain();
+      if (visible && !quickLook.isOpen()) renderMain({ passive: true });
     }, 600);
   });
 
@@ -2449,9 +3170,10 @@ export function initHome(hooks) {
     show() {
       visible = true;
       closeMenu();
-      updateLayout();
+      updateLayout({ draw: false });
       validatePlace();
-      render();
+      // Before the caches are read, the startup handler draws Home once they are.
+      if (homeReady) render();
       const root = currentRoot();
       if (root) ensureTree(root);
       const a = document.activeElement;
@@ -2482,5 +3204,12 @@ export function initHome(hooks) {
       const file = findFile(trees.get(rootId), rel);
       return file && !file.cloud ? { size: file.size, mtime: file.mtime } : null;
     },
+    /** The editor saved into a pinned-folder file (the watcher ignores the app's own writes). */
+    fileWritten(rootId, rel, { size, mtime }) {
+      const root = getRoot(rootId);
+      if (root && rel && Number.isFinite(size) && Number.isFinite(mtime)) patchFiles(root, [{ rel, size, mtime }]).catch(() => {});
+    },
+    /** Test counters: file-area rebuilds and folder scans since startup. */
+    counters: () => ({ renders: contentRenders, scans: scanCount }),
   };
 }

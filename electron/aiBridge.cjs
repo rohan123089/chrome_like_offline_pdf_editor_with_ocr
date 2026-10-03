@@ -141,6 +141,8 @@ async function aiHttp(payload) {
 }
 
 const activeStreams = new Map();
+/** A stream with no bytes for this long has stalled (a cold model load sends nothing for a while). */
+const STREAM_IDLE_MS = 180000;
 
 async function aiStreamStart(event, payload) {
   const requestId = String(payload?.requestId || "");
@@ -158,8 +160,20 @@ async function aiStreamStart(event, payload) {
   activeStreams.set(requestId, controller);
   const onGone = () => controller.abort();
   sender.once("destroyed", onGone);
+  const idleMs = Math.min(Math.max(Number(payload?.idleTimeoutMs) || STREAM_IDLE_MS, 200), 30 * 60 * 1000);
+  let stalled = false;
+  let idleTimer = null;
+  const touch = () => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      stalled = true;
+      controller.abort();
+    }, idleMs);
+  };
+  touch();
   try {
     const res = await fetch(req.url, { ...req.init, signal: controller.signal });
+    touch();
     if (!res.ok) {
       const errorText = (await res.text().catch(() => "")).slice(0, 2000);
       return { ok: false, status: res.status, errorText };
@@ -169,6 +183,7 @@ async function aiStreamStart(event, payload) {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
+      touch();
       const text = decoder.decode(value, { stream: true });
       if (text) send({ type: "chunk", text });
     }
@@ -176,9 +191,11 @@ async function aiStreamStart(event, payload) {
     if (tail) send({ type: "chunk", text: tail });
     return { ok: true, status: res.status };
   } catch (err) {
+    if (stalled) return { ok: false, status: 0, errorText: `stopped responding (nothing for ${Math.round(idleMs / 1000)}s)` };
     if (controller.signal.aborted) return { ok: false, aborted: true };
     return { ok: false, status: 0, errorText: err?.message || String(err) };
   } finally {
+    clearTimeout(idleTimer);
     activeStreams.delete(requestId);
     sender.removeListener("destroyed", onGone);
   }
@@ -307,8 +324,84 @@ function registerAiBridge() {
         active: Boolean(d.active),
         driverVendor: d.driverVendor || "",
       })),
+      gpus: await detectGpus(),
     };
   });
+}
+
+function runCapture(cmd, args, timeoutMs) {
+  return new Promise((resolve) => {
+    let out = "";
+    let done = false;
+    let child;
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = setTimeout(() => {
+      try {
+        child?.kill();
+      } catch {
+        /* already gone */
+      }
+      finish("");
+    }, timeoutMs);
+    try {
+      child = spawn(cmd, args, { windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+    } catch {
+      finish("");
+      return;
+    }
+    child.stdout.on("data", (chunk) => {
+      out += chunk;
+      if (out.length > 64 * 1024) child.kill();
+    });
+    child.on("error", () => finish(""));
+    child.on("close", () => finish(out));
+  });
+}
+
+// Win32_VideoController.AdapterRAM is 32-bit and tops out at 4 GB, so the display driver's
+// registry entry (qwMemorySize) is read first.
+const WINDOWS_GPU_QUERY = `
+$cls = 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*'
+$r = @(Get-ItemProperty $cls -ErrorAction SilentlyContinue | Where-Object { $_.DriverDesc } | ForEach-Object {
+  $v = $_.'HardwareInformation.qwMemorySize'
+  if ($null -eq $v) { $v = $_.'HardwareInformation.MemorySize' }
+  if ($v -is [byte[]]) { if ($v.Length -ge 8) { $v = [BitConverter]::ToUInt64($v, 0) } elseif ($v.Length -ge 4) { $v = [BitConverter]::ToUInt32($v, 0) } else { $v = 0 } }
+  [pscustomobject]@{ name = [string]$_.DriverDesc; bytes = [double]$v }
+})
+if (-not $r.Count) { $r = @(Get-CimInstance Win32_VideoController | ForEach-Object { [pscustomobject]@{ name = [string]$_.Name; bytes = [double]$_.AdapterRAM } }) }
+$r | ConvertTo-Json -Compress`;
+
+let gpuCache = null;
+
+/** Graphics cards with their memory: nvidia-smi when present, else the Windows display driver info. */
+function detectGpus() {
+  if (!gpuCache) {
+    gpuCache = (async () => {
+      const smi = await runCapture("nvidia-smi", ["--query-gpu=name,memory.total", "--format=csv,noheader,nounits"], 4000);
+      const nvidia = smi
+        .split(/\r?\n/)
+        .map((line) => line.split(",").map((s) => s.trim()))
+        .filter(([name, mib]) => name && Number(mib) > 0)
+        .map(([name, mib]) => ({ name, vramBytes: Number(mib) * 2 ** 20, source: "nvidia-smi" }));
+      if (nvidia.length || process.platform !== "win32") return nvidia;
+      const encoded = Buffer.from(WINDOWS_GPU_QUERY, "utf16le").toString("base64");
+      const raw = await runCapture("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], 8000);
+      try {
+        const parsed = JSON.parse(raw);
+        return (Array.isArray(parsed) ? parsed : [parsed])
+          .filter((g) => g?.name && !/basic display|basic render|remote display|virtual/i.test(g.name))
+          .map((g) => ({ name: g.name, vramBytes: Number(g.bytes) || 0, source: "windows" }));
+      } catch {
+        return [];
+      }
+    })();
+  }
+  return gpuCache;
 }
 
 module.exports = { registerAiBridge, validateTarget, isPrivateLanHost };

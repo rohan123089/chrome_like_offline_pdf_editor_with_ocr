@@ -93,7 +93,7 @@ export function loadTextIndex() {
 }
 
 function kindOf(name) {
-  return model.isPdfName(name) ? "pdf" : model.isMdName(name) ? "md" : null;
+  return model.isPdfName(name) ? "pdf" : model.isNoteName(name) ? "md" : null;
 }
 
 function isCurrent(meta, file) {
@@ -345,6 +345,61 @@ export async function captureDocument(rootId, rel, { name, pages, pageCount, siz
   const meta = await storeDoc(key, { rootId, rel, name, kind: "pdf", size, mtime: null, pages: trimmed, pageCount, failed: false });
   emit();
   return meta ? { ...((await readRecord(key))?.ocr || {}) } : {};
+}
+
+/** The editor moved/removed pages of this file: its per-page text no longer lines up, so re-index it later. */
+export async function forgetDocumentText(rootId, rel) {
+  await loadTextIndex();
+  const key = keyOf(rootId, rel);
+  pendingOcr.delete(key);
+  textCache.delete(key);
+  if (!metas.delete(key)) return;
+  await homeDelete("text", key).catch(() => {});
+  await homeDelete("textMeta", key).catch(() => {});
+  emit();
+}
+
+function movedRel(rel, fromRel, toRel) {
+  if (rel === fromRel) return toRel;
+  return String(rel).startsWith(`${fromRel}/`) ? toRel + rel.slice(fromRel.length) : null;
+}
+
+/** A file or folder moved: its text and OCR follow it instead of being extracted again. */
+export async function renameTextKeys(fromRootId, fromRel, toRootId, toRel) {
+  await loadTextIndex();
+  for (const [key, meta] of [...metas]) {
+    if (meta.rootId !== fromRootId) continue;
+    const rel = movedRel(meta.rel, fromRel, toRel);
+    if (rel == null) continue;
+    const next = keyOf(toRootId, rel);
+    const record = await readRecord(key);
+    const moved = { ...meta, rootId: toRootId, rel, name: model.baseName(rel) };
+    metas.delete(key);
+    textCache.delete(key);
+    pendingOcr.delete(key);
+    queue.delete(key);
+    metas.set(next, moved);
+    if (record) {
+      cacheRecord(next, record);
+      await homePut("text", next, record).catch(() => {});
+    }
+    await homePut("textMeta", next, moved).catch(() => {});
+    await homeDelete("text", key).catch(() => {});
+    await homeDelete("textMeta", key).catch(() => {});
+  }
+  emit();
+}
+
+/** A file or folder was deleted: drop its text. */
+export async function dropTextKeys(rootId, rel) {
+  await loadTextIndex();
+  for (const [key, meta] of [...metas]) {
+    if (meta.rootId === rootId && movedRel(meta.rel, rel, rel) != null) removeDoc(key);
+  }
+  for (const [key, job] of [...queue]) {
+    if (job.root.id === rootId && movedRel(job.file.rel, rel, rel) != null) queue.delete(key);
+  }
+  emit();
 }
 
 /** OCR text for one page of an indexed file (from the editor's OCR buttons). */

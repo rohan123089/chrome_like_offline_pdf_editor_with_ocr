@@ -21,13 +21,18 @@ export function createTileScheduler(opts) {
   /** @type {object[]} */
   let queue = [];
   let active = 0;
-  /** @type {Set<string>} */
-  const inflightKeys = new Set();
+  /**
+   * Tile key → generation of the render in flight for it. An older generation's render
+   * doesn't block a fresh one (its result is dropped), and finishing must not clear the
+   * fresh one's entry.
+   * @type {Map<string, number>}
+   */
+  const inflight = new Map();
+  const isInflight = (key) => inflight.get(key) === generation;
 
   function bumpGeneration(reason = "view") {
     generation += 1;
     queue = [];
-    inflightKeys.clear();
     return generation;
   }
 
@@ -42,8 +47,8 @@ export function createTileScheduler(opts) {
       const gen = req._gen;
       if (gen !== generation) continue;
       const key = String(req.key || "");
-      if (key && inflightKeys.has(key)) continue;
-      if (key) inflightKeys.add(key);
+      if (key && isInflight(key)) continue;
+      if (key) inflight.set(key, gen);
       active += 1;
       Promise.resolve()
         .then(() => renderTile(req, gen))
@@ -57,7 +62,7 @@ export function createTileScheduler(opts) {
         })
         .finally(() => {
           active -= 1;
-          if (key) inflightKeys.delete(key);
+          if (key && inflight.get(key) === gen) inflight.delete(key);
           pump();
         });
     }
@@ -74,7 +79,7 @@ export function createTileScheduler(opts) {
     for (const raw of requests || []) {
       if (!raw) continue;
       const key = String(raw.key || "");
-      if (key && (pending.has(key) || inflightKeys.has(key))) continue;
+      if (key && (pending.has(key) || isInflight(key))) continue;
       const req = { ...raw, _gen: gen };
       queue.push(req);
       if (key) pending.add(key);

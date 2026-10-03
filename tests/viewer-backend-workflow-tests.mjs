@@ -163,7 +163,7 @@ async function run() {
 
   await test("tileRenderMatrix uses positive-d scale (no double Y-flip)", () => {
     // Empirically FPDF_RenderPageBitmapWithMatrix matches top-left Y-down with d=+scale
-    // (manual PDF Y-flip double-flips). See coords.js header + pdfium-matrix-probe.
+    // (manual PDF Y-flip double-flips). See coords.js header + pdfium-render-tests.mjs.
     const m = tileRenderMatrix({
       pageWidthPts: 612,
       pageHeightPts: 792,

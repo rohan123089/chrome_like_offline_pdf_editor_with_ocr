@@ -25,6 +25,10 @@ function isChatModel(name) {
   return !/embed|minilm|bge-|nomic/i.test(name);
 }
 
+export function isThinkingModel(name) {
+  return /^(qwen3|deepseek-r1|qwq|magistral|gpt-oss)/i.test(String(name || ""));
+}
+
 /**
  * Is Ollama reachable, and which models does it have?
  * @returns {Promise<{ reachable: boolean, models: Array<{ name: string, size: number }>, error?: string }>}
@@ -138,9 +142,11 @@ export function makeOllamaEngine({ baseUrl, model, contextTokens = DEFAULT_OLLAM
     model,
     contextTokens,
     local: true,
-    async chat({ system, user, onToken, signal, schema, json, temperature = 0.2 }) {
+    async chat({ system, user, onToken, signal, schema, json, temperature = 0.2, maxTokens }) {
       let full = "";
       let serverError = "";
+      let sawJunk = false;
+      const options = { num_ctx: contextTokens, temperature, ...(maxTokens ? { num_predict: maxTokens } : {}) };
       await aiStreamLines(
         {
           target: "ollama",
@@ -155,7 +161,9 @@ export function makeOllamaEngine({ baseUrl, model, contextTokens = DEFAULT_OLLAM
               ...(system ? [{ role: "system", content: system }] : []),
               { role: "user", content: user },
             ],
-            options: { num_ctx: contextTokens, temperature },
+            options,
+            // Thinking models spend the token budget on hidden reasoning and can swallow the JSON.
+            ...(isThinkingModel(model) ? { think: false } : {}),
             ...(schema ? { format: schema } : json ? { format: "json" } : {}),
           },
         },
@@ -164,6 +172,7 @@ export function makeOllamaEngine({ baseUrl, model, contextTokens = DEFAULT_OLLAM
           try {
             msg = JSON.parse(line);
           } catch {
+            sawJunk = true;
             return;
           }
           if (msg.error) {
@@ -178,6 +187,8 @@ export function makeOllamaEngine({ baseUrl, model, contextTokens = DEFAULT_OLLAM
         },
       );
       if (serverError) throw new Error(`Ollama: ${serverError}`);
+      // A 200 that wasn't a chat stream (proxy page, wrong port) must fail so Auto can fall back.
+      if (!full.trim()) throw new Error(sawJunk ? "Ollama: the reply wasn't a chat stream" : "Ollama: empty reply");
       return full;
     },
   };

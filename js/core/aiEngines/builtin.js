@@ -286,7 +286,7 @@ async function makeEngine(config = {}) {
     model: variant === "webgpu" ? "graphics card" : "processor",
     contextTokens: v.contextTokens,
     local: true,
-    chat({ system, user, onToken, signal, json }) {
+    chat({ system, user, onToken, signal, json, maxTokens }) {
       if (signal?.aborted) return Promise.reject(abortError());
       const id = nextId++;
       const w = getWorker();
@@ -309,7 +309,7 @@ async function makeEngine(config = {}) {
             reject(signal?.aborted ? abortError() : err);
           },
         });
-        w.postMessage({ type: "generate", id, setup, system, user, maxNewTokens: json ? 1024 : 640 });
+        w.postMessage({ type: "generate", id, setup, system, user, maxNewTokens: maxTokens || (json ? 1024 : 640) });
       });
     },
   };

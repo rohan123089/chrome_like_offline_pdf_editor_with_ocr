@@ -448,6 +448,17 @@ export function getLinkForFingerprint(fingerprint) {
   return getLinkMap()[fingerprint] || null;
 }
 
+/** Move a Drive link from an old content-hash key to the stable document id. */
+export function migrateDriveLink(fromKey, toKey) {
+  if (!fromKey || !toKey || fromKey === toKey) return false;
+  const map = getLinkMap();
+  if (!map[fromKey]) return false;
+  map[toKey] = { ...map[fromKey], ...(map[toKey] || {}) };
+  delete map[fromKey];
+  writeJson(LINK_MAP_KEY, map);
+  return true;
+}
+
 function safeFileName(name) {
   return String(name || "document.pdf").replace(/[\\/:*?"<>|]/g, "_");
 }

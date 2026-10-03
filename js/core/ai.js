@@ -1,4 +1,4 @@
-import { normalizePages, normalizeWhitespace, pagesToText } from "./aiText.js";
+import { normalizeLines, normalizePages, normalizeWhitespace, pagesToText } from "./aiText.js";
 import { runBasicAction } from "./aiEngines/basic.js";
 import { isAbortError, runLlmAction } from "./aiPrompts.js";
 import {
@@ -141,6 +141,7 @@ const warmModels = new Set();
  * @param {"summarize"|"explain"|"translate"|"ask"|"questions"} opts.action
  * @param {string} [opts.text] scoped text (joined pages or selection)
  * @param {Array<{page:number,text:string}>} [opts.pages] scoped pages, for chunking and page citations
+ * @param {string[]} [opts.relatedNotes] note titles questions may cite in `related` (others are dropped)
  * @param {"auto"|"ollama"|"builtin"|"online"|"basic"} [opts.engine] defaults to Basic
  * @param {(delta: string|null, fullText: string) => void} [opts.onToken] live text
  * @param {(p: { phase?: string, message: string, step?: number, total?: number }) => void} [opts.onProgress]
@@ -153,6 +154,8 @@ export async function runAiAction(opts) {
     targetLang,
     order,
     count,
+    types,
+    relatedNotes,
     config = {},
     onToken,
     onProgress,
@@ -161,11 +164,11 @@ export async function runAiAction(opts) {
   } = opts;
   const deps = { ...defaultDeps, ...(depsOverride || {}) };
   const pages = normalizePages(opts.pages, opts.text);
-  const text = normalizeWhitespace(opts.text) || pagesToText(pages);
+  const text = normalizeLines(opts.text) || pagesToText(pages);
   const pref = preferredEngine({ engine: opts.engine, preferCloud: opts.preferCloud, config });
 
   const basic = async (note) => {
-    const result = await runBasicAction({ action, text, pages, question, targetLang, order, count });
+    const result = await runBasicAction({ action, text, pages, question, targetLang, order, count, types });
     return { ...result, engine: "basic", engineLabel: describeEngine(null), note: note || "" };
   };
 
@@ -193,7 +196,7 @@ export async function runAiAction(opts) {
       answered = true;
       onToken?.(delta, full);
     };
-    const result = await runLlmAction({ action, engine: eng, text, pages, question, targetLang, order, count, onToken: token, onProgress: progress, signal });
+    const result = await runLlmAction({ action, engine: eng, text, pages, question, targetLang, order, count, types, relatedNotes, onToken: token, onProgress: progress, signal });
     warmModels.add(warmKey);
     return result;
   };

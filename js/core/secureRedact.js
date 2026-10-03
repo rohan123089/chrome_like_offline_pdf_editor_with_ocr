@@ -2,6 +2,7 @@
  * Secure redaction: burn pages that contain redact boxes to images so
  * underlying text/images are not recoverable from the exported PDF.
  */
+import { effectiveRotation } from "./rotation.js";
 
 /**
  * Prepare redact annotations for burn given editor zoom.
@@ -20,9 +21,25 @@ export function scaleRedactAnnsForBurn(annotations, editorZoom, burnScale) {
     }));
 }
 
+/**
+ * Annotations to draw into a flattened copy. Redacts are burned separately, so they are dropped.
+ * Stickers: "covers" keeps those still covering content, "reveal"/"omit" drop them all,
+ * anything else (e.g. "keep") keeps them all.
+ */
+export function annotationsForFlatExport(annotations, stickerExport = "omit") {
+  return (annotations || []).filter((a) => {
+    if (a?.type === "redact") return false;
+    if (a?.type === "sticker") {
+      if (stickerExport === "omit" || stickerExport === "reveal") return false;
+      if (stickerExport === "covers" && a.covered === false) return false;
+    }
+    return true;
+  });
+}
+
 async function renderPageWithRedacts(pdfJsDoc, pageNumber, pageAnns, scale, rotation) {
   const pdfJsPage = await pdfJsDoc.getPage(pageNumber);
-  const viewport = pdfJsPage.getViewport({ scale, rotation });
+  const viewport = pdfJsPage.getViewport({ scale, rotation: effectiveRotation(pdfJsPage, rotation) });
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.floor(viewport.width));
   canvas.height = Math.max(1, Math.floor(viewport.height));
@@ -84,7 +101,7 @@ export async function burnRedactedPages({
     for (let pageNumber = 1; pageNumber <= total; pageNumber += 1) {
       const pageAnns = redactAnns.filter((a) => a.page === pageNumber);
       const pdfJsPage = await pdfJsDoc.getPage(pageNumber);
-      const baseViewport = pdfJsPage.getViewport({ scale: 1, rotation });
+      const baseViewport = pdfJsPage.getViewport({ scale: 1, rotation: effectiveRotation(pdfJsPage, rotation) });
       const { jpgBytes } = await renderPageWithRedacts(
         pdfJsDoc,
         pageNumber,
@@ -116,8 +133,10 @@ export async function burnRedactedPages({
     );
     const image = await output.embedJpg(jpgBytes);
     const pageIndex = pageNumber - 1;
-    const oldPage = output.getPage(pageIndex);
-    const { width, height } = oldPage.getSize();
+    // The burned image is in view orientation (page /Rotate applied), so the replacement page
+    // takes the rotated size and no /Rotate of its own.
+    const pdfJsPage = await pdfJsDoc.getPage(pageNumber);
+    const { width, height } = pdfJsPage.getViewport({ scale: 1, rotation: effectiveRotation(pdfJsPage, rotation) });
     output.removePage(pageIndex);
     const newPage = output.insertPage(pageIndex, [width, height]);
     newPage.drawImage(image, { x: 0, y: 0, width, height });

@@ -5,6 +5,7 @@
 import { strokeWidthForPressure, mapInkPoint } from "../core/stylus.js";
 import { annotationToLayout } from "../core/documentSpace.js";
 import { cameraTransformStyle } from "./boardCamera.js";
+import { textPadFor, normalizeAlign, makePlainTextEditable, readEditableText } from "../core/textLayout.js";
 
 /**
  * @param {HTMLElement} root
@@ -352,6 +353,10 @@ function paintAnnotationContent(el, annotation, { selected, tool, onChange }) {
   if (annotation.type === "text" || annotation.type === "note" || annotation.type === "changetext") {
     el.style.color = annotation.color || "#111827";
     el.style.fontSize = `${annotation.fontSize || 16}px`;
+    el.style.fontWeight = annotation.bold ? "700" : "";
+    el.style.fontStyle = annotation.italic ? "italic" : "";
+    el.style.textAlign = normalizeAlign(annotation.align);
+    el.style.padding = `${textPadFor(annotation.type)}px`;
     if (annotation.type === "changetext") el.style.background = annotation.coverColor || "#ffffff";
     if (annotation.type === "note") el.style.background = "rgba(255, 248, 180, 0.95)";
     const body = document.createElement("div");
@@ -359,9 +364,9 @@ function paintAnnotationContent(el, annotation, { selected, tool, onChange }) {
     body.textContent = annotation.text || "";
     body.spellcheck = false;
     if (selected && (tool === "select" || tool === "text" || tool === "note" || tool === "changetext")) {
-      body.contentEditable = "true";
+      makePlainTextEditable(body);
     }
-    body.oninput = () => onChange?.({ text: body.textContent || "" });
+    body.oninput = () => onChange?.({ text: readEditableText(body) });
     el.append(body);
   } else if (annotation.type === "highlight") {
     el.style.background = annotation.color || "#fff200";
@@ -378,8 +383,8 @@ function paintAnnotationContent(el, annotation, { selected, tool, onChange }) {
     body.className = "annBody";
     body.textContent = annotation.text || "";
     body.spellcheck = false;
-    if (selected) body.contentEditable = "true";
-    body.oninput = () => onChange?.({ text: body.textContent || "" });
+    if (selected) makePlainTextEditable(body);
+    body.oninput = () => onChange?.({ text: readEditableText(body) });
     el.append(body);
   } else if (annotation.type === "formcheck") {
     el.textContent = annotation.checked ? "✓" : "";

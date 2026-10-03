@@ -19,13 +19,22 @@ export function isMdName(name) {
   return /\.md$/i.test(String(name || ""));
 }
 
+export function isTextName(name) {
+  return /\.txt$/i.test(String(name || ""));
+}
+
+/** A note on Home: Markdown or plain text. Obsidian-only behavior keys off isMdName instead. */
+export function isNoteName(name) {
+  return isMdName(name) || isTextName(name);
+}
+
 export function isSyncthingTemp(name) {
   const n = String(name || "");
   return /^~syncthing~.*\.tmp$/i.test(n) || /^\.syncthing\..*\.tmp$/i.test(n);
 }
 
 export function isHomeDocName(name) {
-  return (isPdfName(name) || isMdName(name)) && !isSyncthingTemp(name);
+  return (isPdfName(name) || isNoteName(name)) && !isSyncthingTemp(name);
 }
 
 export function shouldSkipDir(name) {
@@ -65,7 +74,7 @@ export function prepareTree(raw, { kinds = ["pdf"] } = {}) {
   const wantMd = kinds.includes("md");
   function visit(node) {
     const files = (node.files || [])
-      .filter((f) => (wantPdf && isPdfName(f.name)) || (wantMd && isMdName(f.name)))
+      .filter((f) => (wantPdf && isPdfName(f.name)) || (wantMd && isNoteName(f.name)))
       .slice()
       .sort((a, b) => naturalCompare(a.name, b.name));
     const dirs = (node.dirs || [])
@@ -322,7 +331,7 @@ export function countLabel(pdfCount, mdCount = 0) {
 /** @param {"all"|"pdf"|"md"} kind */
 export function filterByKind(files, kind) {
   if (kind === "pdf") return files.filter((f) => isPdfName(f.name));
-  if (kind === "md") return files.filter((f) => isMdName(f.name));
+  if (kind === "md") return files.filter((f) => isNoteName(f.name));
   return files;
 }
 
@@ -438,9 +447,9 @@ export function jumpIndex(labels, buffer, from = 0) {
 /** Split YAML frontmatter from the body. `fm` is the raw block ("" when absent). */
 export function splitFrontmatter(text) {
   const s = String(text || "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
-  const m = /^---[ \t]*\n([\s\S]*?)\n(?:---|\.\.\.)[ \t]*(?:\n|$)/.exec(s);
+  const m = /^---[ \t]*\n(?:([\s\S]*?)\n)?(?:---|\.\.\.)[ \t]*(?:\n|$)/.exec(s);
   if (!m) return { fm: "", body: s };
-  return { fm: m[1], body: s.slice(m[0].length) };
+  return { fm: m[1] || "", body: s.slice(m[0].length) };
 }
 
 function unquote(v) {
@@ -474,6 +483,12 @@ export function parseFrontmatter(fm) {
     }
   }
   return out;
+}
+
+/** Lowercased `type:` from a note's frontmatter, or "" (a `type:` line in the body doesn't count). */
+export function frontmatterType(text) {
+  const type = parseFrontmatter(splitFrontmatter(text).fm).type;
+  return typeof type === "string" ? type.trim().toLowerCase() : "";
 }
 
 function normalizeTags(raw) {
@@ -556,19 +571,29 @@ export function parseWikilink(inner) {
  * Resolve a wikilink target Obsidian-style: by file name (".md" optional),
  * or by path suffix when the target contains "/". Among several matches the
  * one closest to `fromRel`'s folder wins, then the shortest path.
+ * A vault-root path like "Medical School/Topics/X" still resolves when only a subfolder is
+ * pinned: leading folders are dropped one at a time, then the bare file name is tried.
  * @param {{ name: string, rel: string }[]} files every file in the pinned folder
+ * @param {{ aliases?: Map<string, string> }} [opts] lowercased `aliases:` values → rel
  * @returns {string|null} rel of the linked file
  */
-export function resolveWikilink(target, files, fromRel = "") {
+export function resolveWikilink(target, files, fromRel = "", { aliases } = {}) {
   const t = String(target || "").trim().replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
   if (!t) return null;
   const hasExt = /\.[a-z0-9]{1,5}$/i.test(t) && (isPdfName(t) || isMdName(t));
-  const want = hasExt ? t : `${t}.md`;
-  const matches = files.filter((f) => {
-    const rel = f.rel.toLowerCase();
-    return want.includes("/") ? rel === want || rel.endsWith(`/${want}`) : f.name.toLowerCase() === want;
-  });
-  if (!matches.length) return null;
+  const full = hasExt ? t : `${t}.md`;
+  const findFor = (want) =>
+    files.filter((f) => {
+      const rel = f.rel.toLowerCase();
+      return want.includes("/") ? rel === want || rel.endsWith(`/${want}`) : f.name.toLowerCase() === want;
+    });
+  let matches = findFor(full);
+  const segs = full.split("/");
+  for (let drop = 1; !matches.length && drop < segs.length; drop++) matches = findFor(segs.slice(drop).join("/"));
+  if (!matches.length) {
+    const viaAlias = aliases?.get(t);
+    return viaAlias || null;
+  }
   const fromDir = parentRel(fromRel).toLowerCase();
   const closeness = (rel) => {
     const dir = parentRel(rel).toLowerCase();
@@ -686,7 +711,7 @@ export function mergeDriveCopies(tree, copies, { localFps = new Set(), kinds = [
     if (!rel || seen.has(rel.toLowerCase())) continue;
     seen.add(rel.toLowerCase());
     const name = baseName(rel);
-    if (!((kinds.includes("pdf") && isPdfName(name)) || (kinds.includes("md") && isMdName(name)))) continue;
+    if (!((kinds.includes("pdf") && isPdfName(name)) || (kinds.includes("md") && isNoteName(name)))) continue;
     const dir = dirs.get(parentRel(rel));
     const i = dir ? dir.files.findIndex((f) => f.rel.toLowerCase() === rel.toLowerCase()) : -1;
     if (i >= 0) {

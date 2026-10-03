@@ -7,7 +7,7 @@
  * Device bitmaps use top-left, Y down. Empirically, FPDF_RenderPageBitmapWithMatrix
  * in @embedpdf/pdfium matches classic FPDF_RenderPageBitmap when using a positive-d
  * scale matrix (d = +scale, f = -originY). Manual PDF Y-flip (d = -scale) double-flips
- * and produces upside-down tiles — see tests/pdfium-matrix-probe.mjs.
+ * and produces upside-down tiles — see tests/pdfium-render-tests.mjs.
  */
 
 import {
@@ -190,24 +190,32 @@ export function tilesForVisiblePage(opts) {
  * FS_MATRIX mapping page space → tile bitmap device space for
  * FPDF_RenderPageBitmapWithMatrix.
  *
- * Use positive d (+scale) so orientation matches FPDF_RenderPageBitmap.
- * Translate by tile origin: e = -originX, f = -originY.
+ * Pdfium applies this on top of its own page → top-left/Y-down point space, so the
+ * unrotated matrix is a plain positive scale (matches FPDF_RenderPageBitmap).
+ * `rotation` turns the view clockwise like pdf.js; `pageWidthPts`/`pageHeightPts`
+ * are the page's *unrotated* size (after its own /Rotate). Then translate by the
+ * tile origin. Pdfium maps x' = a·x + c·y + e, y' = b·x + d·y + f.
  *
- * @param {{ pageWidthPts: number, pageHeightPts: number, scale: number, originX: number, originY: number }} opts
+ * @param {{ pageWidthPts: number, pageHeightPts: number, scale: number, originX: number, originY: number, rotation?: number }} opts
  * @returns {{ a: number, b: number, c: number, d: number, e: number, f: number }}
  */
 export function tileRenderMatrix(opts) {
-  const scale = Number(opts.scale);
+  const s = Number(opts.scale);
   const ox = Number(opts.originX) || 0;
   const oy = Number(opts.originY) || 0;
-  return {
-    a: scale,
-    b: 0,
-    c: 0,
-    d: scale,
-    e: -ox,
-    f: -oy,
-  };
+  const w = Number(opts.pageWidthPts) || 0;
+  const h = Number(opts.pageHeightPts) || 0;
+  const rot = normalizeRotation(opts.rotation);
+  if (rot === 90) return { a: 0, b: s, c: -s, d: 0, e: s * h - ox, f: -oy };
+  if (rot === 180) return { a: -s, b: 0, c: 0, d: -s, e: s * w - ox, f: s * h - oy };
+  if (rot === 270) return { a: 0, b: -s, c: s, d: 0, e: -ox, f: s * w - oy };
+  return { a: s, b: 0, c: 0, d: s, e: -ox, f: -oy };
+}
+
+/** 0, 90, 180 or 270 for any multiple of 90 (others round to the nearest). */
+export function normalizeRotation(deg) {
+  const r = Math.round((Number(deg) || 0) / 90) * 90;
+  return ((r % 360) + 360) % 360;
 }
 
 /**

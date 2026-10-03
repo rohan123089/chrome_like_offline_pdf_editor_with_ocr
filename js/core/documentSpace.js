@@ -44,20 +44,20 @@ export function layoutPointToPage(pt, zoom) {
  * @param {number} factor multiply all lengths (e.g. 1/zoom layout→page, zoom page→layout)
  */
 export function scaleAnnotationGeom(ann, factor) {
-  if (!ann || !Number.isFinite(factor) || factor === 1) return ann ? { ...ann } : ann;
-  const out = {
-    ...ann,
-    x: Number(ann.x) * factor,
-    y: Number(ann.y) * factor,
-    w: Number(ann.w) * factor,
-    h: Number(ann.h) * factor,
-  };
-  if (ann.stroke) out.stroke = Number(ann.stroke) * factor;
-  if (Number.isFinite(ann.fontSize)) out.fontSize = Number(ann.fontSize) * factor;
+  if (!ann) return ann;
+  const f = Number.isFinite(factor) && factor > 0 ? factor : 1;
+  const out = { ...ann };
+  // Only scale fields that hold numbers; a missing w/h must stay missing, not become NaN.
+  for (const k of ["x", "y", "w", "h"]) {
+    const v = Number(ann[k]);
+    if (ann[k] != null && Number.isFinite(v)) out[k] = v * f;
+  }
+  if (Number.isFinite(Number(ann.stroke)) && Number(ann.stroke) > 0) out.stroke = Number(ann.stroke) * f;
+  if (Number.isFinite(ann.fontSize)) out.fontSize = Number(ann.fontSize) * f;
   if (Array.isArray(ann.points)) {
-    out.points = ann.points.map((p) =>
-      mapInkPoint(p, (pt) => ({ x: pt.x * factor, y: pt.y * factor }))
-    );
+    out.points = ann.points
+      .filter((p) => p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)))
+      .map((p) => mapInkPoint(p, (pt) => ({ x: Number(pt.x) * f, y: Number(pt.y) * f })));
   }
   return out;
 }

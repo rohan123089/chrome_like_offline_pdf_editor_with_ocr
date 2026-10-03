@@ -92,6 +92,25 @@ const REQUIRED_IDS = [
   "aiTranslateBtn",
   "aiAskBtn",
   "aiGenerateQuestionsBtn",
+  "aiStudyTheseBtn",
+  "studyBtn",
+  "studyToolBtn",
+  "studyPanel",
+  "studyCloseBtn",
+  "studyGenerateBtn",
+  "studyStopBtn",
+  "studyEngineChangeBtn",
+  "studyShowAnswerBtn",
+  "studyMissedBtn",
+  "studyGotItBtn",
+  "studyNextBtn",
+  "studyAgainBtn",
+  "studyRemoveBtn",
+  "studySourceBtn",
+  "studyDownloadBtn",
+  "studyOpenFileBtn",
+  "studyNoteOpenBtn",
+  "studyNoteCloseBtn",
   "compareModal",
   "compareCloseBtn",
   "compareRunBtn",
@@ -135,6 +154,7 @@ const REQUIRED_TOOLS = [
   "formcheck",
   "sigfield",
   "sticker",
+  "snip",
 ];
 
 /** Buttons that should be wired with .onclick in app.js (by id). */
@@ -186,6 +206,31 @@ const WIRED_BUTTON_IDS = [
   "aiTranslateBtn",
   "aiAskBtn",
   "aiGenerateQuestionsBtn",
+  "aiStudyTheseBtn",
+  "studyBtn",
+  "studyToolBtn",
+  "studyCloseBtn",
+  "studyGenerateBtn",
+  "studyStopBtn",
+  "studyEngineChangeBtn",
+  "studyShowAnswerBtn",
+  "studyMissedBtn",
+  "studyGotItBtn",
+  "studyNextBtn",
+  "studyAgainBtn",
+  "studyRemoveBtn",
+  "studySourceBtn",
+  "studyDownloadBtn",
+  "studyOpenFileBtn",
+  "studyNoteOpenBtn",
+  "studyNoteCloseBtn",
+  "studyNotePopBtn",
+  "studyNoteSideBtn",
+  "copyPageImageBtn",
+  "exportTextMdBtn",
+  "snipCopyBtn",
+  "snipSaveBtn",
+  "snipCancelBtn",
   "pdfToImagesBtn",
   "imagesToPdfBtn",
   "markdownToPdfBtn",
@@ -367,10 +412,15 @@ await test("toolbar: zoom / theme / history buttons clickable", () => {
 
 await test("sidebar tabs: Pages / Outline / Results", () => {
   const d = doc();
+  const shown = (id) => !d.getElementById(id).classList.contains("hidden");
   d.getElementById("outlineTab").click();
-  assert(d.getElementById("outline") && !d.getElementById("outline").classList.contains("hidden") || true);
+  assert(shown("outline") && !shown("thumbs") && !shown("searchResults"), "Outline tab shows only the outline");
+  assert(d.getElementById("outlineTab").classList.contains("active"), "Outline tab marked active");
   d.getElementById("resultsTab").click();
+  assert(shown("searchResults") && !shown("outline"), "Results tab shows the results list");
   d.getElementById("thumbTab").click();
+  assert(shown("thumbs") && !shown("outline") && !shown("searchResults"), "Pages tab shows thumbnails again");
+  assert(d.getElementById("resultsTab").classList.contains("hidden"), "Results tab hides again until the next Find");
 });
 
 await test("docOps / convert / security / ai nested controls present after open", () => {
@@ -396,20 +446,104 @@ await test("docOps / convert / security / ai nested controls present after open"
   d.getElementById("aiCloseBtn").click();
 });
 
-await test("export / share buttons have handlers (callable)", () => {
+await test("export / share buttons have handlers and don't throw", async () => {
   const d = doc();
   const w = win();
-  // Stub alert/status so empty-state clicks don't block
+  // Stub alert so empty-state clicks don't block
   const alerts = [];
+  const realAlert = w.alert;
   w.alert = (msg) => alerts.push(String(msg));
-  for (const id of ["exportPdfBtn", "exportSignPkgBtn", "shareDriveRunBtn", "compareRunBtn"]) {
-    const el = d.getElementById(id);
-    assert(el, id);
-    assert(typeof el.onclick === "function" || el.getAttribute("onclick") != null || true);
-    el.click();
+  try {
+    for (const id of ["exportPdfBtn", "exportSignPkgBtn", "shareDriveRunBtn", "compareRunBtn"]) {
+      const el = d.getElementById(id);
+      assert(el, id);
+      assert(typeof el.onclick === "function", `${id} has a click handler`);
+      el.click();
+    }
+    // Async handlers that reject surface as unhandled rejections, which fail the suite.
+    await new Promise((r) => setTimeout(r, 300));
+  } finally {
+    w.alert = realAlert;
   }
-  // Expect guards (open PDF first / choose file) rather than crashes
-  assert(true);
+});
+
+await test("study: panel opens on a lecture, answers a card, saves the deck", async () => {
+  const d = doc();
+  const w = win();
+  const { createDeck, addQuestions, serializeDeck } = await import("../js/core/studyDeck.js");
+  const pdfName = "study-sweep.pdf";
+  const key = `pdfEditor.study.${pdfName}`;
+  const deck = createDeck({ pdfName, pageCount: 1 });
+  addQuestions(deck, [
+    { order: 1, type: "mcq", prompt: "Which hormone does the adrenal cortex make?", answer: "Cortisol", choices: ["Cortisol", "Insulin", "Glucagon"], sourcePage: 1, sourceText: "adrenal cortex makes cortisol" },
+  ]);
+  w.localStorage.setItem(key, serializeDeck(deck));
+
+  const { PDFDocument, StandardFonts } = w.PDFLib;
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage(w.Array.of(400, 300));
+  page.drawText("The adrenal cortex makes cortisol.", { x: 30, y: 200, size: 14, font: await pdf.embedFont(StandardFonts.Helvetica) });
+  const bytes = await pdf.save();
+  const input = d.getElementById("pdfFile");
+  const dt = new w.DataTransfer();
+  dt.items.add(new w.File([bytes], pdfName, { type: "application/pdf" }));
+  input.files = dt.files;
+  input.dispatchEvent(new w.Event("change"));
+  await waitFor(() => d.getElementById("fileNameLabel").textContent === pdfName && d.querySelector("#pages canvas"), 20000, "PDF open");
+
+  d.getElementById("studyBtn").click();
+  const panel = d.getElementById("studyPanel");
+  await waitFor(() => !panel.hidden && !d.getElementById("studyCardBody").hidden, 5000, "study card");
+  assert(d.body.classList.contains("study-open"), "body.study-open");
+  assert(d.getElementById("studyTitle").textContent.includes("study-sweep"), "deck title");
+  const right = [...d.querySelectorAll("#studyChoices .studyChoice")].find((b) => b.textContent.includes("Cortisol"));
+  assert(right, "choice buttons rendered");
+  right.click();
+  assert(right.classList.contains("right"), "correct choice marked");
+  assert(!d.getElementById("studyNextBtn").hidden, "Next shown after answering");
+  // Decks are keyed by the document id once one exists; the name key is the legacy fallback.
+  const savedDeck = () => {
+    for (let i = 0; i < w.localStorage.length; i += 1) {
+      const k = w.localStorage.key(i);
+      if ((k === key || k.startsWith("pdfEditor.study.doc:")) && /right=1/.test(w.localStorage.getItem(k) || "")) {
+        return w.localStorage.getItem(k);
+      }
+    }
+    return "";
+  };
+  try {
+    await waitFor(() => savedDeck(), 5000, "deck saved");
+  } catch (error) {
+    const keys = [];
+    for (let i = 0; i < w.localStorage.length; i += 1) {
+      const k = w.localStorage.key(i);
+      if (k.startsWith("pdfEditor.study.")) keys.push(`${k}=${(w.localStorage.getItem(k) || "").slice(0, 400).replace(/\n/g, "\\n")}`);
+    }
+    throw new Error(`${error.message}; study keys: ${keys.join(" | ")}; msg=${d.getElementById("studySaveMsg")?.textContent}`);
+  }
+  const saved = savedDeck();
+  assert(saved.includes("type/study-log") && saved.includes("box=2"), "saved deck has the graded card");
+
+  d.getElementById("studySourceBtn").click();
+  d.getElementById("studyCloseBtn").click();
+  assert(panel.hidden && !d.body.classList.contains("study-open"), "panel closes");
+  w.localStorage.removeItem(key);
+});
+
+await test("study: self-embedding note stops after one level", async () => {
+  const { renderObsidianHtml, enhanceObsidian } = await import("../js/core/obsidianMarkdown.js");
+  const note = "Top\n\n![[Self]]";
+  const { html } = await renderObsidianHtml(note);
+  const box = document.createElement("div");
+  box.innerHTML = html;
+  let loads = 0;
+  await enhanceObsidian(box, {
+    loadNote: async () => {
+      loads += 1;
+      return { text: note };
+    },
+  });
+  assert(loads === 1, `loadNote called ${loads} times`);
 });
 
 await test("audit: count interactive controls", () => {

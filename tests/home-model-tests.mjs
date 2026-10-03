@@ -29,6 +29,7 @@ import {
   jumpIndex,
   splitFrontmatter,
   parseFrontmatter,
+  frontmatterType,
   parseMarkdownMeta,
   stripInlineMarkdown,
   parseWikilink,
@@ -92,7 +93,7 @@ const sample = dir("", {
         }),
       ],
     }),
-    dir("Empty", { dirs: [dir("Empty/Nothing", { files: [file("Empty/Nothing/readme.txt")] })] }),
+    dir("Empty", { dirs: [dir("Empty/Nothing", { files: [file("Empty/Nothing/readme.docx")] })] }),
     dir("Notes only", { files: [file("Notes only/a.md")] }),
   ],
   files: [file("Syllabus 10.pdf"), file("Syllabus 2.pdf")],
@@ -225,6 +226,7 @@ await test("groupFiles: deep groups by subfolder with this folder first", () => 
 await test("name rules: docs, Syncthing temp files, skipped folders", () => {
   assert(isHomeDocName("Lecture.PDF"));
   assert(isHomeDocName("notes.md"));
+  assert(isHomeDocName("scratch.TXT"));
   assert(!isHomeDocName("image.png"));
   assert(isSyncthingTemp("~syncthing~Lecture.pdf.tmp"));
   assert(isSyncthingTemp(".syncthing.Lecture.pdf.tmp"));
@@ -234,6 +236,19 @@ await test("name rules: docs, Syncthing temp files, skipped folders", () => {
   assert(shouldSkipDir("node_modules"));
   assert(shouldSkipDir("$RECYCLE.BIN"));
   assert(!shouldSkipDir("Block 3"));
+});
+
+await test("text files count and filter as notes", () => {
+  const raw = { name: "", rel: "", dirs: [], files: [
+    { name: "a.pdf", rel: "a.pdf" },
+    { name: "b.md", rel: "b.md" },
+    { name: "c.txt", rel: "c.txt" },
+  ] };
+  const tree = prepareTree(raw, { kinds: ["pdf", "md"] });
+  assertEq(tree.pdfCount, 1);
+  assertEq(tree.mdCount, 2);
+  assertEq(filterByKind(tree.files, "md").map((f) => f.name).join(","), "b.md,c.txt");
+  assertEq(prepareTree(raw, { kinds: ["pdf"] }).files.length, 1);
 });
 
 await test("letterOf and folderHue are stable", () => {
@@ -348,6 +363,16 @@ await test("markdown meta: heading, then file name; code fences skipped", () => 
   assertEq(parseMarkdownMeta("---\ntags: a, b\n---\nx", "t.md").tags.join(","), "a,b");
   assertEq(splitFrontmatter("no fm").fm, "");
   assertEq(stripInlineMarkdown("> - [x] Done `code` ==mark=="), "Done code mark");
+});
+
+await test("frontmatterType: only the frontmatter block counts", () => {
+  assertEq(frontmatterType("---\ntitle: x\ntype: Topic-Note\n---\nbody"), "topic-note");
+  assertEq(frontmatterType("\uFEFF---\r\ntype: \"class-note\"\r\n---\r\n"), "class-note");
+  assertEq(frontmatterType("---\ntitle: x\n---\n\ntype: daily\n"), "", "a type: line in the body is not the note's type");
+  assertEq(frontmatterType("# Heading\n---\ntype: daily\n---\n"), "", "a later --- block is not frontmatter");
+  assertEq(frontmatterType("---\n---\nbody"), "");
+  assertEq(frontmatterType("---\ntype:\n  - a\n---\n"), "", "a list-valued type is ignored");
+  assertEq(frontmatterType(""), "");
 });
 
 await test("wikilinks: parse, resolve by name nearest the note, path suffix", () => {

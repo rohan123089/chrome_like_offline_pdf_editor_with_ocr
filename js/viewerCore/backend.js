@@ -127,17 +127,21 @@ export function layoutSizeAtScale(base, scale) {
 export function hitTestPageAtContentY(contentY, layouts) {
   const y = Number(contentY);
   if (!Number.isFinite(y) || !layouts?.length) return null;
+  // Inside a page wins; in a gap between pages or past either end, the nearest page.
+  let best = null;
+  let bestDist = Infinity;
   for (const entry of layouts) {
     const top = Number(entry.top);
     const h = Number(entry.height);
     if (!Number.isFinite(top) || !Number.isFinite(h)) continue;
     if (y >= top && y < top + h) return Number(entry.page);
+    const dist = y < top ? top - y : y - (top + h);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = Number(entry.page);
+    }
   }
-  // Clamp to nearest page if past ends (useful for edge clicks).
-  const first = layouts[0];
-  const last = layouts[layouts.length - 1];
-  if (y < Number(first.top)) return Number(first.page);
-  return Number(last.page);
+  return best;
 }
 
 /**

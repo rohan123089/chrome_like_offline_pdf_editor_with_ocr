@@ -6,7 +6,7 @@
  * in small batches.
  */
 
-import { homeEntries, homePut } from "./homeDb.js";
+import { homeEntries, homePut, homeDelete } from "./homeDb.js";
 
 const OPENS_MAX = 24;
 const OPEN_DEDUPE_MS = 3000;
@@ -196,4 +196,37 @@ export function localFingerprints() {
 
 export function keysForFingerprint(fingerprint) {
   return [...(byFp.get(fingerprint) || [])];
+}
+
+/** `rel` itself or anything inside it when it's a folder → the matching path under `toRel`, else null. */
+export function movedRel(rel, fromRel, toRel) {
+  if (rel === fromRel) return toRel;
+  return rel.startsWith(`${fromRel}/`) ? toRel + rel.slice(fromRel.length) : null;
+}
+
+/** A file or folder moved (possibly into another pinned folder): its records follow it. */
+export async function renameStatsKeys(fromRootId, fromRel, toRootId, toRel) {
+  await loadStats();
+  for (const [key, rec] of [...records]) {
+    if (rec.rootId !== fromRootId) continue;
+    const rel = movedRel(rec.rel, fromRel, toRel);
+    if (rel == null) continue;
+    records.delete(key);
+    unindex(key, rec.fingerprint);
+    pendingWrites.delete(key);
+    homeDelete("stats", key).catch(() => {});
+    put(statsKey(toRootId, rel), { ...rec, rootId: toRootId, rel });
+  }
+}
+
+/** A file or folder was deleted: forget its records. */
+export async function dropStatsKeys(rootId, rel) {
+  await loadStats();
+  for (const [key, rec] of [...records]) {
+    if (rec.rootId !== rootId || movedRel(rec.rel, rel, rel) == null) continue;
+    records.delete(key);
+    unindex(key, rec.fingerprint);
+    pendingWrites.delete(key);
+    homeDelete("stats", key).catch(() => {});
+  }
 }

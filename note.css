@@ -1,0 +1,103 @@
+/* Rendered Markdown notes: Home Quick Look, the Study panel, note windows, the side pane. */
+.homeQLNoteBody{word-wrap:break-word}
+.homeQLNoteBody h1,.homeQLNoteBody h2,.homeQLNoteBody h3,.homeQLNoteBody h4{font-family:var(--font-heading);font-weight:400;line-height:1.25;margin:1.3em 0 .5em}
+.homeQLNoteBody h1{font-size:28px;margin-top:0}
+.homeQLNoteBody h2{font-size:22px}
+.homeQLNoteBody h3{font-size:18px}
+.homeQLNoteBody p,.homeQLNoteBody ul,.homeQLNoteBody ol,.homeQLNoteBody blockquote,.homeQLNoteBody pre,.homeQLNoteBody table{margin:0 0 .9em}
+.homeQLNoteBody ul,.homeQLNoteBody ol{padding-left:1.4em}
+.homeQLNoteBody li{margin:.15em 0}
+.homeQLNoteBody a{color:var(--color-accent-700);text-decoration:underline;text-underline-offset:2px}
+body.dark .homeQLNoteBody a{color:var(--color-accent-400)}
+.homeQLNoteBody a.qlWikilink{text-decoration-style:dotted}
+.homeQLNoteBody code{font-family:ui-monospace,Consolas,monospace;font-size:.9em;background:var(--color-neutral-200);padding:1px 5px;border-radius:5px}
+.homeQLNoteBody pre{background:var(--color-neutral-200);padding:12px 14px;border-radius:10px;overflow:auto}
+.homeQLNoteBody pre code{background:none;padding:0}
+.homeQLNoteBody blockquote{border-left:3px solid var(--color-accent-300);padding:2px 0 2px 14px;color:var(--muted)}
+.homeQLNoteBody table{border-collapse:collapse;display:block;overflow:auto}
+.homeQLNoteBody th,.homeQLNoteBody td{border:1px solid var(--color-divider);padding:5px 9px;text-align:left}
+.homeQLNoteBody img{max-width:100%;height:auto;border-radius:6px}
+.homeQLNoteBody hr{border:0;border-top:1px solid var(--color-divider);margin:1.5em 0}
+.qlImgMissing{display:inline-block;font-size:12px;color:var(--muted);border:1px dashed var(--color-divider);border-radius:6px;padding:1px 7px}
+/* Obsidian-flavored Markdown (obsidianMarkdown.js) */
+.obsMd{--callout:#4a7ab8}
+.obsMd .obsCallout{--callout:#4a7ab8;border-left:3px solid var(--callout);background:color-mix(in srgb,var(--callout) 9%,transparent);border-radius:8px;padding:8px 12px;margin:0 0 .9em}
+.obsMd .obsCallout[data-callout-group="abstract"]{--callout:#2f9a9a}
+.obsMd .obsCallout[data-callout-group="tip"]{--callout:#2f9a7a}
+.obsMd .obsCallout[data-callout-group="success"]{--callout:#3f9a4a}
+.obsMd .obsCallout[data-callout-group="question"]{--callout:#c2951c}
+.obsMd .obsCallout[data-callout-group="warning"]{--callout:#d6772a}
+.obsMd .obsCallout[data-callout-group="danger"]{--callout:#c2413a}
+.obsMd .obsCallout[data-callout-group="example"]{--callout:#8255b8}
+.obsMd .obsCallout[data-callout-group="quote"]{--callout:#8a8a8a}
+.obsMd .obsCalloutTitle{font-weight:600;color:var(--callout);display:flex;gap:6px;align-items:center}
+.obsMd summary.obsCalloutTitle{cursor:pointer;list-style:none}
+.obsMd summary.obsCalloutTitle::after{content:"›";transition:transform .15s;display:inline-block}
+.obsMd details[open]>summary.obsCalloutTitle::after{transform:rotate(90deg)}
+.obsMd .obsCalloutBody{margin-top:4px}
+.obsMd .obsCalloutBody>:last-child{margin-bottom:0}
+.obsMd mark{background:#fde58a;color:inherit;border-radius:3px;padding:0 2px}
+body.dark .obsMd mark{background:#7a6520}
+.obsMd .obsTag{display:inline-block;font-size:.85em;color:var(--color-accent-700);background:var(--color-accent-100);border-radius:999px;padding:0 8px}
+body.dark .obsMd .obsTag{color:var(--color-accent-300);background:color-mix(in srgb,var(--color-accent-500) 20%,transparent)}
+.obsMd .obsFnRef a{text-decoration:none;font-size:.8em;padding:0 2px}
+.obsMd .obsFootnotes{border-top:1px solid var(--color-divider);margin-top:1.5em;padding-top:.6em;font-size:.9em;color:var(--muted)}
+.obsMd .obsMathBlock{display:block;text-align:center;margin:.6em 0;overflow-x:auto}
+.obsMd .obsEmbed{display:block;border-left:3px solid var(--color-divider);padding:4px 0 4px 12px;margin:.4em 0}
+.obsMd .obsEmbedNote>:last-child{margin-bottom:0}
+.obsMd .obsPdfThumb{display:block;max-width:100%;border:1px solid var(--color-divider);border-radius:6px}
+.obsMd .obsMermaid{border:1px solid var(--color-divider);border-radius:10px;margin:0 0 .9em;overflow:hidden}
+.obsMd .obsMermaidHead{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 10px;font-size:12.5px;color:var(--muted)}
+.obsMd .obsMermaid pre{margin:0;border-radius:0}
+.obsMd .obsFlash{animation:obsFlash 1.6s ease-out}
+@keyframes obsFlash{0%,40%{background:color-mix(in srgb,var(--color-accent-300) 45%,transparent)}100%{background:transparent}}
+
+/* noteView.js: outline column + scrolling article */
+.noteView{display:grid;grid-template-columns:minmax(150px,220px) minmax(0,1fr);height:100%;min-height:0;background:var(--color-neutral-100)}
+.noteView.noOutline{grid-template-columns:minmax(0,1fr)}
+.noteOutline{overflow:auto;padding:22px 8px 22px 14px;border-right:1px solid var(--color-divider);display:flex;flex-direction:column;gap:1px}
+.noteOutline[hidden]{display:none}
+.noteOutlineItem{all:unset;box-sizing:border-box;display:block;width:100%;cursor:pointer;font:13px/1.35 var(--font-body);color:var(--color-text);padding:4px 8px;border-radius:7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.noteOutlineItem:hover,.noteOutlineItem:focus-visible{background:var(--color-neutral-200)}
+.noteOutlineItem.lvl1{font-weight:700}
+.noteOutlineItem.lvl3{padding-left:20px;color:var(--muted)}
+.noteOutlineItem.lvl4{padding-left:32px;color:var(--muted);font-size:12.5px}
+.noteScroll{overflow:auto;min-height:0;outline:none}
+.noteArticle{max-width:760px;margin:0 auto;padding:28px 40px 64px;font-size:15px;line-height:1.65;box-sizing:border-box}
+.noteTags{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 14px}
+.noteTags[hidden]{display:none}
+.noteTags .homeNoteTag{font-size:11px;line-height:1.6;padding:0 7px;border-radius:999px;background:var(--color-accent-2-100);color:var(--color-accent-2-600);border:1px solid var(--color-accent-2-300)}
+.noteNotice{font-size:12.5px;color:var(--muted);border-top:1px solid var(--color-divider);padding-top:10px}
+.noteBody .notePlain{margin:0;padding:0;background:none;border-radius:0;white-space:pre-wrap;overflow-wrap:anywhere;font:13.5px/1.6 ui-monospace,Consolas,monospace}
+
+/* noteView.js editing: a textarea with a find backdrop (js/find/noteFind.js) behind it */
+.noteEditor{display:none;flex-direction:column;min-height:0;height:100%}
+.noteView.editing{grid-template-columns:minmax(0,1fr)}
+.noteView.editing .noteOutline,.noteView.editing .noteScroll{display:none}
+.noteView.editing .noteEditor{display:flex}
+.noteConflict{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 16px;font-size:13px;background:var(--color-accent-100);border-bottom:1px solid var(--color-accent-300);color:var(--color-accent-800)}
+.noteConflict[hidden]{display:none}
+body.dark .noteConflict{background:color-mix(in srgb,var(--color-accent-500) 18%,transparent);color:var(--color-accent-200)}
+.noteConflict button{padding:5px 10px;font-size:12px}
+.noteEditorField{position:relative;flex:1;min-height:0}
+.noteEditorText,.noteEditorBackdrop{
+  position:absolute;inset:0;box-sizing:border-box;margin:0;width:100%;height:100%;
+  padding:28px max(24px,calc((100% - 760px) / 2)) 64px;
+  font:14px/1.65 ui-monospace,Consolas,"Cascadia Mono",monospace;tab-size:4;letter-spacing:normal;
+  white-space:pre-wrap;overflow-wrap:break-word;word-break:normal;scrollbar-gutter:stable;border:0;border-radius:0
+}
+.noteEditorText{resize:none;overflow:auto;background:transparent;color:var(--color-text);outline:none;z-index:1}
+.noteEditorText:focus{border:0}
+.noteEditorText[readonly]{color:var(--color-neutral-700)}
+body.dark .noteEditorText[readonly]{color:var(--muted)}
+.noteEditorBackdrop{overflow:hidden;color:transparent;pointer-events:none;z-index:0}
+.noteEditorBackdrop[hidden]{display:none}
+.noteEditorBackdrop mark{color:transparent;background:#fde58a;border-radius:2px}
+.noteEditorBackdrop mark.current{background:#f6a03c}
+body.dark .noteEditorBackdrop mark{background:#7a6520}
+body.dark .noteEditorBackdrop mark.current{background:#b5631c}
+@media (max-width:700px){
+  .noteView{grid-template-columns:minmax(0,1fr)}
+  .noteOutline{display:none}
+  .noteArticle{padding:20px 18px 48px}
+}

@@ -8,7 +8,7 @@
  */
 
 import { homeGet, homePut, homeDelete } from "./homeDb.js";
-import { isHomeDocName, shouldSkipDir } from "./homeModel.js";
+import { frontmatterType, isHomeDocName, shouldSkipDir } from "./homeModel.js";
 
 const ROOTS_KEY = "chromeLikePdf.home.roots";
 const BROWSER_SCAN_MAX_FILES = 20000;
@@ -221,6 +221,14 @@ export function absPathFor(root, rel) {
   return rel ? `${base}${sep}${rel.split("/").join(sep)}` : base;
 }
 
+/** Size and date of one file in a desktop folder (null when it's gone or can't be checked). */
+export async function statRootFile(root, rel) {
+  const api = electron();
+  if (root?.kind !== "electron" || !api?.statFile) return null;
+  const st = await api.statFile(absPathFor(root, rel)).catch(() => null);
+  return st?.exists ? { size: st.size, mtime: Math.round(st.mtimeMs) } : null;
+}
+
 async function fileHandleFor(root, rel, interactive) {
   let dirHandle = await getRootHandle(root, interactive);
   const parts = rel.split("/");
@@ -374,6 +382,131 @@ export async function writeNewRootFile(root, rel, bytes) {
   return "";
 }
 
+function studyRelFor(pdfRel) {
+  if (!/\.pdf$/i.test(pdfRel) || pdfRel.split("/").some((p) => !p || p === "." || p === "..")) {
+    throw new Error("Study notes go next to a PDF.");
+  }
+  return pdfRel.replace(/\.pdf$/i, " - Study.md");
+}
+
+async function studyDirHandle(root, pdfRel, mode) {
+  let dirHandle = await homeGet("handles", root.id);
+  if (!dirHandle) throw new Error(`“${root.name}” is no longer available.`);
+  if (dirHandle.queryPermission) {
+    let perm = await dirHandle.queryPermission({ mode });
+    if (perm !== "granted" && dirHandle.requestPermission) perm = await dirHandle.requestPermission({ mode });
+    if (perm !== "granted") throw new FolderPermissionError(root);
+  }
+  const parts = pdfRel.split("/");
+  parts.pop();
+  for (const part of parts) dirHandle = await dirHandle.getDirectoryHandle(part);
+  return dirHandle;
+}
+
+/** Browser folders: the "<pdf> - Study.md" next to a PDF in a pinned folder. */
+export async function readStudyNote(root, pdfRel) {
+  const name = studyRelFor(pdfRel).split("/").pop();
+  const dir = await studyDirHandle(root, pdfRel, "read");
+  const fh = await dir.getFileHandle(name).catch(() => null);
+  if (!fh) return { exists: false, text: "", mtimeMs: 0 };
+  const f = await fh.getFile();
+  return { exists: true, text: await f.text(), mtimeMs: f.lastModified };
+}
+
+/** Overwrites only the "- Study.md" sibling; `expectMtime` guards against edits made elsewhere. */
+export async function writeStudyNote(root, pdfRel, text, expectMtime) {
+  const name = studyRelFor(pdfRel).split("/").pop();
+  const dir = await studyDirHandle(root, pdfRel, "readwrite");
+  const existing = await dir.getFileHandle(name).catch(() => null);
+  if (expectMtime != null) {
+    const onDisk = existing ? (await existing.getFile()).lastModified : 0;
+    if (Math.abs(onDisk - Number(expectMtime || 0)) > 1) return { conflict: true, mtimeMs: onDisk };
+  }
+  const fh = existing || (await dir.getFileHandle(name, { create: true }));
+  const writable = await fh.createWritable();
+  await writable.write(text);
+  await writable.close();
+  return { conflict: false, mtimeMs: (await fh.getFile()).lastModified };
+}
+
+const NOTE_IMAGE_RE = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
+const NOTE_IMAGE_MIME = { svg: "image/svg+xml", jpg: "image/jpeg" };
+
+/**
+ * An image shown inside a note, as a Blob (or null): next to the note, then from the folder
+ * root; the desktop app also searches the whole vault by file name like Obsidian does.
+ */
+export async function readNoteImage(root, noteRel, src) {
+  const clean = String(src || "").replace(/\\/g, "/").replace(/^\/+/, "").split(/[?#]/)[0];
+  if (!NOTE_IMAGE_RE.test(clean) || clean.split("/").some((p) => p === "..")) return null;
+  const ext = clean.split(".").pop().toLowerCase();
+  const mime = NOTE_IMAGE_MIME[ext] || `image/${ext}`;
+  if (root.kind === "electron") {
+    if (!electron()?.readNoteImage) return null;
+    const read = await electron().readNoteImage(absPathFor(root, noteRel), clean);
+    return read ? new Blob([read.buffer], { type: read.mime || mime }) : null;
+  }
+  const noteDir = noteRel.includes("/") ? noteRel.slice(0, noteRel.lastIndexOf("/")) : "";
+  for (const rel of [noteDir ? `${noteDir}/${clean}` : clean, clean]) {
+    try {
+      const fh = await fileHandleFor(root, rel, false);
+      const f = await fh.getFile();
+      return new Blob([await f.arrayBuffer()], { type: mime });
+    } catch {
+      /* try the next place */
+    }
+  }
+  return null;
+}
+
+/** Desktop: the vault index around a note or PDF in a pinned folder (for links outside that folder). */
+export async function vaultIndexRawFor(root, rel) {
+  if (root?.kind !== "electron" || !electron()?.vaultNotes) return null;
+  return electron().vaultNotes(absPathFor(root, rel));
+}
+
+/** Opens a note given as vault root + vault-relative path in Obsidian (desktop only). */
+export async function openVaultNoteInObsidian(vaultRoot, rel) {
+  if (!electron()?.openInObsidian) throw new Error("Opening notes in Obsidian needs the desktop app.");
+  const sep = vaultRoot.includes("\\") ? "\\" : "/";
+  const result = await electron().openInObsidian(`${vaultRoot.replace(/[\\/]+$/, "")}${sep}${rel.split("/").join(sep)}`);
+  return result?.app || "default";
+}
+
+const VAULT_HEAD_BYTES = 8 * 1024;
+const VAULT_MAX_NOTES = 5000;
+
+function markdownRels(tree, out = []) {
+  for (const f of tree?.files || []) if (/\.md$/i.test(f.name)) out.push(f.rel);
+  for (const d of tree?.dirs || []) markdownRels(d, out);
+  return out;
+}
+
+/**
+ * Browser folders: link-candidate note heads when the pinned folder is an Obsidian vault
+ * (contains `.obsidian`). Same shape as the desktop vault-notes IPC, or null.
+ */
+export async function vaultNotesFromRoot(root, pdfRel, linkTypes) {
+  if (root?.kind !== "handle") return null;
+  const handle = await getRootHandle(root, false);
+  const isVault = await handle.getDirectoryHandle(".obsidian").then(() => true, () => false);
+  if (!isVault) return null;
+  const scan = (await loadCachedScan(root.id)) || (await scanRoot(root));
+  const rels = markdownRels(scan.tree);
+  const pdfDir = pdfRel.includes("/") ? pdfRel.slice(0, pdfRel.lastIndexOf("/")) : "";
+  const pdfBase = pdfRel.slice(pdfRel.lastIndexOf("/") + 1).replace(/\.pdf$/i, "").toLowerCase();
+  const notes = [];
+  for (const rel of rels.slice(0, VAULT_MAX_NOTES)) {
+    const read = await readRootText(root, rel, { maxBytes: VAULT_HEAD_BYTES }).catch(() => null);
+    if (!read) continue;
+    const head = read.text;
+    const type = frontmatterType(head);
+    const dir = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
+    if (linkTypes.has(type) || dir === pdfDir || (pdfBase && head.toLowerCase().includes(pdfBase))) notes.push({ rel, head });
+  }
+  return { vaultRoot: root.name, pdfRel, notes, truncated: rels.length > VAULT_MAX_NOTES };
+}
+
 export function showInFolder(root, rel) {
   if (root.kind !== "electron") return false;
   electron()?.showInFolder?.(absPathFor(root, rel));
@@ -399,18 +532,26 @@ export function matchSourcePath(absPath) {
 const watchListeners = new Set();
 let watchSubscribed = false;
 
-/** Live change notifications (Electron only). `onChange(rootId)` fires after writes settle. */
+/**
+ * Live change notifications (Electron only), after writes settle. The app's own saves are not
+ * reported. `onChange(rootId, { changed: rel[], structural })` — `structural` means files were
+ * added, removed or renamed (or the watcher couldn't tell), so the folder needs a rescan.
+ */
 export function watchRoots(onChange) {
   const api = electron();
   if (!api?.watchFolder || !api?.onFolderChanged) return () => {};
   watchListeners.add(onChange);
   if (!watchSubscribed) {
     watchSubscribed = true;
-    api.onFolderChanged((changedPath) => {
+    api.onFolderChanged((changedPath, detail) => {
       const changed = normalizeWinPath(changedPath);
       const root = listRoots().find((r) => r.kind === "electron" && normalizeWinPath(r.path) === changed);
       if (!root) return;
-      for (const fn of watchListeners) fn(root.id);
+      const info = {
+        changed: Array.isArray(detail?.changed) ? detail.changed.map((rel) => String(rel).split("\\").join("/")) : [],
+        structural: detail ? Boolean(detail.structural) : true,
+      };
+      for (const fn of watchListeners) fn(root.id, info);
     });
   }
   for (const root of listRoots()) {
@@ -421,4 +562,184 @@ export function watchRoots(onChange) {
 
 export function startWatching(root) {
   if (root?.kind === "electron") electron()?.watchFolder?.(root.path).catch?.(() => {});
+}
+
+/* ---------- moving and deleting ---------- */
+
+function browserCanWrite() {
+  return typeof FileSystemFileHandle !== "undefined" && "createWritable" in FileSystemFileHandle.prototype;
+}
+
+/** Files in this pinned folder can be moved and deleted from Home. */
+export function canChangeFiles(root) {
+  if (root?.kind === "electron") return Boolean(electron()?.homeMoveEntries);
+  return root?.kind === "handle" && browserCanWrite();
+}
+
+/** Folders too (desktop only: they go to the Recycle Bin; the browser can only delete them for good). */
+export function canChangeFolders(root) {
+  return root?.kind === "electron" && Boolean(electron()?.homeMoveEntries);
+}
+
+/** Desktop folders can move into another pinned folder; browser folders only within themselves. */
+export function canMoveBetween(fromRoot, toRoot) {
+  if (!fromRoot || !toRoot) return false;
+  if (fromRoot.id === toRoot.id) return canChangeFiles(fromRoot);
+  return fromRoot.kind === "electron" && toRoot.kind === "electron" && canChangeFiles(fromRoot);
+}
+
+async function writableRootHandle(root) {
+  const handle = await homeGet("handles", root.id);
+  if (!handle) throw new Error(`“${root.name}” is no longer available.`);
+  if (handle.queryPermission) {
+    let perm = await handle.queryPermission({ mode: "readwrite" });
+    if (perm !== "granted" && handle.requestPermission) perm = await handle.requestPermission({ mode: "readwrite" });
+    if (perm !== "granted") throw new Error(`Allow Home to change files in “${root.name}” to move or delete them.`);
+  }
+  return handle;
+}
+
+async function dirHandleAt(rootHandle, dirRel) {
+  let dir = rootHandle;
+  for (const part of dirRel ? dirRel.split("/") : []) dir = await dir.getDirectoryHandle(part);
+  return dir;
+}
+
+function splitRel(rel) {
+  const i = rel.lastIndexOf("/");
+  return i < 0 ? ["", rel] : [rel.slice(0, i), rel.slice(i + 1)];
+}
+
+function numberedName(name, n) {
+  if (n < 2) return name;
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? `${name.slice(0, dot)} (${n})${name.slice(dot)}` : `${name} (${n})`;
+}
+
+function stemOf(name) {
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(0, dot) : name;
+}
+
+async function moveFileHandle(srcDir, name, destDir, newName) {
+  const fh = await srcDir.getFileHandle(name);
+  if (typeof fh.move === "function") {
+    try {
+      await fh.move(destDir, newName);
+      return fh;
+    } catch (error) {
+      if (error?.name !== "NotSupportedError" && !(error instanceof TypeError)) throw error;
+    }
+  }
+  const file = await fh.getFile();
+  const copy = await destDir.getFileHandle(newName, { create: true });
+  const writable = await copy.createWritable();
+  await writable.write(file);
+  await writable.close();
+  await srcDir.removeEntry(name);
+  return copy;
+}
+
+async function moveInBrowser(root, items, destDirRel, onConflict) {
+  const rootHandle = await writableRootHandle(root);
+  const destDir = await dirHandleAt(rootHandle, destDirRel);
+  const has = (name) => destDir.getFileHandle(name).then(() => true, () => destDir.getDirectoryHandle(name).then(() => true, () => false));
+  const results = [];
+  for (const item of items) {
+    const rel = item.rel;
+    try {
+      const [dirRel, name] = splitRel(rel);
+      if (dirRel === destDirRel) throw new Error(`${name} is already in that folder.`);
+      const srcDir = await dirHandleAt(rootHandle, dirRel);
+      await srcDir.getFileHandle(name);
+      const stem = stemOf(name);
+      const companions = [];
+      for (const cRel of item.companions || []) {
+        const [cDir, cName] = splitRel(cRel);
+        if (cDir !== dirRel || !cName.startsWith(stem) || cName === name) continue;
+        if (await srcDir.getFileHandle(cName).then(() => true, () => false)) companions.push({ rel: cRel, name: cName, suffix: cName.slice(stem.length) });
+      }
+      let target = "";
+      for (let n = 1; n < 1000; n += 1) {
+        const candidate = numberedName(name, n);
+        const candStem = stemOf(candidate);
+        let taken = await has(candidate);
+        for (const c of companions) taken ||= await has(candStem + c.suffix);
+        if (!taken) {
+          target = candidate;
+          break;
+        }
+        if (onConflict !== "rename") break;
+      }
+      if (!target) {
+        results.push({ rel, ok: false, exists: true, name, error: `“${name}” already exists in that folder.` });
+        continue;
+      }
+      const handle = await moveFileHandle(srcDir, name, destDir, target);
+      const join = (n) => (destDirRel ? `${destDirRel}/${n}` : n);
+      const moved = [];
+      for (const c of companions) {
+        const cTarget = stemOf(target) + c.suffix;
+        try {
+          await moveFileHandle(srcDir, c.name, destDir, cTarget);
+          moved.push({ rel: c.rel, toRel: join(cTarget) });
+        } catch {
+          /* the PDF moved; the companion stays behind */
+        }
+      }
+      results.push({ rel, ok: true, isDir: false, toRel: join(target), renamed: target !== name, companions: moved, handle });
+    } catch (error) {
+      results.push({ rel, ok: false, error: error?.message || String(error) });
+    }
+  }
+  return results;
+}
+
+/**
+ * Move files (and on the desktop, folders) into `destDirRel` of `destRoot`. Never overwrites:
+ * with onConflict "ask" a taken name comes back as `{ ok: false, exists: true }`, with "rename"
+ * it becomes "name (2).pdf". `items`: [{ rel, companions?: rel[] }] — companions follow the item.
+ * @returns {Promise<{ rel, ok, isDir?, toRel?, fromPath?, toPath?, renamed?, exists?, error?, companions?: { rel, toRel }[], handle? }[]>}
+ */
+export async function moveRootEntries(root, items, destRoot, destDirRel, { onConflict = "ask" } = {}) {
+  if (!canMoveBetween(root, destRoot)) throw new Error("Files can't be moved there.");
+  if (root.kind === "electron") {
+    const res = await electron().homeMoveEntries({ rootPath: root.path, items, destRootPath: destRoot.path, destDirRel, onConflict });
+    if (res?.ok === false) throw new Error(res.error || "Couldn't move the files.");
+    clearPreloaded(root.id);
+    return res.results;
+  }
+  return moveInBrowser(root, items, destDirRel, onConflict);
+}
+
+/** Desktop: to the Recycle Bin. Browser: removed for good (files only). */
+export async function deleteRootEntries(root, rels) {
+  if (!canChangeFiles(root)) throw new Error("Files in this folder can't be deleted here.");
+  if (root.kind === "electron") {
+    const res = await electron().homeTrashEntries({ rootPath: root.path, rels });
+    if (res?.ok === false) throw new Error(res.error || "Couldn't delete the files.");
+    clearPreloaded(root.id);
+    return res.results;
+  }
+  const rootHandle = await writableRootHandle(root);
+  const results = [];
+  for (const rel of rels) {
+    try {
+      const [dirRel, name] = splitRel(rel);
+      const dir = await dirHandleAt(rootHandle, dirRel);
+      await dir.getFileHandle(name);
+      await dir.removeEntry(name);
+      results.push({ rel, ok: true, isDir: false });
+    } catch (error) {
+      results.push({ rel, ok: false, error: error?.name === "NotFoundError" ? `${splitRel(rel)[1]} isn't there anymore.` : error?.message || String(error) });
+    }
+  }
+  return results;
+}
+
+/** Desktop: what's inside a folder before deleting it ({ files, folders, bytes }), else null. */
+export async function rootEntryInfo(root, rel) {
+  if (root?.kind !== "electron" || !electron()?.homeEntryInfo) return null;
+  const res = await electron().homeEntryInfo({ rootPath: root.path, rel });
+  return res?.ok === false ? null : res;
 }

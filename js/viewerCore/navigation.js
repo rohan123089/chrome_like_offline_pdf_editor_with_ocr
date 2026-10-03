@@ -11,7 +11,6 @@ import {
   shouldCenterHorizontally,
   shouldUseSmoothScroll,
 } from "../core/viewerUx.js";
-import { agentLog, measureViewerCenter } from "../debugSessionLog.js";
 
 /** Prefer shell-geometry scroll; fall back to scrollWidth mid when no shell yet. */
 function applyHorizontalCenter(host) {
@@ -108,25 +107,6 @@ export async function scrollToPage(host, page, opts = {}) {
   });
   const viewer = host.viewerEl;
   if (!shell || !viewer) {
-    // #region agent log
-    try {
-      fetch("http://127.0.0.1:7255/ingest/cb5df9dc-520d-49d3-b4b2-7cea485e1a40", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Debug-Session-Id": "595858" },
-        body: JSON.stringify({
-          sessionId: "595858",
-          runId: "thumb-nav",
-          hypothesisId: "T2",
-          location: "navigation.js:scrollToPage",
-          message: "no shell or viewer",
-          data: { pageNum, hasShell: Boolean(shell), hasViewer: Boolean(viewer) },
-          timestamp: Date.now(),
-        }),
-      }).catch(() => {});
-    } catch {
-      /* ignore */
-    }
-    // #endregion
     // Still notify chrome so thumbs/highlight can update when shells appear later.
     host.onPageChange?.(pageNum);
     return;
@@ -142,31 +122,6 @@ export async function scrollToPage(host, page, opts = {}) {
   const keepLeft = viewer.scrollLeft;
   const targetTop = computeShellScrollTop(viewer, shell);
 
-  // #region agent log
-  try {
-    fetch("http://127.0.0.1:7255/ingest/cb5df9dc-520d-49d3-b4b2-7cea485e1a40", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Debug-Session-Id": "595858" },
-      body: JSON.stringify({
-        sessionId: "595858",
-        runId: "thumb-nav",
-        hypothesisId: "T2",
-        location: "navigation.js:scrollToPage",
-        message: "scrolling to page",
-        data: {
-          pageNum,
-          targetTop,
-          scrollTopBefore: viewer.scrollTop,
-          scrollHeight: viewer.scrollHeight,
-          clientHeight: viewer.clientHeight,
-        },
-        timestamp: Date.now(),
-      }),
-    }).catch(() => {});
-  } catch {
-    /* ignore */
-  }
-  // #endregion
 
   if (typeof viewer.scrollTo === "function") {
     viewer.scrollTo({
@@ -179,37 +134,6 @@ export async function scrollToPage(host, page, opts = {}) {
     viewer.scrollLeft = keepLeft;
   }
 
-  // #region agent log
-  try {
-    const after = () => {
-      fetch("http://127.0.0.1:7255/ingest/cb5df9dc-520d-49d3-b4b2-7cea485e1a40", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Debug-Session-Id": "595858" },
-        body: JSON.stringify({
-          sessionId: "595858",
-          runId: "thumb-nav",
-          hypothesisId: "T2",
-          location: "navigation.js:scrollToPage:after",
-          message: "scrollTop after jump",
-          data: {
-            pageNum,
-            targetTop,
-            scrollTopAfter: viewer.scrollTop,
-            stuckNearTarget: Math.abs((viewer.scrollTop || 0) - targetTop) < 40,
-          },
-          timestamp: Date.now(),
-        }),
-      }).catch(() => {});
-    };
-    if (typeof requestAnimationFrame === "function") {
-      requestAnimationFrame(() => requestAnimationFrame(after));
-    } else {
-      after();
-    }
-  } catch {
-    /* ignore */
-  }
-  // #endregion
 
   // Guard against layout / scrollIntoView side-effects resetting horizontal pan.
   if (opts.centerHorizontally) {
@@ -241,53 +165,12 @@ export async function scrollToPage(host, page, opts = {}) {
  */
 export function centerViewerHorizontally(host, opts = {}) {
   const viewer = host?.viewerEl;
-  if (!viewer) {
-    // #region agent log
-    agentLog({
-      hypothesisId: "D",
-      location: "navigation.js:centerViewerHorizontally",
-      message: "center skipped — no viewerEl",
-      data: { reason: opts.reason || "layout", force: Boolean(opts.force), hasHost: Boolean(host) },
-    });
-    // #endregion
-    return;
-  }
+  if (!viewer) return;
   const reason = opts.reason || "layout";
-  const allowed = Boolean(opts.force) || shouldCenterHorizontally(reason);
-  if (!allowed) {
-    // #region agent log
-    agentLog({
-      hypothesisId: "C",
-      location: "navigation.js:centerViewerHorizontally",
-      message: "center skipped — reason blocked",
-      data: {
-        reason,
-        force: Boolean(opts.force),
-        ...measureViewerCenter(viewer, host.pagesEl),
-      },
-    });
-    // #endregion
-    return;
-  }
+  if (!opts.force && !shouldCenterHorizontally(reason)) return;
 
   const apply = () => {
-    if (!host?.viewerEl) return;
-    const before = measureViewerCenter(host.viewerEl, host.pagesEl);
-    applyHorizontalCenter(host);
-    // #region agent log
-    agentLog({
-      hypothesisId: "A",
-      location: "navigation.js:centerViewerHorizontally:apply",
-      message: "horizontal center applied",
-      runId: "post-fix",
-      data: {
-        reason,
-        force: Boolean(opts.force),
-        before,
-        after: measureViewerCenter(host.viewerEl, host.pagesEl),
-      },
-    });
-    // #endregion
+    if (host?.viewerEl) applyHorizontalCenter(host);
   };
   apply();
   if (typeof requestAnimationFrame === "function") requestAnimationFrame(apply);
@@ -296,48 +179,17 @@ export function centerViewerHorizontally(host, opts = {}) {
 /** Reset vertical scroll and center the page(s) horizontally (open policy). */
 export function centerViewerOnOpen(host) {
   const viewer = host?.viewerEl;
-  if (!viewer) {
-    // #region agent log
-    agentLog({
-      hypothesisId: "D",
-      location: "navigation.js:centerViewerOnOpen",
-      message: "open center skipped — no viewerEl",
-      data: { hasHost: Boolean(host) },
-    });
-    // #endregion
-    return;
-  }
+  if (!viewer) return;
   // Defer top reset into applyOpen so a mid-open thumb jump is not wiped.
   const applyOpen = () => {
     if (!host?.viewerEl) return;
     // Don't clobber a thumb-jump that landed during async thumbnail build.
     if ((Number(host.viewerEl.scrollTop) || 0) > 24) {
-      // #region agent log
-      agentLog({
-        hypothesisId: "T2",
-        location: "navigation.js:centerViewerOnOpen:skipTop",
-        message: "skip scrollTop=0 — user already navigated",
-        data: { scrollTop: host.viewerEl.scrollTop },
-      });
-      // #endregion
       applyHorizontalCenter(host);
       return;
     }
     host.viewerEl.scrollTop = 0;
-    const before = measureViewerCenter(host.viewerEl, host.pagesEl);
     applyHorizontalCenter(host);
-    // #region agent log
-    agentLog({
-      hypothesisId: "A",
-      location: "navigation.js:centerViewerOnOpen:apply",
-      message: "open center applied",
-      runId: "post-fix",
-      data: {
-        before,
-        after: measureViewerCenter(host.viewerEl, host.pagesEl),
-      },
-    });
-    // #endregion
   };
   // Double-rAF: placeholders often finish sizing one frame after open.
   if (typeof requestAnimationFrame === "function") {

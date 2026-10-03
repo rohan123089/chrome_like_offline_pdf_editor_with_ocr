@@ -12,17 +12,18 @@ import {
   inputBudget,
   parseQuestionsReply,
   pickPassages,
+  salvageQuestionObjects,
   spreadPick,
   MAX_SUMMARY_PARTS,
 } from "../js/core/aiPrompts.js";
-import { bm25Rank, estimateTokens, locateQuotePage, normalizePages, quoteAppearsIn } from "../js/core/aiText.js";
+import { bm25Rank, estimateTokens, locateQuotePage, normalizePages, quoteAppearsIn, splitSentences } from "../js/core/aiText.js";
 import { createRequire } from "node:module";
-import { answerQuestionLocal, generateQuestions, rankSentences, textRankScores } from "../js/core/aiEngines/basic.js";
+import { answerQuestionLocal, generateQuestions, rankSentences, textRankScores, typePlan } from "../js/core/aiEngines/basic.js";
 import { BUILTIN_MODELS, getBuiltinModel, manifest as builtinManifest } from "../js/core/aiEngines/builtin.js";
 import { aiJson, aiStreamLines, nativeHttpFor } from "../js/core/aiEngines/transport.js";
-import { pickOllamaModel, isLoopbackUrl } from "../js/core/aiEngines/ollama.js";
+import { pickOllamaModel, isLoopbackUrl, makeOllamaEngine } from "../js/core/aiEngines/ollama.js";
 import { browserKeyFor, getOnlineProvider, makeOnlineEngine, testOnlineKey } from "../js/core/aiEngines/online.js";
-import { isTabletLike, recommendEngine } from "../js/core/aiRecommend.js";
+import { isTabletLike, recommendEngine, recommendOllamaModel } from "../js/core/aiRecommend.js";
 
 const requireCjs = createRequire(import.meta.url);
 let passed = 0;
@@ -298,7 +299,7 @@ await test("run: long summarize uses at most 8 parts plus one combine", async ()
   assert.ok(progress.some((m) => /part 1 of/.test(m)));
   assert.ok(progress.some((m) => /Combining/.test(m)));
   assert.ok(fake.calls.slice(0, -1).every((c) => !c.onToken), "only the final combine streams");
-  assert.ok(fake.calls.at(-1).onToken === undefined || typeof fake.calls.at(-1).onToken === "function");
+  assert.equal(typeof fake.calls.at(-1).onToken, "function", "the final combine streams");
   assert.ok(/part|Long document/i.test(res.note));
 });
 
@@ -343,6 +344,94 @@ await test("run: engine error prefers a downloaded built-in model", async () => 
   const res = await runAiAction({ action: "summarize", engine: "ollama", pages: makePages(1, 5), deps: deps({ engine: fake.engine, builtin }) });
   assert.equal(res.engine, "builtin");
   assert.equal(res.text, "- built-in summary");
+});
+
+await test("run: a questions reply with nothing usable falls back to Quick, not raw text", async () => {
+  const fake = fakeEngine({ reply: "<html>oops</html>" });
+  const res = await runAiAction({ action: "questions", engine: "auto", pages: makePages(2, 8), order: 1, count: 3, deps: deps({ engine: fake.engine }) });
+  assert.equal(res.engine, "basic");
+  assert.ok(/no usable questions/.test(res.note), res.note);
+  assert.ok(!res.text.includes("<html>"), "raw reply not shown");
+  assert.ok(res.questions?.length > 0, "Quick produced questions");
+});
+
+/** fetch stand-in: `chunks` are written to the body; `stall` leaves the body open with no data. */
+function fakeFetch({ status = 200, chunks = [], stall = false, text } = {}) {
+  const calls = [];
+  const fn = async (url, init = {}) => {
+    calls.push({ url, init });
+    const enc = new TextEncoder();
+    const body = new ReadableStream({
+      start(controller) {
+        for (const c of chunks) controller.enqueue(enc.encode(c));
+        if (!stall) controller.close();
+        init.signal?.addEventListener("abort", () => controller.error(Object.assign(new Error("aborted"), { name: "AbortError" })));
+      },
+    });
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      body,
+      text: async () => text ?? chunks.join(""),
+    };
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+async function usingFetch(fake, run) {
+  const prev = globalThis.fetch;
+  globalThis.fetch = fake;
+  try {
+    return await run();
+  } finally {
+    globalThis.fetch = prev;
+  }
+}
+
+await test("ollama: chat streams NDJSON, surfaces server errors, rejects empty or non-chat replies", async () => {
+  const eng = makeOllamaEngine({ baseUrl: "http://127.0.0.1:11434", model: "qwen3:8b", contextTokens: 8192 });
+  const tokens = [];
+  const ok = fakeFetch({ chunks: ['{"message":{"content":"Hel"}}\n{"message":{"con', 'tent":"lo"}}\n{"done":true}\n'] });
+  const text = await usingFetch(ok, () => eng.chat({ user: "hi", schema: { type: "object" }, onToken: (d) => tokens.push(d) }));
+  assert.equal(text, "Hello", "a line split across chunks is reassembled");
+  assert.deepEqual(tokens, ["Hel", "lo"]);
+  const sent = JSON.parse(ok.calls[0].init.body);
+  assert.equal(sent.think, false, "thinking model gets think:false");
+  assert.deepEqual(sent.format, { type: "object" });
+  assert.equal(sent.options.num_ctx, 8192);
+  await assert.rejects(usingFetch(fakeFetch({ chunks: ['{"error":"model requires more memory"}\n'] }), () => eng.chat({ user: "x" })), /Ollama: model requires more memory/);
+  await assert.rejects(usingFetch(fakeFetch({ chunks: ["<html><body>proxy login</body></html>"] }), () => eng.chat({ user: "x" })), /wasn't a chat stream/);
+  await assert.rejects(usingFetch(fakeFetch({ chunks: ['{"done":true}\n'] }), () => eng.chat({ user: "x" })), /empty reply/);
+  await assert.rejects(usingFetch(fakeFetch({ status: 404, text: '{"error":"model \\"x\\" not found"}' }), () => eng.chat({ user: "x" })), /HTTP 404.*not found/);
+});
+
+await test("transport: a stream that goes quiet fails as stalled; Stop still reads as an abort", async () => {
+  const quiet = fakeFetch({ chunks: ['{"message":{"content":"a"}}\n'], stall: true });
+  const lines = [];
+  const t0 = Date.now();
+  await assert.rejects(
+    usingFetch(quiet, () => aiStreamLines({ target: "ollama", url: "http://x/api/chat", body: {}, label: "Ollama failed", idleTimeoutMs: 150 }, (l) => lines.push(l))),
+    /Ollama failed: stopped responding/,
+  );
+  assert.equal(lines.length, 1, "data before the stall was delivered");
+  assert.ok(Date.now() - t0 < 3000, "gave up promptly");
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), 50);
+  await assert.rejects(
+    usingFetch(fakeFetch({ stall: true }), () => aiStreamLines({ url: "http://x", body: {}, signal: controller.signal, idleTimeoutMs: 5000 }, () => {})),
+    (err) => err.name === "AbortError",
+  );
+});
+
+await test("transport: aiJson labels a 200 reply that isn't JSON", async () => {
+  await assert.rejects(
+    usingFetch(fakeFetch({ text: "<!doctype html><title>Captive portal</title>" }), () => aiJson({ url: "http://x/api/tags", label: "Ollama check" })),
+    /Ollama check: the server's reply wasn't JSON \(<!doctype html>/,
+  );
+  const tags = await usingFetch(fakeFetch({ text: '{"models":[]}' }), () => aiJson({ url: "http://x/api/tags" }));
+  assert.deepEqual(tags, { models: [] });
+  assert.equal(await usingFetch(fakeFetch({ text: "" }), () => aiJson({ url: "http://x" })), null, "empty body → null");
 });
 
 await test("run: Stop aborts instead of falling back", async () => {
@@ -631,6 +720,134 @@ await test("transport: native HTTP feeds a whole Ollama reply through the line p
   } finally {
     globalThis.window = prev;
   }
+});
+
+const SLIDE_RAAS = `Renin–Angiotensin–Aldosterone System
+• Renin: enzyme released by juxtaglomerular cells when renal perfusion falls
+• Angiotensin II – potent vasoconstrictor that also stimulates aldosterone release
+• Aldosterone is a mineralocorticoid that increases sodium reabsorption in the collecting duct
+• Angiotensin-converting enzyme (ACE) is found mainly in the pulmonary endothelium
+Clinical effects
+• ACE inhibitors lower blood pressure
+• They can cause a dry cough
+• Hyperkalemia is a common side effect`;
+const SLIDE_DIURETICS = `Diuretics
+• Loop diuretics: block the Na-K-2Cl cotransporter in the thick ascending limb
+• Thiazides – inhibit the NaCl cotransporter in the distal convoluted tubule
+• Spironolactone is an aldosterone receptor antagonist that spares potassium
+• Acetazolamide: carbonic anhydrase inhibitor acting in the proximal tubule`;
+const SLIDE_PAGES = [
+  { page: 1, text: SLIDE_RAAS },
+  { page: 2, text: SLIDE_DIURETICS },
+];
+
+await test("text: bullets split into separate sentences, not one run-on", () => {
+  const sentences = splitSentences(SLIDE_RAAS);
+  assert.ok(sentences.length >= 6, `got ${sentences.length}`);
+  assert.ok(sentences.every((s) => !s.includes("•")), "bullet markers stripped");
+  assert.ok(sentences.some((s) => s.startsWith("Renin: enzyme")));
+});
+
+await test("basic: Quick Mixed on bullet slides gives 8 questions including MCQ and flashcards", () => {
+  const res = generateQuestions("", { pages: SLIDE_PAGES, count: 8, types: "mixed" });
+  assert.equal(res.questions.length, 8);
+  const types = new Set(res.questions.map((q) => q.type));
+  assert.ok(types.has("mcq") && types.has("flashcard"), [...types].join(","));
+  for (const q of res.questions.filter((x) => x.type === "mcq")) {
+    assert.equal(q.choices.length, 4);
+    assert.equal(new Set(q.choices).size, 4, "distinct choices");
+    assert.ok(q.choices.includes(q.answer), "answer is one of the choices");
+  }
+  for (const q of res.questions.filter((x) => x.type === "flashcard")) assert.ok(q.answer, "flashcard has a back");
+});
+
+await test("basic: Mixed type plan adds up and favors MCQ and flashcards", () => {
+  for (const n of [1, 3, 5, 8, 10, 30]) {
+    const plan = typePlan(n, "mixed");
+    assert.equal(Object.values(plan).reduce((a, b) => a + b, 0), n, `plan for ${n}`);
+  }
+  const ten = typePlan(10, "mixed");
+  assert.equal(ten.mcq, 4);
+  assert.equal(ten.flashcard, 4);
+  assert.deepEqual(typePlan(5, "mcq"), { mcq: 5, flashcard: 0, truefalse: 0, short: 0 });
+});
+
+await test("prompts: a cut-off JSON reply keeps its complete questions", () => {
+  const whole = (i) =>
+    JSON.stringify({ type: "flashcard", prompt: `Front ${i}?`, answer: `Back ${i}`, choices: [], sourcePage: 1, sourceText: "" });
+  const raw = `{"questions":[${whole(1)},${whole(2)},{"type":"mcq","prompt":"Which one","choices":["A","B`;
+  assert.equal(salvageQuestionObjects(raw).length, 2);
+  const parsed = parseQuestionsReply(raw, { order: 1, count: 5, pages: SLIDE_PAGES });
+  assert.equal(parsed.questions.length, 2);
+  assert.ok(parsed.salvaged);
+});
+
+await test("prompts: MCQ without 4 distinct choices or a matching answer is rejected", () => {
+  const raw = JSON.stringify({
+    questions: [
+      { type: "mcq", prompt: "Good?", answer: "B", choices: ["Alpha", "Beta", "Gamma", "Delta"] },
+      { type: "mcq", prompt: "Three choices?", answer: "Alpha", choices: ["Alpha", "Beta", "Gamma"] },
+      { type: "mcq", prompt: "Answer missing?", answer: "Omega", choices: ["Alpha", "Beta", "Gamma", "Delta"] },
+    ],
+  });
+  const parsed = parseQuestionsReply(raw, { order: 1, count: 5, pages: SLIDE_PAGES });
+  assert.equal(parsed.questions.length, 1);
+  assert.equal(parsed.questions[0].answer, "Beta", "letter answer resolved to the choice text");
+  assert.equal(parsed.rejected, 2);
+});
+
+await test("run: 8 Mixed questions arrive across batches with exact counts requested", async () => {
+  const topics = ["renin", "angiotensin", "aldosterone", "furosemide", "thiazide", "spironolactone", "acetazolamide", "mannitol", "amiloride", "captopril"];
+  let n = 0;
+  const fake = fakeEngine({
+    contextTokens: 4096,
+    reply: (req) => {
+      const want = req.schema.properties.questions.minItems;
+      const qs = Array.from({ length: want }, () => {
+        const t = topics[n % topics.length];
+        n += 1;
+        return n % 2
+          ? { type: "mcq", prompt: `Where does ${t} act?`, answer: `${t} site`, choices: [`${t} site`, "Liver", "Lung", "Heart"], sourcePage: 2, sourceText: "" }
+          : { type: "flashcard", prompt: `${t}: mechanism`, answer: `${t} works this way`, choices: [], sourcePage: 2, sourceText: "" };
+      });
+      return JSON.stringify({ questions: qs });
+    },
+  });
+  const progress = [];
+  const res = await runAiAction({
+    action: "questions",
+    engine: "auto",
+    pages: SLIDE_PAGES,
+    order: 1,
+    count: 8,
+    types: "mixed",
+    onProgress: (p) => progress.push(p),
+    deps: deps({ engine: fake.engine }),
+  });
+  assert.equal(res.questions.length, 8);
+  assert.ok(fake.calls.length >= 2, "batched");
+  assert.ok(fake.calls.every((c) => c.schema.properties.questions.minItems <= 4));
+  assert.ok(fake.calls.every((c) => c.maxTokens > 0), "reply length capped per batch");
+  assert.ok(/already asked/i.test(fake.calls[1].system), "later batches list earlier questions");
+  assert.ok(progress.some((p) => p.total === 8 && p.step > 0), "progress reports X of 8");
+});
+
+await test("run: batching stops after two batches that add nothing new", async () => {
+  const fake = fakeEngine({
+    reply: () => JSON.stringify({ questions: [{ type: "flashcard", prompt: "Same card every time?", answer: "Yes", choices: [] }] }),
+  });
+  const res = await runAiAction({ action: "questions", engine: "auto", pages: SLIDE_PAGES, count: 8, types: "flashcard", deps: deps({ engine: fake.engine }) });
+  assert.equal(res.questions.length, 1);
+  assert.equal(fake.calls.length, 3);
+  assert.ok(/Got 1 of 8/.test(res.note));
+});
+
+await test("recommend: Ollama model sized to the graphics card", () => {
+  assert.equal(recommendOllamaModel({ memoryGB: 32, vramGB: 16, gpuName: "RTX 4080" }).model, "gemma3:12b");
+  assert.equal(recommendOllamaModel({ memoryGB: 16, vramGB: 7.99, gpuName: "RTX 3070" }).model, "qwen3:8b");
+  assert.equal(recommendOllamaModel({ memoryGB: 16, vramGB: 4, gpuName: "GTX 1650 Ti" }).model, "qwen3:4b");
+  assert.equal(recommendOllamaModel({ memoryGB: 16 }).model, "qwen3:4b");
+  assert.equal(recommendOllamaModel({ memoryGB: 4, vramGB: 2 }), null, "small PCs stay on the built-in AI");
 });
 
 console.log(`\nai-engines: ${passed} passed, ${failed} failed`);

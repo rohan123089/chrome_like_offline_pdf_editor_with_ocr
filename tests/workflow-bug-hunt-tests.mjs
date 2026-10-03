@@ -74,7 +74,7 @@ import {
 } from "../js/viewerCore/backend.js";
 import { computePreviewRenderScale } from "../js/viewerCore/pageRenderer.js";
 import { scaleRedactAnnsForBurn } from "../js/core/secureRedact.js";
-import { clampAnnotation, validateImportedProject } from "../js/validation.js";
+import { cleanAnnotation, validateImportedProject } from "../js/validation.js";
 import { scaleAnnotationList } from "../js/board/boardState.js";
 import { mapInkPoint } from "../js/core/stylus.js";
 
@@ -207,8 +207,24 @@ await test("scaleAnnotationGeom factor 1 returns copy without shared points arra
   const ann = { id: "1", type: "drawing", page: 1, x: 0, y: 0, w: 1, h: 1, points: pts };
   const copy = scaleAnnotationGeom(ann, 1);
   assert(copy !== ann);
-  // factor===1 early-returns shallow copy today — document behavior
-  assert(copy.points === pts || copy.points?.[0]?.x === 1);
+  assert(copy.points !== pts, "points array is a copy");
+  assert(copy.points[0] !== pts[0], "point objects are copies");
+  copy.points[0].x = 99;
+  assertEq(pts[0].x, 1, "editing the copy leaves the original alone");
+});
+
+await test("scaleAnnotationGeom never invents NaN for missing or broken fields", () => {
+  const note = scaleAnnotationGeom({ id: "n", type: "note", page: 1, x: 10, y: 20 }, 2);
+  assertEq(note.x, 20);
+  assertEq(note.y, 40);
+  assert(!("w" in note) && !("h" in note), "missing w/h stay missing");
+  const junk = scaleAnnotationGeom({ id: "d", type: "drawing", x: "5", y: null, w: 4, h: 4, points: [{ x: 1, y: 1 }, { x: NaN, y: 2 }, null] }, 3);
+  assertEq(junk.x, 15, "numeric strings scale");
+  assertEq(junk.y, null, "null stays null");
+  assertEq(junk.points.length, 1, "broken points dropped");
+  assertEq(junk.points[0].x, 3);
+  const bad = scaleAnnotationGeom({ x: 1, y: 1, w: 1, h: 1 }, NaN);
+  assertEq(bad.w, 1, "a NaN factor is treated as 1");
 });
 
 // ─── Ink / shapes ────────────────────────────────────────────────────────────
@@ -273,10 +289,13 @@ await test("tile cache: multi-zoom pyramid nearest + prune", () => {
   const near = cache.getNearestLower(want);
   assert(near, "nearest lower must exist");
   assert(Number(parseTileKey(near.key).zoom) <= 1.8 + 1e-6);
-  const before = cache.size;
+  cache.set(tileKey(1, 0, 0, 1, 2), { width: 256, height: 256, data: buf(), page: 1 });
   cache.pruneFarScales(1, 1, 1);
-  assert(cache.size < before || cache.has(tileKey(1, 0, 0, 1, 1)));
   assert(cache.has(tileKey(1, 0, 0, 1, 1)), "current zoom rung kept");
+  assert(cache.has(tileKey(1, 0, 0, 1.414, 1)), "one √2 rung away kept");
+  assert(!cache.has(tileKey(1, 0, 0, 2, 1)), "two rungs away dropped");
+  assert(!cache.has(tileKey(1, 0, 0, 1, 2)), "other devicePixelRatio dropped");
+  assertEq(cache.size, 2);
 });
 
 await test("tile cache LRU evicts oldest beyond maxEntries", () => {
@@ -316,6 +335,30 @@ await test("tile scheduler: bumpGeneration cancels stale in-flight results", asy
   assert(painted.includes("fast"), "fresh tile after bump should paint");
 });
 
+await test("tile scheduler: a stale render finishing doesn't let the same tile render twice", async () => {
+  const calls = [];
+  const gates = [];
+  const scheduler = createTileScheduler({
+    concurrency: 2,
+    renderTile: (req, gen) => {
+      calls.push(`${req.key}@${gen}`);
+      return new Promise((resolve) => gates.push(() => resolve({ data: new ArrayBuffer(4), width: 1, height: 1 })));
+    },
+  });
+  scheduler.schedule([{ key: "k", page: 1 }]);
+  await Promise.resolve();
+  const gen2 = scheduler.bumpGeneration("zoom");
+  scheduler.schedule([{ key: "k", page: 1 }]);
+  await new Promise((r) => setTimeout(r, 0));
+  assertEq(calls.length, 2, "fresh render starts while the stale one is still running");
+  gates[0]();
+  await new Promise((r) => setTimeout(r, 0));
+  scheduler.schedule([{ key: "k", page: 1 }]);
+  await new Promise((r) => setTimeout(r, 0));
+  assertEq(calls.filter((c) => c === `k@${gen2}`).length, 1, `still one render of k for the current view (${calls.join(", ")})`);
+  gates.slice(1).forEach((open) => open());
+});
+
 await test("tilesForVisiblePage returns keys with quantized zoom", () => {
   const reqs = tilesForVisiblePage({
     page: 1,
@@ -333,7 +376,20 @@ await test("tilesForVisiblePage returns keys with quantized zoom", () => {
     assertEq(quantizeScale(1.234567), parsed.zoom);
   }
   const dev = pageDeviceSize(612, 792, 1, 1);
-  assert(dev.width >= TILE_SIZE || Math.ceil(612) === dev.width);
+  assertEq(dev.width, 612);
+  assertEq(dev.height, 792);
+  const hi = pageDeviceSize(612, 792, 1.5, 2);
+  assertEq(hi.width, 1836);
+  assertEq(hi.height, 2376);
+  const all = tilesForVisiblePage({ page: 1, pageWidthPts: 612, pageHeightPts: 792, zoom: 1.5, dpr: 2, padTiles: 0 });
+  const cols = Math.ceil(1836 / TILE_SIZE);
+  const rows = Math.ceil(2376 / TILE_SIZE);
+  assertEq(all.length, cols * rows, "no visible rect: the whole page is tiled");
+  const corner = all.find((t) => t.tileX === cols - 1 && t.tileY === rows - 1);
+  assertEq(corner.width, 1836 - (cols - 1) * TILE_SIZE, "right-edge tile is cut to the page");
+  assertEq(corner.height, 2376 - (rows - 1) * TILE_SIZE, "bottom-edge tile is cut to the page");
+  const covered = all.reduce((sum, t) => sum + t.width * t.height, 0);
+  assertEq(covered, 1836 * 2376, "tiles cover the page exactly once");
 });
 
 await test("perf budgets: low tier tighter than high", () => {
@@ -490,6 +546,17 @@ await test("hitTestPageAtContentY finds page mid-stack", () => {
     { page: 2, top: 210, height: 200 },
   ]);
   assertEq(hit, 2);
+  const stack = [
+    { page: 1, top: 0, height: 200 },
+    { page: 2, top: 210, height: 200 },
+    { page: 3, top: 420, height: 200 },
+  ];
+  assertEq(hitTestPageAtContentY(202, stack), 1, "gap just below page 1 → page 1, not the last page");
+  assertEq(hitTestPageAtContentY(208, stack), 2, "gap just above page 2 → page 2");
+  assertEq(hitTestPageAtContentY(-50, stack), 1, "above the first page");
+  assertEq(hitTestPageAtContentY(9999, stack), 3, "below the last page");
+  assertEq(hitTestPageAtContentY(250, []), null);
+  assertEq(hitTestPageAtContentY(NaN, stack), null);
   const open = normalizeOpenSource({ data: new Uint8Array([1, 2]), password: "x" });
   assert(open.data);
   assertEq(open.password, "x");
@@ -505,12 +572,47 @@ await test("layoutPointToPage used by pointer capture", () => {
 // ─── Validation / board / redact ─────────────────────────────────────────────
 
 await test("validation accepts sticker (regression)", () => {
-  const cleaned = clampAnnotation(
-    { id: "s1", type: "sticker", page: 1, x: 0, y: 0, w: 80, h: 40, covered: true },
-    { width: 600, height: 800 },
-  );
+  const cleaned = cleanAnnotation({ id: "s1", type: "sticker", page: 1, x: 0, y: 0, w: 80, h: 40 });
   assert(cleaned, "sticker must be an allowed annotation type");
   assertEq(cleaned.type, "sticker");
+  assertEq(cleaned.covered, true, "covered defaults to true");
+  assertEq(cleaned.label, "Tap to reveal");
+  assertEq(cleanAnnotation({ ...cleaned, covered: false }).covered, false, "revealed stays revealed");
+});
+
+await test("project import: one bad entry does not sink the rest", () => {
+  const raw = {
+    annotations: [
+      null,
+      { id: "t", type: "text", page: 1, x: 10, y: 10, w: 100, h: 20, text: 5, bold: 0, italic: "y", align: "left" },
+      { id: "d", type: "drawing", page: 2, x: 0, y: 0, w: 50, h: 50, points: [{ x: 1, y: 1 }, null, { x: NaN, y: 2 }, { x: 3, y: 4, p: 0.5 }] },
+      { id: "dead", type: "drawing", page: 1, points: [{ x: "a", y: 1 }] },
+      { id: "shape", type: "drawing", page: 1, shape: "rect", x: 5, y: 5, w: 30, h: 30 },
+      "garbage",
+    ],
+  };
+  const { annotations } = validateImportedProject(raw);
+  const cleaned = annotations.map(cleanAnnotation).filter(Boolean);
+  assertEq(cleaned.map((a) => a.id).join(","), "t,d,shape");
+  const [t, d] = cleaned;
+  assertEq(t.text, "5");
+  assert(!("bold" in t) && t.italic === true && !("align" in t), "text style flags normalized");
+  assertEq(d.points.length, 2, "invalid stroke points dropped");
+  assertEq(d.points[1].p, 0.5, "pressure kept");
+  assertEq(raw.annotations[2].points.length, 4, "import data not mutated");
+  const pts = [{ x: 1, y: 1 }];
+  assert(cleanAnnotation({ id: "z", type: "drawing", page: 1, points: pts }).points === pts, "valid points array reused");
+});
+
+await test("sw.js precache list only names files that exist", async () => {
+  const { readFileSync, existsSync } = await import("node:fs");
+  const root = new URL("../", import.meta.url);
+  const src = readFileSync(new URL("sw.js", root), "utf8");
+  const list = src.slice(src.indexOf("SHELL_URLS"), src.indexOf("];"));
+  const urls = [...list.matchAll(/"\.\/([^"]*)"/g)].map((m) => m[1]).filter(Boolean);
+  assert(urls.length > 50, `parsed ${urls.length} urls`);
+  const missing = urls.filter((u) => !existsSync(new URL(u, root)));
+  assertEq(missing.join(", "), "", "cache.addAll fails all-or-nothing on a missing file");
 });
 
 await test("validation rejects garbage project", () => {

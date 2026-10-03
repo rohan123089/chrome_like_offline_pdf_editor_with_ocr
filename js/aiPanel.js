@@ -10,9 +10,9 @@ import {
 } from "./core/aiEngines/ollama.js";
 import { ONLINE_PROVIDERS, getOnlineProvider, hasOnlineKey, testOnlineKey } from "./core/aiEngines/online.js";
 import { desktopAiApi } from "./core/aiEngines/transport.js";
-import { getDeviceProfile, isTabletLike, recommendEngine } from "./core/aiRecommend.js";
+import { getDeviceProfile, isTabletLike, recommendEngine, recommendOllamaModel } from "./core/aiRecommend.js";
 
-const SUGGESTED_OLLAMA_MODEL = "llama3.2";
+const FALLBACK_OLLAMA_MODEL = "qwen3:4b";
 
 /**
  * AI Tools panel: first-use setup, engine settings, and running actions with live output.
@@ -34,6 +34,7 @@ export function createAiPanel(deps) {
   let controller = null;
   let ollamaInfo = null;
   let lastRecommendation = null;
+  let lastQuestions = null;
   const confirmedOnlineDocs = new Set();
 
   const cfg = () => getRuntimeConfig();
@@ -107,16 +108,21 @@ export function createAiPanel(deps) {
 
   // ---------- Ollama ----------
 
+  let deviceProfile = null;
+  const loadDeviceProfile = () => (deviceProfile ||= getDeviceProfile().catch(() => ({ tablet: isTabletLike() })));
+
   async function refreshOllama({ quiet = false } = {}) {
     const c = cfg();
     const baseUrl = normalizeOllamaUrl(c.aiOllamaUrl);
     if (!quiet) setText("aiOllamaStatus", "Checking for Ollama…");
-    const [found, installed] = await Promise.all([detectOllama({ baseUrl }), isOllamaInstalled()]);
+    const [found, installed, profile] = await Promise.all([detectOllama({ baseUrl }), isOllamaInstalled(), loadDeviceProfile()]);
     const model = found.reachable ? pickOllamaModel(found.models, c.aiOllamaModel) : "";
-    ollamaInfo = { ...found, installed: installed || found.reachable, model };
+    ollamaInfo = { ...found, installed: installed || found.reachable, model, recommended: recommendOllamaModel(profile) };
     renderOllama();
     return ollamaInfo;
   }
+
+  const hasModel = (models, name) => (models || []).some((m) => m.name === name || m.name === `${name}:latest`);
 
   function renderOllama() {
     const c = cfg();
@@ -153,12 +159,20 @@ export function createAiPanel(deps) {
       line = "Ollama isn't installed on this computer.";
     }
     setText("aiOllamaStatus", line);
-    show("aiOllamaPullRow", Boolean(info?.reachable && !info.models.length));
+    const rec = info?.recommended;
+    const offerPull = Boolean(info?.reachable && rec && !hasModel(info.models, rec.model));
+    if (offerPull) {
+      setText("aiOllamaRecText", `Recommended for this PC: ${rec.model} (about ${rec.sizeGB} GB download, ${rec.reason}).`);
+      const btn = $("aiOllamaPullBtn");
+      if (btn && !btn.disabled) btn.textContent = `Install ${rec.model}`;
+    }
+    show("aiOllamaPullRow", offerPull || Boolean($("aiOllamaPullBtn")?.disabled));
     show("aiOllamaHelp", !info?.installed);
   }
 
   async function pullSuggestedModel() {
     const c = cfg();
+    const model = ollamaInfo?.recommended?.model || FALLBACK_OLLAMA_MODEL;
     const bar = $("aiOllamaPullProgress");
     const btn = $("aiOllamaPullBtn");
     if (btn) btn.disabled = true;
@@ -169,13 +183,14 @@ export function createAiPanel(deps) {
     try {
       await pullOllamaModel({
         baseUrl: normalizeOllamaUrl(c.aiOllamaUrl),
-        model: SUGGESTED_OLLAMA_MODEL,
+        model,
         onProgress: (p) => {
           if (p.total && bar) bar.value = Math.round((100 * (p.completed || 0)) / p.total);
           setText("aiOllamaPullMsg", p.total ? `${p.status} ${bar?.value ?? 0}%` : p.status);
         },
       });
-      setText("aiOllamaPullMsg", `${SUGGESTED_OLLAMA_MODEL} is ready.`);
+      save({ aiOllamaModel: model });
+      setText("aiOllamaPullMsg", `${model} is ready and selected.`);
       await refreshOllama({ quiet: true });
       renderUsing();
     } catch (err) {
@@ -347,12 +362,18 @@ export function createAiPanel(deps) {
 
     const [info, profile] = await Promise.all([
       refreshOllama({ quiet: true }).catch(() => null),
-      getDeviceProfile().catch(() => ({ tablet })),
+      loadDeviceProfile(),
     ]);
     const ollamaAvailable = Boolean(info?.installed || info?.reachable);
     show("aiChoiceOllama", ollamaAvailable);
     if (info?.reachable && !info.models.length) {
-      setText("aiChoiceOllamaHint", "Installed, but no models yet. You can download llama3.2 (about 2 GB) from AI settings.");
+      const rec = info.recommended;
+      setText(
+        "aiChoiceOllamaHint",
+        rec
+          ? `Installed, but no models yet. You can download ${rec.model} (about ${rec.sizeGB} GB, ${rec.reason}) from AI settings.`
+          : "Installed, but no models yet. This PC has under 8 GB of memory, so the built-in AI is the better fit.",
+      );
     }
     const rec = recommendEngine({ ollamaAvailable, builtinAvailable: Boolean(builtin), profile });
     lastRecommendation = rec;
@@ -509,11 +530,14 @@ export function createAiPanel(deps) {
 
     controller = new AbortController();
     setBusy(true);
+    lastQuestions = null;
+    show("aiStudyTheseBtn", false);
     writeOutput("");
     setText("aiEngineMsg", "Starting…");
     status("Running AI…");
     let streamed = "";
     try {
+      const questionCtx = action === "questions" && deps.questionContext ? await deps.questionContext(text).catch(() => null) : null;
       const result = await runTask(`ai-${action}`, async (update) => {
         update({ progress: 10, message: "Starting AI…" });
         return runAiAction({
@@ -525,6 +549,8 @@ export function createAiPanel(deps) {
           targetLang: $("aiTargetLang")?.value || "es",
           order: Number($("aiQuestionOrder")?.value || 1),
           count: Number($("aiQuestionCount")?.value || 5),
+          types: $("aiQuestionTypes")?.value || "mixed",
+          relatedNotes: questionCtx?.relatedNotes || [],
           config: c,
           signal: controller.signal,
           onProgress: (p) => {
@@ -541,6 +567,11 @@ export function createAiPanel(deps) {
       });
       writeOutput(result.text || "");
       setText("aiEngineMsg", engineLine(result));
+      if (action === "questions" && result.questions?.length) {
+        lastQuestions = result;
+        show("aiStudyTheseBtn", true);
+        await deps.onQuestions?.(result, questionCtx);
+      }
       status(result.empty ? "AI finished (no usable text)." : "AI finished.");
     } catch (err) {
       if (isAbortError(err)) {
@@ -645,6 +676,13 @@ export function createAiPanel(deps) {
     run,
     stop,
     isBusy: () => Boolean(controller),
+    config: cfg,
+    saveConsent: () => save({ aiConsent: true }),
+    engineText: () => engineSummary().text,
+    confirmOnlineSend,
+    get lastQuestions() {
+      return lastQuestions;
+    },
     get recommendation() {
       return lastRecommendation;
     },

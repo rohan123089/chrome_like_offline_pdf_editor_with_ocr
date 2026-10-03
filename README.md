@@ -134,9 +134,19 @@ Change the engine any time from **Using: … · Change** or **AI settings** in t
 
 **Ollama on a PC from a tablet:** AI settings → Ollama → *Use Ollama running on another computer* has the setup steps (`OLLAMA_HOST=0.0.0.0`, a private-network firewall rule) and the warning that Ollama has no password. The Android app reaches `http://` addresses through Capacitor's native HTTP (answers arrive in one piece rather than streaming); `scripts/android-network-config.cjs` allows that cleartext traffic and runs after `cap add` / `cap sync` locally and in CI.
 
+## Study mode
+
+**More → Study** (or the Study toolbar tool, pinnable under *More tools → Customize*) opens a panel to the right of the PDF.
+
+- **Generate:** pick pages (whole lecture, this page, a range, or pages not covered yet), question order (1st recall, 2nd explain, 3rd apply) and how many. It uses the engine chosen in AI Tools. **Study these** in AI Tools sends questions made there into the panel too.
+- **Practice:** Due / Missed / New / All. Multiple-choice and true/false are marked when you tap an answer (keys A–D, T/F). Short answers: **Space** shows the answer, then **1** Missed or **2** Got it; **Enter** goes to the next card. The **p. 4** chip jumps to the page and marks the quote. Missed cards come back the same day; right answers move up a Leitner box (1, 3, 7, 21 days) until mastered.
+- **Progress file:** everything saves to `<lecture> - Study.md` next to the PDF: an Obsidian note with properties (`type: study-log`, course tags), a progress callout, a Weak spots callout, every question with its answer, a `[[lecture.pdf#page=N]]` source link, and a dated session log. Edits and deletions you make in Obsidian are kept; the app merges instead of overwriting. Browser mode writes next to the PDF when it came from a pinned Home folder; otherwise it keeps the file in browser storage and offers **Download .md**.
+- **Vault links:** when the PDF is inside an Obsidian vault (a folder with `.obsidian`), the study file links the course hub (`README.md` with `type: class-readme`), notes in the lecture's folder, and a **See:** note per question, picked from your topic, class and practice notes. The app never edits those notes. **See:** chips open a read-only preview in the panel (callouts, math, embeds and links work) with **Open in Obsidian**.
+- Home shows **Study 5/12** (mastered / total) on PDFs that have a study file.
+
 ## Packaging note
 
-`dist/` is not committed and is the only build folder — `Open PDF Editor.bat` creates and refreshes it. After changing source, run the launcher (or `npm run build:app`) so the `.pdf` default picks up the change. To become the Windows default PDF app, pick **Offline PDF Editor** for `.pdf` in Windows Settings (see `docs/default-pdf-opener-notes.md`). Use `npm run dist` if you also want the installer.
+`dist/` is not committed and is the only build folder — `Open PDF Editor.bat` creates and refreshes it. After changing source, run the launcher (or `npm run build:app`) so the `.pdf` default picks up the change. To become the Windows default PDF app, pick **Offline PDF Editor** for `.pdf` in Windows Settings (see `docs/default-pdf-opener-notes.md`). The app is also offered for `.md` and `.txt`; Windows only lets you make it their default yourself (Open with → Choose another app → Always). Markdown notes render cleaned up (hard-wrapped AI text rejoined, title lines as headings, `Label:` lead-ins bold), and **Tidy** writes that cleanup into the file so Obsidian shows it too. **AI paragraphs** asks a local model (Ollama or the downloaded built-in model, never an online service) where paragraphs should start; it only moves break points, and the text is checked word-for-word before it's written. Use `npm run dist` if you also want the installer.
 
 ---
 
@@ -154,7 +164,7 @@ _From brain dump 2026-09-04. Mostly viewer-layer._
 ## Future development
 - [x] **Local AI — keep and extend.** Explicitly liked; needs a little work
 - [x] AI-generated questions from the document, selectable by order: 1st / 2nd / 3rd order
-- [ ] Notability-style study mode: quizzes and flashcards from AI-generated questions _(Generate questions already returns `{ order, type, prompt, answer, choices?, sourcePage, sourceText }`)_
+- [x] Notability-style study mode: quizzes and flashcards from AI-generated questions _(Study panel; see [Study mode](#study-mode). Tablet saving next to the PDF comes with the Syncthing step)_
 - [ ] Auto-sticker PDFs and pages
 - [x] Ship as the **default PDF editor on the laptop** — lives locally, no subscription _(plumbing + packaging harden; user still confirms in Windows Settings)_
 - [ ] _Unresolved fragment from the same note: "raindrops on a dusty road" — sticker pack? texture? Needs clarification (Triage §1)_

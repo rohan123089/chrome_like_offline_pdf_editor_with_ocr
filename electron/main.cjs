@@ -8,6 +8,13 @@ const { registerPdfFileAssociation, openWindowsDefaultAppsSettings } = require("
 const { registerAiBridge } = require("./aiBridge.cjs");
 const { registerAiModelScheme, registerAiModels } = require("./aiModels.cjs");
 const { registerAiHost } = require("./aiHost.cjs");
+const { registerStudyFiles } = require("./studyFiles.cjs");
+const { registerFileSave, allowPath, isSelfWrite, statFile, writePdfAtomic } = require("./fileSave.cjs");
+const { registerSyncHost, startSyncIfWanted } = require("./syncHost.cjs");
+const { registerNoteFiles } = require("./noteFiles.cjs");
+const { registerTextFiles, isTextDocPath } = require("./textFiles.cjs");
+const { registerHomeFileOps, registerHomeRoot, trashIntoFolder } = require("./homeFileOps.cjs");
+const { windowChromeOptions, applyWindowChrome, registerWindowChrome } = require("./windowChrome.cjs");
 
 registerAiModelScheme();
 
@@ -20,13 +27,19 @@ if (process.platform === "win32") {
   app.setAppUserModelId(APP_ID);
 }
 
+// Automated end-to-end runs use their own profile (and therefore their own single-instance
+// lock, which is keyed on userData) so they never collide with a copy Rohan has open.
+const E2E_PROFILE = process.env.OPE_E2E_USER_DATA || "";
+if (E2E_PROFILE) app.setPath("userData", E2E_PROFILE);
+
 let mainWindow = null;
 let pendingOpenPath = null;
+let pendingOpenOpts = {};
 let rendererReady = false;
 let dirtyCloseResolver = null;
 
 function isOpenableDocPath(filePath) {
-  return typeof filePath === "string" && /\.(pdf|html?)$/i.test(filePath);
+  return typeof filePath === "string" && /\.(pdf|html?|md|markdown|txt)$/i.test(filePath);
 }
 
 function isPdfPath(filePath) {
@@ -37,13 +50,21 @@ function isHtmlPath(filePath) {
   return typeof filePath === "string" && /\.html?$/i.test(filePath);
 }
 
-function sendOpenPdfPath(filePath) {
+function sendOpenPdfPath(filePath, opts = {}) {
   if (!filePath || !isOpenableDocPath(filePath)) return;
   if (mainWindow?.webContents && rendererReady) {
-    mainWindow.webContents.send("open-pdf-path", filePath);
+    mainWindow.webContents.send("open-pdf-path", filePath, opts);
     return;
   }
   pendingOpenPath = filePath;
+  pendingOpenOpts = opts;
+}
+
+function focusMainWindow() {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
 }
 
 function createWindow() {
@@ -57,14 +78,18 @@ function createWindow() {
     minHeight: 600,
     title: APP_TITLE,
     icon: iconPath,
+    show: !E2E_PROFILE,
+    ...windowChromeOptions(),
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      backgroundThrottling: !E2E_PROFILE,
     },
   });
   mainWindow.setTitle(APP_TITLE);
+  applyWindowChrome(mainWindow);
 
   mainWindow.loadFile(path.join(__dirname, "..", "chrome_like_offline_pdf_editor.html"));
 
@@ -76,33 +101,6 @@ function createWindow() {
     } catch {
       /* older Electron */
     }
-    // #region agent log
-    try {
-      const line = `${JSON.stringify({
-        sessionId: "0c8a90",
-        runId: "post-fix",
-        hypothesisId: "boot",
-        location: "electron/main.cjs:did-finish-load",
-        message: "Electron window loaded (logging alive)",
-        data: { pid: process.pid },
-        timestamp: Date.now(),
-      })}\n`;
-      for (const file of [
-        path.join(__dirname, "..", "..", ".cursor", "debug-0c8a90.log"),
-        path.join(__dirname, "..", "..", "debug-0c8a90.log"),
-        path.join(__dirname, "..", "debug-0c8a90.log"),
-      ]) {
-        try {
-          fs.mkdirSync(path.dirname(file), { recursive: true });
-          fs.appendFileSync(file, line, "utf8");
-        } catch {
-          /* ignore */
-        }
-      }
-    } catch {
-      /* ignore */
-    }
-    // #endregion
   });
   mainWindow.webContents.on("before-input-event", (event, input) => {
     if (!(input.control || input.meta)) return;
@@ -114,8 +112,10 @@ function createWindow() {
   });
 
   mainWindow.on("close", (event) => {
-    if (!rendererReady || dirtyCloseResolver) return;
+    if (!rendererReady) return;
     event.preventDefault();
+    // A second X / Alt+F4 while the renderer is still saving must not skip the handshake.
+    if (dirtyCloseResolver) return;
     const askId = `dirty-${Date.now()}`;
     dirtyCloseResolver = null;
     const resultPromise = new Promise((resolve) => {
@@ -124,22 +124,53 @@ function createWindow() {
     mainWindow.webContents.send("confirm-close-if-dirty", askId);
     resultPromise.then((allow) => {
       dirtyCloseResolver = null;
+      clearTimeout(closeTimeoutTimer);
       if (allow) {
         mainWindow.destroy();
       }
     });
-    // If renderer never answers, allow close after timeout
+    armCloseTimeout(4000);
+  });
+
+  mainWindow.webContents.on("render-process-gone", (_event, details) => {
+    logCrash("render-process-gone", details);
+    if (details?.reason === "clean-exit") return;
+    rendererReady = false;
     setTimeout(() => {
-      if (dirtyCloseResolver) {
-        dirtyCloseResolver(true);
-      }
-    }, 4000);
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.reload();
+    }, 500);
+  });
+  mainWindow.on("unresponsive", () => {
+    logCrash("unresponsive", {});
   });
 
   mainWindow.on("closed", () => {
     mainWindow = null;
     rendererReady = false;
   });
+}
+
+let closeTimeoutTimer = null;
+/** If the renderer never answers (hung), allow close; each "saving" heartbeat extends this by 15s. */
+function armCloseTimeout(ms) {
+  clearTimeout(closeTimeoutTimer);
+  closeTimeoutTimer = setTimeout(() => {
+    if (dirtyCloseResolver) dirtyCloseResolver(true);
+  }, ms);
+}
+
+function logCrash(kind, details) {
+  try {
+    const dir = path.join(app.getPath("userData"), "logs");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.appendFileSync(
+      path.join(dir, "crash.log"),
+      `${new Date().toISOString()} ${kind} ${JSON.stringify(details || {})}\n`,
+      "utf8",
+    );
+  } catch {
+    /* ignore */
+  }
 }
 
 function extractPdfArg(argv = []) {
@@ -410,6 +441,7 @@ app.whenReady().then(() => {
   const fromArgv = extractPdfArg(process.argv);
   if (fromArgv && !pendingOpenPath) pendingOpenPath = fromArgv;
   createWindow();
+  setTimeout(() => startSyncIfWanted().catch(() => {}), 3000);
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -423,26 +455,60 @@ app.on("open-file", (event, filePath) => {
 });
 
 registerAiBridge();
+registerWindowChrome();
+registerStudyFiles();
+registerTextFiles();
+registerFileSave(() => mainWindow);
+registerSyncHost();
+// E2E runs delete into their own profile so test files never land in the real Recycle Bin.
+registerHomeFileOps({ trash: E2E_PROFILE ? trashIntoFolder(path.join(E2E_PROFILE, "e2e-trash")) : (p) => shell.trashItem(p) });
+registerNoteFiles({
+  getMainWindow: () => mainWindow,
+  openPdfInMain: (filePath, opts) => {
+    if (!mainWindow) {
+      pendingOpenPath = filePath;
+      pendingOpenOpts = opts;
+      createWindow();
+      return;
+    }
+    sendOpenPdfPath(filePath, opts);
+    focusMainWindow();
+  },
+  preload: path.join(__dirname, "preload.cjs"),
+  htmlDir: path.join(__dirname, ".."),
+  iconPath: fs.existsSync(path.join(__dirname, "icon.ico")) ? path.join(__dirname, "icon.ico") : path.join(__dirname, "..", "build", "icon.ico"),
+  show: !E2E_PROFILE,
+  backgroundThrottling: !E2E_PROFILE,
+});
 
 ipcMain.handle("renderer-ready", () => {
   rendererReady = true;
   if (pendingOpenPath) {
     const filePath = pendingOpenPath;
+    const opts = pendingOpenOpts;
     pendingOpenPath = null;
-    if (mainWindow?.webContents) mainWindow.webContents.send("open-pdf-path", filePath);
+    pendingOpenOpts = {};
+    if (mainWindow?.webContents) mainWindow.webContents.send("open-pdf-path", filePath, opts);
   }
   return true;
 });
 
 ipcMain.handle("read-pdf-file", async (_event, filePath) => {
-  if (!isOpenableDocPath(filePath)) throw new Error("Only PDF or HTML files are supported.");
+  if (!isOpenableDocPath(filePath)) throw new Error("Only PDF, HTML, Markdown or text files are supported.");
   const abs = path.resolve(filePath);
-  const bytes = await fs.promises.readFile(abs);
+  const st = await statFile(abs);
   const fileName = path.basename(abs);
+  // Text files are read (and size-capped) by read-text-file; don't pull a huge log through here.
+  const bytes = /\.txt$/i.test(abs) ? Buffer.alloc(0) : await fs.promises.readFile(abs);
+  if (isPdfPath(abs)) allowPath(abs);
   return {
     fileName,
+    path: abs,
     buffer: bytes,
-    kind: isHtmlPath(abs) ? "html" : "pdf",
+    kind: isHtmlPath(abs) ? "html" : isTextDocPath(abs) ? (/\.txt$/i.test(abs) ? "txt" : "md") : "pdf",
+    mtimeMs: st.mtimeMs,
+    size: st.size,
+    readOnly: st.readOnly,
   };
 });
 
@@ -451,12 +517,15 @@ ipcMain.handle("pick-pdf-file", async () => {
     title: "Open document",
     properties: ["openFile"],
     filters: [
-      { name: "PDF or HTML", extensions: ["pdf", "html", "htm"] },
+      { name: "Documents", extensions: ["pdf", "md", "markdown", "txt", "html", "htm"] },
       { name: "PDF", extensions: ["pdf"] },
+      { name: "Markdown note", extensions: ["md", "markdown"] },
+      { name: "Text", extensions: ["txt"] },
       { name: "HTML", extensions: ["html", "htm"] },
     ],
   });
   if (result.canceled || !result.filePaths?.length) return null;
+  allowPath(result.filePaths[0]);
   return result.filePaths[0];
 });
 
@@ -468,7 +537,7 @@ function isSyncthingTempName(name) {
 }
 
 function isHomeDocName(name) {
-  return /\.(pdf|md)$/i.test(name) && !isSyncthingTempName(name);
+  return /\.(pdf|md|txt)$/i.test(name) && !isSyncthingTempName(name);
 }
 
 function shouldSkipScanDir(name) {
@@ -551,28 +620,52 @@ ipcMain.handle("pick-folder", async () => {
 
 ipcMain.handle("scan-doc-folder", async (_event, rootPath) => {
   if (!rootPath || typeof rootPath !== "string") throw new Error("Missing folder path.");
+  registerHomeRoot(rootPath);
   return scanDocFolder(rootPath);
 });
 
 ipcMain.handle("watch-folder", (_event, rootPath) => {
   if (!rootPath || typeof rootPath !== "string") return false;
   const root = path.resolve(rootPath);
+  registerHomeRoot(root);
   if (folderWatchers.has(root)) return true;
   try {
-    const entry = { watcher: null, timer: null };
+    const entry = { watcher: null, timer: null, changed: new Set(), structural: false, maybeDirs: new Set() };
     // Wait for writes to settle so half-synced files (Syncthing, copies in progress) aren't reported mid-transfer.
     const notify = () => {
       clearTimeout(entry.timer);
-      entry.timer = setTimeout(() => {
-        mainWindow?.webContents?.send("folder-changed", root);
+      entry.timer = setTimeout(async () => {
+        // An extension-less name that appeared, vanished or was renamed: only a folder matters.
+        for (const rel of entry.maybeDirs) {
+          const st = await fs.promises.stat(path.join(root, rel)).catch(() => null);
+          if (!st || st.isDirectory()) entry.structural = true;
+        }
+        entry.maybeDirs.clear();
+        const changed = [...entry.changed];
+        const structural = entry.structural;
+        entry.changed.clear();
+        entry.structural = false;
+        if (!changed.length && !structural) return;
+        mainWindow?.webContents?.send("folder-changed", root, { changed, structural });
       }, 1500);
     };
-    entry.watcher = fs.watch(root, { recursive: true }, (_type, filename) => {
+    entry.watcher = fs.watch(root, { recursive: true }, (type, filename) => {
       const rel = String(filename || "");
       const base = path.basename(rel);
       if (base && isSyncthingTempName(base)) return;
+      if (/\.ope-tmp$/i.test(base)) return;
       const ext = path.extname(base).toLowerCase();
-      if (ext && ext !== ".pdf" && ext !== ".md") return;
+      if (ext && ext !== ".pdf" && ext !== ".md" && ext !== ".txt") return;
+      if (rel && isSelfWrite(path.join(root, rel))) return;
+      if (!ext) {
+        // A folder's "change" is just its contents changing; those files report themselves.
+        if (type !== "rename") return;
+        if (rel) entry.maybeDirs.add(rel);
+        else entry.structural = true;
+      } else if (rel) {
+        // Added/removed/renamed documents included: Home rescans when one isn't in its tree.
+        entry.changed.add(rel.split(path.sep).join("/"));
+      }
       notify();
     });
     entry.watcher.on("error", () => stopFolderWatch(root));
@@ -595,25 +688,9 @@ ipcMain.handle("show-in-folder", (_event, filePath) => {
   return true;
 });
 
-const TEXT_READ_MAX_BYTES = 2 * 1024 * 1024;
-
 function isMarkdownPath(filePath) {
   return typeof filePath === "string" && /\.md$/i.test(filePath);
 }
-
-ipcMain.handle("read-text-file", async (_event, { filePath, maxBytes } = {}) => {
-  if (!isMarkdownPath(filePath)) throw new Error("Only Markdown files can be read as text.");
-  const limit = Math.max(1, Math.min(TEXT_READ_MAX_BYTES, Number(maxBytes) || TEXT_READ_MAX_BYTES));
-  const handle = await fs.promises.open(path.resolve(filePath), "r");
-  try {
-    const { size } = await handle.stat();
-    const buf = Buffer.alloc(Math.min(size, limit));
-    const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
-    return { text: buf.subarray(0, bytesRead).toString("utf8"), truncated: size > limit, size };
-  } finally {
-    await handle.close();
-  }
-});
 
 ipcMain.handle("open-in-obsidian", async (_event, filePath) => {
   if (!isMarkdownPath(filePath)) throw new Error("Only Markdown files open in Obsidian.");
@@ -662,31 +739,24 @@ ipcMain.handle("write-new-file-in-folder", async (_event, { rootPath, rel, buffe
 });
 
 ipcMain.handle("write-pdf-file", async (_event, { filePath, buffer } = {}) => {
-  if (!filePath || typeof filePath !== "string") throw new Error("Missing file path.");
-  const abs = path.resolve(filePath);
-  if (!/\.pdf$/i.test(abs)) throw new Error("Can only overwrite PDF files.");
-  const data = Buffer.from(buffer);
-  await fs.promises.writeFile(abs, data);
-  return abs;
+  const result = await writePdfAtomic({ filePath, buffer, force: true });
+  return result.path;
 });
 
 ipcMain.handle("save-pdf-file", async (_event, { defaultPath, buffer, filePath } = {}) => {
-  // Prefer in-place overwrite when a known path is provided.
   if (filePath && typeof filePath === "string" && /\.pdf$/i.test(filePath)) {
-    const abs = path.resolve(filePath);
-    const data = Buffer.from(buffer);
-    await fs.promises.writeFile(abs, data);
-    return abs;
+    const result = await writePdfAtomic({ filePath, buffer, force: true });
+    return result.path;
   }
   const result = await dialog.showSaveDialog({
-    title: "Save annotated PDF",
+    title: "Save PDF",
     defaultPath: defaultPath || "document.pdf",
     filters: [{ name: "PDF", extensions: ["pdf"] }],
   });
   if (result.canceled || !result.filePath) return null;
-  const data = Buffer.from(buffer);
-  await fs.promises.writeFile(result.filePath, data);
-  return result.filePath;
+  allowPath(result.filePath);
+  const written = await writePdfAtomic({ filePath: result.filePath, buffer, force: true });
+  return written.path;
 });
 
 ipcMain.handle("register-as-default-pdf", async () => {
@@ -764,31 +834,17 @@ ipcMain.handle("clear-google-oauth", async (_event, { clientId } = {}) => {
 });
 
 ipcMain.handle("confirm-close-answer", (_event, allow) => {
+  if (allow === "saving") {
+    if (typeof dirtyCloseResolver === "function") armCloseTimeout(15000);
+    return true;
+  }
+  if (allow === "asking") {
+    // The user is looking at a confirm dialog; never auto-close underneath it.
+    clearTimeout(closeTimeoutTimer);
+    return true;
+  }
   if (typeof dirtyCloseResolver === "function") {
     dirtyCloseResolver(Boolean(allow));
-  }
-  return true;
-});
-
-/** Debug-session NDJSON logger (session 0c8a90). */
-ipcMain.handle("agent-debug-log", (_event, payload) => {
-  try {
-    const line = `${JSON.stringify(payload && typeof payload === "object" ? payload : { payload })}\n`;
-    const targets = [
-      path.join(__dirname, "..", "..", ".cursor", "debug-0c8a90.log"),
-      path.join(__dirname, "..", "..", "debug-0c8a90.log"),
-      path.join(__dirname, "..", "debug-0c8a90.log"),
-    ];
-    for (const file of targets) {
-      try {
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.appendFileSync(file, line, "utf8");
-      } catch {
-        /* ignore per-path failures */
-      }
-    }
-  } catch {
-    /* ignore */
   }
   return true;
 });

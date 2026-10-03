@@ -10,13 +10,54 @@ export function normalizeWhitespace(text) {
     .trim();
 }
 
+/** Collapse runs of spaces but keep line breaks (one per line), which mark slide bullets and headings. */
+export function normalizeLines(text) {
+  return String(text || "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/[^\S\n]+/g, " ")
+    .replace(/ ?\n[\s]*/g, "\n")
+    .trim();
+}
+
+const BULLET_RE = /^(?:[•▪◦‣●○■□➢➤►▸·*–—-]|\(?\d{1,3}[.)]|\(?[a-z][.)])\s+/i;
+const INLINE_BULLET_RE = /\s+(?=[•▪◦‣●○■□➢➤►▸]\s)/;
+
+/**
+ * Lines of `text` with bullet markers stripped. Wrapped prose lines (no closing punctuation,
+ * next line starts lowercase) are joined back so a paragraph doesn't turn into fragments.
+ * @returns {Array<{ text: string, bullet: boolean }>}
+ */
+export function splitLines(text) {
+  const raw = String(text || "").replace(/\r\n?/g, "\n");
+  const out = [];
+  for (const piece of raw.split("\n").flatMap((l) => l.split(INLINE_BULLET_RE))) {
+    const trimmed = piece.trim();
+    if (!trimmed) continue;
+    const bullet = BULLET_RE.test(trimmed);
+    const body = normalizeWhitespace(bullet ? trimmed.replace(BULLET_RE, "") : trimmed);
+    if (!body) continue;
+    const prev = out[out.length - 1];
+    const continues = prev && !bullet && /^[a-z(]/.test(body) && !/[.!?:;]$/.test(prev.text);
+    if (continues) prev.text = `${prev.text} ${body}`;
+    else out.push({ text: body, bullet });
+  }
+  return out;
+}
+
+/**
+ * Sentences, splitting on line breaks and bullets *before* sentence punctuation, so a slide of
+ * bullet points yields one item per bullet instead of one giant run-on "sentence".
+ */
 export function splitSentences(text) {
-  const cleaned = normalizeWhitespace(text);
-  if (!cleaned) return [];
-  return cleaned
-    .split(/(?<=[.!?])\s+|\n+/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 20 || /[.!?]$/.test(s));
+  if (!String(text || "").trim()) return [];
+  const out = [];
+  for (const line of splitLines(text)) {
+    for (const s of line.text.split(/(?<=[.!?])\s+/)) {
+      const t = s.trim();
+      if (t.length > 20 || (/[.!?]$/.test(t) && t.length > 3)) out.push(t);
+    }
+  }
+  return out;
 }
 
 export function tokenize(text) {
@@ -67,16 +108,16 @@ export function bm25Rank(query, docs, { k1 = 1.5, b = 0.75 } = {}) {
 export function normalizePages(pages, fallbackText = "") {
   const list = Array.isArray(pages)
     ? pages
-        .map((p, i) => ({ page: Number(p?.page) || i + 1, text: normalizeWhitespace(p?.text) }))
+        .map((p, i) => ({ page: Number(p?.page) || i + 1, text: normalizeLines(p?.text) }))
         .filter((p) => p.text)
     : [];
   if (list.length) return list;
-  const text = normalizeWhitespace(fallbackText);
+  const text = normalizeLines(fallbackText);
   return text ? [{ page: 1, text }] : [];
 }
 
 export function pagesToText(pages) {
-  return pages.map((p) => p.text).join(" ");
+  return pages.map((p) => p.text).join("\n\n");
 }
 
 function looseNormalize(text) {

@@ -3,10 +3,58 @@
  * Sets window.__TEST_REPORT__ when finished.
  */
 
+const BENIGN_ERRORS = /ResizeObserver loop|AbortError|The user aborted a request/i;
+
+/**
+ * Uncaught errors inside the editor frame don't fail the step that caused them,
+ * so collect them and report them as their own failure at finish().
+ */
+function watchUncaughtErrors() {
+  const seen = [];
+  const attached = new WeakSet();
+  const record = (where, error) => {
+    const message = String(error?.message || error?.reason?.message || error?.reason || error || "unknown error");
+    if (BENIGN_ERRORS.test(message)) return;
+    const line = `${where}: ${message.slice(0, 300)}`;
+    if (seen.length < 10 && !seen.includes(line)) seen.push(line);
+  };
+  // Keyed by document: the frame's first about:blank window can be reused for the real page.
+  const attach = (win, where) => {
+    const doc = win?.document;
+    if (!doc || attached.has(doc)) return;
+    attached.add(doc);
+    win.addEventListener("error", (event) => {
+      // Resource load failures (img/script 404) arrive here too, with no error object.
+      if (!event.error && !event.message) return;
+      record(where, event.error || event.message);
+    });
+    win.addEventListener("unhandledrejection", (event) => record(`${where} (promise)`, event.reason));
+  };
+  const scan = () => {
+    for (const frame of document.querySelectorAll("iframe")) {
+      try {
+        attach(frame.contentWindow, `frame ${frame.id || frame.src}`);
+      } catch {
+        /* cross-origin */
+      }
+    }
+  };
+  scan();
+  const timer = setInterval(scan, 50);
+  document.addEventListener("load", scan, true);
+  return {
+    errors: seen,
+    stop() {
+      clearInterval(timer);
+    },
+  };
+}
+
 export function createHarness(rootEl) {
   const results = [];
   let passed = 0;
   let failed = 0;
+  const uncaught = watchUncaughtErrors();
 
   function assert(condition, message) {
     if (!condition) throw new Error(message || "Assertion failed");
@@ -19,15 +67,20 @@ export function createHarness(rootEl) {
   }
 
   function assertApprox(actual, expected, tol, message) {
-    if (Math.abs(actual - expected) > tol) {
+    if (!Number.isFinite(actual) || Math.abs(actual - expected) > tol) {
       throw new Error(`${message || "assertApprox"}: expected ~${expected} (±${tol}), got ${actual}`);
     }
   }
 
-  async function test(name, fn) {
+  /** A hung step fails on its own (and the suite moves on) instead of stalling the whole run. */
+  async function test(name, fn, { timeoutMs = 60000 } = {}) {
     const started = performance.now();
+    let timer = 0;
     try {
-      await fn({ assert, assertEq, assertApprox });
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`timed out after ${timeoutMs} ms`)), timeoutMs);
+      });
+      await Promise.race([Promise.resolve().then(() => fn({ assert, assertEq, assertApprox })), timeout]);
       const ms = Math.round(performance.now() - started);
       results.push({ name, ok: true, ms });
       passed += 1;
@@ -38,6 +91,8 @@ export function createHarness(rootEl) {
       results.push({ name, ok: false, ms, message });
       failed += 1;
       logLine(`FAIL  ${name} — ${message}`);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -47,6 +102,13 @@ export function createHarness(rootEl) {
   }
 
   function finish(suiteName) {
+    uncaught.stop();
+    if (uncaught.errors.length) {
+      const message = uncaught.errors.join(" | ");
+      results.push({ name: "no uncaught errors in the editor", ok: false, ms: 0, message });
+      failed += 1;
+      logLine(`FAIL  no uncaught errors in the editor — ${message}`);
+    }
     const report = {
       suite: suiteName,
       passed,

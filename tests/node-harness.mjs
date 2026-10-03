@@ -32,9 +32,13 @@ export function createNodeHarness(suiteName) {
     assert(threw, msg || "expected throw");
   }
 
-  async function test(name, fn) {
+  async function test(name, fn, { timeoutMs = Number(process.env.PDF_EDITOR_TEST_TIMEOUT_MS) || 30000 } = {}) {
+    let timer = null;
     try {
-      await fn({ assert, assertEq, assertApprox, assertThrows });
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`timed out after ${timeoutMs} ms`)), timeoutMs);
+      });
+      await Promise.race([Promise.resolve().then(() => fn({ assert, assertEq, assertApprox, assertThrows })), timeout]);
       passed += 1;
       results.push({ name, ok: true });
       console.log(`  ✔ ${name}`);
@@ -43,6 +47,8 @@ export function createNodeHarness(suiteName) {
       const message = err?.message || String(err);
       results.push({ name, ok: false, message });
       console.error(`  ✖ ${name}: ${message}`);
+    } finally {
+      clearTimeout(timer);
     }
   }
 

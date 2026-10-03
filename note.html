@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Note</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="icons/favicon.ico" sizes="any" />
+<link rel="stylesheet" href="theme.css" />
+<link rel="stylesheet" href="note.css" />
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Caprasimo&family=Figtree:wght@400;600;700&display=swap');
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;font-family:var(--font-body);background:var(--color-neutral-100);color:var(--color-text);font-size:14px;line-height:1.45}
+body{display:grid;grid-template-rows:auto 1fr}
+#noteBar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--color-divider);background:var(--color-bg)}
+#noteTitle{flex:1;min-width:0;margin:0;font:400 17px/1.2 var(--font-heading);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#noteBar button{border:0;border-radius:999px;padding:6px 12px;font:600 12.5px var(--font-body);background:var(--color-surface);color:var(--color-text);cursor:pointer}
+#noteBar button:hover{background:var(--color-neutral-300)}
+#noteBar button:disabled{opacity:.45;cursor:default}
+#noteBackBtn{padding:6px 10px}
+#noteHost{min-height:0}
+#noteStatus{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--color-neutral-900);color:#fff;padding:7px 14px;border-radius:999px;font-size:12.5px;box-shadow:var(--shadow-md);pointer-events:none;opacity:0;transition:opacity .2s}
+#noteStatus.show{opacity:1}
+#noteError{padding:40px;color:var(--muted);text-align:center}
+#noteSaveState{font-size:12px;color:var(--muted);white-space:nowrap}
+#noteSaveState[data-state="dirty"],#noteSaveState[data-state="error"]{color:var(--color-accent-700)}
+.findBar{position:fixed;z-index:20;display:flex;align-items:center;gap:2px;padding:5px 6px 5px 12px;background:var(--color-neutral-100);border:1px solid var(--color-divider);border-radius:14px;box-shadow:var(--shadow-lg)}
+.findBar[hidden]{display:none}
+.findBar input{width:220px;border:0;background:transparent;padding:5px 2px;font:inherit;font-size:13.5px;color:inherit}
+.findBar input:focus{outline:none}
+.findBar.noMatch input{color:var(--danger,#c0392b)}
+.findCount{font-size:12px;color:var(--muted);min-width:44px;text-align:right;font-variant-numeric:tabular-nums;padding-right:6px}
+.findSep{width:1px;height:20px;background:var(--color-divider);margin:0 4px}
+.findBar button{display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:999px;background:transparent;color:var(--color-text);cursor:pointer}
+.findBar button:hover:not(:disabled){background:var(--color-neutral-300)}
+.findBar button:disabled{opacity:.4;cursor:default}
+::highlight(find-hit){background-color:#fde58a;color:inherit}
+::highlight(find-current){background-color:#f6a03c;color:#201e1d}
+</style>
+</head>
+<body>
+<header id="noteBar">
+  <button type="button" id="noteBackBtn" title="Back (Alt+←)" aria-label="Back" disabled>&#8592;</button>
+  <h1 id="noteTitle">Note</h1>
+  <span id="noteSaveState" aria-live="polite"></span>
+  <button type="button" id="noteAiParaBtn" hidden>AI paragraphs</button>
+  <button type="button" id="noteTidyBtn" title="Rewrite the file the way the preview shows it: rejoined paragraphs, headings, bold labels" hidden>Tidy</button>
+  <button type="button" id="noteEditBtn" title="Switch between editing and the rendered note (Ctrl+E)" hidden>Edit</button>
+  <button type="button" id="noteObsidianBtn" title="Open this note in Obsidian">Open in Obsidian</button>
+</header>
+<main id="noteHost"></main>
+<div id="findBar" class="findBar" role="search" aria-label="Find in note" hidden>
+  <input id="findInput" type="text" placeholder="Find in note" aria-label="Find in note" autocomplete="off" spellcheck="false"/>
+  <span id="findCount" class="findCount" aria-live="polite"></span>
+  <span class="findSep" aria-hidden="true"></span>
+  <button type="button" id="findPrevBtn" title="Previous (Shift+Enter)" aria-label="Previous match"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg></button>
+  <button type="button" id="findNextBtn" title="Next (Enter)" aria-label="Next match"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+  <button type="button" id="findCloseBtn" title="Close (Esc)" aria-label="Close find"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button>
+</div>
+<div id="noteStatus" role="status" aria-live="polite"></div>
+<script type="module" src="js/noteWindow.js"></script>
+</body>
+</html>

@@ -2,6 +2,7 @@
  * Layout / placeholders: every page is a sized empty slot so scroll height is correct.
  * Canvases are filled later by the virtualization controller.
  */
+import { effectiveRotation } from "../core/rotation.js";
 
 /**
  * Expand intersecting page numbers by ±buffer (clamped to [1, numPages]).
@@ -89,7 +90,7 @@ export async function measureBasePageSizes(pdfDoc, rotation, opts = {}) {
     }
     const page = await pdfDoc.getPage(pageNumber);
     if (isLatest && !isLatest()) return null;
-    const viewport = page.getViewport({ scale: 1, rotation });
+    const viewport = page.getViewport({ scale: 1, rotation: effectiveRotation(page, rotation) });
     sizes.push({ page: pageNumber, width: viewport.width, height: viewport.height });
   }
   return sizes;

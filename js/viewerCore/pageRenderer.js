@@ -3,6 +3,7 @@
  * Supports preview (low-res) and full passes; swaps canvases atomically so a
  * preview stays visible until the full paint is ready.
  */
+import { effectiveRotation } from "../core/rotation.js";
 
 /** Cheap pdf.js scale for the preview pass (independent of high zoom). */
 export function computePreviewRenderScale(zoom) {
@@ -129,12 +130,13 @@ export async function renderPageIntoShell(opts) {
   const page = await pdfDoc.getPage(pageNumber);
   if (!isCurrent()) return { cancelled: true };
 
-  const viewportCss = page.getViewport({ scale, rotation });
+  const rot = effectiveRotation(page, rotation);
+  const viewportCss = page.getViewport({ scale, rotation: rot });
   const rasterScale =
     renderScale != null && Number.isFinite(renderScale)
       ? renderScale
       : scale * (Number(dpr) || 1);
-  const viewportRender = page.getViewport({ scale: rasterScale, rotation });
+  const viewportRender = page.getViewport({ scale: rasterScale, rotation: rot });
 
   shell.style.width = `${viewportCss.width}px`;
   shell.style.height = `${viewportCss.height}px`;

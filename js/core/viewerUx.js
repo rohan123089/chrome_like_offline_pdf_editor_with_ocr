@@ -293,7 +293,7 @@ export function resolveProjectMerge(localProject, driveProject) {
 export function overlayTouchActionForTool(tool) {
   const t = String(tool || "select");
   if (t === "draw" || t === "shape" || t === "arrow" || t === "ellipse" || t === "erase") return "none";
-  if (t === "redact" || t === "sticker" || t === "formtext" || t === "formcheck" || t === "sigfield") {
+  if (t === "redact" || t === "sticker" || t === "formtext" || t === "formcheck" || t === "sigfield" || t === "snip") {
     return "none";
   }
   // Highlight draws freeform strokes with pen/touch, so it can't hand drags to panning.
@@ -401,10 +401,31 @@ export function resolveViewerSettleMs(profile = {}) {
   return resolveViewerFullSettleMs(profile);
 }
 
-/** Yield so toolbar/scroll stay responsive during multi-page renders. */
-export function yieldToMain(schedule = typeof requestAnimationFrame === "function" ? requestAnimationFrame : null) {
+let yieldChannel = null;
+const yieldWaiters = [];
+
+/**
+ * Yield so toolbar/scroll stay responsive during multi-page renders. A MessageChannel task
+ * (not requestAnimationFrame) so background work keeps going while the window is hidden.
+ */
+export function yieldToMain(schedule = null) {
   return new Promise((resolve) => {
-    if (typeof schedule === "function") schedule(() => resolve());
-    else setTimeout(resolve, 0);
+    if (typeof schedule === "function") {
+      schedule(() => resolve());
+      return;
+    }
+    if (typeof MessageChannel === "function") {
+      if (!yieldChannel) {
+        yieldChannel = new MessageChannel();
+        yieldChannel.port1.onmessage = () => yieldWaiters.shift()?.();
+        // Node: an open port would keep the process alive.
+        yieldChannel.port1.unref?.();
+        yieldChannel.port2.unref?.();
+      }
+      yieldWaiters.push(resolve);
+      yieldChannel.port2.postMessage(0);
+      return;
+    }
+    setTimeout(resolve, 0);
   });
 }

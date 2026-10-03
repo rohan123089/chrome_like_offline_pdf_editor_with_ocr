@@ -18,11 +18,10 @@ import {
   tilesForVisiblePage,
   quantizeScale,
   deviceScale,
+  normalizeRotation,
 } from "./pdfium/coords.js";
 import { createTileCache } from "./pdfium/tileCache.js";
 import { createTileScheduler } from "./pdfium/tileScheduler.js";
-import { agentLog } from "../../debugSessionLog.js";
-
 const DEFAULT_WASM_URL = new URL("../../../libs/pdfium/pdfium.wasm", import.meta.url).href;
 const DEFAULT_WORKER_URL = new URL("./pdfium/pdfiumWorker.js", import.meta.url);
 
@@ -122,18 +121,6 @@ export function createPdfiumWasmBackend(opts = {}) {
     worker = new Worker(url, { type: "module" });
     worker.onmessage = (ev) => {
       const msg = ev.data || {};
-      // #region agent log
-      if (msg?.type === "debugLog") {
-        agentLog({
-          hypothesisId: msg.hypothesisId || "A",
-          location: msg.location || "pdfiumWorker",
-          message: msg.message || "worker",
-          data: msg.data || {},
-          runId: msg.runId || "post-fix",
-        });
-        return;
-      }
-      // #endregion
       const slot = pending.get(msg.id);
       if (!slot) return;
       pending.delete(msg.id);
@@ -195,6 +182,43 @@ export function createPdfiumWasmBackend(opts = {}) {
     neededByPage.clear();
     scheduler.bumpGeneration("open");
     emitPaint({ reason: "open", pages: baseSizes.map((s) => s.page) });
+  }
+
+  /**
+   * Swap in new bytes for the same document (after a page move/delete/rotate) without clearing
+   * the painted tile layers: the moved page shells keep their pixels until fresh tiles land.
+   */
+  async function reopen(source) {
+    assertAlive();
+    scheduler.cancelPending();
+    scheduler.bumpGeneration("reopen");
+    cache.clear();
+    neededByPage.clear();
+    if (worker && ready) {
+      try {
+        await rpc("close");
+      } catch {
+        /* ignore */
+      }
+    }
+    await ensureInit();
+    const args = normalizeOpenSource(source);
+    const data = args.data;
+    if (!data) throw new Error("PdfiumWasmBackend.reopen requires data");
+    const bytes =
+      data instanceof ArrayBuffer
+        ? data.slice(0)
+        : data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+    const result = await rpc("open", { data: bytes, password: args.password }, [bytes]);
+    baseSizes = (result?.pages || []).map((p) => ({ page: p.page, width: p.width, height: p.height }));
+    cache.clear();
+    scheduler.bumpGeneration("reopen");
+  }
+
+  /** Stop scheduled tile work (page structure is changing underneath). */
+  function pause() {
+    scheduler.cancelPending();
+    scheduler.bumpGeneration("pause");
   }
 
   async function close() {
@@ -469,9 +493,12 @@ export function createPdfiumWasmBackend(opts = {}) {
       scale: req.scale,
       pageWidthPts: req.pageWidthPts,
       pageHeightPts: req.pageHeightPts,
+      rotation: req.rotation || 0,
       gen,
     });
   }
+
+  let paintedRotation = 0;
 
   /**
    * Visible-tile paint entry (also used as paint API).
@@ -491,6 +518,16 @@ export function createPdfiumWasmBackend(opts = {}) {
 
     const zoom = req.zoom != null ? Number(req.zoom) : transform.scale;
     const dpr = req.dpr != null ? Number(req.dpr) : getDpr();
+    // Tile keys don't encode rotation, so tiles from the old orientation must go.
+    const rotation = normalizeRotation(getRotation());
+    if (rotation !== paintedRotation) {
+      paintedRotation = rotation;
+      scheduler.cancelPending();
+      scheduler.bumpGeneration("rotate");
+      cache.clear();
+      neededByPage.clear();
+      clearAllTileLayers();
+    }
     const pages =
       Array.isArray(req.pages) && req.pages.length
         ? req.pages.map(Number)
@@ -542,6 +579,7 @@ export function createPdfiumWasmBackend(opts = {}) {
       const existingLayer = shell?.querySelector?.(".pdfTileLayer");
       if (existingLayer) retileLayerForZoom(existingLayer, zoom);
       for (const t of tiles) {
+        t.rotation = rotation;
         const hit = cache.get(t.key);
         if (hit?.data) {
           blitTileToShell(t, hit);
@@ -593,18 +631,29 @@ export function createPdfiumWasmBackend(opts = {}) {
   }
 
   async function destroy() {
-    destroyed = true;
+    if (destroyed) return;
     paintListeners.clear();
     scheduler.destroy();
     cache.clear();
-    try {
-      if (worker) await rpc("destroy");
-    } catch {
-      /* ignore */
+    // rpc() refuses once destroyed, so ask the worker to free the document first (bounded wait).
+    if (worker) {
+      try {
+        await Promise.race([rpc("destroy"), new Promise((resolve) => setTimeout(resolve, 1500))]);
+      } catch {
+        /* ignore */
+      }
     }
+    destroyed = true;
     if (worker) {
       worker.terminate();
       worker = null;
+    }
+    for (const { reject } of pending.values()) {
+      try {
+        reject(new Error("Pdfium backend destroyed."));
+      } catch {
+        /* ignore */
+      }
     }
     pending.clear();
     ready = false;
@@ -613,6 +662,8 @@ export function createPdfiumWasmBackend(opts = {}) {
 
   return {
     open,
+    reopen,
+    pause,
     close,
     getPageCount,
     getPageSize,

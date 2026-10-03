@@ -1,8 +1,10 @@
 import {
+  STOPWORDS,
   bm25Rank,
   locateQuotePage,
   normalizePages,
   normalizeWhitespace,
+  splitLines,
   splitSentences,
   tokenize,
 } from "../aiText.js";
@@ -72,7 +74,7 @@ export function textRankScores(sentences, { damping = 0.85, iterations = 30 } = 
 /** Key sentences (TextRank, pre-filtered by keyword frequency on long texts), in document order. */
 export function rankSentences(text, maxSentences) {
   const cleaned = normalizeWhitespace(text);
-  const sentences = splitSentences(cleaned);
+  const sentences = splitSentences(text);
   if (!sentences.length) return [];
   const docFreq = new Map();
   for (const token of tokenize(cleaned)) docFreq.set(token, (docFreq.get(token) || 0) + 1);
@@ -106,7 +108,7 @@ export function summarizeText(text, maxSentences = 5) {
       empty: true,
     };
   }
-  const sentences = splitSentences(cleaned);
+  const sentences = splitSentences(text);
   if (!sentences.length) {
     return {
       mode: "local-extractive",
@@ -117,7 +119,7 @@ export function summarizeText(text, maxSentences = 5) {
   const keywords = topKeywords(cleaned, 6)
     .map((k) => k.word)
     .join(", ");
-  const body = rankSentences(cleaned, maxSentences).join(" ");
+  const body = rankSentences(text, maxSentences).join(" ");
   return {
     mode: "local-extractive",
     text: `Key terms: ${keywords || "(none)"}\n\nSummary:\n${body}`,
@@ -304,11 +306,11 @@ export function questionOrderLabel(order) {
 export function formatQuestionsText(order, questions) {
   const body = questions
     .map((q, i) => {
-      const lines = [`${i + 1}. ${q.prompt}`];
+      const lines = [`${i + 1}. ${q.type === "flashcard" ? "Flashcard: " : q.type === "truefalse" ? "True or false: " : ""}${q.prompt}`];
       if (q.type === "mcq" && Array.isArray(q.choices) && q.choices.length) {
         q.choices.forEach((c, ci) => lines.push(`   ${String.fromCharCode(65 + ci)}) ${c}`));
       }
-      if (q.answer) lines.push(`   Answer: ${shortenForPrompt(q.answer, 220)}`);
+      if (q.answer) lines.push(`   ${q.type === "flashcard" ? "Back" : "Answer"}: ${shortenForPrompt(q.answer, 220)}`);
       if (q.sourcePage) lines.push(`   (page ${q.sourcePage})`);
       return lines.join("\n");
     })
@@ -349,20 +351,251 @@ function makeQuestion(order, prompt, focus, support, pages) {
   };
 }
 
+// ---------- question types ----------
+
+export const QUESTION_MIXES = ["mixed", "mcq", "flashcard", "short", "truefalse"];
+const TYPE_KEYS = ["mcq", "flashcard", "short", "truefalse"];
+export const MAX_QUESTIONS = 30;
+
+/** How many of each type to write: Mixed is ~40% multiple choice, ~40% flashcards, the rest short or true/false. */
+export function typePlan(count, mix = "short") {
+  const n = Math.max(0, Math.floor(Number(count) || 0));
+  if (mix === "mixed") {
+    const mcq = Math.round(n * 0.4);
+    const flashcard = Math.round(n * 0.4);
+    const rest = Math.max(0, n - mcq - flashcard);
+    const truefalse = Math.floor(rest / 2);
+    return { mcq, flashcard, short: rest - truefalse, truefalse };
+  }
+  const plan = { mcq: 0, flashcard: 0, short: 0, truefalse: 0 };
+  plan[TYPE_KEYS.includes(mix) ? mix : "short"] = n;
+  return plan;
+}
+
+/** The exact type split for the next batch of `size`, taken from whichever types have the most left. */
+export function batchPlan(remaining, size) {
+  const left = { ...remaining };
+  const out = { mcq: 0, flashcard: 0, short: 0, truefalse: 0 };
+  for (let i = 0; i < size; i += 1) {
+    const t = TYPE_KEYS.reduce((best, k) => ((left[k] || 0) > (left[best] || 0) ? k : best), TYPE_KEYS[0]);
+    if (!(left[t] > 0)) break;
+    left[t] -= 1;
+    out[t] += 1;
+  }
+  return out;
+}
+
+/** Count one question of `type` against the plan; an over-delivered type is taken from the largest other. */
+export function consumePlan(remaining, type) {
+  if (remaining[type] > 0) {
+    remaining[type] -= 1;
+    return;
+  }
+  const k = TYPE_KEYS.reduce((best, t) => ((remaining[t] || 0) > (remaining[best] || 0) ? t : best), TYPE_KEYS[0]);
+  if (remaining[k] > 0) remaining[k] -= 1;
+}
+
+const NOT_A_TERM = /^(?:this|that|these|those|it|its|they|there|here|he|she|we|you|i|which|what|when|where|how|why|each|all|some|most|many|one|another|such|both|either|neither|no|not|also|so|then|thus|however|because|if|but|and|or)\b/i;
+const NOT_A_LABEL = /^(?:notes?|examples?|e\.g|i\.e|figure|fig|table|page|slide|source|see|ref|references?|summary|outline|agenda|objectives?|learning objectives?|goals?|questions?|answers?|q|a|step \d+|date|time|name)\b/i;
+const DEF_VERB = /^(.{2,60}?)\s+(?:is|are|refers to|refer to|means|mean|is defined as|are defined as|describes|denotes)\s+(.{8,})$/i;
+
+function cleanTerm(raw) {
+  const t = normalizeWhitespace(String(raw || "").replace(/\s*\([^)]*\)?\s*/g, " "))
+    .replace(/^(?:the|a|an)\s+/i, "")
+    .replace(/[\s:–—-]+$/, "")
+    .replace(/^[“"'(]+|[”"')]+$/g, "");
+  if (t.length < 2 || t.length > 60) return "";
+  const words = t.split(/\s+/);
+  if (words.length > 6 || NOT_A_TERM.test(t) || NOT_A_LABEL.test(t)) return "";
+  if (!/[a-z]/i.test(t) || /[.!?]$/.test(t)) return "";
+  if (STOPWORDS.has(words[words.length - 1].toLowerCase())) return "";
+  return t;
+}
+
+function cleanDef(raw) {
+  const d = normalizeWhitespace(raw).replace(/[.;,]+$/, "");
+  return d.length >= 6 && d.length <= 240 && d.split(/\s+/).length >= 2 ? d : "";
+}
+
+/** "Angiotensin-converting enzyme (ACE)" → { term: "ACE", def: "Angiotensin-converting enzyme" }. */
+function abbreviations(sentence) {
+  const out = [];
+  for (const m of sentence.matchAll(/\(([A-Z][A-Za-z0-9-]{1,9})\)/g)) {
+    const abbr = m[1];
+    const letters = abbr.replace(/[^A-Za-z]/g, "");
+    if (letters.length < 2 || letters !== letters.toUpperCase() && letters.replace(/[a-z]/g, "").length < 2) continue;
+    const before = sentence.slice(0, m.index).trim().split(/\s+/).slice(-(letters.length + 2));
+    while (before.length && before[0][0]?.toLowerCase() !== letters[0].toLowerCase()) before.shift();
+    if (!before.length || before.length > letters.length + 2) continue;
+    const def = before.join(" ").replace(/[,;:]+$/, "");
+    if (def.length > 3 && def.toLowerCase() !== abbr.toLowerCase()) out.push({ term: abbr, def });
+  }
+  return out;
+}
+
+/**
+ * Term/definition pairs from slide-style text ("X: Y", "X – Y", "X is Y", "Long form (ABBR)"),
+ * and headings with their bullet lists, each tagged with its page and the sentence it came from.
+ */
+export function extractStudyFacts(pages) {
+  const defs = [];
+  const groups = [];
+  const seen = new Set();
+  const addDef = (term, def, page, source, abbr = false) => {
+    const t = cleanTerm(term);
+    const d = cleanDef(def);
+    if (!t || !d || tokenize(d).length < 2) return;
+    const key = t.toLowerCase();
+    if (seen.has(key) || d.toLowerCase().startsWith(key)) return;
+    seen.add(key);
+    defs.push({ term: t, def: d, page, source: normalizeWhitespace(source), abbr });
+  };
+  for (const p of pages) {
+    const lines = splitLines(p.text);
+    lines.forEach((line, i) => {
+      for (const sentence of line.text.split(/(?<=[.!?])\s+/)) {
+        let m;
+        if ((m = /^([^:]{2,60}):\s+(.{6,})$/.exec(sentence))) addDef(m[1], m[2], p.page, sentence);
+        else if ((m = /^(.{2,60}?)\s+[–—-]\s+(.{6,})$/.exec(sentence))) addDef(m[1], m[2], p.page, sentence);
+        else if ((m = DEF_VERB.exec(sentence))) addDef(m[1], m[2], p.page, sentence);
+        for (const a of abbreviations(sentence)) addDef(a.term, a.def, p.page, sentence, true);
+      }
+      if (line.bullet || line.text.length > 70 || /[.!?]$/.test(line.text) || NOT_A_LABEL.test(line.text)) return;
+      const items = [];
+      for (let j = i + 1; j < lines.length && lines[j].bullet && items.length < 6; j += 1) items.push(lines[j].text);
+      if (items.length >= 2) groups.push({ heading: line.text.replace(/:$/, ""), items, page: p.page, source: items[0] });
+    });
+  }
+  return { defs, groups };
+}
+
+function hashString(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i += 1) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
+
+/** The correct answer lands in a different spot from question to question, but the same spot every run. */
+function placeAnswer(answer, wrong) {
+  const choices = wrong.slice(0, 3);
+  choices.splice(hashString(answer) % (choices.length + 1), 0, answer);
+  return choices;
+}
+
+function lowerFirst(s) {
+  return /^[A-Z][a-z]/.test(s) ? s[0].toLowerCase() + s.slice(1) : s;
+}
+
+function distractorsFor(fact, defs, keywords) {
+  const pool = defs
+    .filter((d) => d !== fact && !d.abbr && d.term.toLowerCase() !== fact.term.toLowerCase() && !fact.def.toLowerCase().includes(d.term.toLowerCase()))
+    .sort((a, b) => Math.abs(a.page - fact.page) - Math.abs(b.page - fact.page))
+    .map((d) => d.term);
+  for (const k of keywords) {
+    if (pool.length >= 3) break;
+    if (k.toLowerCase() !== fact.term.toLowerCase() && !fact.def.toLowerCase().includes(k.toLowerCase()) && !pool.includes(k)) pool.push(k);
+  }
+  return [...new Set(pool)].slice(0, 3);
+}
+
+function quickMcq(fact, defs, keywords, order, pages) {
+  const wrong = distractorsFor(fact, defs, keywords);
+  if (wrong.length < 3) return null;
+  return {
+    order,
+    type: "mcq",
+    prompt: `Which term matches: “${fact.def}”?`,
+    answer: fact.term,
+    choices: placeAnswer(fact.term, wrong),
+    sourcePage: locateQuotePage(fact.source, pages, fact.page) || fact.page,
+    sourceText: fact.source,
+  };
+}
+
+function quickCard(front, back, page, source, order, pages) {
+  return {
+    order,
+    type: "flashcard",
+    prompt: front,
+    answer: back,
+    sourcePage: locateQuotePage(source, pages, page) || page,
+    sourceText: source,
+  };
+}
+
+function quickTrueFalse(fact, other, index, order, pages) {
+  const truthful = index % 2 === 0 || !other;
+  return {
+    order,
+    type: "truefalse",
+    prompt: `${fact.term}: ${lowerFirst(truthful ? fact.def : other.def)}.`,
+    answer: truthful ? "True" : "False",
+    sourcePage: locateQuotePage(fact.source, pages, fact.page) || fact.page,
+    sourceText: fact.source,
+  };
+}
+
+/** Quick (offline) questions following a type plan, filling any shortfall with the types that have material. */
+function mixedQuestions(pages, sentences, { order, count, mix }) {
+  const plan = typePlan(count, mix);
+  const { defs, groups } = extractStudyFacts(pages);
+  const keywords = topKeywords(pages.map((p) => p.text).join(" "), 24).map((k) => k.word);
+  const terms = defs.filter((d) => !d.abbr);
+  const mcqs = [];
+  for (const d of terms) {
+    const q = quickMcq(d, defs, keywords, order, pages);
+    if (q) mcqs.push(q);
+  }
+  const cards = [
+    ...defs.map((d) => quickCard(d.abbr ? `What does ${d.term} stand for?` : d.term, d.def, d.page, d.source, order, pages)),
+    ...groups.map((g) => quickCard(g.heading, g.items.join("; "), g.page, g.source, order, pages)),
+  ];
+  const tfs = terms.map((d, i) => quickTrueFalse(d, terms.length > 1 ? terms[(i + 1) % terms.length] : null, i, order, pages));
+  const shorts = shortQuestions(sentences, order, count, pages);
+  const pools = { mcq: mcqs, flashcard: cards, truefalse: tfs, short: shorts };
+  const fallback = { mcq: ["flashcard", "short"], flashcard: ["mcq", "short"], truefalse: ["mcq", "short"], short: ["flashcard", "mcq"] };
+  const usedPrompts = new Set();
+  const usedFacts = new Set();
+  const take = (type) => {
+    const pool = pools[type];
+    while (pool.length) {
+      const q = pool.shift();
+      // One fact shouldn't appear as both the card and the multiple-choice question.
+      const fact = q.type === "short" ? "" : (q.type === "mcq" ? q.answer : q.type === "flashcard" ? q.prompt : q.prompt.split(":")[0]).toLowerCase();
+      if (usedPrompts.has(q.prompt) || (fact && usedFacts.has(fact) && pools.mcq.length + pools.flashcard.length > 0)) continue;
+      usedPrompts.add(q.prompt);
+      if (fact) usedFacts.add(fact);
+      return q;
+    }
+    return null;
+  };
+  const out = [];
+  for (const type of TYPE_KEYS) {
+    for (let i = 0; i < plan[type]; i += 1) {
+      const q = take(type) || fallback[type].map(take).find(Boolean) || null;
+      if (q) out.push(q);
+    }
+  }
+  const rank = { mcq: 0, flashcard: 1, truefalse: 2, short: 3 };
+  return out.sort((a, b) => rank[a.type] - rank[b.type] || (a.sourcePage || 0) - (b.sourcePage || 0)).slice(0, count);
+}
+
 /**
  * Offline ordered study questions from document text.
  * @param {string} text
- * @param {{ order?: 1|2|3, count?: number, pages?: Array<{page:number,text:string}> }} [options]
+ * @param {{ order?: 1|2|3, count?: number, types?: string, pages?: Array<{page:number,text:string}> }} [options]
  *   - order 1: recall / definition from keywords + stems
  *   - order 2: compare / explain / mechanism from adjacent sentences
  *   - order 3: apply / predict / what-if from multi-sentence bundles
+ *   - types: "short" (default), "mixed", "mcq", "flashcard", "truefalse"
  */
 export function generateQuestions(text, options = {}) {
   const order = clampInt(options.order, 1, 3, 1);
-  const count = clampInt(options.count, 1, 20, 5);
+  const count = clampInt(options.count, 1, MAX_QUESTIONS, 5);
+  const mix = QUESTION_MIXES.includes(options.types) ? options.types : "short";
   const pages = normalizePages(options.pages, text);
-  const cleaned = normalizeWhitespace(text) || pages.map((p) => p.text).join(" ");
-  if (!cleaned) {
+  const corpus = pages.length ? pages.map((p) => p.text).join("\n\n") : String(text || "");
+  if (!normalizeWhitespace(corpus)) {
     return {
       mode: "local-questions",
       text: "No extractable text found. Run OCR on scanned pages, then try again.",
@@ -371,8 +604,13 @@ export function generateQuestions(text, options = {}) {
       questions: [],
     };
   }
+  const sentences = splitSentences(corpus);
+  const questions = mix === "short" ? shortQuestions(sentences, order, count, pages) : mixedQuestions(pages, sentences, { order, count, mix });
+  return formatQuestionsOutput(order, questions.slice(0, count));
+}
 
-  const sentences = splitSentences(cleaned);
+function shortQuestions(sentences, order, count, pages) {
+  const cleaned = sentences.join(" ");
   const questions = [];
 
   if (order === 1) {
@@ -385,7 +623,8 @@ export function generateQuestions(text, options = {}) {
     const keywords = topKeywords(cleaned, Math.max(count * 2, 8));
     for (const { word } of keywords) {
       if (questions.length >= count) break;
-      const supporting = sentences.find((s) => tokenize(s).includes(word));
+      const matching = sentences.filter((s) => tokenize(s).includes(word));
+      const supporting = matching.find((s) => s.length > 40) || matching[0];
       questions.push(makeQuestion(1, stems[questions.length % stems.length](word), word, supporting, pages));
     }
     // Fallback: stem from sentences when keyword harvest is thin
@@ -450,7 +689,7 @@ export function generateQuestions(text, options = {}) {
     }
   }
 
-  return formatQuestionsOutput(order, questions.slice(0, count));
+  return questions.slice(0, count);
 }
 
 /** BM25 retrieval Q&A over document text (offline). */
@@ -470,8 +709,8 @@ export function answerQuestionLocal(question, corpusText, options = {}) {
   if (!tokenize(q).length) {
     return { mode: "local-qa", text: "Could not parse the question into searchable terms.", empty: true };
   }
-  const sentences = splitSentences(corpus);
-  const pages = normalizePages(options.pages, corpus);
+  const sentences = splitSentences(corpusText);
+  const pages = normalizePages(options.pages, corpusText);
   const ranked = bm25Rank(q, sentences).slice(0, options.limit || 4);
 
   if (!ranked.length) {
@@ -496,13 +735,13 @@ export function answerQuestionLocal(question, corpusText, options = {}) {
 }
 
 /** Run one action with the Basic engine. */
-export async function runBasicAction({ action, text, pages, question, targetLang, order, count }) {
+export async function runBasicAction({ action, text, pages, question, targetLang, order, count, types }) {
   if (action === "summarize") return summarizeText(text, 5);
   if (action === "explain") return explainSelection(text);
   if (action === "translate") return translateSelection(text, targetLang);
   if (action === "ask") return answerQuestionLocal(question, text, { pages });
   if (action === "questions") {
-    return generateQuestions(text, { order: clampInt(order, 1, 3, 1), count: clampInt(count, 1, 20, 5), pages });
+    return generateQuestions(text, { order: clampInt(order, 1, 3, 1), count: clampInt(count, 1, MAX_QUESTIONS, 5), types, pages });
   }
   throw new Error(`Unknown AI action: ${action}`);
 }

@@ -19,6 +19,7 @@ const PORT = Number(process.env.PDF_EDITOR_TEST_PORT) || 8765;
 /** Fast Node/ESM suites — no browser, no WASM render. */
 const NODE_SUITES = [
   { name: "pdfium-tile-math", file: "tests/pdfium-tile-math-tests.mjs" },
+  { name: "pdfium-render", file: "tests/pdfium-render-tests.mjs" },
   { name: "viewer-core-sanity", file: "tests/viewer-core-sanity.mjs" },
   { name: "viewer-backend-workflow", file: "tests/viewer-backend-workflow-tests.mjs" },
   { name: "document-space", file: "tests/document-space-tests.mjs" },
@@ -26,6 +27,21 @@ const NODE_SUITES = [
   { name: "zoom-tile-regression", file: "tests/zoom-tile-regression-tests.mjs" },
   { name: "home-model", file: "tests/home-model-tests.mjs" },
   { name: "ai-engines", file: "tests/ai-engines-tests.mjs" },
+  { name: "study-deck", file: "tests/study-deck-tests.mjs" },
+  { name: "vault-links", file: "tests/vault-links-tests.mjs" },
+  { name: "obsidian-markdown", file: "tests/obsidian-markdown-tests.mjs" },
+  { name: "md-tidy", file: "tests/md-tidy-tests.mjs" },
+  { name: "ai-paragraphs", file: "tests/ai-paragraphs-tests.mjs" },
+  { name: "note-files", file: "tests/note-files-tests.mjs" },
+  { name: "find-text", file: "tests/find-text-tests.mjs" },
+  { name: "tool-prefs", file: "tests/tool-prefs-tests.mjs" },
+  { name: "annot-pdf", file: "tests/annot-pdf-tests.mjs" },
+  { name: "save-controller", file: "tests/save-controller-tests.mjs" },
+  { name: "file-save", file: "tests/file-save-tests.mjs" },
+  { name: "home-file-ops", file: "tests/home-file-ops-tests.mjs" },
+  { name: "doc-identity", file: "tests/doc-identity-tests.mjs" },
+  { name: "page-plan", file: "tests/page-plan-tests.mjs" },
+  { name: "syncthing-client", file: "tests/syncthing-client-tests.mjs" },
 ];
 
 const SUITES = [
@@ -35,6 +51,9 @@ const SUITES = [
   { name: "core-modules", path: "/tests/core-modules-tests.html", timeoutMs: 30000 },
   { name: "viewer-ux", path: "/tests/viewer-ux-tests.html", timeoutMs: 30000 },
   { name: "sticker-redact", path: "/tests/sticker-redact-tests.html", timeoutMs: 30000 },
+  { name: "text-edit", path: "/tests/text-edit-tests.html", timeoutMs: 90000 },
+  { name: "page-edit", path: "/tests/page-edit-tests.html", timeoutMs: 90000 },
+  { name: "sidebar", path: "/tests/sidebar-tests.html", timeoutMs: 180000 },
 ];
 
 const MIME = {
@@ -126,7 +145,10 @@ function startServer() {
       res.end(String(error?.message || error));
     }
   });
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    server.once("error", (error) => {
+      reject(new Error(`Test server can't listen on port ${PORT} (${error.code || error.message}). Set PDF_EDITOR_TEST_PORT to a free port.`));
+    });
     server.listen(PORT, "127.0.0.1", () => resolve(server));
   });
 }
@@ -151,23 +173,62 @@ async function loadElectron() {
 
 async function runUnderElectron(server) {
   const { app, BrowserWindow } = require("electron");
+  // Electron's stdout doesn't always reach the parent console on Windows; mirror it to a file.
+  const logFile = path.join(ROOT, "tests", ".browser-run.log");
+  try {
+    fs.writeFileSync(logFile, "");
+    const write = process.stdout.write.bind(process.stdout);
+    process.stdout.write = (chunk, ...rest) => {
+      try {
+        fs.appendFileSync(logFile, chunk);
+      } catch {
+        /* ignore */
+      }
+      return write(chunk, ...rest);
+    };
+  } catch {
+    /* ignore */
+  }
+  for (const flag of ["disable-renderer-backgrounding", "disable-background-timer-throttling", "disable-backgrounding-occluded-windows"]) {
+    app.commandLine.appendSwitch(flag);
+  }
   await app.whenReady();
 
+  // A never-shown window only gets one animation frame per second, so every `await frames()`
+  // costs a second. Show it without focus, parked off-screen, so frames run at display rate.
+  // PDF_EDITOR_TEST_VISIBLE=1 puts it on screen to watch a run.
+  const visible = process.env.PDF_EDITOR_TEST_VISIBLE === "1";
   const win = new BrowserWindow({
     show: false,
+    x: visible ? 40 : -20000,
+    y: visible ? 40 : -20000,
     width: 1280,
     height: 900,
+    skipTaskbar: !visible,
+    focusable: visible,
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      backgroundThrottling: false,
     },
   });
+  win.showInactive();
+  if (!visible) win.setPosition(-20000, -20000);
+
+  // The app's service worker serves cached files first; a leftover cache would test last run's code.
+  await win.webContents.session.clearStorageData({ storages: ["serviceworkers", "cachestorage"] }).catch(() => {});
+  // Saved settings from the last run (tool prefs, tabs, Home state) would make suites order- and history-dependent.
+  await win.webContents.session
+    .clearStorageData({ origin: `http://127.0.0.1:${PORT}`, storages: ["localstorage", "indexdb"] })
+    .catch(() => {});
 
   const reports = [];
   let failed = 0;
 
+  const only = String(process.env.PDF_EDITOR_ONLY_SUITES || "").split(",").map((s) => s.trim()).filter(Boolean);
   for (const suite of SUITES) {
+    if (only.length && !only.includes(suite.name)) continue;
     process.stdout.write(`\n▶ Running ${suite.name}…\n`);
     const url = `http://127.0.0.1:${PORT}${suite.path}`;
     await win.loadURL(url);
@@ -236,6 +297,11 @@ async function main() {
       process.exit(1);
       return;
     }
+    if (process.env.PDF_EDITOR_SKIP_BROWSER_TESTS === "1") {
+      process.stdout.write(`\n═══ Node suites: all ${nodeResult.reports.length} passed ═══\n`);
+      process.exit(0);
+      return;
+    }
   }
 
   if (!underElectron) {
@@ -246,7 +312,14 @@ async function main() {
     }
   }
 
-  const server = await startServer();
+  let server;
+  try {
+    server = await startServer();
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+    return;
+  }
   process.stdout.write(`Test server on http://127.0.0.1:${PORT}\n`);
   try {
     await runUnderElectron(server);

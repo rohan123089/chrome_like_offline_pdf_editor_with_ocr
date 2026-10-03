@@ -155,7 +155,7 @@ export function makeOnlineEngine({ providerId, model, config = {} }) {
     model: chosenModel,
     contextTokens: provider.contextTokens,
     local: false,
-    async chat({ system, user, onToken, signal, json, schema, temperature = 0.2 }) {
+    async chat({ system, user, onToken, signal, json, schema, temperature = 0.2, maxTokens }) {
       if (!url) throw new Error("Online AI has no endpoint URL. Set it in AI settings.");
       const auth = authFields(provider, config);
       let full = "";
@@ -169,7 +169,8 @@ export function makeOnlineEngine({ providerId, model, config = {} }) {
           provider: auth.provider,
           token: auth.token,
           headers: { ...requestHeaders(provider), ...(auth.headers || {}) },
-          body: buildRequest(provider, chosenModel, { system, user, stream: true, json, schema, temperature }),
+          // No tight reply cap online: reasoning models spend part of it before writing any JSON.
+          body: buildRequest(provider, chosenModel, { system, user, stream: true, json, schema, temperature, maxTokens: maxTokens ? Math.max(4096, maxTokens) : undefined }),
         },
         (line) => {
           if (!line.startsWith("data:")) return;

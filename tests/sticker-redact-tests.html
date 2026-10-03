@@ -3,8 +3,11 @@
 <head><meta charset="utf-8" /><title>sticker-redact-tests</title></head>
 <body>
 <pre id="out"></pre>
+<script src="../libs/pdf.min.js"></script>
+<script src="../libs/pdf-lib.min.js"></script>
 <script type="module">
-import { scaleRedactAnnsForBurn } from "../js/core/secureRedact.js";
+import { scaleRedactAnnsForBurn, burnRedactedPages, annotationsForFlatExport } from "../js/core/secureRedact.js";
+pdfjsLib.GlobalWorkerOptions.workerSrc = "../libs/pdf.worker.min.js";
 
 const results = [];
 function assert(cond, msg) {
@@ -35,21 +38,72 @@ await test("scaleRedactAnnsForBurn only scales redact", async () => {
 await test("sticker export filter modes", async () => {
   const anns = [
     { type: "text", id: "t1" },
+    { type: "redact", id: "r1" },
     { type: "sticker", id: "s1", covered: true },
     { type: "sticker", id: "s2", covered: false },
+    { type: "sticker", id: "s3" },
   ];
-  const filter = (stickerExport) =>
-    anns.filter((a) => {
-      if (a.type !== "sticker") return true;
-      if (stickerExport === "omit" || stickerExport === "reveal") return false;
-      if (stickerExport === "covers" && a.covered === false) return false;
-      return true;
-    });
-  assert(filter("omit").length === 1);
-  assert(filter("reveal").length === 1);
-  assert(filter("covers").length === 2);
-  assert(filter("covers").some((a) => a.id === "s1"));
-  assert(!filter("covers").some((a) => a.id === "s2"));
+  const ids = (mode) => annotationsForFlatExport(anns, mode).map((a) => a.id).join(",");
+  assert(ids("omit") === "t1", `omit: ${ids("omit")}`);
+  assert(ids("reveal") === "t1", `reveal: ${ids("reveal")}`);
+  assert(ids("covers") === "t1,s1,s3", `covers keeps covering + unset stickers: ${ids("covers")}`);
+  assert(ids(undefined) === "t1", "default mode omits stickers");
+  assert(annotationsForFlatExport(null, "covers").length === 0, "null list");
+  assert(anns.length === 5, "input not mutated");
+});
+
+async function pageText(bytes, pageNumber) {
+  const doc = await pdfjsLib.getDocument({ data: bytes.slice(0) }).promise;
+  const page = await doc.getPage(pageNumber);
+  const tc = await page.getTextContent();
+  const text = tc.items.map((i) => i.str).join(" ");
+  const vp = page.getViewport({ scale: 1, rotation: page.rotate });
+  await doc.destroy();
+  return { text, width: vp.width, height: vp.height, rotate: page.rotate };
+}
+
+async function makeTextPdf() {
+  const { PDFDocument, StandardFonts, degrees } = PDFLib;
+  const pdf = await PDFDocument.create();
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const p1 = pdf.addPage([400, 300]);
+  p1.drawText("SECRET-ALPHA", { x: 40, y: 240, size: 18, font });
+  p1.drawText("keep this line", { x: 40, y: 100, size: 14, font });
+  const p2 = pdf.addPage([400, 300]);
+  p2.drawText("ROTATED-SECRET", { x: 40, y: 240, size: 18, font });
+  p2.setRotation(degrees(90));
+  const p3 = pdf.addPage([400, 300]);
+  p3.drawText("untouched page", { x: 40, y: 150, size: 14, font });
+  return pdf.save();
+}
+
+await test("apply redaction removes the covered text and keeps other pages", async () => {
+  const bytes = await makeTextPdf();
+  const before = await pageText(bytes, 1);
+  assert(before.text.includes("SECRET-ALPHA"), "fixture has the secret text");
+  const pdfJsDoc = await pdfjsLib.getDocument({ data: bytes.slice(0) }).promise;
+  // View space, y down: the secret's baseline is 60pt from the top.
+  const anns = scaleRedactAnnsForBurn([{ type: "redact", id: "r", page: 1, x: 30, y: 36, w: 200, h: 34 }], 1, 2);
+  const burned = await burnRedactedPages({ pdfBytes: bytes, pdfJsDoc, annotations: anns, scale: 2, rotation: 0, PDFLib });
+  await pdfJsDoc.destroy();
+  const after = await pageText(burned, 1);
+  assert(!after.text.includes("SECRET"), `secret still extractable: "${after.text}"`);
+  assert(!after.text.includes("keep this line"), "burned page is an image (no text layer)");
+  const p3 = await pageText(burned, 3);
+  assert(p3.text.includes("untouched page"), "pages without redactions keep their text");
+});
+
+await test("apply redaction on a /Rotate 90 page keeps the page as the user sees it", async () => {
+  const bytes = await makeTextPdf();
+  const before = await pageText(bytes, 2);
+  assert(before.rotate === 90 && before.width === 300 && before.height === 400, `fixture rotated ${before.rotate} ${before.width}x${before.height}`);
+  const pdfJsDoc = await pdfjsLib.getDocument({ data: bytes.slice(0) }).promise;
+  const anns = scaleRedactAnnsForBurn([{ type: "redact", id: "r2", page: 2, x: 0, y: 0, w: 300, h: 400 }], 1, 2);
+  const burned = await burnRedactedPages({ pdfBytes: bytes, pdfJsDoc, annotations: anns, scale: 2, rotation: 0, PDFLib });
+  await pdfJsDoc.destroy();
+  const after = await pageText(burned, 2);
+  assert(!after.text.includes("ROTATED-SECRET"), "rotated secret removed");
+  assert(after.rotate === 0 && after.width === 300 && after.height === 400, `burned page should be upright 300x400, got rotate=${after.rotate} ${after.width}x${after.height}`);
 });
 
 const passed = results.filter((r) => r.ok).length;

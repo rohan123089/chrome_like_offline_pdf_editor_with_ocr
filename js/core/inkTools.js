@@ -43,9 +43,41 @@ function dist2(a, b) {
   return dx * dx + dy * dy;
 }
 
+function lerpInk(a, b, t) {
+  const out = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+  if (Number.isFinite(a.p) && Number.isFinite(b.p)) out.p = a.p + (b.p - a.p) * t;
+  else if (Number.isFinite(a.p)) out.p = a.p;
+  return out;
+}
+
+/** Parameter range [t0, t1] of segment a→b that lies inside the circle, or null. */
+function segmentInsideCircle(a, b, c, r2) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const fx = a.x - c.x;
+  const fy = a.y - c.y;
+  const qa = dx * dx + dy * dy;
+  if (!qa) return fx * fx + fy * fy <= r2 ? [0, 1] : null;
+  const qb = 2 * (fx * dx + fy * dy);
+  const disc = qb * qb - 4 * qa * (fx * fx + fy * fy - r2);
+  if (disc < 0) return null;
+  const s = Math.sqrt(disc);
+  const t0 = Math.max(0, (-qb - s) / (2 * qa));
+  const t1 = Math.min(1, (-qb + s) / (2 * qa));
+  return t0 <= t1 ? [t0, t1] : null;
+}
+
+function runLength(run) {
+  let len = 0;
+  for (let i = 1; i < run.length; i += 1) len += Math.hypot(run[i].x - run[i - 1].x, run[i].y - run[i - 1].y);
+  return len;
+}
+
 /**
- * Split / trim a polyline by erasing points near (x,y) within radius (page points).
- * Returns one or more remaining strokes (may be empty).
+ * Split / trim a polyline where it passes within `radius` of `center` (page points).
+ * Cuts land on the circle's edge, so a long straight segment (an arrow shaft, a rectangle
+ * side) is trimmed rather than skipped. Returns the remaining strokes (may be empty);
+ * an untouched stroke comes back as a single run of the original points.
  * @param {Array<{x:number,y:number,p?:number}>} points
  * @param {{x:number,y:number}} center
  * @param {number} radius
@@ -53,18 +85,26 @@ function dist2(a, b) {
 export function eraseStrokeNearPoint(points, center, radius) {
   if (!Array.isArray(points) || !points.length) return [];
   const r2 = Math.max(0.5, Number(radius) || 8) ** 2;
+  if (points.length === 1) return [];
   const kept = [];
-  let run = [];
-  for (const raw of points) {
-    const pt = mapInkPoint(raw, (p) => ({ x: p.x, y: p.y }));
-    if (dist2(pt, center) <= r2) {
-      if (run.length >= 2) kept.push(run);
-      run = [];
-    } else {
-      run.push(raw);
+  const close = (run) => {
+    if (run.length >= 2 && runLength(run) > 0.25) kept.push(run);
+  };
+  let run = dist2(points[0], center) <= r2 ? [] : [points[0]];
+  for (let i = 1; i < points.length; i += 1) {
+    const a = points[i - 1];
+    const b = points[i];
+    const span = segmentInsideCircle(a, b, center, r2);
+    if (!span) {
+      run.push(b);
+      continue;
     }
+    const [t0, t1] = span;
+    if (t0 > 0 && run.length) run.push(lerpInk(a, b, t0));
+    close(run);
+    run = t1 < 1 ? [lerpInk(a, b, t1), b] : [];
   }
-  if (run.length >= 2) kept.push(run);
+  close(run);
   return kept;
 }
 

@@ -5,63 +5,13 @@
  */
 
 import { el, iconSpan } from "./homeView.js";
-import { isMdName, displayName, splitFrontmatter, parseMarkdownMeta, parseWikilink, parentRel } from "./homeModel.js";
+import { isMdName, isNoteName, isPdfName, isTextName, displayName, splitFrontmatter, parseMarkdownMeta, parentRel } from "./homeModel.js";
+import { enhanceObsidian, followFootnote, renderObsidianHtml, scrollToSubpath } from "../core/obsidianMarkdown.js";
+import { tidyMarkdown } from "../core/mdTidy.js";
 
 const WHEEL_PAGE_DELTA = 90;
 const MAX_DPR = 2;
-
-function escapeHtml(s) {
-  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-}
-
-let markdownKit = null;
-
-/** marked + DOMPurify, loaded on first note preview. Wikilinks become data-wikilink anchors. */
-async function loadMarkdownKit() {
-  if (markdownKit) return markdownKit;
-  const [{ Marked }, purifyModule] = await Promise.all([import("../../libs/marked.esm.js"), import("../../libs/purify.es.js")]);
-  const purify = purifyModule.default;
-  purify.addHook("afterSanitizeAttributes", (node) => {
-    if (node.tagName === "IMG" && !/^(https?:|data:image\/)/i.test(node.getAttribute("src") || "")) node.removeAttribute("src");
-  });
-  const marked = new Marked({ gfm: true, breaks: false });
-  marked.use({
-    extensions: [
-      {
-        name: "wikilink",
-        level: "inline",
-        start(src) {
-          const i = src.indexOf("[[");
-          if (i < 0) return undefined;
-          return i > 0 && src[i - 1] === "!" ? i - 1 : i;
-        },
-        tokenizer(src) {
-          const m = /^!?\[\[([^\]\n]+)\]\]/.exec(src);
-          if (!m) return undefined;
-          return { type: "wikilink", raw: m[0], ...parseWikilink(m[1]) };
-        },
-        renderer(token) {
-          const label = token.alias || (token.target && token.heading ? `${token.target} › ${token.heading}` : token.target || token.heading);
-          return `<a href="#" class="qlWikilink" data-wikilink="${escapeHtml(token.target)}">${escapeHtml(label)}</a>`;
-        },
-      },
-    ],
-    renderer: {
-      image({ href, title, text }) {
-        if (/^(https?:|data:image\/)/i.test(href || "")) {
-          return `<img src="${escapeHtml(href)}" alt="${escapeHtml(text)}"${title ? ` title="${escapeHtml(title)}"` : ""}>`;
-        }
-        return `<span class="qlImgMissing">${escapeHtml(text || "image")}</span>`;
-      },
-    },
-  });
-  markdownKit = {
-    render(md) {
-      return purify.sanitize(marked.parse(md), { FORBID_TAGS: ["style", "form"], FORBID_ATTR: ["style"] });
-    },
-  };
-  return markdownKit;
-}
+const EMBED_THUMB_WIDTH = 520;
 
 function prefersReducedMotion() {
   return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -72,7 +22,10 @@ function prefersReducedMotion() {
  *   readPdf: (root: object, file: object) => Promise<ArrayBuffer>,
  *   readText: (root: object, file: object) => Promise<{ text: string, truncated: boolean }>,
  *   resolveLink: (root: object, target: string, fromRel: string) => object|null,
+ *   resolveOutside?: (root: object, target: string, fromRel: string) => Promise<object|boolean>,  // file to show, true if handled
+ *   readImage?: (root: object, noteRel: string, src: string) => Promise<Blob|null>,
  *   openFile: (root: object, file: object) => void,
+ *   openPdfAt?: (root: object, file: object, page: number) => void,
  *   addToBoard: (root: object, file: object) => void,
  *   openLabel: (root: object, file: object) => string,
  *   openExternal: (url: string) => void,
@@ -120,6 +73,31 @@ export function createQuickLook(opts) {
     renderTask = null;
     session?.doc?.destroy?.().catch?.(() => {});
     if (session) session.doc = null;
+    for (const url of session?.urls || []) URL.revokeObjectURL(url);
+    if (session) session.urls = [];
+  }
+
+  async function pdfThumb(root, file, pageNo) {
+    const pdfjs = globalThis.pdfjsLib;
+    if (!pdfjs) return null;
+    const doc = await pdfjs.getDocument({ data: await opts.readPdf(root, file), isEvalSupported: false }).promise;
+    try {
+      const page = await doc.getPage(Math.max(1, Math.min(doc.numPages, pageNo)));
+      const base = page.getViewport({ scale: 1 });
+      const dpr = Math.min(MAX_DPR, window.devicePixelRatio || 1);
+      const viewport = page.getViewport({ scale: (EMBED_THUMB_WIDTH / base.width) * dpr });
+      const canvas = el("canvas", { class: "obsPdfThumb" });
+      canvas.width = Math.floor(viewport.width);
+      canvas.height = Math.floor(viewport.height);
+      canvas.style.width = `${Math.floor(viewport.width / dpr)}px`;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport }).promise;
+      return canvas;
+    } finally {
+      doc.destroy().catch?.(() => {});
+    }
   }
 
   function setHeader(file, title) {
@@ -127,7 +105,7 @@ export function createQuickLook(opts) {
     titleEl.textContent = title || displayName(file.name);
     const dir = parentRel(file.rel);
     subEl.textContent = dir ? `${root.name} / ${dir.split("/").join(" / ")}` : root.name;
-    const note = isMdName(file.name);
+    const note = isNoteName(file.name);
     boardBtn.classList.toggle("hidden", note);
     openBtn.textContent = opts.openLabel(root, file);
     pageEl.textContent = note ? "Note" : "";
@@ -178,7 +156,7 @@ export function createQuickLook(opts) {
     pageEl.textContent = `Page ${pageNo} of ${session.pages}`;
   }
 
-  async function showPdf(file) {
+  async function showPdf(file, startPage = 1) {
     const my = token;
     const bytes = await opts.readPdf(session.root, file);
     if (my !== token) return;
@@ -191,36 +169,66 @@ export function createQuickLook(opts) {
     }
     session.doc = doc;
     session.pages = doc.numPages;
-    session.page = 1;
+    session.page = Math.max(1, Math.min(doc.numPages, startPage));
     await renderPage();
   }
 
-  async function showNote(file) {
+  async function showNote(file, subpath) {
     const my = token;
-    const [kit, read] = await Promise.all([loadMarkdownKit(), opts.readText(session.root, file)]);
+    const root = session.root;
+    const read = await opts.readText(root, file);
     if (my !== token) return;
+    if (isTextName(file.name)) {
+      const article = el("article", { class: "homeQLNote" }, el("pre", { class: "notePlain", text: read.text }));
+      if (read.truncated) article.append(el("p", { class: "homeQLNotice", text: "This file is long — the preview shows the first 2 MB. Open it to read the rest." }));
+      setHeader(file);
+      body.replaceChildren(article);
+      body.scrollTop = 0;
+      return;
+    }
     const meta = parseMarkdownMeta(read.text, file.name);
     const { body: md } = splitFrontmatter(read.text);
+    const { html } = await renderObsidianHtml(tidyMarkdown(md).text, { breaks: true });
+    if (my !== token) return;
     const article = el("article", { class: "homeQLNote" });
     if (meta.tags.length) article.append(el("div", { class: "homeNoteTags" }, meta.tags.map((t) => el("span", { class: "homeNoteTag", text: `#${t}` }))));
-    const content = el("div", { class: "homeQLNoteBody" });
-    content.innerHTML = kit.render(md);
+    const content = el("div", { class: "homeQLNoteBody obsMd" });
+    content.innerHTML = html;
     article.append(content);
     if (read.truncated) article.append(el("p", { class: "homeQLNotice", text: "This note is long — the preview shows the first 2 MB. Open it to read the rest." }));
     setHeader(file, meta.title);
     body.replaceChildren(article);
     body.scrollTop = 0;
+    const urls = session.urls;
+    await enhanceObsidian(content, {
+      loadImage: async (src) => {
+        const blob = await opts.readImage?.(root, file.rel, src);
+        if (!blob || my !== token) return null;
+        const url = URL.createObjectURL(blob);
+        urls.push(url);
+        return url;
+      },
+      loadNote: async (target) => {
+        const hit = target ? opts.resolveLink(root, target, file.rel) : file;
+        return hit && isMdName(hit.name) ? opts.readText(root, hit) : null;
+      },
+      renderPdfPage: async (target, page) => {
+        const hit = opts.resolveLink(root, target, file.rel);
+        return hit && isPdfName(hit.name) ? pdfThumb(root, hit, page) : null;
+      },
+    });
+    if (my === token && subpath) scrollToSubpath(content, subpath);
   }
 
-  async function show(file) {
+  async function show(file, subpath = "") {
     token += 1;
     destroyDoc();
     session.file = file;
     setHeader(file);
     loading();
     try {
-      if (isMdName(file.name)) await showNote(file);
-      else await showPdf(file);
+      if (isNoteName(file.name)) await showNote(file, subpath);
+      else await showPdf(file, Number(/page=(\d+)/.exec(subpath)?.[1]) || 1);
     } catch (error) {
       if (session?.file === file) failed(error);
     }
@@ -270,7 +278,7 @@ export function createQuickLook(opts) {
    */
   function open({ root, list, index, originRect }) {
     if (session) destroyDoc();
-    session = { root, list, index, file: list[index], doc: null, page: 1, pages: 0 };
+    session = { root, list, index, file: list[index], doc: null, page: 1, pages: 0, urls: [] };
     overlay.getAnimations?.().forEach((a) => a.cancel());
     overlay.classList.remove("hidden");
     document.body.classList.add("homeQLOpen");
@@ -305,7 +313,7 @@ export function createQuickLook(opts) {
   }
 
   function boardCurrent() {
-    if (!session || isMdName(session.file.name)) return;
+    if (!session || isNoteName(session.file.name)) return;
     const { root, file } = session;
     close();
     opts.addToBoard(root, file);
@@ -320,7 +328,7 @@ export function createQuickLook(opts) {
     (event) => {
       if (!session) return;
       const k = event.key;
-      const note = isMdName(session.file.name);
+      const note = isNoteName(session.file.name);
       let handled = true;
       if (k === "Escape") close();
       else if (k === " " || event.code === "Space") {
@@ -372,17 +380,52 @@ export function createQuickLook(opts) {
     { passive: false },
   );
 
+  function followLink(target, subpath) {
+    const { root, file } = session;
+    const note = body.querySelector(".homeQLNoteBody");
+    if (!target) {
+      if (note && !scrollToSubpath(note, subpath)) opts.status(`No “${subpath.replace(/^\^/, "")}” in this note.`);
+      return;
+    }
+    const hit = opts.resolveLink(root, target, file.rel);
+    if (hit) {
+      const page = Number(/page=(\d+)/.exec(subpath)?.[1]) || 0;
+      if (isPdfName(hit.name) && page && opts.openPdfAt) {
+        close();
+        opts.openPdfAt(root, hit, page);
+        return;
+      }
+      if (hit.rel === file.rel && note && subpath) scrollToSubpath(note, subpath);
+      else show(hit, subpath);
+      return;
+    }
+    Promise.resolve(opts.resolveOutside?.(root, target, file.rel))
+      .then((done) => {
+        if (done && typeof done === "object" && session?.file === file) show(done, subpath);
+        else if (!done) opts.status(`No note called “${target}” in ${root.name}.`);
+      })
+      .catch(() => opts.status(`No note called “${target}” in ${root.name}.`));
+  }
+
   body.addEventListener("click", (event) => {
+    const action = event.target.closest?.("[data-action='open-obsidian']");
+    if (action && session) {
+      event.preventDefault();
+      opts.openFile(session.root, session.file);
+      return;
+    }
     const link = event.target.closest?.("a");
     if (!link || !session) return;
     event.preventDefault();
     const { root, file } = session;
+    if (link.dataset.footnote) {
+      followFootnote(body, link);
+      return;
+    }
     if (link.classList.contains("qlWikilink")) {
       const target = link.dataset.wikilink || "";
-      if (!target) return;
-      const hit = opts.resolveLink(root, target, file.rel);
-      if (hit) show(hit);
-      else opts.status(`No note called “${target}” in ${root.name}.`);
+      const subpath = link.dataset.subpath || "";
+      if (target || subpath) followLink(target, subpath);
       return;
     }
     const href = link.getAttribute("href") || "";

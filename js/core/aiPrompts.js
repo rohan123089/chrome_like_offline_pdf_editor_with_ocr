@@ -5,7 +5,16 @@ import {
   normalizeWhitespace,
   splitSentences,
 } from "./aiText.js";
-import { clampInt, formatQuestionsText, rankSentences } from "./aiEngines/basic.js";
+import {
+  MAX_QUESTIONS,
+  QUESTION_MIXES,
+  batchPlan,
+  clampInt,
+  consumePlan,
+  formatQuestionsText,
+  rankSentences,
+  typePlan,
+} from "./aiEngines/basic.js";
 
 export const MAX_SUMMARY_PARTS = 8;
 const MAX_TRANSLATE_PARTS = 6;
@@ -125,11 +134,14 @@ export function condensePages(pages, targetTokens) {
     .filter((p) => p.text);
 }
 
-/** Evenly spaced picks so long documents are covered end to end, not just page 1. */
-export function spreadPick(items, n) {
+/**
+ * Evenly spaced picks so long documents are covered end to end, not just page 1. `phase` (0–1)
+ * shifts every pick by that fraction of the spacing, for a different but still even slice.
+ */
+export function spreadPick(items, n, phase = 0) {
   if (items.length <= n) return items.slice();
   const out = [];
-  for (let i = 0; i < n; i += 1) out.push(items[Math.floor((i * items.length) / n)]);
+  for (let i = 0; i < n; i += 1) out.push(items[Math.floor(((i + phase) * items.length) / n) % items.length]);
   return out;
 }
 
@@ -174,7 +186,7 @@ export function pickPassages(question, pages, budgetTokens) {
 }
 
 /** Passages spread across the document that fit `budgetTokens` (for question generation). */
-export function spreadPassages(pages, budgetTokens) {
+export function spreadPassages(pages, budgetTokens, phase = 0) {
   const windows = passageWindows(pages, 4);
   const perWindow = Math.max(
     1,
@@ -183,7 +195,7 @@ export function spreadPassages(pages, budgetTokens) {
   const target = Math.max(1, Math.floor(budgetTokens / (perWindow + 4)));
   const picked = [];
   let used = 0;
-  for (const w of spreadPick(windows, target)) {
+  for (const w of spreadPick(windows, target, phase)) {
     const cost = estimateTokens(w.text) + 4;
     if (used + cost > budgetTokens) break;
     picked.push(w);
@@ -211,43 +223,115 @@ export const PROMPTS = {
     `Translate the user's text into ${lang}. Preserve meaning, numbers, and formatting. Return only the translation, with no notes or preamble.`,
   ask:
     "Answer the question using only the excerpts from the user's document. Each excerpt starts with a [Page N] marker; cite pages like (p. 3). If the excerpts do not contain the answer, say you could not find it in the document. Be concise.",
-  questions: (count, order) => {
+  /**
+   * @param {number} count items in this reply
+   * @param {1|2|3} order
+   * @param {string[]} [relatedNotes]
+   * @param {{ mix?: { mcq?: number, flashcard?: number, short?: number, truefalse?: number }, avoid?: string[] }} [opts]
+   */
+  questions: (count, order, relatedNotes = [], { mix = null, avoid = [] } = {}) => {
     const orderText =
       order === 1
         ? "1st-order questions: recall and definitions (what is, define, name, list)."
         : order === 2
           ? "2nd-order questions: explain, compare, and mechanism (how and why ideas connect)."
           : "3rd-order questions: apply, predict, and what-if (use the ideas in a new scenario).";
+    const split = mix ? Object.entries(mix).filter(([, n]) => n > 0) : [["short", count]];
+    const splitText = split.map(([t, n]) => `${n} "${t}"`).join(", ");
+    const notes = relatedNotes.length
+      ? [
+          `The student's notes include these topics:\n${relatedNotes.map((t) => `- ${t}`).join("\n")}`,
+          'For each question, set "related" to the titles (copied exactly, at most 2) of topics from that list that cover it, or [] if none fit.',
+        ]
+      : [];
+    const avoidList = avoid.slice(-30).map((p) => `- ${p.length > 110 ? `${p.slice(0, 109)}…` : p}`);
     return [
-      `Write exactly ${count} study questions from the document excerpts. They must be ${orderText}`,
-      'Mostly use type "short" (short answer). You may include some "mcq" (4 choices; answer is the exact text of the correct choice) and "truefalse" (answer is "True" or "False").',
-      "Every question must be answerable from the excerpts. For each one, give sourcePage (the number from the [Page N] marker the answer comes from) and sourceText (a short exact quote copied from that page).",
-      'Reply with JSON only, in this form: {"questions":[{"type":"short","prompt":"...","answer":"...","choices":[],"sourcePage":1,"sourceText":"..."}]}',
+      `Write exactly ${count} study items from the document excerpts: ${splitText}. They must be ${orderText}`,
+      "Types:",
+      '- "mcq": a question with exactly 4 choices. "answer" is copied exactly from the correct choice. The 3 wrong choices are plausible (the same kind of thing as the answer, from the same topic) but clearly wrong according to the excerpts.',
+      '- "flashcard": "prompt" is the front (a term or cue) and "answer" is the back (the definition or explanation, one or two sentences). "choices" is [].',
+      '- "short": a question with a short written answer. "choices" is [].',
+      '- "truefalse": a statement; "answer" is "True" or "False". "choices" is [].',
+      "Every item must be answerable from the excerpts. For each one, give sourcePage (the number from the [Page N] marker the answer comes from) and sourceText (a short exact quote copied from that page).",
+      ...notes,
+      ...(avoidList.length ? ["These were already asked; write different ones:", ...avoidList] : []),
+      "Examples of the format (about a different topic; write yours about the excerpts):",
+      '{"type":"mcq","prompt":"Which hormone raises blood glucose between meals?","answer":"Glucagon","choices":["Insulin","Glucagon","Somatostatin","Amylin"],"sourcePage":3,"sourceText":"Glucagon raises blood glucose"}',
+      '{"type":"flashcard","prompt":"Gluconeogenesis","answer":"Making new glucose from non-carbohydrate sources such as lactate and amino acids.","choices":[],"sourcePage":4,"sourceText":"Gluconeogenesis makes new glucose"}',
+      '{"type":"truefalse","prompt":"Insulin is secreted by pancreatic alpha cells.","answer":"False","choices":[],"sourcePage":2,"sourceText":"beta cells secrete insulin"}',
+      relatedNotes.length
+        ? `Reply with JSON only, in this form: {"questions":[ ...${count} items, each also with "related":[] ]}`
+        : `Reply with JSON only, in this form: {"questions":[ ...${count} items ]}`,
     ].join("\n");
   },
 };
 
-export const QUESTIONS_SCHEMA = {
-  type: "object",
-  properties: {
-    questions: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          type: { type: "string", enum: ["short", "mcq", "truefalse"] },
-          prompt: { type: "string" },
-          answer: { type: "string" },
-          choices: { type: "array", items: { type: "string" } },
-          sourcePage: { type: "integer" },
-          sourceText: { type: "string" },
-        },
-        required: ["type", "prompt", "answer", "sourcePage", "sourceText"],
+export const QUESTION_TYPES = ["short", "mcq", "truefalse", "flashcard"];
+
+/** Reply schema; `count` pins the array length (minItems = maxItems) so small models don't stop at one. */
+export function questionsSchema(count = 0, types = QUESTION_TYPES) {
+  const list = {
+    type: "array",
+    items: {
+      type: "object",
+      properties: {
+        type: { type: "string", enum: types },
+        prompt: { type: "string" },
+        answer: { type: "string" },
+        choices: { type: "array", items: { type: "string" }, maxItems: 4 },
+        sourcePage: { type: "integer" },
+        sourceText: { type: "string" },
+        related: { type: "array", items: { type: "string" }, maxItems: 2 },
       },
+      required: ["type", "prompt", "answer", "choices", "sourcePage", "sourceText"],
     },
-  },
-  required: ["questions"],
-};
+  };
+  if (count > 0) Object.assign(list, { minItems: count, maxItems: count });
+  return { type: "object", properties: { questions: list }, required: ["questions"] };
+}
+
+export const QUESTIONS_SCHEMA = questionsSchema();
+
+/**
+ * Complete question objects from a reply that was cut off mid-JSON (the token limit hit),
+ * found by brace matching inside the `questions` array.
+ */
+export function salvageQuestionObjects(raw) {
+  const text = String(raw || "");
+  const key = text.search(/"questions"\s*:\s*\[/);
+  let i = key >= 0 ? text.indexOf("[", key) + 1 : text.indexOf("[") + 1;
+  if (i <= 0) return [];
+  const out = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+  for (; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{") {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === "}" && depth > 0) {
+      depth -= 1;
+      if (depth === 0 && start >= 0) {
+        try {
+          out.push(JSON.parse(text.slice(start, i + 1)));
+        } catch {
+          /* a malformed object: skip it, keep the rest */
+        }
+        start = -1;
+      }
+    } else if (ch === "]" && depth === 0) break;
+  }
+  return out;
+}
 
 function extractJsonObject(raw) {
   const text = String(raw || "").trim();
@@ -297,32 +381,91 @@ function parseNumberedQuestions(raw) {
  * Turn a model reply into validated structured questions. Quotes that don't appear in the
  * document are dropped (with their page), because small models invent them.
  */
-export function parseQuestionsReply(raw, { order, count, pages }) {
+function looseKey(text) {
+  return normalizeWhitespace(text).toLowerCase().replace(/[^a-z0-9 ]+/g, "").trim();
+}
+
+/** The choice an MCQ answer names: exact text, or a letter ("B", "B) Glucagon"); null when it names none. */
+function matchChoice(answer, choices) {
+  const a = looseKey(answer);
+  const exact = choices.find((c) => looseKey(c) === a);
+  if (exact) return exact;
+  const letter = /^\s*\(?([A-D])(?:[).:]|\s|$)/i.exec(String(answer || ""));
+  return letter ? choices["ABCD".indexOf(letter[1].toUpperCase())] || null : null;
+}
+
+/** Same question asked twice (exact, or ≥85% of the same words). */
+export function isDuplicatePrompt(prompt, existing) {
+  const key = looseKey(prompt);
+  const words = new Set(key.split(" ").filter((w) => w.length > 2));
+  return existing.some((other) => {
+    const k = looseKey(other);
+    if (k === key) return true;
+    const o = new Set(k.split(" ").filter((w) => w.length > 2));
+    if (words.size < 3 || o.size < 3) return false;
+    let shared = 0;
+    for (const w of words) if (o.has(w)) shared += 1;
+    return shared / (words.size + o.size - shared) >= 0.85;
+  });
+}
+
+export function parseQuestionsReply(raw, { order, count, pages, relatedNotes = [] }) {
+  const allowed = new Map(relatedNotes.map((t) => [normalizeWhitespace(t).toLowerCase(), t]));
   const obj = extractJsonObject(raw);
-  const list = Array.isArray(obj?.questions) ? obj.questions : Array.isArray(obj) ? obj : null;
+  let list = Array.isArray(obj?.questions) ? obj.questions : Array.isArray(obj) ? obj : null;
+  let salvaged = false;
+  if (!list) {
+    const partial = salvageQuestionObjects(raw);
+    if (partial.length) {
+      list = partial;
+      salvaged = true;
+    }
+  }
   const source = list || parseNumberedQuestions(raw);
   const questions = [];
+  let rejected = 0;
   for (const item of source) {
     if (!item || typeof item !== "object") continue;
-    const prompt = normalizeWhitespace(item.prompt || item.question);
+    const prompt = normalizeWhitespace(item.prompt || item.question || item.front);
     if (!prompt) continue;
-    const type = ["short", "mcq", "truefalse"].includes(item.type) ? item.type : "short";
+    const type = QUESTION_TYPES.includes(item.type) ? item.type : "short";
+    let answer = normalizeWhitespace(item.answer ?? item.back);
     const choices = Array.isArray(item.choices) ? item.choices.map((c) => normalizeWhitespace(c)).filter(Boolean) : [];
+    if (type === "mcq") {
+      const hit = choices.length === 4 && new Set(choices.map(looseKey)).size === 4 ? matchChoice(answer, choices) : null;
+      if (!hit) {
+        rejected += 1;
+        continue;
+      }
+      answer = hit;
+    }
+    if (type === "flashcard" && !answer) {
+      rejected += 1;
+      continue;
+    }
+    if (type === "truefalse") {
+      if (/^t(rue)?\.?$/i.test(answer)) answer = "True";
+      else if (/^f(alse)?\.?$/i.test(answer)) answer = "False";
+    }
     const sourceText = normalizeWhitespace(item.sourceText);
     const claimed = Number.isFinite(Number(item.sourcePage)) ? Number(item.sourcePage) : null;
     const verifiedPage = sourceText ? locateQuotePage(sourceText, pages, claimed) : null;
+    const related = Array.isArray(item.related)
+      ? [...new Set(item.related.map((t) => allowed.get(normalizeWhitespace(t).toLowerCase())).filter(Boolean))].slice(0, 2)
+      : [];
     questions.push({
       order,
-      type: type === "mcq" && choices.length < 2 ? "short" : type,
+      type,
       prompt,
-      answer: normalizeWhitespace(item.answer),
-      ...(type === "mcq" && choices.length >= 2 ? { choices } : {}),
+      answer,
+      ...(type === "mcq" ? { choices } : {}),
       sourcePage: verifiedPage,
       sourceText: verifiedPage ? sourceText : "",
+      ...(related.length ? { related } : {}),
     });
     if (questions.length >= count) break;
   }
-  return { questions, structured: Boolean(list) };
+  return { questions, structured: Boolean(list), salvaged, rejected };
 }
 
 async function summarize({ engine, pages, onToken, onProgress, signal }) {
@@ -420,28 +563,107 @@ async function ask({ engine, pages, question, onToken, onProgress, signal }) {
   return { text, note: picked.matched ? "" : "No passages matched your question's words, so the start of the document was used." };
 }
 
-async function questions({ engine, pages, order, count, onProgress, signal }) {
-  const qOrder = clampInt(order, 1, 3, 1);
-  const qCount = clampInt(count, 1, 20, 5);
-  const budget = inputBudget(engine.contextTokens, 250 * qCount + 200);
-  const excerpts = spreadPassages(pages, budget);
-  onProgress?.({ phase: "generating", message: "Writing questions…" });
-  const raw = await engine.chat({
-    system: PROMPTS.questions(qCount, qOrder),
-    user: `Document excerpts:\n${excerpts}`,
-    signal,
-    json: true,
-    schema: QUESTIONS_SCHEMA,
-  });
-  const { questions: parsed, structured } = parseQuestionsReply(raw, { order: qOrder, count: qCount, pages });
-  if (!parsed.length) {
-    return { text: String(raw || "").trim() || "The model returned no questions.", questions: [], order: qOrder };
+/** Reply tokens per question (JSON keys, 4 choices, the quote) plus fixed overhead. */
+export const TOKENS_PER_QUESTION = 220;
+const REPLY_OVERHEAD = 100;
+/** Format rules and the three examples on top of the base instructions. */
+const QUESTION_PROMPT_TOKENS = 450;
+const MAX_BATCH = 4;
+const MIN_EXCERPT_TOKENS = 500;
+
+export function replyTokensFor(n) {
+  return TOKENS_PER_QUESTION * n + REPLY_OVERHEAD;
+}
+
+/** Largest batch (≤ 4) whose reply still leaves room for document excerpts in this context. */
+export function questionBatchSize(contextTokens, extraTokens = 0) {
+  for (let n = MAX_BATCH; n > 1; n -= 1) {
+    const room = (contextTokens - replyTokensFor(n) - INSTRUCTION_TOKENS - QUESTION_PROMPT_TOKENS - extraTokens) * BUDGET_SAFETY;
+    if (room >= MIN_EXCERPT_TOKENS) return n;
   }
+  return 1;
+}
+
+/**
+ * Questions in batches of up to 4, each with its own exact type split and a list of what was
+ * already asked. Stops when `count` is reached, or after 2 batches in a row add nothing.
+ */
+async function questions({ engine, pages, order, count, types, relatedNotes, onProgress, signal }) {
+  const qOrder = clampInt(order, 1, 3, 1);
+  const qCount = clampInt(count, 1, MAX_QUESTIONS, 5);
+  const mix = QUESTION_MIXES.includes(types) ? types : "short";
+  const remaining = typePlan(qCount, mix);
+  const notes = (Array.isArray(relatedNotes) ? relatedNotes : []).map((t) => normalizeWhitespace(t)).filter(Boolean).slice(0, 20);
+  const notesTokens = estimateTokens(notes.join("\n"));
+  const size = questionBatchSize(engine.contextTokens, notesTokens + 300);
+  const collected = [];
+  const asked = [];
+  let emptyStreak = 0;
+  let batches = 0;
+  let structuredAny = false;
+  let salvagedAny = false;
+  let lastRaw = "";
+  let failure = "";
+  const maxBatches = Math.ceil(qCount / size) + 4;
+  while (collected.length < qCount && emptyStreak < 2 && batches < maxBatches) {
+    throwIfAborted(signal);
+    const want = Math.min(size, qCount - collected.length);
+    const split = batchPlan(remaining, want);
+    const avoidTokens = estimateTokens(asked.slice(-30).join("\n"));
+    const budget = inputBudget(engine.contextTokens, replyTokensFor(want) + QUESTION_PROMPT_TOKENS + notesTokens + avoidTokens);
+    // A different slice of the document each batch (golden-ratio offsets), so batches don't overlap.
+    const excerpts = spreadPassages(pages, budget, (batches * 0.618) % 1);
+    onProgress?.({
+      phase: "generating",
+      step: collected.length,
+      total: qCount,
+      message: qCount > want || collected.length ? `Writing questions… ${collected.length}/${qCount}` : "Writing questions…",
+    });
+    let raw;
+    try {
+      raw = await engine.chat({
+        system: PROMPTS.questions(want, qOrder, notes, { mix: split, avoid: asked }),
+        user: `Document excerpts:\n${excerpts}`,
+        signal,
+        json: true,
+        schema: questionsSchema(want, QUESTION_TYPES),
+        maxTokens: replyTokensFor(want),
+      });
+    } catch (err) {
+      if (isAbortError(err) || signal?.aborted || !collected.length) throw err;
+      failure = err?.message || String(err);
+      break;
+    }
+    batches += 1;
+    lastRaw = raw;
+    const parsed = parseQuestionsReply(raw, { order: qOrder, count: want, pages, relatedNotes: notes });
+    structuredAny ||= parsed.structured;
+    salvagedAny ||= parsed.salvaged;
+    let added = 0;
+    for (const q of parsed.questions) {
+      if (collected.length >= qCount) break;
+      if (isDuplicatePrompt(q.prompt, asked)) continue;
+      collected.push(q);
+      asked.push(q.prompt);
+      consumePlan(remaining, q.type);
+      added += 1;
+    }
+    emptyStreak = added ? 0 : emptyStreak + 1;
+  }
+  // Throwing lets Auto fall back (built-in model, then Quick) instead of showing the raw reply.
+  if (!collected.length) {
+    const peek = String(lastRaw || "").trim().slice(0, 60).replace(/\s+/g, " ");
+    throw new Error(peek ? `the reply had no usable questions ("${peek}${String(lastRaw).trim().length > 60 ? "…" : ""}")` : "the model returned no questions");
+  }
+  const notesOut = [];
+  if (!structuredAny) notesOut.push("The model didn't return structured questions, so its numbered list was used.");
+  if (salvagedAny) notesOut.push("A reply was cut off; the complete questions in it were kept.");
+  if (collected.length < qCount) notesOut.push(`Got ${collected.length} of ${qCount}${failure ? ` (${failure})` : ": the model ran out of new questions for these pages"}.`);
   return {
-    text: formatQuestionsText(qOrder, parsed),
-    questions: parsed,
+    text: formatQuestionsText(qOrder, collected),
+    questions: collected,
     order: qOrder,
-    note: structured ? "" : "The model didn't return structured questions, so its numbered list was used.",
+    note: notesOut.join(" "),
   };
 }
 
@@ -451,8 +673,8 @@ async function questions({ engine, pages, order, count, onProgress, signal }) {
  * @param {{ id: string, label: string, model?: string, contextTokens: number,
  *   chat: (req: { system: string, user: string, onToken?: Function, signal?: AbortSignal, json?: boolean, schema?: object }) => Promise<string> }} args.engine
  */
-export async function runLlmAction({ action, engine, text, pages, question, targetLang, order, count, onToken, onProgress, signal }) {
-  const ctx = { engine, text, pages, question, targetLang, order, count, onToken, onProgress, signal };
+export async function runLlmAction({ action, engine, text, pages, question, targetLang, order, count, types, relatedNotes, onToken, onProgress, signal }) {
+  const ctx = { engine, text, pages, question, targetLang, order, count, types, relatedNotes, onToken, onProgress, signal };
   if (action === "summarize") return summarize(ctx);
   if (action === "explain") return explain(ctx);
   if (action === "translate") return translate(ctx);

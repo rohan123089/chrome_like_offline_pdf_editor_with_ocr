@@ -28,13 +28,17 @@ const PDF_HTML_TYPES = [
 
   {
 
-    description: "PDF or HTML",
+    description: "PDF, HTML, Markdown or text",
 
     accept: {
 
       "application/pdf": [".pdf"],
 
       "text/html": [".html", ".htm"],
+
+      "text/markdown": [".md", ".markdown"],
+
+      "text/plain": [".txt"],
 
     },
 

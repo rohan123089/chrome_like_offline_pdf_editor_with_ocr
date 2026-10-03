@@ -1,3 +1,5 @@
+import { rewritePdfPages, planFromOrder, planInsertBlankAfter, planDelete, planDuplicate } from "./pagePlan.js";
+
 export async function mergePdfs(files) {
   const out = await PDFLib.PDFDocument.create();
   for (const file of files) {
@@ -23,12 +25,9 @@ export async function splitPdfByRanges(pdfBytes, ranges) {
   return outputs;
 }
 
+/** In place (same page objects), so the outline, links and form fields keep their pages. */
 export async function reorderPdf(pdfBytes, order) {
-  const src = await PDFLib.PDFDocument.load(pdfBytes, { ignoreEncryption: true });
-  const out = await PDFLib.PDFDocument.create();
-  const pages = await out.copyPages(src, order);
-  pages.forEach((p) => out.addPage(p));
-  return out.save();
+  return rewritePdfPages(PDFLib, pdfBytes, planFromOrder(order));
 }
 
 function formatPageNumberText(idx, total, options = {}) {
@@ -136,70 +135,49 @@ export async function rotatePages(pdfBytes, oneIndexedPages, deltaDegrees = 90) 
   return doc.save();
 }
 
+async function pageSizes(pdfBytes) {
+  const doc = await PDFLib.PDFDocument.load(pdfBytes, { ignoreEncryption: true, updateMetadata: false });
+  return doc.getPages().map((p) => {
+    const { width, height } = p.getSize();
+    return [width, height];
+  });
+}
+
 export async function insertBlankAfterPages(pdfBytes, oneIndexedPages) {
-  const src = await PDFLib.PDFDocument.load(pdfBytes, { ignoreEncryption: true });
-  const out = await PDFLib.PDFDocument.create();
-  const targets = new Set(oneIndexedPages.filter((p) => p >= 1 && p <= src.getPageCount()));
-  const count = src.getPageCount();
-  for (let i = 0; i < count; i += 1) {
-    const [copied] = await out.copyPages(src, [i]);
-    out.addPage(copied);
-    if (targets.has(i + 1)) {
-      const { width, height } = src.getPage(i).getSize();
-      out.addPage([width, height]);
-    }
-  }
-  if (!targets.size) {
-    const last = src.getPage(Math.max(0, count - 1));
-    const { width, height } = last ? last.getSize() : { width: 612, height: 792 };
-    out.addPage([width, height]);
-  }
-  return out.save();
+  const sizes = await pageSizes(pdfBytes);
+  const count = sizes.length;
+  const targets = oneIndexedPages.filter((p) => p >= 1 && p <= count);
+  const after = targets.length ? targets : [count];
+  return rewritePdfPages(PDFLib, pdfBytes, planInsertBlankAfter(count, after, (p) => sizes[p - 1] || [612, 792]));
 }
 
 export async function deletePages(pdfBytes, oneIndexedPages) {
-  const doc = await PDFLib.PDFDocument.load(pdfBytes, { ignoreEncryption: true });
-  const total = doc.getPageCount();
+  const sizes = await pageSizes(pdfBytes);
+  const total = sizes.length;
   const unique = [...new Set(oneIndexedPages)]
     .map((p) => Number(p))
     .filter((p) => Number.isFinite(p) && p >= 1 && p <= total);
-  if (!unique.length) return doc.save({ addDefaultPage: false });
   if (unique.length >= total) {
     throw new Error("Cannot delete all pages. Keep at least one page in the document.");
   }
-  const descending = unique.sort((a, b) => b - a);
-  descending.forEach((p) => {
-    const idx = p - 1;
-    if (idx >= 0 && idx < doc.getPageCount()) doc.removePage(idx);
-  });
-  return doc.save({ addDefaultPage: false });
+  return rewritePdfPages(PDFLib, pdfBytes, planDelete(total, unique));
 }
 
+/** Copies go after the last page (Doc Ops "duplicate" contract). */
 export async function duplicatePages(pdfBytes, oneIndexedPages) {
-  const src = await PDFLib.PDFDocument.load(pdfBytes, { ignoreEncryption: true });
-  const out = await PDFLib.PDFDocument.create();
-  const all = await out.copyPages(src, src.getPageIndices());
-  all.forEach((p) => out.addPage(p));
-  const toCopy = oneIndexedPages.map((p) => p - 1).filter((idx) => idx >= 0 && idx < src.getPageCount());
-  if (toCopy.length) {
-    const dup = await out.copyPages(src, toCopy);
-    dup.forEach((p) => out.addPage(p));
-  }
-  return out.save();
+  const total = (await pageSizes(pdfBytes)).length;
+  return rewritePdfPages(PDFLib, pdfBytes, planDuplicate(total, oneIndexedPages, { atEnd: true }));
 }
 
 export async function appendPdfsToBase(basePdfBytes, files) {
-  const base = await PDFLib.PDFDocument.load(basePdfBytes, { ignoreEncryption: true });
-  const out = await PDFLib.PDFDocument.create();
-  const first = await out.copyPages(base, base.getPageIndices());
-  first.forEach((p) => out.addPage(p));
+  const base = await PDFLib.PDFDocument.load(basePdfBytes, { ignoreEncryption: true, updateMetadata: false });
   for (const file of files) {
     const bytes = await file.arrayBuffer();
     const doc = await PDFLib.PDFDocument.load(bytes, { ignoreEncryption: true });
-    const pages = await out.copyPages(doc, doc.getPageIndices());
-    pages.forEach((p) => out.addPage(p));
+    const pages = await base.copyPages(doc, doc.getPageIndices());
+    pages.forEach((p) => base.addPage(p));
   }
-  return out.save();
+  return base.save({ useObjectStreams: false, addDefaultPage: false });
 }
 
 export async function splitPdfIntoSinglePagePdfs(pdfBytes) {

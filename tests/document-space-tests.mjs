@@ -36,6 +36,10 @@ function assertEq(a, b, msg) {
   if (a !== b) throw new Error(`${msg || "eq"}: ${JSON.stringify(a)} !== ${JSON.stringify(b)}`);
 }
 
+function assertNear(a, b, msg, eps = 1e-9) {
+  if (!Number.isFinite(a) || Math.abs(a - b) > eps) throw new Error(`${msg || "near"}: ${a} !~ ${b}`);
+}
+
 async function test(name, fn) {
   try {
     await fn();
@@ -96,6 +100,32 @@ await test("eraseStrokeNearPoint splits stroke", () => {
   const parts = eraseStrokeNearPoint(pts, { x: 20, y: 0 }, 5);
   assert(parts.length === 2, "expect two remaining segments");
   assert(hitTestStroke(pts, { x: 10, y: 0 }, 3));
+  assertNear(parts[0].at(-1).x, 15, "cut lands on the eraser edge");
+  assertNear(parts[1][0].x, 25);
+});
+
+await test("partial erase trims a long two-point segment (arrow shaft, rectangle side)", () => {
+  const shaft = [
+    { x: 0, y: 0, p: 0.2 },
+    { x: 100, y: 0, p: 0.6 },
+  ];
+  assert(annotationIdsUnderEraser([{ id: "a", page: 1, type: "drawing", points: shaft, stroke: 2 }], 1, { x: 50, y: 0 }, 4).length === 1);
+  const parts = eraseStrokeNearPoint(shaft, { x: 50, y: 0 }, 5);
+  assertEq(parts.length, 2, "the middle is cut out");
+  assertEq(parts[0][0].x, 0);
+  assertNear(parts[0][1].x, 45);
+  assertNear(parts[1][0].x, 55);
+  assertEq(parts[1][1].x, 100);
+  assertNear(parts[0][1].p, 0.38, "pressure interpolates at the cut");
+  const tip = eraseStrokeNearPoint(shaft, { x: 100, y: 0 }, 5);
+  assertEq(tip.length, 1, "erasing an end trims it");
+  assertNear(tip[0][1].x, 95);
+  const untouched = eraseStrokeNearPoint(shaft, { x: 50, y: 30 }, 5);
+  assertEq(untouched.length, 1);
+  assertEq(untouched[0].length, 2, "untouched stroke comes back whole");
+  assert(untouched[0][0] === shaft[0] && untouched[0][1] === shaft[1], "same point objects, so the app sees no change");
+  assertEq(eraseStrokeNearPoint(shaft, { x: 50, y: 0 }, 80).length, 0, "an eraser bigger than the stroke removes it");
+  assertEq(eraseStrokeNearPoint([{ x: 0, y: 0 }], { x: 50, y: 0 }, 5).length, 0);
 });
 
 await test("shapeDrawingFromDrag arrow/ellipse", () => {

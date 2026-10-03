@@ -10,7 +10,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync, execFileSync } = require("node:child_process");
-const { registerPdfFileAssociation, PROGID } = require("../electron/registerPdfAssociation.cjs");
+const { registerPdfFileAssociation, PROGID, MD_PROGID, TXT_PROGID } = require("../electron/registerPdfAssociation.cjs");
 
 const ROOT = path.resolve(__dirname, "..");
 const UNPACKED = path.join(ROOT, "dist", "win-unpacked");
@@ -35,7 +35,17 @@ function newestMtime(target) {
 
 function buildInputs() {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
-  return [...new Set(pkg.build.files.map((glob) => glob.split("/")[0]))].map((p) => path.join(ROOT, p));
+  const extra = (pkg.build.extraResources || []).map((r) => (typeof r === "string" ? r : r.from));
+  return [...new Set([...pkg.build.files.map((glob) => glob.split("/")[0]), ...extra])].map((p) => path.join(ROOT, p));
+}
+
+/** vendor/syncthing is git-ignored, so fetch it (pinned, checksum-verified) before packaging. */
+function ensureVendor() {
+  const result = spawnSync(process.execPath, [path.join(__dirname, "fetch-syncthing.cjs")], { cwd: ROOT, stdio: "inherit" });
+  if (result.status !== 0) {
+    console.error("Couldn't fetch Syncthing; the build would ship without sync.");
+    process.exit(1);
+  }
 }
 
 function isStale() {
@@ -61,9 +71,9 @@ function sleep(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-function registeredCommand() {
+function regDefault(key) {
   try {
-    return execFileSync("reg.exe", ["query", `HKCU\\Software\\Classes\\${PROGID}\\shell\\open\\command`, "/ve"], {
+    return execFileSync("reg.exe", ["query", key, "/ve"], {
       encoding: "utf8",
       windowsHide: true,
       stdio: ["ignore", "pipe", "ignore"],
@@ -71,6 +81,10 @@ function registeredCommand() {
   } catch {
     return "";
   }
+}
+
+function registeredCommand(progId) {
+  return regDefault(`HKCU\\Software\\Classes\\${progId}\\shell\\open\\command`);
 }
 
 function build() {
@@ -90,6 +104,7 @@ function build() {
 
 function main() {
   const force = process.argv.includes("--force");
+  ensureVendor();
   if (force || isStale()) {
     if (!build()) {
       console.error("Build failed.");
@@ -97,9 +112,10 @@ function main() {
     }
   }
 
-  if (process.platform === "win32" && !registeredCommand().toLowerCase().includes(EXE.toLowerCase())) {
+  const pointsHere = (progId) => registeredCommand(progId).toLowerCase().includes(EXE.toLowerCase());
+  if (process.platform === "win32" && !(pointsHere(PROGID) && pointsHere(MD_PROGID) && pointsHere(TXT_PROGID))) {
     const reg = registerPdfFileAssociation(EXE);
-    console.log(reg.ok ? `Registered for .pdf: ${EXE}` : `PDF registration skipped: ${reg.message}`);
+    console.log(reg.ok ? `Registered for .pdf, .md and .txt: ${EXE}` : `PDF registration skipped: ${reg.message}`);
   }
 }
 

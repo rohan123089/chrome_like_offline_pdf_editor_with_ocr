@@ -5,6 +5,7 @@
 
 import { getDeviceProfile } from "../deviceProfile.js";
 import { resolveBoardMaxConcurrent, resolveRenderDpr } from "../core/viewerUx.js";
+import { effectiveRotation } from "../core/rotation.js";
 
 /** @type {{ key: string, run: () => Promise<void> }[]} */
 const queue = [];
@@ -82,7 +83,8 @@ export async function mountColumnPages({
   // Size every page from page 1 so a 500-page PDF appears at once; odd-sized pages are
   // corrected in the background below.
   const numPages = pdfDoc.numPages;
-  const first = (await pdfDoc.getPage(1)).getViewport({ scale: zoom, rotation });
+  const page1 = await pdfDoc.getPage(1);
+  const first = page1.getViewport({ scale: zoom, rotation: effectiveRotation(page1, rotation) });
   for (let pageNumber = 1; pageNumber <= numPages; pageNumber += 1) {
     const shell = document.createElement("div");
     shell.className = "pageShell boardPageShell";
@@ -114,7 +116,8 @@ export async function mountColumnPages({
       if (destroyed) return;
       let vp;
       try {
-        vp = (await pdfDoc.getPage(pageNumber)).getViewport({ scale: zoom, rotation });
+        const pg = await pdfDoc.getPage(pageNumber);
+        vp = pg.getViewport({ scale: zoom, rotation: effectiveRotation(pg, rotation) });
       } catch {
         continue;
       }
@@ -182,11 +185,11 @@ export async function mountColumnPages({
     async function paint(still, gen, targetScale) {
       const page = await pdfDoc.getPage(pageNumber);
       if (still.generation !== gen) return;
-      const viewportCss = page.getViewport({ scale: zoom, rotation });
+      const viewportCss = page.getViewport({ scale: zoom, rotation: effectiveRotation(page, rotation) });
       const longest = Math.max(viewportCss.width, viewportCss.height) || 1;
       // Device pixels per page point = zoom × camera scale × dpr → 1:1 with the screen.
       const renderScale = Math.min(zoom * renderDpr * targetScale, (MAX_CANVAS_SIDE / longest) * zoom);
-      const viewportRender = page.getViewport({ scale: renderScale, rotation });
+      const viewportRender = page.getViewport({ scale: renderScale, rotation: effectiveRotation(page, rotation) });
       const canvas = document.createElement("canvas");
       canvas.className = "pdfCanvas";
       canvas.width = Math.floor(viewportRender.width);

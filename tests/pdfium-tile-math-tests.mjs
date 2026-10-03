@@ -88,7 +88,7 @@ assert(deviceScale(2, 2) === 4, "deviceScale");
     originX: 256,
     originY: 128,
   });
-  // Positive d matches FPDF_RenderPageBitmap (see pdfium-matrix-probe.mjs).
+  // Positive d matches FPDF_RenderPageBitmap (see pdfium-render-tests.mjs).
   assert(m.a === 2 && m.d === 2, "positive scale");
   assert(m.e === -256, "originX translate");
   assert(m.f === -128, `f Y translate got ${m.f}`);

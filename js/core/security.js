@@ -1,3 +1,5 @@
+import { effectiveRotation } from "./rotation.js";
+
 function canvasToBlob(canvas, type = "image/jpeg", quality = 0.8) {
   return new Promise((resolve) => canvas.toBlob(resolve, type, quality));
 }
@@ -44,8 +46,9 @@ export async function rebuildPdfAsPlainBytes(pdfBytes, {
       message: `Unlocking page ${i} of ${total}…`,
     });
     const page = await doc.getPage(i);
-    const baseViewport = page.getViewport({ scale: 1, rotation });
-    const viewport = page.getViewport({ scale, rotation });
+    const rot = effectiveRotation(page, rotation);
+    const baseViewport = page.getViewport({ scale: 1, rotation: rot });
+    const viewport = page.getViewport({ scale, rotation: rot });
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.floor(viewport.width));
     canvas.height = Math.max(1, Math.floor(viewport.height));

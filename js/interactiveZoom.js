@@ -471,8 +471,10 @@ export function attachInteractiveZoom(opts) {
       wheelLive = 1;
     }
     const step = event.deltaY < 0 ? 1.08 : 1 / 1.08;
-    wheelLive *= step;
-    const target = committedZoom * wheelLive;
+    // Keep the multiplier inside the zoom limits, or extra notches past max/min have to
+    // be scrolled back before the zoom moves again.
+    const target = clampZoom(committedZoom * wheelLive * step);
+    wheelLive = target / committedZoom;
     setLiveFromZoom(target, event.clientX, event.clientY);
     scheduleCommit(resolveZoomCommitDelayMs(getDeviceProfile()) + 20);
   }

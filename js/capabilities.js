@@ -119,16 +119,13 @@ export function applyCapabilityUi() {
     if (!defaultCap.available) setDefault.title = defaultCap.reason;
   }
   if (saveAs) {
-    if (saveAsCap.available) {
-      saveAs.style.display = "";
-      saveAs.disabled = false;
-      saveAs.textContent = "Save";
-      saveAs.title =
-        "Save annotated PDF back to the opened file when possible (otherwise pick a location)";
-    } else {
-      saveAs.style.display = "none";
-      saveAs.title = saveAsCap.reason || "Save unavailable in this browser";
-    }
+    // Always visible: without file access it downloads a copy instead.
+    saveAs.style.display = "";
+    saveAs.disabled = false;
+    saveAs.textContent = "Save";
+    saveAs.title = saveAsCap.available
+      ? "Save edits into the opened PDF (Ctrl+S)"
+      : `${saveAsCap.reason || "This browser can't write files"} — Save downloads a copy.`;
   }
 
   const ocrAll = document.getElementById("ocrAllBtn");

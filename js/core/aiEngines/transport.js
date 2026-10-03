@@ -6,6 +6,8 @@ import { abortError } from "../aiPrompts.js";
  * In the browser / Android app they use fetch directly.
  */
 
+export const STREAM_IDLE_MS = 180000;
+
 export function desktopAiApi() {
   const api = typeof window !== "undefined" ? window.electronAPI : null;
   return api?.aiStream && api?.aiHttp ? api : null;
@@ -92,6 +94,17 @@ function httpError(status, detail, fallback) {
   return err;
 }
 
+/** A 200 that isn't JSON (a proxy's HTML page, a captive portal) gets a readable error. */
+function parseJsonReply(text, label) {
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    const peek = String(text).trim().slice(0, 80).replace(/\s+/g, " ");
+    throw new Error(`${label}: the server's reply wasn't JSON (${peek}${String(text).trim().length > 80 ? "…" : ""})`);
+  }
+}
+
 /**
  * JSON request.
  * @param {{ target: "ollama"|"online", url: string, method?: string, body?: any, headers?: object,
@@ -115,12 +128,11 @@ export async function aiJson(req) {
       if (res?.status) throw httpError(res.status, res.text, label);
       throw new Error(`${label}: ${res?.error || "no response"}`);
     }
-    return res.json ?? (res.text ? JSON.parse(res.text) : null);
+    return res.json ?? parseJsonReply(res.text, label);
   }
   const native = nativeHttpFor(req.url);
   if (native) {
-    const text = await nativeRequest(native, req, { label, stream: false });
-    return text ? JSON.parse(text) : null;
+    return parseJsonReply(await nativeRequest(native, req, { label, stream: false }), label);
   }
   const { signal, cancel } = withTimeout(req.signal, req.timeoutMs);
   try {
@@ -133,7 +145,7 @@ export async function aiJson(req) {
       signal,
     });
     if (!res.ok) throw httpError(res.status, await res.text().catch(() => ""), label);
-    return await res.json();
+    return parseJsonReply(await res.text(), label);
   } catch (err) {
     if (req.signal?.aborted) throw abortError();
     if (err?.name === "AbortError") throw new Error(`${label}: timed out`);
@@ -181,6 +193,7 @@ export async function aiStreamLines(req, onLine) {
           headers: req.headers,
           provider: req.provider,
           token: req.token,
+          idleTimeoutMs: req.idleTimeoutMs,
         },
         (text) => feed(text),
       );
@@ -203,32 +216,57 @@ export async function aiStreamLines(req, onLine) {
     return;
   }
 
-  let res;
+  // Nothing for this long = stalled; a cold model load sends nothing for a while, so it's generous.
+  const idleMs = req.idleTimeoutMs || STREAM_IDLE_MS;
+  const watchdog = new AbortController();
+  let stalled = false;
+  let idleTimer = null;
+  const touch = () => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      stalled = true;
+      watchdog.abort();
+    }, idleMs);
+  };
+  const onAbort = () => watchdog.abort();
+  req.signal?.addEventListener?.("abort", onAbort, { once: true });
+  const stalledError = () => new Error(`${label}: stopped responding (nothing for ${Math.round(idleMs / 1000)}s)`);
+  touch();
   try {
-    const headers = { "Content-Type": "application/json", ...(req.headers || {}) };
-    if (req.token) headers.Authorization = `Bearer ${req.token}`;
-    res = await fetch(req.url, {
-      method: req.method || "POST",
-      headers,
-      body: JSON.stringify(req.body),
-      signal: req.signal,
-    });
-  } catch (err) {
-    if (req.signal?.aborted) throw abortError();
-    throw new Error(`${label}: ${err?.message || "network error"}`);
-  }
-  if (!res.ok) throw httpError(res.status, await res.text().catch(() => ""), label);
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      feed(decoder.decode(value, { stream: true }));
+    let res;
+    try {
+      const headers = { "Content-Type": "application/json", ...(req.headers || {}) };
+      if (req.token) headers.Authorization = `Bearer ${req.token}`;
+      res = await fetch(req.url, {
+        method: req.method || "POST",
+        headers,
+        body: JSON.stringify(req.body),
+        signal: watchdog.signal,
+      });
+    } catch (err) {
+      if (req.signal?.aborted) throw abortError();
+      if (stalled) throw stalledError();
+      throw new Error(`${label}: ${err?.message || "network error"}`);
     }
-  } catch (err) {
-    if (req.signal?.aborted) throw abortError();
-    throw err;
+    touch();
+    if (!res.ok) throw httpError(res.status, await res.text().catch(() => ""), label);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        touch();
+        feed(decoder.decode(value, { stream: true }));
+      }
+    } catch (err) {
+      if (req.signal?.aborted) throw abortError();
+      if (stalled) throw stalledError();
+      throw err;
+    }
+    flush();
+  } finally {
+    clearTimeout(idleTimer);
+    req.signal?.removeEventListener?.("abort", onAbort);
   }
-  flush();
 }

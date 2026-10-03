@@ -143,21 +143,7 @@ async function openDoc(data, password) {
       api.FPDF_ClosePage(pagePtr);
     }
   }
-  // #region agent log
-  workerDebugLog("B", "pdfiumWorker.js:openDoc", "page sizes", {
-    pageCount: pageSizes.length,
-    pages: pageSizes.slice(0, 12),
-  });
-  // #endregion
   return { pageCount: pageSizes.length, pages: pageSizes.slice() };
-}
-
-function workerDebugLog(hypothesisId, location, message, data) {
-  try {
-    self.postMessage({ type: "debugLog", hypothesisId, location, message, data, runId: "post-fix" });
-  } catch {
-    /* ignore */
-  }
 }
 
 async function closeDoc() {
@@ -242,30 +228,21 @@ async function renderTile(msg) {
 
     api.FPDFBitmap_FillRect(bitmapPtr, 0, 0, width, height, 0xffffffff);
 
+    // The matrix needs the page's unrotated size; the request carries the rotated one.
+    const unrotated = pageSizes[pageIndex];
     const matrix = tileRenderMatrix({
-      pageWidthPts,
-      pageHeightPts,
+      pageWidthPts: unrotated?.width ?? pageWidthPts,
+      pageHeightPts: unrotated?.height ?? pageHeightPts,
       scale,
       originX,
       originY,
+      rotation: Number(msg.rotation) || 0,
     });
     const clip = tileClipRect(width, height);
 
     matrixPtr = allocFloats(api, [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f]);
     clipPtr = allocFloats(api, [clip.left, clip.top, clip.right, clip.bottom]);
 
-    // #region agent log
-    if (originX === 0 && originY === 0) {
-      workerDebugLog("A", "pdfiumWorker.js:renderTile", "tile0 matrix", {
-        page,
-        scale,
-        width,
-        height,
-        matrix,
-        positiveD: matrix.d > 0,
-      });
-    }
-    // #endregion
 
     api.FPDF_RenderPageBitmapWithMatrix(
       bitmapPtr,

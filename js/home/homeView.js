@@ -3,7 +3,7 @@
  * menu, file cards / rows and folder tiles. State lives in homeController.js.
  */
 
-import { folderHue, displayName, formatFileSize, formatWhen, countLabel, isMdName, readingProgress } from "./homeModel.js";
+import { folderHue, displayName, formatFileSize, formatWhen, countLabel, isNoteName, readingProgress } from "./homeModel.js";
 
 export function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -183,7 +183,7 @@ window.addEventListener("resize", closeMenu);
 
 /**
  * @param {HTMLElement|{x:number,y:number}} anchor element or viewport point
- * @param {{ label?: string, hint?: string, tint?: string, icon?: string, onClick?: Function, heading?: boolean, divider?: boolean, active?: boolean }[]} items
+ * @param {{ label?: string, hint?: string, tint?: string, icon?: string, onClick?: Function, heading?: boolean, divider?: boolean, active?: boolean, disabled?: boolean, title?: string, danger?: boolean }[]} items
  */
 export function showMenu(anchor, items) {
   closeMenu();
@@ -202,9 +202,12 @@ export function showMenu(anchor, items) {
       {
         type: "button",
         role: "menuitem",
-        class: `homeMenuItem${item.active ? " current" : ""}`,
+        class: `homeMenuItem${item.active ? " current" : ""}${item.danger ? " danger" : ""}`,
         style: item.tint ? tintStyle(item.tint, item.tintStyle) : null,
+        "aria-disabled": item.disabled ? "true" : null,
+        title: item.title || null,
         onclick: () => {
+          if (item.disabled) return;
           closeMenu();
           item.onClick?.();
         },
@@ -236,6 +239,118 @@ export function showMenu(anchor, items) {
   openMenu = menu;
   menu.querySelector(".homeMenuItem")?.focus({ preventScroll: true });
   return menu;
+}
+
+/**
+ * "Move to…" folder picker. Resolves with { rootId, rel } or null when cancelled.
+ * @param {{ title: string, groups: { rootId: string, name: string, dirs: { rel: string, name: string, depth: number }[] }[],
+ *   whyNot: (rootId: string, rel: string) => string, start?: { rootId: string, rel: string } }} opts
+ *   `whyNot` returns a reason when a folder can't be picked ("" when it can).
+ */
+export function showFolderPicker({ title, groups, whyNot, start = null }) {
+  return new Promise((resolve) => {
+    const returnFocus = document.activeElement;
+    const rows = [];
+    let active = -1;
+    const input = el("input", { type: "search", class: "homeQOInput", placeholder: "Filter folders", "aria-label": "Filter folders", autocomplete: "off", spellcheck: "false" });
+    const list = el("div", { class: "homeQOList homeMoveList", role: "listbox", "aria-label": "Folders" });
+    const moveBtn = el("button", { type: "button", class: "homeMoveGo", text: "Move here" });
+    const cancelBtn = el("button", { type: "button", class: "homeMoveCancel", text: "Cancel" });
+    const panel = el(
+      "div",
+      { class: "homeQOPanel homeMovePanel", role: "dialog", "aria-modal": "true", "aria-label": title },
+      el("div", { class: "homeMoveTitle", text: title }),
+      el("div", { class: "homeQOInputWrap" }, iconSpan("search", "homeQOSearchIco"), input),
+      list,
+      el("div", { class: "homeMoveFoot" }, el("span", { class: "homeQOHint", text: "↑/↓ pick · Enter move · Esc cancel" }), cancelBtn, moveBtn),
+    );
+    const overlay = el("div", { class: "homeQO" }, panel);
+
+    for (const group of groups) {
+      const entries = [{ rel: "", name: group.name, depth: 0, top: true }, ...group.dirs.map((d) => ({ ...d, depth: d.depth + 1 }))];
+      for (const entry of entries) {
+        const reason = whyNot(group.rootId, entry.rel);
+        const btn = el(
+          "button",
+          {
+            type: "button",
+            role: "option",
+            tabindex: "-1",
+            class: `homeQORow homeMoveRow${entry.top ? " top" : ""}${reason ? " off" : ""}`,
+            "aria-disabled": reason ? "true" : null,
+            title: reason || (entry.rel ? `${group.name} / ${entry.rel.split("/").join(" / ")}` : group.name),
+            style: { "--depth": String(entry.depth) },
+            dataset: { index: String(rows.length) },
+          },
+          iconSpan(entry.top ? "layers" : "folder", "homeIco"),
+          el("span", { class: "homeMoveName", text: entry.name }),
+          reason ? el("span", { class: "homeMoveWhy", text: reason }) : null,
+        );
+        rows.push({ btn, rootId: group.rootId, rel: entry.rel, off: Boolean(reason), hay: `${group.name}/${entry.rel}`.toLowerCase() });
+      }
+    }
+    list.replaceChildren(...rows.map((r) => r.btn));
+
+    const visible = () => rows.filter((r) => !r.btn.hidden && !r.off);
+    function setActive(row) {
+      active = rows.indexOf(row);
+      for (const r of rows) {
+        const on = r === row;
+        r.btn.classList.toggle("active", on);
+        r.btn.setAttribute("aria-selected", on ? "true" : "false");
+        if (on) r.btn.scrollIntoView({ block: "nearest" });
+      }
+      moveBtn.disabled = !row;
+    }
+    function step(delta) {
+      const vis = visible();
+      if (!vis.length) return;
+      const at = vis.indexOf(rows[active]);
+      setActive(vis[Math.max(0, Math.min(vis.length - 1, at < 0 ? 0 : at + delta))]);
+    }
+    function finish(pick) {
+      overlay.remove();
+      if (returnFocus?.isConnected) returnFocus.focus?.({ preventScroll: true });
+      resolve(pick ? { rootId: pick.rootId, rel: pick.rel } : null);
+    }
+    // Keys stop here so Home's own shortcuts (Delete, arrows, Backspace) don't act behind the picker.
+    function onKey(event) {
+      event.stopPropagation();
+      if (event.key === "Escape") {
+        event.preventDefault();
+        finish(null);
+      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        step(event.key === "ArrowDown" ? 1 : -1);
+      } else if (event.key === "Enter" && event.target !== cancelBtn && rows[active] && !rows[active].off) {
+        event.preventDefault();
+        finish(rows[active]);
+      }
+    }
+    input.addEventListener("input", () => {
+      const parts = input.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      for (const r of rows) r.btn.hidden = parts.length > 0 && !parts.every((p) => r.hay.includes(p));
+      if (!visible().includes(rows[active])) setActive(visible()[0] || null);
+    });
+    list.addEventListener("click", (event) => {
+      const row = rows[Number(event.target.closest?.(".homeMoveRow")?.dataset.index)];
+      if (row && !row.off) setActive(row);
+    });
+    list.addEventListener("dblclick", (event) => {
+      const row = rows[Number(event.target.closest?.(".homeMoveRow")?.dataset.index)];
+      if (row && !row.off) finish(row);
+    });
+    moveBtn.addEventListener("click", () => rows[active] && !rows[active].off && finish(rows[active]));
+    cancelBtn.addEventListener("click", () => finish(null));
+    overlay.addEventListener("pointerdown", (event) => {
+      if (event.target === overlay) finish(null);
+    });
+    overlay.addEventListener("keydown", onKey);
+    document.body.append(overlay);
+    const first = rows.find((r) => !r.off && start && r.rootId === start.rootId && r.rel === start.rel) || null;
+    setActive(first);
+    input.focus();
+  });
 }
 
 /* ---------- cards ---------- */
@@ -318,7 +433,7 @@ function noteCardMeta(file, showFolder) {
  * filled in later; `stats` adds the reading-progress bar and status dots.
  */
 export function fileCard(file, { thumbKey, thumb, noteMeta, selected, showFolder, tintName, stats = null }) {
-  const isNote = isMdName(file.name);
+  const isNote = isNoteName(file.name);
   let thumbBox;
   if (isNote) {
     thumbBox = el("span", { class: `homeThumb homeNotePaper${noteMeta ? " loaded" : ""}`, dataset: { key: thumbKey } }, notePaperContent(noteMeta));
@@ -338,7 +453,7 @@ export function fileCard(file, { thumbKey, thumb, noteMeta, selected, showFolder
       class: `homeCard${isNote ? " homeNoteCard" : ""}${file.cloud ? " homeCloudCard" : ""}${selected ? " selected" : ""}`,
       dataset: { rel: file.rel },
       title: file.cloud ? `${file.name} — on Drive, not on this device yet` : file.name,
-      draggable: isNote ? null : "true",
+      draggable: isNote && file.cloud ? null : "true",
       style: tintName ? tintStyle(tintName) : null,
     },
     el(
@@ -356,7 +471,7 @@ export function fileCard(file, { thumbKey, thumb, noteMeta, selected, showFolder
 
 /** List row for a file (dense view). */
 export function fileRow(file, { thumbKey, thumb, noteMeta, selected, showFolder, stats = null }) {
-  const isNote = isMdName(file.name);
+  const isNote = isNoteName(file.name);
   let thumbBox;
   if (isNote) thumbBox = el("span", { class: "homeRowThumb homeThumb noimg homeNoteIco" }, iconSpan("note", "homeThumbIco"));
   else if (file.cloud) thumbBox = el("span", { class: "homeRowThumb homeThumb noimg homeCloudThumb" }, iconSpan("cloudDown", "homeThumbIco"));
@@ -375,7 +490,7 @@ export function fileRow(file, { thumbKey, thumb, noteMeta, selected, showFolder,
       class: `homeRow${isNote ? " homeNoteRow" : ""}${file.cloud ? " homeCloudRow" : ""}${selected ? " selected" : ""}`,
       dataset: { rel: file.rel },
       title: file.cloud ? `${file.name} — on Drive, not on this device yet` : file.name,
-      draggable: isNote ? null : "true",
+      draggable: isNote && file.cloud ? null : "true",
     },
     thumbBox,
     el(
@@ -403,7 +518,7 @@ export function fileRow(file, { thumbKey, thumb, noteMeta, selected, showFolder,
 export function folderTile(dir, { label, dense, pdfCount = dir.pdfCount, mdCount = dir.mdCount || 0, style = null, sub = "" }) {
   return el(
     "button",
-    { type: "button", class: `homeFolder${dense ? " dense" : ""}`, dataset: { rel: dir.rel }, style: tintStyle(dir.name, style), title: label },
+    { type: "button", class: `homeFolder${dense ? " dense" : ""}`, dataset: { rel: dir.rel }, style: tintStyle(dir.name, style), title: label, draggable: "true" },
     el("span", { class: "homeFolderTab" }),
     folderGlyph(style, "homeFolderIco"),
     el("span", { class: "homeFolderName", text: label }),

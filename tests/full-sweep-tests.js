@@ -1,7 +1,7 @@
 import { createHarness, ensurePdfLibs } from "./harness.js";
 import { makeSimplePdfBytes, makeFormPdfBytes, paintCanvas, paintCanvasWithDot, pngBlobFromColor } from "./fixtures.js";
 
-import { validateImportedProject, clampAnnotation } from "../js/validation.js";
+import { validateImportedProject, cleanAnnotation } from "../js/validation.js";
 import { setFeatureFlag, isFeatureEnabled, featureFlags } from "../js/core/featureFlags.js";
 import { getRuntimeConfig, setRuntimeConfig } from "../js/core/runtimeConfig.js";
 import { subscribeTasks, getTasks, runTask } from "../js/core/taskBus.js";
@@ -94,14 +94,15 @@ await test("validation: rejects non-object", () => {
   assert(threw);
 });
 
-await test("validation: clampAnnotation form types", () => {
+await test("validation: cleanAnnotation form types", () => {
   for (const type of ["formtext", "formcheck", "sigfield", "redact", "image", "changetext", "watermark"]) {
-    const cleaned = clampAnnotation({ id: "x", type, page: 1, x: -5, y: -5, w: 1, h: 1 }, { width: 400, height: 500 });
+    const cleaned = cleanAnnotation({ id: "x", type, page: 1, x: -5, y: -5, w: 1, h: 1 });
     assert(cleaned, `type ${type} should be allowed`);
     assert(cleaned.x === 0 && cleaned.y === 0);
-    assert(cleaned.w >= 20 && cleaned.h >= 20);
+    assert(cleaned.w === 2 && cleaned.h === 2);
   }
-  assert(clampAnnotation({ id: "x", type: "bogus", page: 1, x: 0, y: 0, w: 20, h: 20 }) === null);
+  assertEq(cleanAnnotation({ id: "c", type: "formcheck", page: 1, checked: "yes" }).checked, true);
+  assert(cleanAnnotation({ id: "x", type: "bogus", page: 1, x: 0, y: 0, w: 20, h: 20 }) === null);
 });
 
 // ——— feature flags / runtime / tasks ———

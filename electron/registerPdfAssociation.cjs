@@ -3,6 +3,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const PROGID = "OfflinePDFEditor.PDF";
+const MD_PROGID = "OfflinePDFEditor.MD";
+const TXT_PROGID = "OfflinePDFEditor.TXT";
 const APP_NAME = "Offline PDF Editor";
 const APP_ID = "com.rohanw.chromepdfeditor";
 /** Relative path under HKCU — RegisteredApplications values must not include HKCU\ prefix. */
@@ -199,17 +201,47 @@ function registerPdfFileAssociation(exePath) {
       "/f",
     ]);
 
+    registerNoteTypes(command, icon, exeBase);
+
     notifyShellAssocChanged();
 
     return {
       ok: true,
       exePath: absExe,
       message:
-        "Registered Offline PDF Editor as a PDF app. In Windows Settings, choose it as the default for .pdf (search “.pdf” or look under Offline PDF Editor).",
+        "Registered Offline PDF Editor for .pdf, .md and .txt. In Windows Settings, choose it as the default for .pdf or .txt (search the extension or look under Offline PDF Editor).",
     };
   } catch (error) {
     return { ok: false, message: error?.message || "Registry registration failed." };
   }
+}
+
+function registerProgId(progId, typeName, command, icon) {
+  runReg(["add", `HKCU\\Software\\Classes\\${progId}`, "/ve", "/d", `${APP_NAME} ${typeName}`, "/f"]);
+  runReg(["add", `HKCU\\Software\\Classes\\${progId}`, "/v", "FriendlyTypeName", "/d", typeName, "/f"]);
+  runReg(["add", `HKCU\\Software\\Classes\\${progId}`, "/v", "AppUserModelID", "/d", APP_ID, "/f"]);
+  runReg(["add", `HKCU\\Software\\Classes\\${progId}\\DefaultIcon`, "/ve", "/d", icon, "/f"]);
+  runReg(["add", `HKCU\\Software\\Classes\\${progId}\\shell\\open`, "/v", "FriendlyAppName", "/d", APP_NAME, "/f"]);
+  runReg(["add", `HKCU\\Software\\Classes\\${progId}\\shell\\open\\command`, "/ve", "/d", command, "/f"]);
+}
+
+function offerFor(ext, progId, exeBase) {
+  runReg(["add", `HKCU\\Software\\Classes\\Applications\\${exeBase}\\SupportedTypes`, "/v", ext, "/d", "", "/f"]);
+  runReg(["add", `HKCU\\Software\\Classes\\${ext}\\OpenWithProgids`, "/v", progId, "/t", "REG_NONE", "/f"]);
+  runReg(["add", `HKCU\\Software\\${APP_NAME}\\Capabilities\\FileAssociations`, "/v", ext, "/d", progId, "/f"]);
+}
+
+/**
+ * Offers the app under Open with / Default apps for notes. The default itself is never written:
+ * Windows keeps it in a hash-protected UserChoice that only the user can change (Settings, or
+ * Open with → Always), and new handlers it hasn't seen are ignored until then.
+ */
+function registerNoteTypes(command, icon, exeBase) {
+  registerProgId(MD_PROGID, "Markdown note", command, icon);
+  registerProgId(TXT_PROGID, "Text file", command, icon);
+  offerFor(".md", MD_PROGID, exeBase);
+  offerFor(".markdown", MD_PROGID, exeBase);
+  offerFor(".txt", TXT_PROGID, exeBase);
 }
 
 function notifyShellAssocChanged() {
@@ -261,6 +293,8 @@ module.exports = {
   resolveRegisterableExePath,
   isBareElectronExe,
   PROGID,
+  MD_PROGID,
+  TXT_PROGID,
   APP_NAME,
   APP_ID,
 };

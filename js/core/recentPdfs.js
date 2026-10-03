@@ -19,6 +19,10 @@ function writeList(list) {
 /**
  * @returns {Array<{
  *   fingerprint: string,
+ *   docId?: string,
+ *   sourcePath?: string,
+ *   contentHash?: string,
+ *   fileHandleKey?: string,
  *   pdfName: string,
  *   drivePdfFileId?: string|null,
  *   driveProjectFileId?: string|null,
@@ -47,10 +51,16 @@ export function upsertRecentPdf(partial, { edited = false } = {}) {
   if (!partial?.fingerprint) return listRecentPdfs();
   const now = new Date().toISOString();
   const list = readList();
-  const idx = list.findIndex((item) => item.fingerprint === partial.fingerprint);
+  // Saving rewrites the bytes (new fingerprint) — match the same document by its stable id first.
+  let idx = partial.docId ? list.findIndex((item) => item.docId && item.docId === partial.docId) : -1;
+  if (idx < 0) idx = list.findIndex((item) => item.fingerprint === partial.fingerprint);
   const prev = idx >= 0 ? list[idx] : {};
   const next = {
     fingerprint: partial.fingerprint,
+    docId: partial.docId || prev.docId || "",
+    sourcePath: partial.sourcePath ?? prev.sourcePath ?? "",
+    contentHash: partial.contentHash || prev.contentHash || "",
+    fileHandleKey: partial.fileHandleKey ?? prev.fileHandleKey ?? "",
     pdfName: partial.pdfName || prev.pdfName || "Untitled.pdf",
     drivePdfFileId: partial.drivePdfFileId ?? prev.drivePdfFileId ?? null,
     driveProjectFileId: partial.driveProjectFileId ?? prev.driveProjectFileId ?? null,
@@ -80,9 +90,72 @@ export function fingerprintsToEvictFromCache(keepFingerprint) {
   return cached.slice(keepCount).map((item) => item.fingerprint);
 }
 
+/** Re-key a legacy (content-hash) entry to the stable document id. Returns true when moved. */
+export function migrateRecentPdf(fromFingerprint, toFingerprint) {
+  if (!fromFingerprint || !toFingerprint || fromFingerprint === toFingerprint) return false;
+  const list = readList();
+  const from = list.findIndex((item) => item.fingerprint === fromFingerprint);
+  if (from < 0) return false;
+  const old = list[from];
+  list.splice(from, 1);
+  const existing = list.find((item) => item.fingerprint === toFingerprint);
+  if (existing) {
+    existing.drivePdfFileId = existing.drivePdfFileId || old.drivePdfFileId || null;
+    existing.driveProjectFileId = existing.driveProjectFileId || old.driveProjectFileId || null;
+    existing.sourcePath = existing.sourcePath || old.sourcePath || "";
+  } else {
+    list.unshift({ ...old, fingerprint: toFingerprint, docId: toFingerprint, contentHash: old.contentHash || fromFingerprint, cached: false });
+  }
+  writeList(list);
+  return true;
+}
+
 export function removeRecentPdf(fingerprint) {
   writeList(readList().filter((item) => item.fingerprint !== fingerprint));
   return listRecentPdfs();
+}
+
+function pathKey(p) {
+  return String(p || "").replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+}
+
+/** `sourcePath` is `from` or inside it → the same place under `to`; else null. */
+export function movedPath(sourcePath, from, to) {
+  const s = pathKey(sourcePath);
+  const f = pathKey(from);
+  if (!s || !f) return null;
+  if (s === f) return to;
+  if (!s.startsWith(`${f}\\`)) return null;
+  const sep = String(to).includes("/") && !String(to).includes("\\") ? "/" : "\\";
+  return `${String(to).replace(/[\\/]+$/, "")}${sep}${String(sourcePath).slice(String(from).replace(/[\\/]+$/, "").length + 1).split(/[\\/]/).join(sep)}`;
+}
+
+/** A file or folder moved on disk: recent entries that pointed into it follow. */
+export function retargetRecentPaths(from, to) {
+  const list = readList();
+  let changed = false;
+  for (const item of list) {
+    const next = item.sourcePath ? movedPath(item.sourcePath, from, to) : null;
+    if (next == null) continue;
+    item.sourcePath = next;
+    item.pdfName = next.split(/[\\/]/).pop() || item.pdfName;
+    changed = true;
+  }
+  if (changed) writeList(list);
+  return changed;
+}
+
+/** A file or folder was deleted: entries keep their cached copy but no longer point at the file. */
+export function forgetRecentPath(target) {
+  const list = readList();
+  let changed = false;
+  for (const item of list) {
+    if (!item.sourcePath || movedPath(item.sourcePath, target, target) == null) continue;
+    item.sourcePath = "";
+    changed = true;
+  }
+  if (changed) writeList(list);
+  return changed;
 }
 
 export function recentCacheKey(fingerprint) {

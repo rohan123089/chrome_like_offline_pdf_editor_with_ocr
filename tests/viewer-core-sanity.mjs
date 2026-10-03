@@ -105,9 +105,45 @@ if (!shouldExpandOutlineDepth(0) || !shouldExpandOutlineDepth(1) || shouldExpand
 
 // buildOutline: empty + collapse/lazy (no synthetic TOC)
 {
-  const emptyEl = { innerHTML: "", append() {} };
-  // Minimal container mock with real DOM if available; otherwise skip DOM build.
-  if (typeof document !== "undefined") {
+  // Node has no DOM; outline.js only needs this element surface.
+  const installedShim = typeof globalThis.document === "undefined";
+  if (installedShim) {
+    class ShimEl {
+      constructor(tag) {
+        this.tagName = tag.toUpperCase();
+        this.children = [];
+        this.attrs = {};
+        this.dataset = {};
+        this.style = {};
+        this.hidden = false;
+        this.disabled = false;
+        this._text = "";
+        this._html = "";
+        const cls = new Set();
+        this.classList = { add: (c) => cls.add(c), contains: (c) => cls.has(c) };
+        Object.defineProperty(this, "className", {
+          get: () => [...cls].join(" "),
+          set: (v) => { cls.clear(); String(v).split(/\s+/).filter(Boolean).forEach((c) => cls.add(c)); },
+        });
+      }
+      append(...nodes) { this.children.push(...nodes); }
+      setAttribute(k, v) { this.attrs[k] = String(v); }
+      getAttribute(k) { return this.attrs[k] ?? null; }
+      get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
+      set textContent(v) { this._text = String(v); this.children = []; }
+      get innerHTML() { return this._html; }
+      set innerHTML(v) { this._html = String(v); this.children = []; this._text = ""; }
+      querySelectorAll(sel) {
+        const want = sel.replace(/^\./, "");
+        const out = [];
+        const walk = (n) => n.children.forEach((c) => { if (c.classList.contains(want)) out.push(c); walk(c); });
+        walk(this);
+        return out;
+      }
+    }
+    globalThis.document = { createElement: (tag) => new ShimEl(tag) };
+  }
+  try {
     const el = document.createElement("div");
     const empty = await buildOutline({
       pdfDoc: { async getOutline() { return null; }, numPages: 1 },
@@ -157,8 +193,57 @@ if (!shouldExpandOutlineDepth(0) || !shouldExpandOutlineDepth(1) || shouldExpand
     if (!/Ch1/.test(box.textContent) || !/Sec1/.test(box.textContent) || !/Leaf/.test(box.textContent)) {
       throw new Error("depth 0–2 titles should be visible");
     }
-  } else {
-    void emptyEl;
+    if (built.count !== 3) throw new Error(`3 rows mounted before expand, got ${built.count}`);
+
+    const twists = box.querySelectorAll(".outlineTwist");
+    const leafTwist = twists[2];
+    if (leafTwist.getAttribute("aria-expanded") !== "false") throw new Error("Leaf should start collapsed");
+    const ev = { preventDefault() {}, stopPropagation() {} };
+    leafTwist.onclick(ev);
+    if (!/L49/.test(box.textContent)) throw new Error("expanding Leaf should mount its children");
+    if (leafTwist.getAttribute("aria-expanded") !== "true") throw new Error("aria-expanded should flip to true");
+    leafTwist.onclick(ev);
+    const leafKids = box.querySelectorAll(".outlineChildren")[2];
+    if (!leafKids.hidden) throw new Error("second click should collapse again");
+    leafTwist.onclick(ev);
+    if (leafKids.children.length !== 50) throw new Error(`re-expand must not remount twice, got ${leafKids.children.length}`);
+
+    const navigated = [];
+    const errors = [];
+    const navBox = document.createElement("div");
+    await buildOutline({
+      pdfDoc: {
+        numPages: 5,
+        async getOutline() {
+          return [
+            { title: "Good", dest: [3, { name: "Fit" }], items: [] },
+            { title: "Web", url: "https://x.test", dest: null, items: [] },
+            { title: "Broken", dest: "nope", items: [] },
+          ];
+        },
+        async getDestination() { return null; },
+      },
+      containerEl: navBox,
+      onNavigate: (p) => navigated.push(p),
+      onNavigateError: (m) => errors.push(m),
+    });
+    const [good, web, broken] = navBox.querySelectorAll(".outlineItem");
+    await good.onclick();
+    await web.onclick();
+    await broken.onclick();
+    if (navigated.length !== 1 || navigated[0] !== 4) throw new Error(`Good → page 4, got ${navigated}`);
+    if (errors.length !== 2) throw new Error(`URI and broken items should each report an error, got ${errors.length}`);
+
+    const throwBox = document.createElement("div");
+    const thrown = await buildOutline({
+      pdfDoc: { async getOutline() { throw new Error("corrupt"); } },
+      containerEl: throwBox,
+    });
+    if (!thrown.empty || !/No document outline/i.test(throwBox.innerHTML)) {
+      throw new Error("getOutline failure should show the empty state");
+    }
+  } finally {
+    if (installedShim) delete globalThis.document;
   }
 }
 
