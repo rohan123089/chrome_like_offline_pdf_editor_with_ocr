@@ -54,7 +54,9 @@ jobs:
         run: npm ci
 
       # vendor/ is gitignored, so fetch the pinned, checksummed Syncthing that the exe bundles.
+      # pwsh, because Git Bash's GNU tar reads "C:\..." as a remote host; Windows' own tar doesn't.
       - name: Fetch Syncthing
+        shell: pwsh
         run: node scripts/fetch-syncthing.cjs
 
       - name: Build installer

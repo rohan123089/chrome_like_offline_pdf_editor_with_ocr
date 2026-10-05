@@ -59,7 +59,7 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease testReleaseUnitTest --console=plain
+          ./gradlew assembleRelease testDebugUnitTest --console=plain
 
       - name: Check the APK is signed
         run: |
