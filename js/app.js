@@ -6841,6 +6841,9 @@ async function downloadBoardPdf() {
 
 let missingGlyphWarned = false;
 let saveRetryTimer = 0;
+/** Each failed autosave rebuilds the whole PDF; back off, then wait for Retry. */
+const SAVE_RETRY_DELAYS_MS = [10_000, 30_000, 120_000];
+let saveErrorStreak = 0;
 let skippedWarnedKey = "";
 /** Annotations the last build couldn't write; while non-zero the journal stays the source of truth. */
 let lastBuildSkipped = 0;
@@ -6972,7 +6975,7 @@ async function saveDocumentToFile() {
         state.fileHandleWritable = false;
         return { ok: false, status: "unlinked", message: `Click to re-enable saving to ${state.pdfFileHandle.name || state.pdfName}.` };
       }
-      await writeToFileHandle(state.pdfFileHandle, new Blob([bytes], { type: "application/pdf" }));
+      await writeToFileHandle(state.pdfFileHandle, bytes);
       return { ok: true };
     } catch (error) {
       if (error?.name === "NotAllowedError" || error?.name === "SecurityError") {
@@ -7001,6 +7004,7 @@ function renderSaveStatus({ status: st, message = "" } = {}) {
   const pill = $("saveStatusPill");
   clearTimeout(saveRetryTimer);
   saveRetryTimer = 0;
+  if (st !== "error" && st !== "saving" && st !== "pending") saveErrorStreak = 0;
   if (st === "saved") {
     state.dirty = false;
     writeAnnotationJournal({ pendingDisk: lastBuildSkipped > 0 });
@@ -7045,17 +7049,22 @@ function renderSaveStatus({ status: st, message = "" } = {}) {
         showDocBanner(title, [{ label: "Save As…", run: () => saveAnnotatedPdfAs({ forcePicker: true }) }], { kind: "save" });
       }
       break;
-    case "error":
-      text = /another program/i.test(message) ? "Can't save — file open in another program" : "Can't save — retrying";
+    case "error": {
+      const delay = SAVE_RETRY_DELAYS_MS[saveErrorStreak];
+      saveErrorStreak += 1;
+      text = delay ? "Retrying…" : "Retry";
       title = message || "Save failed.";
-      showDocBanner(`Can't save: ${title}`, [
+      showDocBanner(`Can't save: ${title.replace(/\.?\s*$/, ".")} Your edits are kept in this app.`, [
         { label: "Retry", run: () => docSave.flush({ force: true }) },
         { label: "Save As…", run: () => saveAnnotatedPdfAs({ forcePicker: true }) },
       ], { kind: "save", tone: "danger" });
-      saveRetryTimer = setTimeout(() => {
-        if (docSave.status === "error") docSave.flush({ force: true });
-      }, 10_000);
+      if (delay) {
+        saveRetryTimer = setTimeout(() => {
+          if (docSave.status === "error") docSave.flush({ force: true });
+        }, delay);
+      }
       break;
+    }
     case "unlinked":
       text = message ? "Saving paused" : "Not linked — Save As…";
       title = message || "This copy isn't tied to a file on disk. Use Save As to choose where it's saved.";

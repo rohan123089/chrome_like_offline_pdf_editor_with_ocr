@@ -91,4 +91,52 @@ await test("fileAccess helpers expose save capability checks", async () => {
   assert((await fileFromDataTransfer(null)) === null);
 });
 
+await test("writeToFileHandle: big files go in chunks; Android's transient InvalidStateError gets one fresh retry", async () => {
+  const { writeToFileHandle, WRITE_CHUNK_BYTES } = await import("../js/core/fileAccess.js");
+  const fakeHandle = ({ failTimes = 0, errorName = "InvalidStateError" } = {}) => {
+    const log = { opened: 0, closed: 0, aborted: 0, sizes: [] };
+    return {
+      log,
+      async createWritable() {
+        const n = ++log.opened;
+        const parts = [];
+        return {
+          async write(p) {
+            parts.push(p instanceof Blob ? p.size : p.byteLength);
+          },
+          async close() {
+            if (n <= failTimes) throw new DOMException("An operation that depends on state cached in an interface object was made but the state had changed since it was read from disk.", errorName);
+            log.closed += 1;
+            log.sizes = parts;
+          },
+          async abort() {
+            log.aborted += 1;
+          },
+        };
+      },
+    };
+  };
+  const big = new Uint8Array(WRITE_CHUNK_BYTES * 2 + 1234);
+  const h1 = fakeHandle();
+  await writeToFileHandle(h1, big);
+  assert(JSON.stringify(h1.log.sizes) === JSON.stringify([WRITE_CHUNK_BYTES, WRITE_CHUNK_BYTES, 1234]), `chunks ${h1.log.sizes}`);
+  const h2 = fakeHandle();
+  await writeToFileHandle(h2, new Blob(["small"]));
+  assert(JSON.stringify(h2.log.sizes) === "[5]", "a small file is one write");
+  const h3 = fakeHandle();
+  await writeToFileHandle(h3, big.buffer);
+  assert(h3.log.sizes.reduce((a, b) => a + b, 0) === big.byteLength, "an ArrayBuffer writes every byte");
+  const h4 = fakeHandle({ failTimes: 1 });
+  await writeToFileHandle(h4, big, { retryDelayMs: 1 });
+  assert(h4.log.opened === 2 && h4.log.aborted === 1 && h4.log.closed === 1, `retry ${JSON.stringify(h4.log)}`);
+  const h5 = fakeHandle({ failTimes: 9 });
+  let err5 = null;
+  await writeToFileHandle(h5, big, { retryDelayMs: 1 }).catch((e) => (err5 = e));
+  assert(err5?.name === "InvalidStateError" && h5.log.opened === 2, "gives up after one retry with the real error");
+  const h6 = fakeHandle({ failTimes: 1, errorName: "QuotaExceededError" });
+  let err6 = null;
+  await writeToFileHandle(h6, big, { retryDelayMs: 1 }).catch((e) => (err6 = e));
+  assert(err6?.name === "QuotaExceededError" && h6.log.opened === 1, "a full disk isn't retried");
+});
+
 finish("core-modules");

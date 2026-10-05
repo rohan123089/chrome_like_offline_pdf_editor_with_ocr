@@ -615,6 +615,44 @@ await test("sw.js precache list only names files that exist", async () => {
   assertEq(missing.join(", "), "", "cache.addAll fails all-or-nothing on a missing file");
 });
 
+await test("tablet/Pages www/ has every file the pages and modules load", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const os = await import("node:os");
+  const { execFileSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), "pe-www-"));
+  try {
+    execFileSync(process.execPath, [path.join(root, "scripts/prepare-www.cjs")], { env: { ...process.env, PREPARE_WWW_OUT: out }, stdio: "pipe" });
+    const missing = new Set();
+    const need = (rel, from) => {
+      const clean = decodeURIComponent(rel.split(/[?#]/)[0]);
+      if (clean && !fs.existsSync(path.join(out, clean))) missing.add(`${clean} (from ${from})`);
+    };
+    const sw = fs.readFileSync(path.join(root, "sw.js"), "utf8");
+    for (const m of sw.slice(sw.indexOf("SHELL_URLS"), sw.indexOf("];")).matchAll(/"\.\/([^"]*)"/g)) need(m[1], "sw.js");
+    for (const page of ["chrome_like_offline_pdf_editor.html", "index.html", "note.html", "phone-draw.html"]) {
+      const html = fs.readFileSync(path.join(root, page), "utf8");
+      for (const m of html.matchAll(/\b(?:src|href)="([^"]+)"/g)) {
+        if (!/^(?:[a-z][\w+.-]*:|#|\/\/)/i.test(m[1])) need(m[1].replace(/^\.\//, ""), page);
+      }
+    }
+    const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
+    for (const file of walk(path.join(root, "js")).filter((f) => /\.m?js$/.test(f))) {
+      const src = fs.readFileSync(file, "utf8");
+      for (const m of src.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)["'](\.{1,2}\/[^"']+)["']/g)) {
+        const target = path.relative(root, path.resolve(path.dirname(file), m[1]));
+        if (!target.startsWith("..")) need(target.split(path.sep).join("/"), path.relative(root, file));
+      }
+    }
+    assertEq([...missing].join(", "), "", "files the APK and Pages builds would 404 on");
+    assert(fs.existsSync(path.join(out, "theme.css")), "theme.css (every colour variable) must ship");
+  } finally {
+    fs.rmSync(out, { recursive: true, force: true });
+  }
+});
+
 await test("validation rejects garbage project", () => {
   let threw = false;
   try {

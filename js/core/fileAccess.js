@@ -211,45 +211,56 @@ export async function fileFromDataTransfer(dataTransfer, acceptFile = () => true
 
 
 /**
-
- * @param {FileSystemFileHandle} handle
-
- * @param {Blob|Uint8Array|ArrayBuffer} data
-
+ * Chromium on Android caps in-memory Blob storage at ~1% of RAM; one write of a whole large PDF
+ * (plus earlier saves not yet collected) can exceed it and fails with InvalidStateError.
  */
+export const WRITE_CHUNK_BYTES = 4 * 1024 * 1024;
 
-export async function writeToFileHandle(handle, data) {
+/** Android's content-URI writer (swap file in the app cache, copied back on close) fails transiently with these. */
+const RETRYABLE_WRITE_ERRORS = new Set(["InvalidStateError", "NotReadableError", "NoModificationAllowedError"]);
 
-  if (!handle?.createWritable) throw new Error("No writable file handle.");
-
-  const allowed = await ensureReadWritePermission(handle);
-
-  if (!allowed) throw new Error("Write permission was not granted for this file.");
-
+async function writeOnce(handle, data) {
   const writable = await handle.createWritable();
-
   try {
-
-    await writable.write(data instanceof Blob ? data : new Blob([data], { type: "application/pdf" }));
-
-    await writable.close();
-
-  } catch (error) {
-
-    try {
-
-      await writable.abort();
-
-    } catch {
-
-      /* ignore */
-
+    const size = data instanceof Blob ? data.size : data.byteLength;
+    if (size <= WRITE_CHUNK_BYTES) {
+      await writable.write(data);
+    } else {
+      for (let at = 0; at < size; at += WRITE_CHUNK_BYTES) {
+        const end = Math.min(size, at + WRITE_CHUNK_BYTES);
+        await writable.write(data instanceof Blob ? data.slice(at, end) : data.subarray(at, end));
+      }
     }
-
+    await writable.close();
+  } catch (error) {
+    try {
+      await writable.abort();
+    } catch {
+      /* ignore */
+    }
     throw error;
-
   }
+}
 
+/**
+ * @param {FileSystemFileHandle} handle
+ * @param {Blob|Uint8Array|ArrayBuffer} data
+ * @param {{ retries?: number, retryDelayMs?: number }} [opts]
+ */
+export async function writeToFileHandle(handle, data, { retries = 1, retryDelayMs = 400 } = {}) {
+  if (!handle?.createWritable) throw new Error("No writable file handle.");
+  const allowed = await ensureReadWritePermission(handle);
+  if (!allowed) throw new Error("Write permission was not granted for this file.");
+  const payload = data instanceof Blob ? data : data instanceof Uint8Array ? data : new Uint8Array(data);
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await writeOnce(handle, payload);
+      return;
+    } catch (error) {
+      if (attempt >= retries || !RETRYABLE_WRITE_ERRORS.has(error?.name)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, retryDelayMs * (attempt + 1)));
+    }
+  }
 }
 
 
