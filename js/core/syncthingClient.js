@@ -8,7 +8,7 @@
  * - Electron: the `sync-api` IPC proxy in electron/syncEngine.cjs.
  * - Organizer: its own server-side proxy.
  * The tablet engine lives in the native Android app, which has its own Kotlin client
- * (android-native/syncthing/.../SyncthingApi.kt) for the same routes.
+ * (tablet/syncthing/.../SyncthingApi.kt) for the same routes.
  * Without a transport (web and Capacitor builds) everything reports "unavailable".
  */
 

@@ -1,0 +1,346 @@
+package com.rohanw.pdfeditor.syncthing
+
+import android.Manifest
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.graphics.Typeface
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.View
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.Executors
+import kotlin.math.roundToInt
+
+/** Turn sync on, grant permissions, accept the PC and its folders. */
+class SyncActivity : Activity() {
+    private val worker = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private var loading = false
+
+    private lateinit var status: TextView
+    private lateinit var toggle: Button
+    private lateinit var deviceId: TextView
+    private lateinit var permissions: LinearLayout
+    private lateinit var requests: LinearLayout
+    private lateinit var folders: LinearLayout
+    private lateinit var devices: LinearLayout
+
+    private val tick = object : Runnable {
+        override fun run() {
+            refresh()
+            main.postDelayed(this, 2_000)
+        }
+    }
+
+    private class FolderRow(val label: String, val path: String, val summary: String)
+
+    private class DeviceRow(val name: String, val connected: Boolean)
+
+    private class Snapshot(
+        val pendingDevices: List<SyncthingApi.PendingDevice>,
+        val pendingFolders: List<Pair<SyncthingApi.PendingFolder, String>>,
+        val folders: List<FolderRow>,
+        val devices: List<DeviceRow>,
+    )
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val pad = dp(16)
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+        }
+        val scroll = ScrollView(this).apply { addView(column) }
+        ViewCompat.setOnApplyWindowInsetsListener(scroll) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+        setContentView(scroll)
+
+        column.addView(heading("Sync with your PC", 22f))
+        status = text("")
+        column.addView(status)
+        toggle = button("") { onToggle() }
+        column.addView(toggle)
+
+        column.addView(heading("This tablet's ID"))
+        deviceId = text("").apply {
+            setTextIsSelectable(true)
+            typeface = Typeface.MONOSPACE
+        }
+        column.addView(deviceId)
+        column.addView(button("Copy ID") { copyId() })
+
+        column.addView(heading("Permissions"))
+        permissions = section().also(column::addView)
+        column.addView(heading("Waiting for you"))
+        requests = section().also(column::addView)
+        column.addView(heading("Folders"))
+        folders = section().also(column::addView)
+        column.addView(heading("Devices"))
+        devices = section().also(column::addView)
+
+        column.addView(
+            text(
+                "To pair: on the PC, open Syncthing (http://127.0.0.1:8384 for now), choose Add Remote " +
+                    "Device and pick this tablet from the nearby list. Accept the PC here, then share a " +
+                    "folder from the PC and accept it here too. Syncthing ${Syncthing.VERSION}.",
+            ).apply { alpha = 0.7f },
+        )
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val state = Syncthing.state.value
+        if (Syncthing.isEnabled(this) && state == EngineState.Stopped) Syncthing.start(this)
+        main.post(tick)
+    }
+
+    override fun onPause() {
+        main.removeCallbacks(tick)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        worker.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun onToggle() {
+        if (Syncthing.isEnabled(this)) {
+            Syncthing.disable(this)
+        } else {
+            if (!Syncthing.canNotify(this) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+            }
+            Syncthing.enable(this)
+        }
+        refresh()
+    }
+
+    private fun refresh() {
+        val state = Syncthing.state.value
+        val enabled = Syncthing.isEnabled(this)
+        status.text = when (state) {
+            is EngineState.Running -> "On. Syncs with paired devices whenever both are on the same network."
+            is EngineState.Failed -> state.message
+            EngineState.Starting -> "Starting..."
+            EngineState.Stopped -> if (enabled) "Starting..." else "Off."
+        }
+        toggle.text = if (enabled) "Turn sync off" else "Turn sync on"
+        deviceId.text = (state as? EngineState.Running)?.deviceId ?: "Shown once sync is on."
+        renderPermissions()
+
+        if (state !is EngineState.Running) {
+            for (s in listOf(requests, folders, devices)) fill(s, "off") { s.addView(muted("Turn sync on to see this.")) }
+            return
+        }
+        if (loading) return
+        loading = true
+        worker.execute {
+            val snapshot = runCatching { loadSnapshot(state.deviceId) }
+            main.post {
+                loading = false
+                if (!isDestroyed) snapshot.onSuccess(::render)
+            }
+        }
+    }
+
+    private fun renderPermissions() {
+        val notify = Syncthing.canNotify(this)
+        val files = Syncthing.hasAllFilesAccess(this)
+        val battery = Syncthing.isBatteryExempt(this)
+        fill(permissions, "$notify$files$battery") {
+            permissionRow("Notifications (shows that sync is running)", notify) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+                }
+            }
+            permissionRow("All files access (saves synced folders on the tablet)", files) {
+                val intent = Syncthing.allFilesAccessIntent(this)
+                if (intent != null) {
+                    startActivity(intent)
+                } else {
+                    requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 2)
+                }
+            }
+            permissionRow("Run in the background (no battery limits)", battery) {
+                startActivity(Syncthing.batteryExemptionIntent(this))
+            }
+        }
+    }
+
+    private fun permissionRow(label: String, granted: Boolean, request: () -> Unit) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        row.addView(text(label), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(if (granted) muted("Allowed") else button("Allow", request))
+        permissions.addView(row)
+    }
+
+    private fun loadSnapshot(myId: String): Snapshot {
+        val api = Syncthing.api(this)
+        val names = HashMap<String, String>()
+        val connections = api.connections()
+        val configured = api.devices()
+        val deviceRows = (0 until configured.length()).map(configured::getJSONObject)
+            .filter { it.getString("deviceID") != myId }
+            .map { d ->
+                val id = d.getString("deviceID")
+                val name = d.optString("name").ifEmpty { Syncthing.shortId(id) }
+                names[id] = name
+                DeviceRow(name, connections.optJSONObject(id)?.optBoolean("connected") == true)
+            }
+        val configuredFolders = api.folders()
+        val folderRows = (0 until configuredFolders.length()).map(configuredFolders::getJSONObject).map { f ->
+            val id = f.getString("id")
+            val st = runCatching { api.folderStatus(id) }.getOrNull()
+            FolderRow(f.optString("label").ifEmpty { id }, f.optString("path"), describe(f, st))
+        }
+        val pendingFolders = api.pendingFolders().map { it to (names[it.offeredBy] ?: Syncthing.shortId(it.offeredBy)) }
+        return Snapshot(api.pendingDevices(), pendingFolders, folderRows, deviceRows)
+    }
+
+    private fun describe(folder: JSONObject, status: JSONObject?): String {
+        if (folder.optBoolean("paused")) return "Paused"
+        if (status == null) return "Status unknown"
+        val files = status.optLong("globalFiles")
+        val needFiles = status.optLong("needFiles")
+        val pullErrors = status.optLong("pullErrors")
+        val base = when (val state = status.optString("state")) {
+            "error" -> "Error: ${status.optString("error").ifEmpty { "see Syncthing log" }}"
+            "scanning", "scan-waiting" -> "Checking files..."
+            "syncing", "sync-preparing", "sync-waiting" -> {
+                val total = status.optLong("globalBytes")
+                val need = status.optLong("needBytes")
+                val pct = if (total > 0) ((total - need) * 100 / total) else 0
+                "Syncing, $pct% ($needFiles files left)"
+            }
+            "idle" -> if (needFiles == 0L) "Up to date, $files files" else "$needFiles files waiting for a device"
+            else -> state
+        }
+        return if (pullErrors > 0) "$base. $pullErrors files couldn't sync." else base
+    }
+
+    private fun render(s: Snapshot) {
+        val requestKey = s.pendingDevices.joinToString { it.id } + "|" + s.pendingFolders.joinToString { it.first.id + it.first.offeredBy }
+        fill(requests, requestKey) {
+            if (s.pendingDevices.isEmpty() && s.pendingFolders.isEmpty()) requests.addView(muted("Nothing right now."))
+            for (d in s.pendingDevices) {
+                val name = d.name.ifEmpty { "A device" }
+                requests.addView(text("$name (${Syncthing.shortId(d.id)}) wants to pair with this tablet."))
+                requests.addView(
+                    buttons(
+                        "Accept" to { act { it.acceptDevice(d.id, d.name.ifEmpty { Syncthing.shortId(d.id) }) } },
+                        "Ignore" to { act { it.dismissDevice(d.id) } },
+                    ),
+                )
+            }
+            for ((f, from) in s.pendingFolders) {
+                val target = File(Syncthing.syncRoot(), safeName(f.label))
+                requests.addView(text("$from shares \"${f.label}\". It will be saved in ${target.path}."))
+                requests.addView(
+                    buttons(
+                        "Accept" to { acceptFolder(f, target) },
+                        "Ignore" to { act { it.dismissFolder(f.id, f.offeredBy) } },
+                    ),
+                )
+            }
+        }
+        val folderKey = s.folders.joinToString { it.label + it.summary }
+        fill(folders, folderKey) {
+            if (s.folders.isEmpty()) folders.addView(muted("No folders yet."))
+            for (f in s.folders) {
+                folders.addView(text(f.label).apply { setTypeface(typeface, Typeface.BOLD) })
+                folders.addView(muted("${f.summary}\n${f.path}"))
+            }
+        }
+        val deviceKey = s.devices.joinToString { it.name + it.connected }
+        fill(devices, deviceKey) {
+            if (s.devices.isEmpty()) devices.addView(muted("Not paired with anything yet."))
+            for (d in s.devices) devices.addView(text("${d.name}: ${if (d.connected) "connected" else "not connected"}"))
+        }
+    }
+
+    private fun acceptFolder(folder: SyncthingApi.PendingFolder, target: File) {
+        if (!Syncthing.hasAllFilesAccess(this)) {
+            Toast.makeText(this, "Allow all files access first (under Permissions).", Toast.LENGTH_LONG).show()
+            return
+        }
+        act {
+            target.mkdirs()
+            it.acceptFolder(folder.id, folder.label, target.absolutePath, folder.offeredBy)
+        }
+    }
+
+    private fun act(action: (SyncthingApi) -> Unit) {
+        worker.execute {
+            val result = runCatching { action(Syncthing.api(this)) }
+            main.post {
+                result.onFailure { Toast.makeText(this, it.message ?: "That didn't work.", Toast.LENGTH_LONG).show() }
+                refresh()
+            }
+        }
+    }
+
+    private fun copyId() {
+        val id = (Syncthing.state.value as? EngineState.Running)?.deviceId ?: return
+        val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Device ID", id))
+        Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show()
+    }
+
+    /** Rebuilds [section] only when [key] changes, so the 2 s refresh doesn't flicker or eat taps. */
+    private fun fill(section: LinearLayout, key: String, build: () -> Unit) {
+        if (section.tag == key) return
+        section.tag = key
+        section.removeAllViews()
+        build()
+    }
+
+    private fun safeName(label: String) =
+        label.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().trim('.').ifEmpty { "Folder" }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).roundToInt()
+
+    private fun section() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+    private fun text(s: String, size: Float = 15f) = TextView(this).apply {
+        text = s
+        textSize = size
+        setPadding(0, dp(4), 0, dp(4))
+    }
+
+    private fun muted(s: String) = text(s, 14f).apply { alpha = 0.7f }
+
+    private fun heading(s: String, size: Float = 17f) = text(s, size).apply {
+        setTypeface(typeface, Typeface.BOLD)
+        setPadding(0, dp(20), 0, dp(4))
+    }
+
+    private fun button(label: String, onClick: () -> Unit) = Button(this).apply {
+        text = label
+        isAllCaps = false
+        setOnClickListener { onClick() }
+    }
+
+    private fun buttons(vararg actions: Pair<String, () -> Unit>): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        for ((label, onClick) in actions) addView(button(label, onClick))
+    }
+}

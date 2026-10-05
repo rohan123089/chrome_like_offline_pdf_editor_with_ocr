@@ -11,8 +11,6 @@
     "dist:portable": "electron-builder --win portable",
     "build:app": "node scripts/ensure-build.cjs",
     "prepare:www": "node scripts/prepare-www.cjs",
-    "cap:sync": "npm run prepare:www && npx cap sync android && node scripts/android-network-config.cjs",
-    "android:add": "npm run prepare:www && npx cap add android && node scripts/android-network-config.cjs",
     "test": "node tests/run-all.cjs",
     "test:e2e": "node tests/electron-autosave-e2e.cjs && node tests/electron-find-notes-e2e.cjs && node tests/electron-home-file-ops-e2e.cjs",
     "test:node": "node -e \"process.env.PDF_EDITOR_SKIP_BROWSER_TESTS='1';require('./tests/run-all.cjs')\"",
@@ -93,9 +91,6 @@
   },
   "type": "commonjs",
   "devDependencies": {
-    "@capacitor/android": "^7.6.7",
-    "@capacitor/cli": "^7.6.7",
-    "@capacitor/core": "^7.6.7",
     "@huggingface/transformers": "^4.3.0",
     "@pdf-lib/fontkit": "^1.1.1",
     "dompurify": "^3.4.16",

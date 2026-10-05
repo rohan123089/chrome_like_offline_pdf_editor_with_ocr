@@ -14,9 +14,9 @@ export function desktopAiApi() {
 }
 
 /**
- * The Android app's page is https://localhost, so fetch to a PC's http:// Ollama is blocked as
- * mixed content. Capacitor's native HTTP has no such rule (cleartext is allowed by
- * scripts/android-network-config.cjs). It can't stream, so answers arrive in one piece.
+ * A Capacitor wrapper's page is https://localhost, so fetch to a PC's http:// Ollama is blocked as
+ * mixed content. Capacitor's native HTTP has no such rule when the wrapper allows cleartext. It
+ * can't stream, so answers arrive in one piece. Returns null everywhere else.
  */
 export function nativeHttpFor(url) {
   const cap = typeof window !== "undefined" ? window.Capacitor : null;
