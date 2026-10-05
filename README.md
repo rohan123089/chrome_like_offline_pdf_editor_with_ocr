@@ -1,7 +1,7 @@
 ## Status: 🟡 active
-_Last updated: 2026-09-02_
+_Last updated: 2026-10-04_
 
-**One-line:** Local/offline PDF editor — annotations, Google Drive sync, OCR, tablet-ready PWA shell. Code lives inside the vault deliberately (not `C:\Projects`) to avoid disturbing Cursor's working setup.
+**One-line:** Local/offline PDF editor — annotations, Google Drive sync, OCR. Windows desktop app (Electron) plus a native Android tablet app (Kotlin, `tablet/`). Code lives inside the vault deliberately (not `C:\Projects`) to avoid disturbing Cursor's working setup.
 
 **Built / working:**
 - (see the rest of this README below for the actual build/usage detail — this project already had
@@ -16,11 +16,6 @@ _Last updated: 2026-09-02_
 - Board infinite paper (v2) shipped: camera + free PDF objects + Save-as-PDF parity
 - Remaining single-doc: open centering, text typing layout, Obsidian open/Save
 
-**Not built / known issues:**
-- Relationship to the separate `Canvas PDF opener` (CanvasVault) project in `C:\Projects` is
-  flagged but not confirmed — they're structurally different tools, not the same project
-- Cursor↔vault bridge pattern (piloted on Shelf) not yet set up here
-
 **Next steps:**
 - [ ] Feel QA on packaged Electron (see `docs/qa-checklist.md` Board section)
 - [ ] Obsidian open/Save single-PDF track (reuse Electron overwrite helpers)
@@ -32,9 +27,34 @@ _Last updated: 2026-09-02_
 
 # Offline PDF Editor
 
-Local / offline PDF editor with annotations, Google Drive sync, OCR, and a tablet-ready PWA shell.
+Local / offline PDF editor with annotations, Google Drive sync and OCR, as a Windows desktop app and a native Android tablet app.
 
 **Repo:** https://github.com/rohan123089/chrome_like_offline_pdf_editor_with_ocr
+
+## Downloads
+
+There are two different apps, each with its own download page. The links never change; every build replaces the file on its page.
+
+### Tablet (Android)
+
+**[Tablet app (Android)](https://github.com/rohan123089/chrome_like_offline_pdf_editor_with_ocr/releases/tag/tablet-latest)**: file `PDF-Editor-Tablet-Android.apk`.
+
+1. Open that page on the tablet while signed into GitHub (the repo is private).
+2. Tap **PDF-Editor-Tablet-Android.apk** under Assets.
+3. Allow installs from this source if Android asks, then tap Install.
+
+Updates install over the top and keep the app's data. It's the native Kotlin app in [`tablet/`](tablet/README.md), built by the **Build tablet app** workflow on every push that touches `tablet/`.
+
+### Desktop (Windows)
+
+**[Desktop app (Windows)](https://github.com/rohan123089/chrome_like_offline_pdf_editor_with_ocr/releases/tag/desktop-latest)**: file `PDF-Editor-Desktop-Windows-Setup.exe`.
+
+1. Download **PDF-Editor-Desktop-Windows-Setup.exe** and run it.
+2. The installer isn't code-signed, so SmartScreen warns the first time: **More info**, then **Run anyway**.
+
+That's for other Windows machines. On your own PC, keep using `Open PDF Editor.bat` / `npm run build:app` (below); installing the Setup there too would add a second copy that competes for `.pdf` files.
+
+The older releases titled **Old web app (retired) 1.0.x** are the retired web-shell APK and no longer have downloads.
 
 ## Quick start (from GitHub)
 
@@ -65,27 +85,17 @@ npm install
 npm run web
 ```
 
-### Phone / tablet — install from GitHub
+### Phone / tablet
 
-Two install paths (both automated on push to `main`):
+On an Android tablet, install the native app from [Downloads](#downloads).
 
-#### 1) APK (recommended on Android tablets)
-
-1. Open **[Releases](https://github.com/rohan123089/chrome_like_offline_pdf_editor_with_ocr/releases)** on the tablet (sign into GitHub if the repo is private)
-2. Tap **Offline-PDF-Editor.apk** → install (allow “unknown apps” / this browser if asked)
-3. Or: GitHub → Actions → **Build APK** → **Run workflow**
-
-Drive sync still works inside the APK once you Connect Drive.
-
-#### 2) PWA (browser → Add to Home screen)
-
-After Pages is live:
+The web version can also be installed as a PWA (browser → Add to Home screen) once Pages is live:
 
 `https://rohan123089.github.io/chrome_like_offline_pdf_editor_with_ocr/`
 
 Chrome/Edge on Android: open that URL → menu → **Install app** / **Add to Home screen**.
 
-> **Private repo note:** Pages was enabled in workflow files, but this repo’s Free plan **cannot** host GitHub Pages while private (API: plan does not support Pages). To get the PWA install URL: make the repo **public**, or upgrade to Pro. Until then, use the **APK** from Releases.
+> **Private repo note:** Pages was enabled in workflow files, but this repo’s Free plan **cannot** host GitHub Pages while private (API: plan does not support Pages). To get the PWA install URL: make the repo **public**, or upgrade to Pro. Until then, use the tablet app from [Downloads](#downloads).
 
 You do **not** need a custom host for Drive sync — PDFs live in your Drive folder either way. See [docs/cloud-sync-setup.md](docs/cloud-sync-setup.md) for OAuth origins / redirect URIs (add the Pages URL if you use the PWA).
 
@@ -99,8 +109,7 @@ You do **not** need a custom host for Drive sync — PDFs live in your Drive fol
 | `npm start` | Electron against current source (dev only; not what `.pdf` opens) |
 | `npm run web` | Serve static app on port 8080 |
 | `npm run dist` | Build Windows installer + unpacked exe |
-| `npm run prepare:www` | Copy static app into `www/` (Capacitor / Pages) |
-| `npm run cap:sync` | Prepare www + sync Capacitor Android project |
+| `npm run prepare:www` | Copy static app into `www/` (GitHub Pages) |
 | `npm test` | Run in-browser test suites |
 
 ## Google Drive sync
@@ -132,7 +141,7 @@ Open, drop, or use **More → Convert → HTML → PDF** with `.html` / `.htm` f
 
 Change the engine any time from **Using: … · Change** or **AI settings** in the panel. **Auto** tries Ollama, then a downloaded built-in model, then Quick, and never uses Online AI unless you pick it. On desktop, online keys are encrypted with the OS keychain (`safeStorage`) and requests go through the main process.
 
-**Ollama on a PC from a tablet:** AI settings → Ollama → *Use Ollama running on another computer* has the setup steps (`OLLAMA_HOST=0.0.0.0`, a private-network firewall rule) and the warning that Ollama has no password. The Android app reaches `http://` addresses through Capacitor's native HTTP (answers arrive in one piece rather than streaming); `scripts/android-network-config.cjs` allows that cleartext traffic and runs after `cap add` / `cap sync` locally and in CI.
+**Ollama on a PC from a tablet:** AI settings → Ollama → *Use Ollama running on another computer* has the setup steps (`OLLAMA_HOST=0.0.0.0`, a private-network firewall rule) and the warning that Ollama has no password.
 
 ## Study mode
 

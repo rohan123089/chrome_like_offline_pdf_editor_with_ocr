@@ -1,7 +1,7 @@
 # Deploys the PWA shell to GitHub Pages (HTTPS required for Install app).
 #
 # Private repos need GitHub Pro for Pages. If enable fails, either upgrade
-# or make the repo public — the APK release workflow still works either way.
+# or make the repo public — the tablet and desktop download workflows still work either way.
 
 name: Deploy PWA to Pages
 
