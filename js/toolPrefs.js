@@ -1,9 +1,12 @@
 /**
  * Drawing-tool settings that survive closing the app: each ink role's color and size, the
  * eraser, per-role color palettes, saved pens (favorites) and the last tool.
- * Roles: "draw" (pen and shapes), "highlight", "text" (text box, note, change text).
+ * Roles: "draw" (pen and shapes), "highlight", "text" (text box, note, change text), and
+ * "markup" (the highlighter's underline/strikethrough/squiggly modes; `markup` picks the mode).
  * Sizes are on-screen px for draw/highlight and pt for text, like the toolbar size box.
  */
+
+import { normalizeMarkupKind } from "./core/textMarkup.js";
 
 export const STORAGE_KEY = "pdfEditor.toolPrefs";
 
@@ -15,7 +18,8 @@ export const COLOR_GRID = [
   ["#991b1b", "#9a3412", "#854d0e", "#3f6212", "#166534", "#155e75", "#1e3a8a", "#4c1d95", "#9d174d", "#111827"],
 ];
 
-export const ROLES = ["draw", "highlight", "text"];
+/** "markup" is the highlighter tool's underline/strikethrough/squiggly color. */
+export const ROLES = ["draw", "highlight", "text", "markup"];
 export const PEN_WIDTHS = [1, 2, 3, 5, 8];
 export const HIGHLIGHT_WIDTHS = [8, 14, 20, 28];
 export const ERASER_MIN = 4;
@@ -30,14 +34,16 @@ const SIZE_LIMITS = { draw: [1, 96], highlight: [2, 96], text: [4, 96] };
 export function defaultToolPrefs() {
   return {
     tool: "select",
-    colors: { draw: "#111827", highlight: "#fff200", text: "#111827" },
+    colors: { draw: "#111827", highlight: "#fff200", text: "#111827", markup: "#dc2626" },
     sizes: { draw: 3, highlight: 14, text: 16 },
     eraserSize: 10,
     eraserMode: "stroke",
+    markup: "highlight",
     palettes: {
       draw: ["#111827", "#2563eb", "#dc2626", "#16a34a", "#9333ea", "#f59e0b"],
       highlight: ["#fff200", "#a3e635", "#67e8f9", "#f9a8d4", "#fdba74"],
       text: ["#111827", "#2563eb", "#dc2626", "#16a34a"],
+      markup: ["#dc2626", "#2563eb", "#16a34a", "#111827", "#9333ea"],
     },
     favorites: [],
   };
@@ -94,12 +100,13 @@ export function normalizeToolPrefs(raw) {
     sizes: {},
     eraserSize: Number.isFinite(Number(o.eraserSize)) ? clamp(Math.round(Number(o.eraserSize)), ERASER_MIN, ERASER_MAX) : d.eraserSize,
     eraserMode: o.eraserMode === "partial" ? "partial" : "stroke",
+    markup: normalizeMarkupKind(o.markup),
     palettes: {},
     favorites: [],
   };
   for (const role of ROLES) {
     prefs.colors[role] = normalizeHex(o.colors?.[role]) || d.colors[role];
-    prefs.sizes[role] = cleanSize(role, o.sizes?.[role], d.sizes[role]);
+    if (SIZE_LIMITS[role]) prefs.sizes[role] = cleanSize(role, o.sizes?.[role], d.sizes[role]);
     prefs.palettes[role] = cleanPalette(o.palettes?.[role], d.palettes[role]);
   }
   const seen = new Set();

@@ -541,6 +541,15 @@ export function jumpChip({ label, sub, icon = "doc", thumbUrl = "", style = null
   );
 }
 
+/** Keep only the chips that fit on the row's first line; the rest get `hidden` so keyboard nav skips them. */
+export function fitSingleRow(row) {
+  const items = [...row.children];
+  for (const item of items) item.hidden = false;
+  const top = items[0]?.offsetTop;
+  if (top == null) return;
+  for (const item of items) item.hidden = item.offsetTop > top;
+}
+
 /** Text snippet with the query words marked. `segments`: [{ text, hit }] */
 export function snippetEl(segments, cls = "homeSnippet") {
   return el("span", { class: cls }, (segments || []).map((s) => (s.hit ? el("mark", { text: s.text }) : s.text)));

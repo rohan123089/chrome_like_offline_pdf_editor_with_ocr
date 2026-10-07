@@ -35,6 +35,10 @@ const NODE_SUITES = [
   { name: "note-files", file: "tests/note-files-tests.mjs" },
   { name: "find-text", file: "tests/find-text-tests.mjs" },
   { name: "tool-prefs", file: "tests/tool-prefs-tests.mjs" },
+  { name: "edit-bar-layout", file: "tests/edit-bar-layout-tests.mjs" },
+  { name: "print-pdf", file: "tests/print-pdf-tests.mjs" },
+  { name: "text-markup", file: "tests/text-markup-tests.mjs" },
+  { name: "outline-tree", file: "tests/outline-tree-tests.mjs" },
   { name: "annot-pdf", file: "tests/annot-pdf-tests.mjs" },
   { name: "save-controller", file: "tests/save-controller-tests.mjs" },
   { name: "file-save", file: "tests/file-save-tests.mjs" },
@@ -53,6 +57,7 @@ const SUITES = [
   { name: "sticker-redact", path: "/tests/sticker-redact-tests.html", timeoutMs: 30000 },
   { name: "text-edit", path: "/tests/text-edit-tests.html", timeoutMs: 90000 },
   { name: "page-edit", path: "/tests/page-edit-tests.html", timeoutMs: 90000 },
+  { name: "bookmarks", path: "/tests/bookmark-tests.html", timeoutMs: 90000 },
   { name: "sidebar", path: "/tests/sidebar-tests.html", timeoutMs: 180000 },
 ];
 

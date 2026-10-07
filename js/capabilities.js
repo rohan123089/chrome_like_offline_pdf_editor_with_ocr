@@ -119,10 +119,7 @@ export function applyCapabilityUi() {
     if (!defaultCap.available) setDefault.title = defaultCap.reason;
   }
   if (saveAs) {
-    // Always visible: without file access it downloads a copy instead.
-    saveAs.style.display = "";
-    saveAs.disabled = false;
-    saveAs.textContent = "Save";
+    // Without file access, Save downloads a copy instead. The File menu enables it only while a doc is open.
     saveAs.title = saveAsCap.available
       ? "Save edits into the opened PDF (Ctrl+S)"
       : `${saveAsCap.reason || "This browser can't write files"} — Save downloads a copy.`;

@@ -73,6 +73,7 @@ export {
   clearPageSlot,
   blitThumbToShell,
   renderPageIntoShell,
+  fillTextLayer,
 } from "./pageRenderer.js";
 
 // --- Virtualization ---

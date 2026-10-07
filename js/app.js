@@ -21,6 +21,9 @@ import { createFindBar } from "./find/findBar.js";
 import { createPdfFind } from "./find/pdfFind.js";
 import { createDocTabs } from "./docTabs.js";
 import { initTopBar, flashStatus } from "./topBar.js";
+import { initEditBar, placeNearBar } from "./editBar.js";
+import { printPages, renderPagesForPrint } from "./core/printPdf.js";
+import { DEFAULT_MARKUP_COLOR, MARKUP_LABELS, isLineMarkup, markupKind, markupSvg, normalizeMarkupKind } from "./core/textMarkup.js";
 import { resizedBox } from "./core/boxResize.js";
 import {
   loadToolPrefs,
@@ -130,7 +133,7 @@ import {
   addPdfBytes,
 } from "./board/boardController.js";
 import { initDeviceProfile, onDeviceProfileChange, getDeviceProfile } from "./deviceProfile.js";
-import { applyCapabilityUi, confirmHeavyIfNeeded } from "./capabilities.js";
+import { applyCapabilityUi, confirmHeavyIfNeeded, getCapability } from "./capabilities.js";
 import {
   notePenActivity,
   notePenPointerDown,
@@ -217,6 +220,7 @@ import {
   createPageShell,
   resizePageShell,
   renderPageIntoShell,
+  fillTextLayer,
   clearPageSlot,
   blitThumbToShell,
   computePreviewRenderScale,
@@ -231,8 +235,10 @@ import {
   centerViewerOnOpen as centerViewerOnOpenCore,
   getVisiblePage as getVisiblePageCore,
   planOpenRecenter,
-  buildOutline as buildOutlineCore,
+  resolveOutlineDestPage,
 } from "./viewerCore/index.js";
+import { cloneOutline, normalizeOutline, outlineFromPdfJs, remapBookmarkPages } from "./core/outlineTree.js";
+import { createOutlineEditor } from "./outlineEditor.js";
 
 const SIDEBAR_PREF_KEY = "pdfEditor.sidebarOpen";
 
@@ -292,6 +298,12 @@ const state = {
   libraryVisible: true,
   /** Home folder the open PDF came from: { rootId, rel } (drives Drive path tags). */
   homeSource: null,
+  /**
+   * Bookmarks shown in the Outline tab (core/outlineTree.js). `dirty` once edited: saves then
+   * replace the file's outline with `items`. `gen` is the openGeneration they belong to.
+   * @type {{ items: object[], dirty: boolean, gen: number } | null}
+   */
+  outline: null,
 };
 /** Bumped on every open; async open/load steps bail out when it changes under them. */
 let openGeneration = 0;
@@ -454,6 +466,7 @@ const toolOptionsUi = createToolOptionsUi({
   getPrefs: () => toolPrefs,
   getTool: () => state.tool,
   getColor: (role) => toolColor(role),
+  getTextSelected: () => Boolean(selectedTextBox()) && !isBoardMode(),
   actions: {
     setColor: (role, color) => setRoleColor(role, color),
     setSize: (role, size) => setRoleSize(role, size),
@@ -494,8 +507,27 @@ const toolOptionsUi = createToolOptionsUi({
       persistToolPrefs();
       syncEraserCursor();
     },
+    setMarkup: (kind) => {
+      toolPrefs = { ...toolPrefs, markup: normalizeMarkupKind(kind) };
+      persistToolPrefs();
+      toolOptionsUi.render();
+      status(highlightToolHint());
+    },
   },
 });
+
+/** The highlighter's current text mark: "highlight", "underline", "strikeout" or "squiggly". */
+function currentMarkup() {
+  return normalizeMarkupKind(toolPrefs.markup);
+}
+
+function highlightToolHint() {
+  const kind = currentMarkup();
+  if (kind === "highlight") {
+    return "Highlight: drag across words to highlight text, or draw freely anywhere else (pen, touch, or Alt+drag always draws).";
+  }
+  return `${MARKUP_LABELS[kind]}: drag across words to mark them, or draw a line freely anywhere else (pen, touch, or Alt+drag always draws).`;
+}
 
 /** viewerCore host — DOM hooks; chrome side-effects via onPageChange. */
 const viewerHost = createViewerHost({
@@ -746,15 +778,45 @@ function wirePageOverlay(overlay, pageNumber) {
   }
 }
 
-function buildTextSpan(item, viewportCss) {
+const spanBaselineByFamily = new Map();
+
+/**
+ * Where a text-layer span's baseline sits below its top, in ems, for the stand-in font the
+ * browser actually draws it with. Placing spans by this (not the PDF font's ascent) makes the
+ * selection boxes, and so highlights and underlines, line up with the painted glyphs.
+ */
+function spanBaselineRatio(family) {
+  if (spanBaselineByFamily.has(family)) return spanBaselineByFamily.get(family);
+  const probe = document.createElement("div");
+  probe.style.cssText = `position:absolute;left:-9999px;top:0;visibility:hidden;white-space:pre;font-size:100px;line-height:1;font-family:${family}`;
+  const mark = document.createElement("span");
+  mark.style.cssText = "display:inline-block;width:0;height:0;vertical-align:baseline";
+  probe.append("Hg", mark);
+  document.body.append(probe);
+  const measured = (mark.getBoundingClientRect().top - probe.getBoundingClientRect().top) / 100;
+  probe.remove();
+  const ratio = measured > 0.5 && measured < 1.3 ? measured : 0.9;
+  spanBaselineByFamily.set(family, ratio);
+  return ratio;
+}
+
+/** One selectable run of text, placed so its baseline matches the PDF's. */
+function buildTextSpan(item, viewportCss, styles = null) {
   const tx = pdfjsLib.Util.transform(viewportCss.transform, item.transform);
+  const style = styles?.[item.fontName];
+  const fontHeight = Math.hypot(tx[2], tx[3]) || 1;
+  const family = style?.fontFamily || "sans-serif";
+  const ascent = fontHeight * spanBaselineRatio(family);
+  let angle = Math.atan2(tx[1], tx[0]);
+  if (style?.vertical) angle += Math.PI / 2;
   const span = document.createElement("span");
   span.textContent = item.str;
-  span.style.left = `${tx[4]}px`;
-  span.style.top = `${tx[5] - tx[3]}px`;
-  span.style.fontSize = `${Math.abs(tx[3])}px`;
-  span.style.fontFamily = item.fontName || "sans-serif";
-  span.style.transform = `scaleX(${tx[0] / Math.abs(tx[3] || 1)})`;
+  span.style.left = `${angle ? tx[4] + ascent * Math.sin(angle) : tx[4]}px`;
+  span.style.top = `${angle ? tx[5] - ascent * Math.cos(angle) : tx[5] - ascent}px`;
+  span.style.fontSize = `${fontHeight}px`;
+  span.style.fontFamily = family;
+  const stretch = Math.hypot(tx[0], tx[1]) / fontHeight;
+  span.style.transform = `${angle ? `rotate(${angle}rad) ` : ""}scaleX(${stretch})`;
   return span;
 }
 
@@ -803,6 +865,8 @@ function ensurePageVirtualizer() {
       }
       if (!isCurrent()) return;
       if (isPdfiumPaintActive()) {
+        // Spans from the old zoom would sit in the wrong place until the full pass rebuilds them.
+        shell.querySelector(".textLayer")?.replaceChildren();
         await paintPdfiumTiles([pageNumber], "preview");
         return;
       }
@@ -840,6 +904,12 @@ function ensurePageVirtualizer() {
         if (!isCurrent()) return;
         renderAnnotations();
         applyPointerMode();
+        // Pdfium paints the pixels; pdf.js still supplies the selectable text on top.
+        try {
+          await fillTextLayer({ pdfDoc: state.pdfDoc, shell, scale: state.zoom, rotation: state.rotation, pageNumber, buildTextSpan, isCurrent });
+        } catch (error) {
+          console.warn("Text layer failed", error);
+        }
         return;
       }
       const dpr = resolveRenderDpr(window.devicePixelRatio || 1, getDeviceProfile());
@@ -928,11 +998,17 @@ function status(message) {
   flashStatus(message);
 }
 
+/** `has-doc` on <body> shows the edit bar, file name, zoom and save; Home and empty windows hide them. */
+function syncDocChrome() {
+  document.body.classList.toggle("has-doc", Boolean(state.pdfDoc) || isBoardMode());
+}
+
 function updateFileNameLabel() {
+  syncDocChrome();
   const el = $("fileNameLabel");
   if (!el) return;
-  el.textContent = state.pdfName || "Untitled.pdf";
-  el.title = state.pdfName || "Untitled.pdf";
+  el.textContent = state.pdfName || "";
+  el.title = state.pdfName || "";
 }
 
 function syncInkSizeLabel() {
@@ -1054,7 +1130,13 @@ function writeAnnotationJournal({ pendingDisk = docSave.dirty } = {}) {
   // the swap-in writes the journal once both agree.
   if (!state.docId || !state.pdfBytes || isBoardMode() || pageStructurePending) return;
   try {
-    writeNotes(state.docId, { ...buildProjectData(), pendingDisk, journaledAt: new Date().toISOString() });
+    const outline = outlineForFile();
+    writeNotes(state.docId, {
+      ...buildProjectData(),
+      ...(outline ? { outline } : {}),
+      pendingDisk,
+      journaledAt: new Date().toISOString(),
+    });
   } catch (error) {
     console.warn("Annotation journal write failed", error);
   }
@@ -1203,7 +1285,7 @@ function noteAnnotationsChanged() {
 
 /** Focus moving into editor chrome (toolbar, mini-toolbar, menus) is not "leaving" a text box. */
 function isEditorChromeTarget(node) {
-  return Boolean(node?.closest?.("#toolbar, .annMini, #moreMenu, #toolsMenu, #viewMenu, #undoToast, #toolOptions, #colorPickerPop, #swatchMenu"));
+  return Boolean(node?.closest?.("#toolbar, #editBar, #editBarPalette, .annMini, #moreMenu, #toolsMenu, #zoomMenu, #shapeMenu, #undoToast, #toolOptions, #colorPickerPop, #swatchMenu"));
 }
 
 function isTypingTarget(node) {
@@ -1335,6 +1417,27 @@ function annNode(id) {
   return id ? pagesEl?.querySelector(`.ann[data-id="${CSS.escape(String(id))}"]`) || null : null;
 }
 
+/** A highlight is a tinted box; an underline/strikethrough/squiggly is a line drawn inside the box. */
+function paintHighlightEl(el, annotation) {
+  el.querySelector(":scope > .markupLine")?.remove();
+  if (isLineMarkup(annotation)) {
+    el.classList.add("markup");
+    el.style.background = "transparent";
+    el.style.opacity = String(annotation.opacity ?? 1);
+    const tpl = document.createElement("template");
+    tpl.innerHTML = markupSvg(markupKind(annotation), annotation.w, annotation.h, annotation.color || DEFAULT_MARKUP_COLOR);
+    const svg = tpl.content.firstElementChild;
+    if (svg) {
+      svg.classList.add("markupLine");
+      el.prepend(svg);
+    }
+    return;
+  }
+  el.classList.remove("markup");
+  el.style.background = annotation.color || "#fff200";
+  el.style.opacity = String(annotation.opacity ?? 0.38);
+}
+
 /** Restyle one mounted annotation without a full re-render (keeps caret, open color picker, etc.). */
 function refreshAnnotationNode(annotation) {
   const el = annNode(annotation.id);
@@ -1349,7 +1452,7 @@ function refreshAnnotationNode(annotation) {
     return true;
   }
   if (annotation.type === "highlight") {
-    el.style.background = annotation.color || "#fff200";
+    paintHighlightEl(el, annotation);
     resign();
     return true;
   }
@@ -1422,11 +1525,16 @@ function setPressed(btn, on) {
 }
 
 /** Toolbar reflects the selection: delete enabled, text controls shown and showing its style. */
+let paletteShowsTextBox = false;
 function syncSelectionChrome() {
   const ann = findAnnotation(state.selectedId);
   const textSel = Boolean(ann && TEXT_BOX_TYPES.has(ann.type));
   const textTool = state.tool === "text" || state.tool === "note" || state.tool === "changetext";
   document.body.classList.toggle("text-ann-selected", textSel && !isBoardMode());
+  if (paletteShowsTextBox !== (textSel && !isBoardMode())) {
+    paletteShowsTextBox = textSel && !isBoardMode();
+    toolOptionsUi.render();
+  }
   document.body.classList.toggle("text-style-active", (textSel || textTool) && !isBoardMode());
   const del = $("deleteBtn");
   if (del) del.disabled = !isBoardMode() && !ann;
@@ -1492,7 +1600,12 @@ const ANN_LABELS = {
 function deleteAnnotationById(id) {
   const ann = findAnnotation(id);
   if (!ann) return false;
-  const label = ann.type === "drawing" && ann.shape ? "shape" : ANN_LABELS[ann.type] || "item";
+  const label =
+    ann.type === "drawing" && ann.shape
+      ? "shape"
+      : isLineMarkup(ann)
+        ? MARKUP_LABELS[markupKind(ann)].toLowerCase()
+        : ANN_LABELS[ann.type] || "item";
   textBurst = { id: null, at: 0 };
   executeCommand({ type: "removeById", id });
   schedulePersistSession();
@@ -1550,7 +1663,13 @@ function buildAnnMiniToolbar(overlay, annotation, layout) {
   };
   if (colorable) {
     // Same palettes as the tool settings line: highlighter colors for highlights, text colors for boxes.
-    const role = textual ? "text" : annotation.type === "highlight" || annotation.highlighter ? "highlight" : "draw";
+    const role = textual
+      ? "text"
+      : isLineMarkup(annotation)
+        ? "markup"
+        : annotation.type === "highlight" || annotation.highlighter
+          ? "highlight"
+          : "draw";
     const current = String(annotation.color || "").toLowerCase();
     for (const c of toolPrefs.palettes[role].slice(0, 8)) {
       bar.append(
@@ -1568,7 +1687,7 @@ function buildAnnMiniToolbar(overlay, annotation, layout) {
     color.type = "color";
     color.title = "Color";
     color.setAttribute("aria-label", "Color");
-    color.value = hexColorOr(annotation.color, annotation.type === "highlight" ? "#fff200" : "#111827");
+    color.value = hexColorOr(annotation.color, isLineMarkup(annotation) ? DEFAULT_MARKUP_COLOR : annotation.type === "highlight" ? "#fff200" : "#111827");
     color.addEventListener("input", () => applyStyleToSelected({ color: color.value }, { id }));
     color.addEventListener("change", () => {
       applyStyleToSelected({ color: color.value }, { id });
@@ -1681,6 +1800,7 @@ async function resetForNewPdf() {
   destroyPageVirtualizer();
   const prevDoc = state.pdfDoc;
   state.pdfDoc = null;
+  syncDocChrome();
   const teardown = destroyViewerBackend();
   try {
     prevDoc?.destroy?.();
@@ -1729,12 +1849,8 @@ function setShapeMenuOpen(open) {
       item.classList.toggle("active", on);
       item.setAttribute("aria-checked", on ? "true" : "false");
     });
-    menu.hidden = false;
     const anchor = btn.closest("#toolsMenu") ? $("toolsMoreBtn") || btn : btn;
-    const r = anchor.getBoundingClientRect();
-    const left = Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8));
-    menu.style.left = `${left}px`;
-    menu.style.top = `${r.bottom + 6}px`;
+    placeNearBar(menu, anchor);
   } else {
     menu.hidden = true;
   }
@@ -1837,10 +1953,7 @@ function applyToolbarPins() {
 }
 
 function positionPopover(menu, anchor) {
-  const r = anchor.getBoundingClientRect();
-  menu.style.maxHeight = `${Math.max(160, window.innerHeight - r.bottom - 16)}px`;
-  menu.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8))}px`;
-  menu.style.top = `${r.bottom + 6}px`;
+  placeNearBar(menu, anchor);
 }
 
 function renderToolsCustomizeList() {
@@ -1884,7 +1997,7 @@ function setToolsMenuOpen(open) {
   const btn = $("toolsMoreBtn");
   if (!menu || !btn) return;
   if (open) {
-    setViewMenuOpen(false);
+    setZoomMenuOpen(false);
     setShapeMenuOpen(false);
     setMoreMenuOpen(false);
     menu.hidden = false;
@@ -1896,9 +2009,9 @@ function setToolsMenuOpen(open) {
   btn.setAttribute("aria-expanded", open ? "true" : "false");
 }
 
-function setViewMenuOpen(open) {
-  const menu = $("viewMenu");
-  const btn = $("viewMenuBtn");
+function setZoomMenuOpen(open) {
+  const menu = $("zoomMenu");
+  const btn = $("zoomMenuBtn");
   if (!menu || !btn) return;
   if (open) {
     setToolsMenuOpen(false);
@@ -1940,7 +2053,7 @@ function setCurrentTool(tool, { quiet = false } = {}) {
   } else if (tool === "shape") {
     status("Shapes: pick a shape, then drag on the page. Hold Shift to keep it straight or even.");
   } else if (tool === "highlight") {
-    status("Highlight: drag across words to highlight text, or draw freely anywhere else (pen, touch, or Alt+drag always draws).");
+    status(highlightToolHint());
   } else if (tool === "changetext") {
     status("Change Text: select PDF words, then release to cover & edit them.");
   } else if (tool === "redact") {
@@ -2356,8 +2469,7 @@ function renderAnnotations() {
         (state.tool === "select" || state.tool === "text" || state.tool === "note" || state.tool === "changetext");
       mountAnnTextBody(el, annotation, layout, { canEdit: textEditable, trimOnBlur: true });
     } else if (layout.type === "highlight") {
-      el.style.background = layout.color || "#fff200";
-      el.style.opacity = String(layout.opacity ?? 0.38);
+      paintHighlightEl(el, annotation);
       // Highlights must stay clickable for erase/select; stay out of the way during text highlight.
       el.style.pointerEvents = state.tool === "highlight" || state.tool === "changetext" ? "none" : "auto";
     } else if (layout.type === "drawing" && layout.highlighter) {
@@ -2957,6 +3069,7 @@ function capturePageState() {
     redo: state.redoStack.slice(),
     pageTextCache: state.pageTextCache.map((t) => ({ ...t })),
     basePageSizes: state.basePageSizes.map((s) => ({ ...s })),
+    outline: state.outline ? { ...state.outline, items: cloneOutline(state.outline.items) } : null,
     pids: [...(pagesEl?.querySelectorAll(".pageShell") || [])].map(shellPid),
     deck: deck
       ? { covered: [...(deck.covered || [])], pageCount: deck.pageCount, pages: deck.questions.map((q) => [q.id, q.sourcePage]) }
@@ -2972,6 +3085,12 @@ function restoreDeckPages(saved) {
   const byId = new Map(saved.pages);
   for (const q of deck.questions) if (byId.has(q.id)) q.sourcePage = byId.get(q.id);
   studyStore.markDirty();
+}
+
+function restoreOutlineSnapshot(saved) {
+  if (!saved || saved.gen !== openGeneration) return;
+  state.outline = saved;
+  outlineEditor.render();
 }
 
 function rectsOf(elements, within) {
@@ -3147,6 +3266,10 @@ function remapPageState(plan) {
   state.history = state.history.map(remapList);
   state.redoStack = state.redoStack.map(remapList);
   if (state.selectedId && !state.annotations.some((a) => a.id === state.selectedId)) state.selectedId = null;
+  if (state.outline?.dirty && state.outline.gen === openGeneration) {
+    state.outline = { ...state.outline, items: remapBookmarkPages(state.outline.items, map, state.basePageSizes.length) };
+    outlineEditor.render();
+  }
 
   const turns = new Map();
   plan.forEach((e, i) => {
@@ -3299,6 +3422,7 @@ async function revertPageEdits(error) {
     state.history = snap.history;
     state.redoStack = snap.redo;
     restoreDeckPages(snap.deck);
+    restoreOutlineSnapshot(snap.outline);
     state.pdfBytes = snap.bytes;
     try {
       await loadPdf(snap.bytes, state.pdfPassword);
@@ -3344,6 +3468,7 @@ async function restorePageState(snap) {
   state.redoStack = snap.redo;
   state.pageTextCache = snap.pageTextCache;
   restoreDeckPages(snap.deck);
+  restoreOutlineSnapshot(snap.outline);
   docOpsSelected.clear();
   docOpsOrder = [...Array(plan.length).keys()];
   state.pdfBytes = snap.bytes;
@@ -3926,6 +4051,11 @@ function addHighlightsFromSelection() {
   const rects = [...range.getClientRects()].filter((r) => r.width > 2 && r.height > 2);
   if (!rects.length) return false;
   const z = Math.max(state.zoom, 0.01);
+  const kind = currentMarkup();
+  const style =
+    kind === "highlight"
+      ? { color: toolColor("highlight"), opacity: 0.35 }
+      : { markup: kind, color: toolColor("markup") || DEFAULT_MARKUP_COLOR, opacity: 1 };
   const additions = [];
   for (const rect of rects) {
     const shell = document.elementFromPoint(rect.left + 1, rect.top + 1)?.closest(".pageShell");
@@ -3941,8 +4071,7 @@ function addHighlightsFromSelection() {
         y: (rect.top - shellRect.top) / z,
         w: rect.width / z,
         h: rect.height / z,
-        color: toolColor("highlight"),
-        opacity: 0.35,
+        ...style,
       }),
     );
   }
@@ -4279,16 +4408,11 @@ function handleHighlightDown(event, page, overlay, textLayer) {
   }
   const id = uid();
   const start = pageInkPointFromEvent(event, overlay);
-  const stroke = layoutToPage(resolveDrawStrokeSize("highlight"), state.zoom);
-  const base = {
-    id,
-    type: "drawing",
-    highlighter: true,
-    page,
-    color: toolColor("highlight"),
-    opacity: 0.38,
-    stroke,
-  };
+  const lineMode = currentMarkup() !== "highlight";
+  const stroke = layoutToPage(lineMode ? 2 : resolveDrawStrokeSize("highlight"), state.zoom);
+  const base = lineMode
+    ? { id, type: "drawing", page, color: toolColor("markup") || DEFAULT_MARKUP_COLOR, stroke }
+    : { id, type: "drawing", highlighter: true, page, color: toolColor("highlight"), opacity: 0.38, stroke };
   executeCommand({
     type: "add",
     annotation: { ...base, points: [start], ...drawingBounds({ stroke, points: [start] }) },
@@ -4678,17 +4802,116 @@ function upsertOcrText(pageNumber, ocrText) {
   if (loc) addOcrText(loc.root.id, loc.rel, pageNumber, ocrText).catch(() => {});
 }
 
-async function buildOutline() {
-  try {
-    await buildOutlineCore({
-      pdfDoc: state.pdfDoc,
-      containerEl: outlineEl,
-      onNavigate: (page) => scrollToPage(page),
-      onNavigateError: (message) => status(message),
+/* ---------- Bookmarks (Outline tab) ---------- */
+
+function outlineEditable() {
+  return Boolean(state.pdfDoc && state.pdfBytes && !isBoardMode());
+}
+
+function currentOutlineItems() {
+  if (!state.pdfDoc || isBoardMode()) return null;
+  return state.outline?.gen === openGeneration ? state.outline.items : [];
+}
+
+/** Edited bookmarks to write into the file, or null to keep the file's own outline. */
+function outlineForFile() {
+  return state.outline?.dirty && state.outline.gen === openGeneration ? state.outline.items : null;
+}
+
+function bookmarkTitleSuggestion(page) {
+  const sel = window.getSelection?.();
+  const text = sel && !sel.isCollapsed && pagesEl.contains(sel.anchorNode) ? sel.toString().replace(/\s+/g, " ").trim() : "";
+  if (text) return text.length > 90 ? `${text.slice(0, 87).trimEnd()}…` : text;
+  return `Page ${page}`;
+}
+
+async function bookmarkPage(node) {
+  if (node.page) return node.page;
+  if (node.dest == null || !state.pdfDoc) return null;
+  return resolveOutlineDestPage(state.pdfDoc, node.dest);
+}
+
+function commitOutline(items, undoLabel = "") {
+  if (!state.outline || state.outline.gen !== openGeneration) return;
+  const before = state.outline;
+  state.outline = { ...before, items, dirty: true };
+  outlineEditor.render();
+  markDirty();
+  if (undoLabel) {
+    showUndoToast(undoLabel, () => {
+      if (state.outline?.gen !== before.gen) return;
+      state.outline = { ...before, dirty: true };
+      outlineEditor.render();
+      markDirty();
     });
+  }
+}
+
+const outlineEditor = createOutlineEditor({
+  container: outlineEl,
+  getItems: currentOutlineItems,
+  canEdit: outlineEditable,
+  commit: commitOutline,
+  setView: (items) => {
+    if (state.outline?.gen !== openGeneration) return;
+    state.outline = { ...state.outline, items };
+    outlineEditor.render();
+  },
+  navigate: async (node) => {
+    const page = await bookmarkPage(node).catch(() => null);
+    if (page) scrollToPage(page);
+    else if (node.url) status(`This bookmark is a web link: ${node.url}`);
+    else status("Could not navigate to outline item.");
+  },
+  currentPage: () => Number(getVisiblePage()) || 1,
+  defaultTitle: bookmarkTitleSuggestion,
+  pageOf: (node) => bookmarkPage(node).catch(() => null),
+  status,
+});
+
+/** Bookmarks from the file, unless this document's were edited (then they stay as edited). */
+async function buildOutline() {
+  const gen = openGeneration;
+  try {
+    if (state.outline?.gen !== gen) outlineEditor.reset();
+    if (state.pdfDoc && !isBoardMode() && !(state.outline?.dirty && state.outline.gen === gen)) {
+      const doc = state.pdfDoc;
+      let raw = [];
+      try {
+        raw = (await doc.getOutline()) || [];
+      } catch {
+        raw = [];
+      }
+      if (gen !== openGeneration || doc !== state.pdfDoc) return;
+      if (!(state.outline?.dirty && state.outline.gen === gen)) {
+        const open = new Map();
+        if (state.outline?.gen === gen) {
+          // Keep what the user expanded or collapsed when the same outline is re-read after a page edit.
+          const walk = (list, path) => list.forEach((n, i) => (open.set(`${path}${i}`, n.open), walk(n.items, `${path}${i}.`)));
+          walk(state.outline.items, "");
+        }
+        const items = outlineFromPdfJs(raw);
+        if (open.size) {
+          const walk = (list, path) => list.forEach((n, i) => {
+            if (open.has(`${path}${i}`)) n.open = open.get(`${path}${i}`);
+            walk(n.items, `${path}${i}.`);
+          });
+          walk(items, "");
+        }
+        state.outline = { items, dirty: false, gen };
+      }
+    }
+    outlineEditor.render();
   } catch (error) {
     handleError(error, "Could not read outline.");
   }
+}
+
+function addBookmarkFromMenu() {
+  if (!outlineEditable()) return status("Open a PDF first.");
+  showSidebarTab("outline");
+  if (!isSidebarCurrentlyOpen()) setSidebarOpen(true);
+  void outlineEditor.addBookmark();
 }
 
 function scaleAnnotations(_scale) {
@@ -4723,6 +4946,8 @@ function rotateAnnotationsClockwise90() {
 }
 
 function syncZoomSelect() {
+  const label = $("zoomMenuLabel");
+  if (label) label.textContent = `${Math.round(state.zoom * 100)}%`;
   const select = $("zoomSelect");
   if (!select) return;
   const z = state.zoom;
@@ -5246,6 +5471,7 @@ async function loadPdf(arrayBuffer, password = "") {
       throw Object.assign(new Error("Superseded by a newer open."), { name: "StaleOpenError" });
     }
     state.pdfDoc = loadedDoc;
+    syncDocChrome();
     // Page 1's thumbnail first: the first page layout blits it in, so page 1 is never blank.
     await seedFirstThumb(loadedDoc);
     if (gen !== openGeneration) throw Object.assign(new Error("Superseded by a newer open."), { name: "StaleOpenError" });
@@ -5349,6 +5575,7 @@ function syncLibrarySidebarVisibility() {
     isBoardMode: isBoardMode(),
   });
   document.body.classList.toggle("libraryHome", hide);
+  syncDocChrome();
   if (hide) setSidebarOpen(false, { persist: false });
   else syncSidebarEdgeChrome();
 }
@@ -6664,6 +6891,7 @@ async function buildAnnotatedPdfBytes({ stickerExport = "omit" } = {}) {
     studyDeck: null,
     viewRotation: state.rotation || 0,
     flatten: true,
+    outline: outlineForFile(),
   });
   if (warnings?.skipped?.length) console.warn("Annotations not drawn into the flattened copy:", warnings.skipped);
   const formFieldCount = annotations.filter((a) => a.type === "formtext" || a.type === "formcheck" || a.type === "sigfield").length;
@@ -6733,6 +6961,42 @@ function confirmSecureRedactExportIfNeeded(annotations = state.annotations) {
   const redactPages = new Set(annotations.filter((a) => a.type === "redact").map((a) => a.page));
   if (!redactPages.size) return true;
   return confirmHeavyIfNeeded("secureRedactExport", { redactPageCount: redactPages.size });
+}
+
+let printing = false;
+/** Print the open PDF or board with every annotation drawn in (File › Print, Ctrl+P). */
+async function printDocument() {
+  if (printing) return;
+  if (!isBoardMode() && !state.pdfBytes) return status("Open a PDF to print it.");
+  printing = true;
+  try {
+    let bytes;
+    let title;
+    if (isBoardMode()) {
+      status("Preparing the board for printing…");
+      const built = await buildBoardPdfForExport();
+      if (!built) return status("Print cancelled.");
+      bytes = built.bytes;
+      title = built.board.name || "Board";
+    } else {
+      pruneEmptyTextAnnotations({ keepSelected: false });
+      const stickerExport = await chooseStickerExportMode();
+      if (stickerExport == null) return status("Print cancelled.");
+      status("Preparing pages for printing…");
+      bytes = (await buildAnnotatedPdfBytes({ stickerExport })).bytes;
+      title = state.pdfName || "Document";
+    }
+    const pages = await renderPagesForPrint(pdfjsLib, bytes, {
+      onProgress: (n, total) => status(`Preparing page ${n} of ${total} for printing…`),
+    });
+    status(`Printing ${pages.length} page${pages.length === 1 ? "" : "s"}…`);
+    await printPages(pages, { title });
+    status("");
+  } catch (error) {
+    handleError(error, "Couldn't print.");
+  } finally {
+    printing = false;
+  }
 }
 
 async function exportPdf() {
@@ -6919,6 +7183,7 @@ async function buildCurrentFileBytes(baseBytes = null) {
     docId: state.docId,
     studyDeck: currentEmbeddedDeck(),
     viewRotation: state.rotation || 0,
+    outline: outlineForFile(),
   });
   if (warnings?.missingGlyphs && !missingGlyphWarned) {
     missingGlyphWarned = true;
@@ -7031,11 +7296,22 @@ function renderSaveStatus({ status: st, message = "" } = {}) {
     }
   }
   if (!pill) return;
-  const open = Boolean(state.pdfBytes && state.pdfDoc && !isBoardMode());
+  const board = isBoardMode();
+  const open = board || Boolean(state.pdfBytes && state.pdfDoc);
   pill.hidden = !open;
   if (!open) return;
+  if (board) {
+    pill.dataset.state = "board";
+    pill.querySelector(".save-pill-text").textContent = "Save";
+    pill.title = "Save the board as a PDF (Ctrl+S)";
+    pill.setAttribute("aria-label", "Save the board as a PDF");
+    return;
+  }
   const where = saveTargetLabel();
   const linked = hasFileSaveTarget();
+  const unlinkedTip = getCapability("saveAs").available
+    ? "This copy isn't tied to a file on disk. Use Save As to choose where it's saved."
+    : "This browser can't save into files. Save As downloads a copy with your edits.";
   let text = "";
   let title = "";
   let shown = st;
@@ -7047,7 +7323,7 @@ function renderSaveStatus({ status: st, message = "" } = {}) {
       break;
     case "saved":
       text = "Saved";
-      title = `Saved to ${where}`;
+      title = `Saved to ${where}. Click to save now (Ctrl+S).`;
       break;
     case "conflict":
       text = "File changed on disk";
@@ -7059,7 +7335,7 @@ function renderSaveStatus({ status: st, message = "" } = {}) {
       ], { kind: "save", tone: "danger" });
       break;
     case "readonly":
-      text = "Read-only — Save As…";
+      text = "Save As…";
       title = message || "This file can't be written. Use Save As to keep your changes.";
       if (state.dirty) {
         showDocBanner(title, [{ label: "Save As…", run: () => saveAnnotatedPdfAs({ forcePicker: true }) }], { kind: "save" });
@@ -7082,13 +7358,13 @@ function renderSaveStatus({ status: st, message = "" } = {}) {
       break;
     }
     case "unlinked":
-      text = message ? "Saving paused" : "Not linked — Save As…";
-      title = message || "This copy isn't tied to a file on disk. Use Save As to choose where it's saved.";
+      text = message ? "Saving paused" : "Save As…";
+      title = message || unlinkedTip;
       break;
     default:
       shown = linked ? "saved" : "unlinked";
-      text = linked ? "Autosave on" : "Not linked — Save As…";
-      title = linked ? `Edits save into ${where}` : "This copy isn't tied to a file on disk. Use Save As to choose where it's saved.";
+      text = linked ? "Saved" : "Save As…";
+      title = linked ? `Edits save into ${where} automatically. Click to save now (Ctrl+S).` : unlinkedTip;
   }
   pill.dataset.state = shown;
   pill.querySelector(".save-pill-text").textContent = text;
@@ -7098,6 +7374,7 @@ function renderSaveStatus({ status: st, message = "" } = {}) {
 
 async function onSavePillClick() {
   const st = $("saveStatusPill")?.dataset.state;
+  if (st === "board" || st === "saved") return saveAnnotatedPdfAs();
   if (st === "unlinked" && state.pdfFileHandle && state.fileHandleWritable === false) {
     if (await ensureHandleWritable(state.pdfFileHandle, { interactive: true })) {
       state.fileHandleWritable = true;
@@ -7782,6 +8059,11 @@ async function openPdfFromArrayBuffer(
     needsSave = true;
   } else {
     applyProjectAnnotationsQuiet(null);
+  }
+  if (journalNewer && Array.isArray(journal?.outline)) {
+    state.outline = { items: normalizeOutline(journal.outline), dirty: true, gen: openGeneration };
+    needsSave = true;
+    outlineEditor.render();
   }
   state.dirty = needsSave;
   if (needsSave) {
@@ -8695,26 +8977,6 @@ $("projectFile").onchange = async () => {
   }
 };
 
-$("saveProjectBtn").onclick = async () => {
-  if (isBoardMode()) {
-    try {
-      await flushBoardPersist();
-      status("Board saved in this browser.");
-    } catch (error) {
-      handleError(error, "Could not save board.");
-    }
-    return;
-  }
-  if (!state.pdfFingerprint) return alert("Open a PDF first.");
-  try {
-    writeNotes(state.pdfFingerprint, buildProjectData());
-    await persistSession();
-    status("Editable project saved in this browser.");
-  } catch (error) {
-    handleError(error, "Could not save project.");
-  }
-};
-
 $("downloadProjectBtn").onclick = () => {
   if (!state.pdfFingerprint) return alert("Open a PDF first.");
   try {
@@ -8738,6 +9000,8 @@ $("exportFlatBtn")?.addEventListener("click", () => {
   setMoreMenuOpen(false);
   exportFlattenedCopy().catch((error) => handleError(error, "Export failed."));
 });
+$("printBtn")?.addEventListener("click", () => void printDocument());
+$("addBookmarkBtn")?.addEventListener("click", () => addBookmarkFromMenu());
 $("exportSignPkgBtn").onclick = () => exportForSigning();
 $("compareBtn").onclick = () => openModal("compareModal");
 $("shareDriveBtn").onclick = () => {
@@ -10317,6 +10581,13 @@ document.addEventListener("keydown", (event) => {
     void saveAnnotatedPdfAs({ forcePicker: event.shiftKey });
     return;
   }
+  // On Home, Ctrl+P is Quick Open (homeController).
+  if (mod && key === "p" && !event.shiftKey && !state.libraryVisible && !noteSurfaces.isDocOpen()) {
+    if (!state.pdfDoc && !isBoardMode()) return;
+    event.preventDefault();
+    if (!event.repeat) void printDocument();
+    return;
+  }
   if (mod && key === "e" && !event.shiftKey && activeNote()) {
     event.preventDefault();
     noteSurfaces.toggleEdit(activeNote());
@@ -10326,6 +10597,11 @@ document.addEventListener("keydown", (event) => {
   if (state.libraryVisible || noteSurfaces.isDocOpen()) return;
   // Typing in a text box or any field (e.g. the size box) must never undo or delete objects.
   const editing = isTypingTarget(document.activeElement);
+  if (mod && key === "b" && !event.shiftKey && !editing && outlineEditable()) {
+    event.preventDefault();
+    if (!event.repeat) addBookmarkFromMenu();
+    return;
+  }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z" && !event.shiftKey) {
     if (editing) return; // let the browser undo typing inside notes/text
     event.preventDefault();
@@ -10573,6 +10849,7 @@ initBoardController({
     $("twoPageBtn") && ($("twoPageBtn").disabled = true);
     syncSelectionChrome();
     syncLibrarySidebarVisibility();
+    renderSaveStatus();
     applySidebarForDocumentSurface();
     status("Board — scroll to move · Ctrl+scroll or +/− to zoom · Space/Hand drag · Save = PDF");
   },
@@ -10583,6 +10860,7 @@ initBoardController({
     $("twoPageBtn") && ($("twoPageBtn").disabled = false);
     syncSelectionChrome();
     syncLibrarySidebarVisibility();
+    if ($("saveStatusPill")?.dataset.state === "board") renderSaveStatus();
   },
 });
 
@@ -10865,11 +11143,12 @@ document.addEventListener("keydown", (e) => {
     setMoreMenuOpen(false);
     setShapeMenuOpen(false);
     setToolsMenuOpen(false);
-    setViewMenuOpen(false);
+    setZoomMenuOpen(false);
   }
 });
 initToolbarItems();
 applyToolbarPins();
+initEditBar({ $ });
 initTopBar({
   $,
   actions: {
@@ -10883,12 +11162,15 @@ initTopBar({
   },
 });
 $("toolsMoreBtn")?.addEventListener("click", () => setToolsMenuOpen(Boolean($("toolsMenu")?.hidden)));
-$("viewMenuBtn")?.addEventListener("click", () => setViewMenuOpen(Boolean($("viewMenu")?.hidden)));
+$("zoomMenuBtn")?.addEventListener("click", () => setZoomMenuOpen(Boolean($("zoomMenu")?.hidden)));
 $("toolsMenu")?.addEventListener("click", (e) => {
   if (e.target.closest?.("#toolsMenuList > button")) setToolsMenuOpen(false);
 });
-$("viewMenu")?.addEventListener("click", (e) => {
-  if (e.target.closest?.(".tbMenuRow")) setViewMenuOpen(false);
+$("zoomMenu")?.addEventListener("click", (e) => {
+  const row = e.target.closest?.("[data-zoom-proxy]");
+  if (!row) return;
+  setZoomMenuOpen(false);
+  $(row.dataset.zoomProxy)?.click();
 });
 $("toolsCustomizeBtn")?.addEventListener("click", () => setToolsCustomizing(true));
 $("toolsCustomizeDoneBtn")?.addEventListener("click", () => setToolsMenuOpen(false));
@@ -10900,7 +11182,7 @@ $("toolsCustomizeResetBtn")?.addEventListener("click", () => {
 });
 document.addEventListener("pointerdown", (e) => {
   if (!$("toolsMenu")?.hidden && !e.target.closest?.("#toolsMenu, #toolsMoreBtn")) setToolsMenuOpen(false);
-  if (!$("viewMenu")?.hidden && !e.target.closest?.("#viewMenu, #viewMenuBtn")) setViewMenuOpen(false);
+  if (!$("zoomMenu")?.hidden && !e.target.closest?.("#zoomMenu, #zoomMenuBtn")) setZoomMenuOpen(false);
 });
 try {
   const savedShape = localStorage.getItem(SHAPE_KIND_STORAGE_KEY);
@@ -10924,14 +11206,13 @@ window.addEventListener("resize", () => {
   setShapeMenuOpen(false);
   setMoreMenuOpen(false);
   setToolsMenuOpen(false);
-  setViewMenuOpen(false);
+  setZoomMenuOpen(false);
 });
 $("toolbar")?.querySelector(".toolbar-left")?.addEventListener(
   "scroll",
   () => {
     setShapeMenuOpen(false);
     setToolsMenuOpen(false);
-    setViewMenuOpen(false);
   },
   { passive: true },
 );
@@ -10959,6 +11240,9 @@ window.__pdfEditorDebug = Object.freeze({
   pageEditsIdle: () => pageEditsIdle(),
   pageStructurePending: () => pageStructurePending,
   pdfBytes: () => (state.pdfBytes ? new Uint8Array(state.pdfBytes).slice() : null),
+  /** The bytes a save would write right now (annotations, deck, edited bookmarks). */
+  fileBytes: () => buildCurrentFileBytes(),
+  outline: () => (state.outline ? { items: cloneOutline(state.outline.items), dirty: state.outline.dirty } : null),
   pageTexts: () => state.pageTextCache.map((t) => t.text || ""),
   rotation: () => state.rotation,
   thumbBuild: () => ({ gen: thumbBuild.gen, error: thumbBuild.lastError || "", cached: thumbBitmapCache.size, cacheHits: thumbBuild.cacheHits, cacheLimit: THUMB_CACHE_LIMIT }),

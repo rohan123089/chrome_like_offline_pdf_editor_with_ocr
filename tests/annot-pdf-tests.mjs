@@ -74,7 +74,11 @@ const ANNOTS = [
   { id: "f1", type: "formtext", page: 1, x: 60, y: 420, w: 180, h: 24, text: "typed value", fontSize: 12 },
   { id: "k1", type: "formcheck", page: 1, x: 260, y: 420, w: 18, h: 18, checked: true },
   { id: "g1", type: "sigfield", page: 1, x: 320, y: 440, w: 160, h: 40, label: "Sign here" },
+  { id: "u1", type: "highlight", markup: "underline", page: 1, x: 60, y: 640, w: 200, h: 20, color: "#dc2626", opacity: 1 },
+  { id: "x1", type: "highlight", markup: "strikeout", page: 1, x: 60, y: 680, w: 200, h: 20, color: "#2563eb", opacity: 1 },
+  { id: "q1", type: "highlight", markup: "squiggly", page: 1, x: 60, y: 720, w: 200, h: 20, color: "#16a34a", opacity: 1 },
   { id: "t2", type: "text", page: 2, x: 100, y: 100, w: 200, h: 40, text: "Rotated page", fontSize: 14, color: "#000000" },
+  { id: "u2", type: "highlight", markup: "underline", page: 2, x: 100, y: 200, w: 200, h: 20, color: "#dc2626", opacity: 1 },
   { id: "d2", type: "drawing", page: 2, x: 400, y: 300, w: 100, h: 100, color: "#ff0000", stroke: 6, points: [{ x: 400, y: 300 }, { x: 500, y: 400 }] },
 ];
 
@@ -198,6 +202,42 @@ await test("rotated page: records keep view coordinates", ({ assertApprox }) => 
   const d2 = read.annotations.find((a) => a.id === "d2");
   assertApprox(d2.points[1].x, 500, 1e-6);
   assertApprox(d2.points[1].y, 400, 1e-6);
+});
+
+await test("underline, strikethrough and squiggly save as standard markup annotations and come back as themselves", async ({ assertEq, assert }) => {
+  const doc = await PDFLib.PDFDocument.load(written.bytes);
+  const N = PDFLib.PDFName.of;
+  const byId = new Map();
+  for (const page of doc.getPages()) {
+    for (const ref of page.node.Annots()?.asArray() || []) {
+      const d = doc.context.lookup(ref);
+      const nm = d.lookup(N("NM"))?.decodeText?.() || "";
+      byId.set(nm.replace(/^ope:/, ""), d);
+    }
+  }
+  const subtype = (id) => byId.get(id)?.lookup(N("Subtype"))?.toString();
+  assertEq(subtype("u1"), "/Underline");
+  assertEq(subtype("x1"), "/StrikeOut");
+  assertEq(subtype("q1"), "/Squiggly");
+  assertEq(subtype("h1"), "/Highlight", "plain highlight unchanged");
+  assertEq(subtype("u2"), "/Underline", "rotated page");
+  assertEq(byId.get("u1").lookup(N("QuadPoints")).size(), 8, "quad covers the text box");
+  for (const id of ["u1", "x1", "q1", "u2"]) {
+    const back = read.annotations.find((a) => a.id === id);
+    const orig = ANNOTS.find((a) => a.id === id);
+    assertEq(back.markup, orig.markup, `${id} kind`);
+    assertEq(back.color, orig.color, `${id} color`);
+    assert(Math.abs(back.x - orig.x) < 1e-6 && Math.abs(back.y - orig.y) < 1e-6 && Math.abs(back.h - orig.h) < 1e-6, `${id} geometry`);
+  }
+});
+
+await test("markup lines sit where they belong in the text box (Pdfium)", async ({ assert }) => {
+  const shot = await renderPage(written.bytes, 0);
+  const band = (a, from, to) => inkInRect(shot, a.x + 2, a.y + a.h * from, a.w - 4, a.h * (to - from));
+  const [u1, x1, q1] = ["u1", "x1", "q1"].map((id) => ANNOTS.find((a) => a.id === id));
+  assert(band(u1, 0.75, 1) > 100 && band(u1, 0, 0.6) === 0, "underline near the bottom only");
+  assert(band(x1, 0.4, 0.7) > 100 && band(x1, 0, 0.35) === 0 && band(x1, 0.8, 1) === 0, "strikethrough through the middle only");
+  assert(band(q1, 0.75, 1) > 100 && band(q1, 0, 0.6) === 0, "squiggle along the bottom only");
 });
 
 await test("view rotation change re-expresses records via PDF space", async ({ assertApprox }) => {

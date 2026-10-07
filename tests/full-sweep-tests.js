@@ -37,6 +37,7 @@ import {
   appendPdfsToBase,
   splitPdfIntoSinglePagePdfs,
 } from "../js/core/docOps.js";
+import { printPages, renderPagesForPrint } from "../js/core/printPdf.js";
 import { pdfToImages, imagesToPdf, markdownToPdf, makeCloudConversionAdapter } from "../js/core/conversion.js";
 import { diffCanvases, comparePdfs } from "../js/core/compare.js";
 import {
@@ -454,6 +455,35 @@ await test("forms: signing manifest field naming convention", () => {
   assertEq(fields[1].name, "form.check.b2");
   assertEq(fields[2].name, "sigreq.c3");
   assert(fields[2].required);
+});
+
+await test("print: renders each page into the hidden frame and opens the dialog", async () => {
+  const bytes = await makeSimplePdfBytes({ pages: 3 });
+  const progress = [];
+  const pages = await renderPagesForPrint(window.pdfjsLib, bytes, { dpi: 36, onProgress: (n) => progress.push(n) });
+  assertEq(pages.length, 3);
+  assertEq(progress.join(","), "1,2,3");
+  assertEq(Math.round(pages[0].widthPt), 612);
+  let printed = null;
+  const watch = new MutationObserver((records) => {
+    for (const node of records.flatMap((r) => [...r.addedNodes])) {
+      if (node.tagName !== "IFRAME") continue;
+      node.addEventListener("load", () => {
+        node.contentWindow.print = () => {
+          printed = [...node.contentDocument.images].map((img) => img.naturalWidth);
+        };
+      });
+    }
+  });
+  watch.observe(document.body, { childList: true });
+  try {
+    await printPages(pages, { title: "Sweep" });
+  } finally {
+    watch.disconnect();
+  }
+  assert(printed, "print() was called on the frame");
+  assertEq(printed.length, 3, "one image per page");
+  assert(printed.every((w) => w > 0), "every image decoded before printing");
 });
 
 finish("full-sweep");

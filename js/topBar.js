@@ -1,5 +1,5 @@
 /**
- * The single top bar: File / Edit / View / Document / Tools menus, the floating status bubble,
+ * The single top bar: File / Edit / View / Tools menus, the floating status bubble,
  * and (desktop app) keeping the Windows caption buttons the same colors as the bar.
  */
 
@@ -76,6 +76,12 @@ export function initTopBar({ $, actions = {} }) {
       const target = $(row.dataset.proxy);
       row.hidden = !target;
       row.disabled = Boolean(target?.disabled);
+    }
+    const body = document.body.classList;
+    const noDoc = !body.contains("has-doc") || body.contains("libraryHome");
+    for (const row of root.querySelectorAll("[data-needs-doc]")) {
+      if (noDoc) row.disabled = true;
+      else if (!row.dataset.proxy) row.disabled = false;
     }
   }
 

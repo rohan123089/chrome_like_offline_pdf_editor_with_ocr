@@ -6,6 +6,7 @@ import { strokeWidthForPressure, mapInkPoint } from "../core/stylus.js";
 import { annotationToLayout } from "../core/documentSpace.js";
 import { cameraTransformStyle } from "./boardCamera.js";
 import { textPadFor, normalizeAlign, makePlainTextEditable, readEditableText } from "../core/textLayout.js";
+import { DEFAULT_MARKUP_COLOR, isLineMarkup, markupKind, markupSvg } from "../core/textMarkup.js";
 
 /**
  * @param {HTMLElement} root
@@ -368,6 +369,11 @@ function paintAnnotationContent(el, annotation, { selected, tool, onChange }) {
     }
     body.oninput = () => onChange?.({ text: readEditableText(body) });
     el.append(body);
+  } else if (isLineMarkup(annotation)) {
+    el.classList.add("markup");
+    el.style.background = "transparent";
+    el.style.opacity = String(annotation.opacity ?? 1);
+    el.insertAdjacentHTML("afterbegin", markupSvg(markupKind(annotation), annotation.w, annotation.h, annotation.color || DEFAULT_MARKUP_COLOR));
   } else if (annotation.type === "highlight") {
     el.style.background = annotation.color || "#fff200";
     el.style.opacity = String(annotation.opacity ?? 0.38);

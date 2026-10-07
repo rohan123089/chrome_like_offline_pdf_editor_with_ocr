@@ -20,6 +20,7 @@ import {
   notePaperContent,
   showStylePicker,
   jumpChip,
+  fitSingleRow,
   statusDots,
   textHitRow,
   showFolderPicker,
@@ -1709,6 +1710,10 @@ export function initHome(hooks) {
     return el("section", { class: "homeJumpSection" }, sectionHead("Jump back in"), el("div", { class: "homeJumpRow" }, chips));
   }
 
+  function fitJumpRows() {
+    for (const row of content.querySelectorAll(".homeJumpRow")) fitSingleRow(row);
+  }
+
   function renderScrubber(groups) {
     const letters = groups.filter((g) => g.letter).map((g) => g.letter);
     scrubber.classList.toggle("hidden", letters.length < 2);
@@ -2013,6 +2018,7 @@ export function initHome(hooks) {
       content.focus({ preventScroll: true });
     }
     lastContentKey = key;
+    fitJumpRows();
     renderScrubber(renderedGroups);
     observeThumbs();
     if (slide) {
@@ -2369,7 +2375,7 @@ export function initHome(hooks) {
   /* ---------- keyboard ---------- */
 
   function navItems() {
-    return [...content.querySelectorAll(NAV_ITEM_SEL)].filter((n) => !n.classList.contains("skeleton"));
+    return [...content.querySelectorAll(NAV_ITEM_SEL)].filter((n) => !n.classList.contains("skeleton") && !n.hidden);
   }
 
   function currentItem() {
@@ -3112,7 +3118,15 @@ export function initHome(hooks) {
     if (event.target === rootEl && rootEl.classList.contains("placesOpen")) setPlacesOpen(false);
   });
 
-  if (typeof ResizeObserver === "function") new ResizeObserver(() => updateLayout()).observe(rootEl);
+  if (typeof ResizeObserver === "function") {
+    new ResizeObserver(() => updateLayout()).observe(rootEl);
+    let contentWidth = 0;
+    new ResizeObserver(() => {
+      if (content.clientWidth === contentWidth) return;
+      contentWidth = content.clientWidth;
+      fitJumpRows();
+    }).observe(content);
+  }
   watchRoots((rootId, { changed = [], structural = true } = {}) => {
     const root = getRoot(rootId);
     if (!root) return;

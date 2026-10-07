@@ -135,10 +135,11 @@ function copyBytes(bytes) {
  * Build the file to write: base bytes (no editor annotations) + annotations as real PDF annots.
  * @returns {Promise<{ bytes: Uint8Array, warnings: { missingGlyphs: number, skipped: string[] } }>}
  */
-export async function buildPdfFile({ baseBytes, annotations, docId, studyDeck, viewRotation = 0, flatten = false }) {
+export async function buildPdfFile({ baseBytes, annotations, docId, studyDeck, viewRotation = 0, flatten = false, outline = null }) {
   const anns = JSON.parse(JSON.stringify(annotations || []));
   const deck = studyDeck ? JSON.parse(JSON.stringify(studyDeck)) : null;
   const common = { annotations: anns, docId: docId || "", studyDeck: deck, viewRotation, flatten };
+  if (Array.isArray(outline)) common.outline = JSON.parse(JSON.stringify(outline));
   const key = baseKeyFor(baseBytes);
   return runWithBase("build", key, baseMaker(baseBytes, key, common));
 }

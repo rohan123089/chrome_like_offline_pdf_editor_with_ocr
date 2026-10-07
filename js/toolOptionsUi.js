@@ -5,8 +5,20 @@
  */
 
 import { COLOR_GRID, PEN_WIDTHS, HIGHLIGHT_WIDTHS, ERASER_MIN, ERASER_MAX, roleForTool, normalizeHex, currentPen, hasFavorite } from "./toolPrefs.js";
+import { placeNearBar } from "./editBar.js";
+import { MARKUP_KINDS, MARKUP_LABELS } from "./core/textMarkup.js";
 
 const LONG_PRESS_MS = 550;
+
+const MARKUP_ICON_TEXT = `<text x="12" y="15" text-anchor="middle" font-size="13" font-weight="600" font-family="system-ui,sans-serif" fill="currentColor" stroke="none">ab</text>`;
+const markupIcon = (mark) =>
+  `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">${mark}${MARKUP_ICON_TEXT}</svg>`;
+const MARKUP_ICONS = {
+  highlight: markupIcon(`<rect x="3" y="4" width="18" height="15" rx="2" fill="#fde047" stroke="none" opacity=".75"/>`),
+  underline: markupIcon(`<path d="M4 20h16"/>`),
+  strikeout: markupIcon(`<path d="M4 11h16"/>`),
+  squiggly: markupIcon(`<path d="M4 20l2-2 2 2 2-2 2 2 2-2 2 2 2-2 2 2"/>`),
+};
 
 /**
  * Long-press (touch/pen/mouse held) or right-click calls onLong; the click that ends a long
@@ -68,6 +80,7 @@ export function makeSwatch(color, { selected = false, title = color, onPick, onR
  *   getPrefs: () => object,
  *   getTool: () => string,
  *   getColor: (role: string) => string,
+ *   getTextSelected?: () => boolean,
  *   actions: {
  *     setColor(role: string, color: string): void,
  *     setSize(role: string, size: number): void,
@@ -78,11 +91,15 @@ export function makeSwatch(color, { selected = false, title = color, onPick, onR
  *     removeFavorite(fav: object): void,
  *     setEraserMode(mode: string): void,
  *     setEraserSize(size: number): void,
+ *     setMarkup(kind: string): void,
  *   },
  * }} deps
  */
-export function createToolOptionsUi({ $, getPrefs, getTool, getColor, actions }) {
+export function createToolOptionsUi({ $, getPrefs, getTool, getColor, getTextSelected = () => false, actions }) {
   const strip = $("toolOptions");
+  const textGroup = $("textStyleGroup");
+  const textHome = $("inkInputs");
+  let out = strip;
   const favBox = $("favPens");
   const menu = $("swatchMenu");
   const picker = $("colorPickerPop");
@@ -94,15 +111,7 @@ export function createToolOptionsUi({ $, getPrefs, getTool, getColor, actions })
   // ---------- remove menu ----------
 
   function placeNear(pop, anchor) {
-    pop.hidden = false;
-    const r = anchor.getBoundingClientRect();
-    const w = pop.offsetWidth;
-    const h = pop.offsetHeight;
-    const left = Math.max(8, Math.min(r.left + r.width / 2 - w / 2, window.innerWidth - w - 8));
-    const below = r.bottom + 6;
-    const top = below + h > window.innerHeight - 8 ? Math.max(8, r.top - h - 6) : below;
-    pop.style.left = `${left}px`;
-    pop.style.top = `${top}px`;
+    placeNearBar(pop, anchor, { align: "center" });
   }
 
   function openMenu(anchor, label, run) {
@@ -132,7 +141,7 @@ export function createToolOptionsUi({ $, getPrefs, getTool, getColor, actions })
   function openPicker(role, anchor) {
     closeMenu();
     pickerRole = role;
-    const names = { draw: "pen", highlight: "highlighter", text: "text" };
+    const names = { draw: "pen", highlight: "highlighter", text: "text", markup: "line" };
     $("colorPickerTitle").textContent = `Add a ${names[role] || ""} color`;
     const start = getColor(role);
     hexInput.value = start;
@@ -246,15 +255,31 @@ export function createToolOptionsUi({ $, getPrefs, getTool, getColor, actions })
     return b;
   }
 
+  function renderMarkupModes(prefs) {
+    const current = prefs.markup || "highlight";
+    for (const kind of MARKUP_KINDS) {
+      const b = chip("", kind === current, () => actions.setMarkup(kind), MARKUP_LABELS[kind]);
+      b.classList.add("markupChip");
+      b.dataset.markup = kind;
+      b.setAttribute("aria-label", MARKUP_LABELS[kind]);
+      b.innerHTML = MARKUP_ICONS[kind];
+      out.append(b);
+    }
+    out.append(sep());
+  }
+
   function renderInk(role, tool, prefs) {
     const color = getColor(role);
     const palette = prefs.palettes[role];
-    const label = document.createElement("span");
-    label.className = "optLabel";
-    label.textContent = role === "highlight" ? "Highlighter" : role === "text" ? "Text" : tool === "shape" ? "Shapes" : "Pen";
-    strip.append(label);
+    if (tool === "highlight" && (role === "highlight" || role === "markup")) renderMarkupModes(prefs);
+    else {
+      const label = document.createElement("span");
+      label.className = "optLabel";
+      label.textContent = role === "text" ? "Text" : tool === "shape" ? "Shapes" : "Pen";
+      out.append(label);
+    }
     for (const c of palette) {
-      strip.append(
+      out.append(
         makeSwatch(c, {
           selected: c === String(color).toLowerCase(),
           onPick: (picked) => actions.setColor(role, picked),
@@ -271,16 +296,16 @@ export function createToolOptionsUi({ $, getPrefs, getTool, getColor, actions })
     add.setAttribute("aria-label", "Add a color");
     add.textContent = "+";
     add.addEventListener("click", () => (picker.hidden ? openPicker(role, add) : closePicker()));
-    strip.append(add);
+    out.append(add);
     if (role === "draw" || role === "highlight") {
-      strip.append(sep());
+      out.append(sep());
       const widths = role === "highlight" ? HIGHLIGHT_WIDTHS : PEN_WIDTHS;
       const maxW = widths[widths.length - 1];
-      for (const w of widths) strip.append(widthDot(role, w, maxW, Number(prefs.sizes[role]) === w));
+      for (const w of widths) out.append(widthDot(role, w, maxW, Number(prefs.sizes[role]) === w));
     }
-    const pen = currentPen(prefs, tool);
+    const pen = role === "markup" ? null : currentPen(prefs, tool);
     if (pen) {
-      strip.append(sep());
+      out.append(sep());
       const saved = hasFavorite(prefs, pen);
       const save = document.createElement("button");
       save.type = "button";
@@ -290,7 +315,7 @@ export function createToolOptionsUi({ $, getPrefs, getTool, getColor, actions })
       save.title = saved ? "This pen is in your saved pens" : "Add this tool, color and thickness to the toolbar";
       save.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="${saved ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z"/></svg><span>${saved ? "Saved" : "Save pen"}</span>`;
       save.addEventListener("click", actions.saveFavorite);
-      strip.append(save);
+      out.append(save);
     }
   }
 
@@ -298,8 +323,8 @@ export function createToolOptionsUi({ $, getPrefs, getTool, getColor, actions })
     const label = document.createElement("span");
     label.className = "optLabel";
     label.textContent = "Eraser";
-    strip.append(label);
-    strip.append(
+    out.append(label);
+    out.append(
       chip("Whole object", prefs.eraserMode !== "partial", () => actions.setEraserMode("stroke"), "Erase every mark the eraser touches"),
       chip("Partial", prefs.eraserMode === "partial", () => actions.setEraserMode("partial"), "Erase only the part of a pen stroke under the eraser"),
       sep(),
@@ -327,19 +352,30 @@ export function createToolOptionsUi({ $, getPrefs, getTool, getColor, actions })
       showSize(Number(range.value));
       actions.setEraserSize(Number(range.value));
     });
-    strip.append(sizeLabel, range, preview);
+    out.append(sizeLabel, range, preview);
   }
 
   function render() {
     const tool = getTool();
     const prefs = getPrefs();
-    const role = roleForTool(tool);
+    let role = getTextSelected() ? "text" : roleForTool(tool);
+    if (role === "highlight" && prefs.markup && prefs.markup !== "highlight") role = "markup";
     const keepFocus = strip.contains(document.activeElement) ? document.activeElement.id : "";
-    strip.replaceChildren();
+    for (const child of [...strip.children]) if (child !== textGroup) child.remove();
+    out = document.createDocumentFragment();
     if (role) renderInk(role, tool, prefs);
     else if (tool === "erase") renderEraser(prefs);
+    // The size/B/I/align group is never detached while shown, so typing in #size keeps focus.
+    if (role === "text" && textGroup) {
+      if (textGroup.parentElement === strip) strip.insertBefore(out, textGroup);
+      else strip.append(out, textGroup);
+    } else {
+      strip.append(out);
+      if (textGroup && textGroup.parentElement === strip) textHome?.append(textGroup);
+    }
+    out = strip;
     strip.hidden = !strip.childElementCount;
-    if (keepFocus) document.getElementById(keepFocus)?.focus({ preventScroll: true });
+    if (keepFocus && !strip.contains(document.activeElement)) document.getElementById(keepFocus)?.focus({ preventScroll: true });
     renderFavorites();
   }
 

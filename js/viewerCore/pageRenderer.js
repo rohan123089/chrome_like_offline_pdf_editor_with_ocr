@@ -179,16 +179,31 @@ export async function renderPageIntoShell(opts) {
   if (textLayer) {
     if (skipTextLayer || quality !== "full" || !buildTextSpan) {
       if (quality !== "full") textLayer.innerHTML = "";
-    } else {
-      textLayer.innerHTML = "";
-      textLayer.dataset.page = String(pageNumber);
-      const textContent = await page.getTextContent();
-      if (!isCurrent()) return { cancelled: true };
-      for (const item of textContent.items) {
-        textLayer.append(buildTextSpan(item, viewportCss));
-      }
+    } else if (!(await fillTextLayer({ page, shell, viewportCss, pageNumber, buildTextSpan, isCurrent }))) {
+      return { cancelled: true };
     }
   }
 
   return { cancelled: !isCurrent(), quality };
+}
+
+/**
+ * Selectable text spans over a page (highlight, underline, Change Text and copy use them).
+ * Pass `page` + `viewportCss` from a render in progress, or `pdfDoc` + `scale` + `rotation`
+ * when another engine painted the pixels (Pdfium tiles).
+ * @returns {Promise<boolean>} false when the page went stale before the spans were placed
+ */
+export async function fillTextLayer({ pdfDoc, page = null, shell, scale, rotation, viewportCss = null, pageNumber, buildTextSpan, isCurrent = () => true }) {
+  const textLayer = shell?.querySelector(".textLayer");
+  if (!textLayer || !buildTextSpan) return true;
+  const pdfPage = page || (await pdfDoc.getPage(pageNumber));
+  if (!isCurrent()) return false;
+  const vp = viewportCss || pdfPage.getViewport({ scale, rotation: effectiveRotation(pdfPage, rotation) });
+  const textContent = await pdfPage.getTextContent();
+  if (!isCurrent()) return false;
+  const frag = document.createDocumentFragment();
+  for (const item of textContent.items) frag.append(buildTextSpan(item, vp, textContent.styles));
+  textLayer.replaceChildren(frag);
+  textLayer.dataset.page = String(pageNumber);
+  return true;
 }

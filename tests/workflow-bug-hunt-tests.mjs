@@ -615,6 +615,29 @@ await test("sw.js precache list only names files that exist", async () => {
   assertEq(missing.join(", "), "", "cache.addAll fails all-or-nothing on a missing file");
 });
 
+await test("sw.js precaches every module the editor imports statically", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const sw = fs.readFileSync(path.join(root, "sw.js"), "utf8");
+  const cached = new Set([...sw.slice(sw.indexOf("SHELL_URLS"), sw.indexOf("];")).matchAll(/"\.\/([^"]*)"/g)].map((m) => m[1]));
+  const seen = new Set();
+  const todo = ["js/app.js"];
+  while (todo.length) {
+    const rel = todo.pop();
+    if (seen.has(rel)) continue;
+    seen.add(rel);
+    const src = fs.readFileSync(path.join(root, rel), "utf8");
+    for (const m of src.matchAll(/^\s*(?:import|export)\b[^"'`;]*?\bfrom\s*["'](\.{1,2}\/[^"']+)["']|^\s*import\s*["'](\.{1,2}\/[^"']+)["']/gm)) {
+      const target = path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[1] || m[2]));
+      if (fs.existsSync(path.join(root, target))) todo.push(target);
+    }
+  }
+  const missing = [...seen].filter((f) => !cached.has(f));
+  assertEq(missing.join(", "), "", "modules the offline web app would fail to load");
+});
+
 await test("tablet/Pages www/ has every file the pages and modules load", async () => {
   const fs = await import("node:fs");
   const path = await import("node:path");

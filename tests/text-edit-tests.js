@@ -321,6 +321,50 @@ await test("Save pen puts a button in the toolbar that switches straight back to
   assertEq(savedPrefs().favorites.length, 0);
 });
 
+await test("Underline mode marks selected words with a line that saves as an Underline and reopens", async () => {
+  const d = doc();
+  const w = win();
+  tool("highlight");
+  await frames();
+  d.querySelector('#toolOptions .markupChip[data-markup="underline"]').click();
+  await frames();
+  assertEq(savedPrefs().markup, "underline", "mode saved across launches");
+  assertEq(d.querySelector("#toolOptions .markupChip.on")?.dataset.markup, "underline");
+  assert(!d.getElementById("savePenBtn"), "no Save pen for line marks");
+  await waitFor(() => [...d.querySelectorAll('.pageShell[data-page="1"] .textLayer span')].some((s) => s.textContent.includes("Text editing")), 10000, "text layer");
+  const span = [...d.querySelectorAll('.pageShell[data-page="1"] .textLayer span')].find((s) => s.textContent.includes("Text editing"));
+  const textNode = span.firstChild;
+  const range = d.createRange();
+  range.setStart(textNode, 0);
+  range.setEnd(textNode, 12);
+  const sel = w.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+  const before = anns().length;
+  span.dispatchEvent(new w.MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0 }));
+  await waitFor(() => anns().length > before, 3000, "markup added");
+  const mark = anns().find((a) => a.markup === "underline");
+  assert(mark, `underline record (${JSON.stringify(anns().map((a) => [a.type, a.markup]))})`);
+  assertEq(mark.type, "highlight");
+  assertEq(mark.color, "#dc2626", "line color, not the yellow highlighter");
+  assertEq(mark.opacity, 1);
+  // "Text editing test page" is 14pt with its baseline 40pt from the top: the box must hug it.
+  const bottom = mark.y + mark.h;
+  assert(mark.y > 24 && mark.y < 34 && bottom > 40.5 && bottom < 47, `box ${mark.y.toFixed(1)}..${bottom.toFixed(1)} should span the words around baseline 40`);
+  await frames(3);
+  const el = d.querySelector(`.ann[data-id="${mark.id}"]`);
+  assert(el?.classList.contains("markup") && el.querySelector("svg.markupLine polyline"), "drawn as a line on the page");
+  const saved = await buildPdfFile({ baseBytes, annotations: anns(), docId: "text-edit-test", studyDeck: null, viewRotation: 0 });
+  const opened = await openPdfFile(saved.bytes);
+  assertEq(opened.annotations.find((a) => a.id === mark.id)?.markup, "underline", "kind after reopen");
+  d.querySelector('#toolOptions .markupChip[data-markup="highlight"]').click();
+  await frames();
+  assertEq(savedPrefs().markup, "highlight", "back to plain highlight");
+  d.body.dispatchEvent(new w.KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }));
+  await frames();
+  assert(!anns().some((a) => a.id === mark.id), "Undo removes the mark");
+});
+
 await test("partial eraser cuts a stroke in two; whole-object mode deletes it", async () => {
   const d = doc();
   tool("draw");

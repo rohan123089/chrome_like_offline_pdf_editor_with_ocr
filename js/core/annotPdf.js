@@ -15,6 +15,8 @@
  */
 
 import { TEXT_PAD, CHANGETEXT_PAD, LINE_HEIGHT, textPadFor, wrapLines } from "./textLayout.js";
+import { DEFAULT_MARKUP_COLOR, PDF_MARKUP_SUBTYPE, isLineMarkup, markupKind, markupPath } from "./textMarkup.js";
+import { writeOutline } from "./outlineTree.js";
 
 export { TEXT_PAD, CHANGETEXT_PAD, LINE_HEIGHT, wrapLines };
 export const OPE_NM_PREFIX = "ope:";
@@ -270,14 +272,19 @@ function fontKey(ann) {
  *   fonts?: { regular?: ArrayBuffer, bold?: ArrayBuffer, italic?: ArrayBuffer, boldItalic?: ArrayBuffer },
  *   modDate?: Date,
  *   flatten?: boolean,  // bake appearances into page content (Export flattened copy); fields stay fillable
+ *   outline?: object[]|null,  // edited bookmarks (core/outlineTree.js) replacing the file's; null keeps it
  * }} opts
  * @returns {Promise<{ bytes: Uint8Array, warnings: { missingGlyphs: number, skipped: string[] } }>}
  */
 export async function writeOpeFile(opts) {
-  const { PDFLib, fontkit, baseBytes, annotations = [], docId = "", studyDeck = null, viewRotation = 0, fonts = {}, flatten = false, fast = false } = opts;
+  const { PDFLib, fontkit, baseBytes, annotations = [], docId = "", studyDeck = null, viewRotation = 0, fonts = {}, flatten = false, fast = false, outline = null } = opts;
   const { PDFDocument, PDFName, PDFString, PDFHexString, PDFArray } = PDFLib;
   const doc = await PDFDocument.load(toU8(baseBytes), { updateMetadata: false, ...loadSpeed(fast) });
   if (fontkit) doc.registerFontkit(fontkit);
+  if (Array.isArray(outline)) {
+    writeOutline(PDFLib, doc, outline);
+    removeUnreachableObjects(PDFLib, doc);
+  }
   const ctx = doc.context;
   const pages = doc.getPages();
   const warnings = { missingGlyphs: 0, skipped: [] };
@@ -443,6 +450,19 @@ export async function writeOpeFile(opts) {
         });
         dict.set(PDFName.of("Contents"), PDFHexString.fromText(String(ann.text || "")));
         if (ann.type === "note") dict.set(PDFName.of("IC"), ctx.obj([1, 0.97, 0.55]));
+        tagWithData(dict, ann, geom);
+        addAnnot(page, dict);
+      } else if (isLineMarkup(ann)) {
+        const kind = markupKind(ann);
+        const color = parseColor(ann.color, parseColor(DEFAULT_MARKUP_COLOR));
+        const opacity = ann.opacity ?? 1;
+        const path = markupPath(kind, w, h);
+        const [first, ...rest] = path.points.map(([px, py]) => `${num(px)} ${num(h - py)}`);
+        const resources = opacity < 1 ? { ExtGState: { GS1: gsDict(opacity) } } : {};
+        const ops = `q\n${opacity < 1 ? "/GS1 gs\n" : ""}${rgbOp(color, true)}\n${num(path.width)} w\n1 j\n${first} m\n${rest.map((p) => `${p} l`).join("\n")}\nS\nQ\n`;
+        const ap = appearance(w, h, M, ops, resources);
+        const quad = [applyMatrix(M, 0, h), applyMatrix(M, w, h), applyMatrix(M, 0, 0), applyMatrix(M, w, 0)].flat();
+        const dict = baseAnnotDict(ann, PDF_MARKUP_SUBTYPE[kind], rect, ap, { C: color, CA: opacity, QuadPoints: quad });
         tagWithData(dict, ann, geom);
         addAnnot(page, dict);
       } else if (ann.type === "highlight") {

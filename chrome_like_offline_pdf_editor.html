@@ -46,25 +46,70 @@ h1,h2,h3,h4{font-family:var(--font-heading);font-weight:400;letter-spacing:-0.01
   display:flex;align-items:center;gap:10px;flex-shrink:0;min-width:0;margin-left:auto;
   position:relative;z-index:40;
 }
-.file-chip{display:flex;align-items:center;gap:8px;min-width:0;max-width:170px}
-.file-chip svg{flex-shrink:0;color:var(--color-accent)}
-#fileNameLabel{font-weight:600;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:150px}
+.docCrumb{display:flex;align-items:center;gap:4px;min-width:0;max-width:260px;flex:0 1 auto}
+.docCrumbHome{
+  border:0;background:transparent;padding:5px 8px;border-radius:999px;font:600 12.5px var(--font-body);color:var(--muted);flex-shrink:0;
+}
+.docCrumbHome:hover{background:color-mix(in srgb,var(--color-text) 7%,transparent);color:var(--color-text)}
+.docCrumbSep{color:var(--muted);font-size:14px;flex-shrink:0}
+#fileNameLabel{font-weight:600;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .tool-pocket{
   display:flex;align-items:center;gap:2px;padding:4px;border-radius:999px;background:var(--color-surface);flex-shrink:0;
 }
 .history-cluster{display:flex;align-items:center;gap:2px;flex-shrink:0}
-.ink-cluster{display:none;align-items:center;gap:6px;flex-shrink:0}
-body.ink-tool-active .ink-cluster,body.text-ann-selected .ink-cluster{display:flex}
-.ink-cluster .textStyleBtn{display:none}
-body.text-style-active .ink-cluster .textStyleBtn{display:inline-flex}
-#inkSizeLabel{font-size:12.5px;font-weight:600;color:var(--color-text);min-width:1.5em}
-#color{
-  width:17px;height:17px;border:0;padding:0;background:transparent;border-radius:50%;overflow:hidden;cursor:pointer;
-  -webkit-appearance:none;appearance:none;
+/* Text tool / selected text box: size + B/I/align, moved into the pen palette by js/toolOptionsUi.js */
+.textStyleGroup{display:flex;align-items:center;gap:4px;flex:0 0 auto}
+.textStyleGroup .textStyleBtn{width:28px;height:28px;font-weight:700}
+.textStyleGroup .textStyleBtn.on{background:var(--color-accent-100,color-mix(in srgb,var(--color-accent) 18%,transparent))}
+#size{width:56px;border-radius:999px;padding:4px 8px;font-size:12.5px;font-weight:600;background:var(--color-surface)}
+/* Edit bar: blends into the top bar when docked there; a black floating bar once pulled out (js/editBar.js). */
+#editBarSlot{display:flex;align-items:center;flex-shrink:0;min-width:0;border-radius:999px;transition:box-shadow .12s}
+#editBarSlot.dropTarget{min-width:160px;min-height:32px;box-shadow:0 0 0 2px var(--color-accent);background:color-mix(in srgb,var(--color-accent) 14%,transparent)}
+#editBar{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.editBarGrip{
+  width:18px;height:30px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--muted);
+  display:inline-flex;align-items:center;justify-content:center;cursor:grab;touch-action:none;flex-shrink:0;
 }
-#color::-webkit-color-swatch-wrapper{padding:0}
-#color::-webkit-color-swatch{border:none;border-radius:50%}
-#size{width:52px;border-radius:999px;padding:5px 8px;font-size:12.5px;font-weight:600;background:var(--color-surface)}
+.editBarGrip:hover{background:color-mix(in srgb,var(--color-text) 7%,transparent);color:var(--color-text)}
+#editBar.dragging .editBarGrip{cursor:grabbing}
+#editBar:not([data-dock="topbar"]){
+  --color-text:#f4f4f5;--muted:#a1a1aa;--color-divider:rgba(255,255,255,.16);--color-surface:rgba(255,255,255,.07);
+  --color-neutral-100:#26262a;--color-neutral-200:#323238;--color-bg:#141414;--color-accent-100:rgba(255,255,255,.16);
+  position:fixed;z-index:42;left:0;top:0;padding:5px 8px;border-radius:16px;
+  background:#141414;color:var(--color-text);box-shadow:0 10px 30px rgba(0,0,0,.35),0 2px 6px rgba(0,0,0,.25);
+  max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);overflow:auto;scrollbar-width:none;
+}
+#editBar:not([data-dock="topbar"])::-webkit-scrollbar{display:none}
+#editBar:not([data-dock="topbar"]) .tool-pocket{background:transparent;padding:0}
+#editBar:not([data-dock="topbar"]) .icon-btn:hover{background:rgba(255,255,255,.12)}
+#editBar:not([data-dock="topbar"]) button.danger{color:#fca5a5}
+#editBar[data-dock="left"],#editBar[data-dock="right"]{flex-direction:column;padding:8px 5px}
+#editBar[data-dock="left"] :is(.tool-pocket,.history-cluster,.favPens),
+#editBar[data-dock="right"] :is(.tool-pocket,.history-cluster,.favPens){flex-direction:column}
+#editBar[data-dock="left"] .divider,#editBar[data-dock="right"] .divider{width:24px;height:1px;margin:2px 0}
+#editBar[data-dock="left"] .favPens,#editBar[data-dock="right"] .favPens{border-left:0;padding-left:0;margin-left:0;border-top:1px solid var(--color-divider);padding-top:4px}
+#editBar[data-dock="left"] .editBarGrip,#editBar[data-dock="right"] .editBarGrip{width:30px;height:18px;transform:rotate(90deg)}
+/* Palette next to a floating bar */
+#editBarPalette{
+  --color-text:#f4f4f5;--muted:#a1a1aa;--color-divider:rgba(255,255,255,.16);--color-surface:rgba(255,255,255,.07);
+  --color-neutral-100:#26262a;--color-neutral-200:#323238;--color-bg:#141414;--color-accent-100:rgba(255,255,255,.16);
+  position:fixed;z-index:42;left:0;top:0;padding:6px 10px;border-radius:14px;background:#141414;color:var(--color-text);
+  box-shadow:0 10px 30px rgba(0,0,0,.35);max-width:calc(100vw - 16px);
+}
+#editBarPalette[hidden],#editBarPalette:not(:has(> .toolOptions:not([hidden]))){display:none}
+#editBarPalette .toolOptions{max-width:calc(100vw - 40px)}
+#editBarPalette.vertical .toolOptions{flex-wrap:wrap;max-width:220px}
+.editBarDropEdge{position:fixed;z-index:41;pointer-events:none;background:color-mix(in srgb,var(--color-accent) 30%,transparent);border-radius:8px;transition:opacity .12s}
+.editBarDropEdge[hidden]{display:none}
+/* Zoom: one button showing the level; the popover holds -, presets, +, fit. */
+.zoomMenuBtn{
+  display:inline-flex;align-items:center;gap:4px;border:0;background:transparent;padding:6px 10px;border-radius:999px;
+  font:600 12.5px var(--font-body);color:var(--color-text);font-variant-numeric:tabular-nums;flex-shrink:0;
+}
+.zoomMenuBtn:hover,.zoomMenuBtn[aria-expanded="true"]{background:color-mix(in srgb,var(--color-text) 7%,transparent)}
+.zoomMenu{min-width:200px}
+.zoomMenuRow{display:flex;align-items:center;justify-content:space-between;gap:4px;padding:2px}
+.zoomMenuRow #zoomSelect{flex:1;text-align:center}
 button,label.button,select{
   border:1px solid var(--color-divider);background:var(--color-neutral-100);color:var(--color-text);
   border-radius:999px;padding:8px 12px;font-size:13px;line-height:1;cursor:pointer;user-select:none;
@@ -86,10 +131,10 @@ button.primary,label.primary,#exportPdfBtn{
 }
 button.primary:hover,label.primary:hover,#exportPdfBtn:hover{background:var(--color-accent-600)}
 button.danger{color:var(--danger)}
-button.btn-secondary,#moreBtn,#saveProjectBtn,#docOpsCloseBtn{
+button.btn-secondary,#moreBtn,#docOpsCloseBtn{
   background:transparent;border:1px solid var(--color-divider);
 }
-button.btn-secondary:hover,#moreBtn:hover,#saveProjectBtn:hover{background:color-mix(in srgb,var(--color-text) 7%,transparent)}
+button.btn-secondary:hover,#moreBtn:hover{background:color-mix(in srgb,var(--color-text) 7%,transparent)}
 #accountBtn.account-avatar{
   width:30px;height:30px;padding:0;border-radius:999px;border:0;
   background:var(--color-accent-200);color:var(--color-accent-800);font-family:var(--font-heading);font-size:13px;
@@ -170,6 +215,11 @@ body.presentation #statusBubble{display:none}
   content:attr(aria-label);display:block;padding:8px 10px 3px;font-size:10px;font-weight:600;
   letter-spacing:.08em;text-transform:uppercase;color:var(--muted);
 }
+/* Home has no document: Edit and Tools go away; View keeps only Dark mode. */
+body.libraryHome .menubar .menubarBtn:is([data-menu="appMenuEdit"],[data-menu="appMenuTools"]),
+body.libraryHome #appMenus :is(#appMenuEdit,#appMenuTools),
+body.libraryHome #appMenuView > :not(#darkBtn),
+body.libraryHome .menubarDivider{display:none!important}
 @media (max-width:760px){
   .menubar .menubarBtn[data-menu]{display:none}
   .menubar #menuAllBtn{display:inline-flex}
@@ -324,9 +374,48 @@ body.boardMode #thumbs::before{
 .thumbGhost.settling{transition:translate .18s cubic-bezier(.2,.8,.2,1),scale .18s ease,rotate .18s ease,box-shadow .18s ease}
 body.thumb-dragging,body.thumb-dragging *{cursor:grabbing !important;user-select:none}
 @media (prefers-reduced-motion: reduce){.thumbGhost,.thumbGhost.settling{transition:none}}
-.outlineRow{
-  display:flex;align-items:flex-start;gap:4px;margin:0 0 4px;
+.outlineBar{position:sticky;top:0;z-index:1;display:flex;gap:6px;padding:0 0 2px;background:var(--color-neutral-100,var(--color-surface))}
+.outlineAdd{
+  display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px dashed var(--color-divider);border-radius:10px;
+  background:transparent;color:var(--muted);font:12.5px var(--font-body);cursor:pointer;
 }
+.outlineAdd:hover,.outlineAdd:focus-visible{color:var(--color-accent);border-color:var(--color-accent);outline:none}
+.outlineEmpty{padding:6px 2px}
+.outlineRow{
+  display:flex;align-items:flex-start;gap:4px;margin:0 0 4px;position:relative;border-radius:14px;
+}
+.outlineRow.is-selected .outlineItem{border-color:var(--color-accent);background:var(--color-accent-100)}
+.outlineRow.dragging{opacity:.5}
+.outlineRow.drop-before::before,.outlineRow.drop-after::after{
+  content:"";position:absolute;left:22px;right:0;height:2px;border-radius:2px;background:var(--color-accent);pointer-events:none;
+}
+.outlineRow.drop-before::before{top:-3px}
+.outlineRow.drop-after::after{bottom:-3px}
+.outlineRow.drop-inside .outlineItem{box-shadow:inset 0 0 0 2px var(--color-accent)}
+.outlineMore{
+  position:absolute;right:6px;top:5px;width:24px;height:24px;padding:0;border:0;border-radius:8px;
+  background:var(--color-surface);color:var(--muted);font-size:15px;line-height:24px;cursor:pointer;
+  opacity:0;transition:opacity .12s ease;
+}
+.outlineRow:hover .outlineMore,.outlineRow:focus-within .outlineMore,.outlineRow.is-selected .outlineMore,body.touch-ui .outlineMore{opacity:1}
+.outlineMore:hover,.outlineMore:focus-visible{color:var(--color-accent);background:var(--color-neutral-200);outline:none}
+.outlineRow:has(.outlineMore) .outlineItem{padding-right:34px}
+.outlineRename{
+  flex:1 1 auto;min-width:0;padding:9px 10px;border:1px solid var(--color-accent);border-radius:14px;
+  font:13px/1.35 var(--font-body);background:var(--color-surface);color:var(--color-text);
+}
+.outlineMenu{
+  position:fixed;z-index:230;min-width:210px;padding:6px;
+  background:var(--color-neutral-100);border:1px solid var(--color-divider);border-radius:14px;box-shadow:var(--shadow-lg);
+}
+.outlineMenu .menu-row{
+  display:flex;align-items:center;width:100%;padding:7px 10px;border:0;border-radius:9px;
+  background:transparent;color:var(--color-text);font:13px/1.25 var(--font-body);text-align:left;cursor:pointer;white-space:nowrap;
+}
+.outlineMenu .menu-row:hover,.outlineMenu .menu-row:focus-visible{background:var(--color-neutral-200);outline:none}
+.outlineMenu .menu-row:disabled{opacity:.45;cursor:default;background:transparent}
+.outlineMenu .menu-row.danger{color:#c62828}
+body.touch-ui .outlineMenu .menu-row{padding:11px 12px;font-size:14px}
 .outlineTwist{
   flex:0 0 18px;width:18px;height:28px;padding:0;border:0;background:transparent;
   color:var(--muted);cursor:pointer;line-height:28px;font-size:11px;
@@ -560,7 +649,7 @@ body.presentation #pages{gap:0}
 body.presentation .pageShell{box-shadow:none;border-radius:0;margin:0 auto}
 .pageShell{isolation:isolate}
 .textLayer{position:absolute;inset:0;z-index:2;color:transparent;pointer-events:auto;user-select:text}
-.textLayer span{position:absolute;white-space:pre;transform-origin:0 0;color:transparent}
+.textLayer span{position:absolute;white-space:pre;transform-origin:0 0;color:transparent;line-height:1}
 .textLayer ::selection{background:color-mix(in srgb,var(--color-accent) 35%,transparent)}
 .overlay{z-index:3}
 .dropActive #viewer{outline:3px dashed var(--color-accent);outline-offset:-8px}
@@ -738,14 +827,8 @@ body.narrow-ui.sidebar-collapsed #sidebar,body.tablet-ui.sidebar-collapsed #side
 body.narrow-ui #sidebarToggle,body.tablet-ui #sidebarToggle{display:inline-flex}
 body.narrow-ui #viewer,body.tablet-ui #viewer{padding:12px;border-radius:var(--radius-md)}
 body.narrow-ui #toolbar,body.tablet-ui #toolbar{padding:8px 10px;gap:8px;min-height:48px}
-body.narrow-ui .toolbar-right .btn-secondary:not(#moreBtn):not(#libraryBtn):not(#boardToolbarBtn),
-body.tablet-ui .toolbar-right #saveProjectBtn{display:none}
-body.narrow-ui #fileNameLabel,body.tablet-ui #fileNameLabel{max-width:96px}
-body.narrow-ui .ink-cluster,body.phone-ui .ink-cluster{display:none}
-body.narrow-ui.ink-tool-active .ink-cluster,
-body.phone-ui.ink-tool-active .ink-cluster,
-body.narrow-ui.text-ann-selected .ink-cluster,
-body.phone-ui.text-ann-selected .ink-cluster{display:flex}
+body.narrow-ui .toolbar-right .btn-secondary:not(#moreBtn):not(#boardToolbarBtn){display:none}
+body.narrow-ui .docCrumb,body.tablet-ui .docCrumb{max-width:150px}
 body.narrow-ui #zoomSelect{min-width:56px;padding:6px}
 body.narrow-ui .docOpsBody,body.tablet-ui .docOpsBody{grid-template-columns:1fr}
 body.narrow-ui .docOpsRail,body.tablet-ui .docOpsRail{
@@ -764,21 +847,20 @@ body.touch-ui .menubar .menubarBtn{height:38px;min-height:0;padding:0 12px}
   #toolbar{padding:7px 10px;gap:6px;min-height:46px}
   .toolbar-left{gap:6px}
   .toolbar-right{gap:6px}
-  .file-chip{max-width:120px}
-  #fileNameLabel{max-width:96px;font-size:12px}
+  .docCrumb{max-width:190px}
+  #fileNameLabel{font-size:12px}
   .divider{margin:0;height:22px}
   .icon-btn,.tool.icon-btn{width:32px;height:32px}
   #zoomSelect{min-width:56px;padding:5px 6px;font-size:11.5px}
-  button.btn-secondary,#moreBtn,#saveProjectBtn{padding:7px 10px;font-size:12px}
+  button.btn-secondary,#moreBtn{padding:7px 10px;font-size:12px}
   .menubar .menubarBtn{padding:0 8px}
 }
 @media (max-width:980px){
   #toolbar{padding:6px 8px;gap:4px;min-height:44px}
-  .history-cluster{display:none}
-  .toolbar-right #saveProjectBtn{display:none}
-  .save-pill .save-pill-text{display:none}
-  .file-chip svg{display:none}
-  .file-chip{max-width:88px;gap:0}
+  #editBar[data-dock="topbar"] .history-cluster{display:none}
+  .save-pill{max-width:120px}
+  .docCrumb{max-width:130px}
+  .docCrumbHome{padding:5px 6px}
   #toolbar .divider{display:none}
   .tool-pocket{padding:2px;gap:0}
 }
@@ -795,14 +877,16 @@ body.wco #toolbar :is(button,select,input,label,a),
 body.wco #app > :not(#toolbar),
 body.wco #workspace > *,
 body.wco > :not(#app){-webkit-app-region:no-drag}
-.save-pill{display:inline-flex;align-items:center;gap:6px;max-width:240px;padding:5px 10px;border-radius:999px;border:1px solid var(--color-border,#d7dce3);background:var(--color-surface,#fff);color:var(--color-text-muted,#5b6472);font-size:12px;font-weight:500;cursor:default;white-space:nowrap}
+.save-pill{display:inline-flex;align-items:center;gap:6px;max-width:240px;padding:5px 10px;border-radius:999px;border:1px solid var(--color-border,#d7dce3);background:var(--color-surface,#fff);color:var(--color-text-muted,#5b6472);font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap}
+.save-pill:hover{background:color-mix(in srgb,var(--color-text) 6%,var(--color-surface,#fff))}
+.save-pill[data-state="pending"],.save-pill[data-state="saving"]{cursor:default}
+.save-pill[data-state="board"] .save-pill-dot{display:none}
 .save-pill[hidden]{display:none}
 .save-pill .save-pill-text{overflow:hidden;text-overflow:ellipsis}
 .save-pill-dot{flex:none;width:8px;height:8px;border-radius:50%;background:#9aa3af}
 .save-pill[data-state="saved"] .save-pill-dot{background:#16a34a}
 .save-pill[data-state="pending"] .save-pill-dot,.save-pill[data-state="saving"] .save-pill-dot{background:#2563eb;animation:savePulse 1s ease-in-out infinite}
 .save-pill[data-state="unlinked"] .save-pill-dot{background:#d97706}
-.save-pill[data-state="unlinked"],.save-pill[data-state="error"],.save-pill[data-state="conflict"],.save-pill[data-state="readonly"]{cursor:pointer}
 .save-pill[data-state="error"],.save-pill[data-state="conflict"],.save-pill[data-state="readonly"]{border-color:#fecaca;background:#fef2f2;color:#b91c1c}
 .save-pill[data-state="error"] .save-pill-dot,.save-pill[data-state="conflict"] .save-pill-dot,.save-pill[data-state="readonly"] .save-pill-dot{background:#dc2626}
 @keyframes savePulse{0%,100%{opacity:1}50%{opacity:.35}}
@@ -1148,7 +1232,9 @@ body.dark .homeCloudBadge{color:var(--color-accent-300)}
 .homeRowNameLine .homeRowName{min-width:0}
 
 .homeJumpSection{margin-bottom:6px}
-.homeJumpRow{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 6px;scrollbar-width:thin}
+/* One line only: chips that would wrap are hidden by fitSingleRow() in js/home/homeView.js. */
+.homeJumpRow{display:flex;flex-wrap:wrap;gap:8px;overflow:hidden;padding:2px 2px 6px}
+.homeJump[hidden]{display:none}
 .homeJump{
   position:relative;display:flex;align-items:center;gap:9px;flex:0 0 auto;max-width:250px;min-width:150px;
   text-align:left;padding:7px 12px 7px 7px;border-radius:12px;overflow:hidden;
@@ -1392,7 +1478,12 @@ body.narrow-ui .sidePaneResizer,body.tablet-ui .sidePaneResizer{display:none}
 .splitDiff canvas{max-width:100%;height:auto;background:#fff;box-shadow:var(--shadow-sm,0 1px 3px rgba(0,0,0,.15))}
 /* Pens: settings line, saved pens, palettes, color picker */
 .toolOptions{display:flex;align-items:center;gap:4px;min-width:0;flex:0 1 auto;overflow-x:auto;scrollbar-width:thin;padding:1px 2px}
-.toolOptions[hidden],body.libraryHome .toolOptions,body.presentation .toolOptions{display:none!important}
+.toolOptions[hidden],body.libraryHome .toolOptions,body.presentation .toolOptions,body.note-doc-open .toolOptions,body:not(.has-doc) .toolOptions{display:none!important}
+/* Document chrome: only while a PDF or board is open (not on Home, in a note, or presenting). */
+body:not(.has-doc) :is(#editBar,#editBarPalette,.docDivider,#zoomMenuBtn,#saveStatusPill,.docCrumbSep,.docCrumbName),
+body.libraryHome :is(#editBar,#editBarPalette,.docDivider,#zoomMenuBtn,#saveStatusPill,.docCrumb),
+body.note-doc-open :is(#editBar,#editBarPalette,.docDivider,#zoomMenuBtn,#saveStatusPill,.docCrumbSep,.docCrumbName),
+body.presentation :is(#editBar,#editBarPalette){display:none!important}
 .optLabel{font-size:12px;color:var(--muted);margin-right:2px;white-space:nowrap}
 .optSep{width:1px;height:20px;background:var(--color-divider);margin:0 4px;flex:0 0 auto}
 .swatch{--swatch:#111827;width:24px;height:24px;flex:0 0 auto;border-radius:50%;padding:0;border:1px solid rgba(0,0,0,.18);background:var(--swatch);cursor:pointer;box-shadow:inset 0 0 0 2px var(--color-bg)}
@@ -1408,6 +1499,7 @@ body.narrow-ui .sidePaneResizer,body.tablet-ui .sidePaneResizer{display:none}
 .optChip:hover{border-color:var(--color-accent)}
 .optChip.on{background:var(--color-accent);border-color:var(--color-accent);color:var(--color-bg)}
 .optChip.savePen.on{background:transparent;color:var(--color-accent);border-color:var(--color-accent);cursor:default}
+.optChip.markupChip{width:30px;padding:0;justify-content:center;border-radius:8px}
 #eraserSizeRange{width:150px;flex:0 0 auto}
 .eraserPreview{display:inline-block;flex:0 0 auto;border-radius:50%;border:1.5px solid var(--color-text);opacity:.7;margin-left:4px}
 .favPens{display:flex;align-items:center;gap:2px;flex:0 0 auto;padding-left:4px;margin-left:2px;border-left:1px solid var(--color-divider)}
@@ -1555,7 +1647,6 @@ body.prefers-reduced-motion #homeContent.homeSlideIn,body.prefers-reduced-motion
   <button type="button" class="menubarBtn" role="menuitem" data-menu="appMenuFile" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenuFile">File</button>
   <button type="button" class="menubarBtn" role="menuitem" data-menu="appMenuEdit" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenuEdit">Edit</button>
   <button type="button" class="menubarBtn" role="menuitem" data-menu="appMenuView" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenuView">View</button>
-  <button type="button" class="menubarBtn" role="menuitem" data-menu="appMenuDocument" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenuDocument">Document</button>
   <button type="button" class="menubarBtn" role="menuitem" data-menu="appMenuTools" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenuTools">Tools</button>
   <button type="button" id="menuAllBtn" class="menubarBtn" role="menuitem" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenus">Menu <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 10l4 4 4-4"/></svg></button>
 </div>
@@ -1564,11 +1655,15 @@ body.prefers-reduced-motion #homeContent.homeSlideIn,body.prefers-reduced-motion
   <button type="button" id="sidebarToggle" class="icon-btn" title="Pages &amp; library" aria-label="Toggle sidebar" aria-expanded="false" aria-controls="sidebar">
     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
   </button>
-  <div class="file-chip" title="Open document">
-    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4"/></svg>
-    <span id="fileNameLabel">Untitled.pdf</span>
-  </div>
-  <div class="divider"></div>
+  <nav class="docCrumb" aria-label="Location">
+    <button type="button" id="libraryBtn" class="docCrumbHome" title="Back to Home">Home</button>
+    <span class="docCrumbSep" aria-hidden="true">›</span>
+    <span id="fileNameLabel" class="docCrumbName"></span>
+  </nav>
+  <div class="divider docDivider"></div>
+  <div id="editBarSlot">
+  <div id="editBar" role="toolbar" aria-label="Editing tools" data-dock="topbar">
+  <button type="button" id="editBarGrip" class="editBarGrip" title="Drag to move the tools. Double-click to put them back in the top bar." aria-label="Move editing tools"><svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></svg></button>
   <div class="tool-pocket" id="toolStrip" aria-label="Tools">
     <button data-tool="select" class="tool active icon-btn" title="Select" aria-label="Select"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l7 16 2-7 7-2z"/></svg></button>
     <button data-tool="text" class="tool icon-btn" title="Text" aria-label="Text"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6h14M12 6v12M8 18h8"/></svg></button>
@@ -1593,32 +1688,17 @@ body.prefers-reduced-motion #homeContent.homeSlideIn,body.prefers-reduced-motion
   <button type="button" id="toolsMoreBtn" class="icon-btn" title="More tools" aria-label="More tools" aria-haspopup="menu" aria-expanded="false" aria-controls="toolsMenu"><span class="toolsMoreIcon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18" cy="12" r="1"/></svg></span></button>
   <div id="favPens" class="favPens" role="group" aria-label="Saved pens" hidden></div>
   <div class="divider"></div>
-  <div class="tool-pocket" aria-label="Zoom and view">
-    <button id="zoomOutBtn" class="icon-btn" title="Zoom out" aria-label="Zoom out"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M21 21l-4-4M8 11h6"/></svg></button>
-    <select id="zoomSelect" aria-label="Zoom level"><option value="0.75">75%</option><option value="1">100%</option><option value="1.25">125%</option><option value="1.5" selected>150%</option><option value="2">200%</option><option value="2.5">250%</option></select>
-    <button id="zoomInBtn" class="icon-btn" title="Zoom in" aria-label="Zoom in"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M21 21l-4-4M11 8v6M8 11h6"/></svg></button>
-  </div>
-  <div class="ink-cluster">
-    <input id="color" type="color" value="#111827" title="Ink color" aria-label="Ink color"/>
-    <span id="inkSizeLabel">16pt</span>
-    <input id="size" type="number" min="1" max="96" value="16" aria-label="Ink size"/>
-    <button type="button" id="textBoldBtn" class="icon-btn textStyleBtn" title="Bold" aria-label="Bold" aria-pressed="false">B</button>
-    <button type="button" id="textItalicBtn" class="icon-btn textStyleBtn" title="Italic" aria-label="Italic" aria-pressed="false"><i>I</i></button>
-    <button type="button" id="textAlignBtn" class="icon-btn textStyleBtn" title="Align: left" aria-label="Text alignment"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h14"/></svg></button>
-  </div>
-  <div class="divider"></div>
   <div class="history-cluster">
     <button id="undoBtn" class="icon-btn" title="Undo" aria-label="Undo"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14l-4-4 4-4"/><path d="M5 10h9a5 5 0 1 1 0 10h-3"/></svg></button>
     <button id="redoBtn" class="icon-btn" title="Redo" aria-label="Redo"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 14l4-4-4-4"/><path d="M19 10H10a5 5 0 1 0 0 10h3"/></svg></button>
     <button id="deleteBtn" class="danger icon-btn" title="Delete" aria-label="Delete"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 7h14M10 7V5h4v2M8 7l1 12h6l1-12"/></svg></button>
   </div>
+  </div>
+  </div>
 </div>
 <div class="toolbar-right">
-  <button type="button" id="libraryBtn" class="btn-secondary" title="Back to workspace home">Home</button>
-  <button type="button" id="saveStatusPill" class="save-pill" data-state="idle" hidden><span class="save-pill-dot" aria-hidden="true"></span><span class="save-pill-text"></span></button>
-  <button type="button" id="saveProjectBtn" class="btn-secondary" title="Save editable project overlays to browser storage" style="display:none">Save project</button>
-  <button type="button" id="saveAsPdfBtn" class="btn-secondary" title="Save edits into the opened PDF (Ctrl+S)">Save</button>
-  <button type="button" id="exportPdfBtn" class="primary">Download</button>
+  <button type="button" id="zoomMenuBtn" class="zoomMenuBtn" title="Zoom" aria-label="Zoom" aria-haspopup="dialog" aria-expanded="false" aria-controls="zoomMenu"><span id="zoomMenuLabel">150%</span><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 10l4 4 4-4"/></svg></button>
+  <button type="button" id="saveStatusPill" class="save-pill" data-state="idle" hidden><span class="save-pill-dot" aria-hidden="true"></span><span class="save-pill-text">Save</span></button>
   <button type="button" id="accountBtn" class="account-avatar" title="Account" aria-label="Account">A</button>
 </div>
 <div id="appMenus">
@@ -1628,17 +1708,18 @@ body.prefers-reduced-motion #homeContent.homeSlideIn,body.prefers-reduced-motion
     <button type="button" id="newBoardBtn" class="menu-row" role="menuitem" title="Open a blank multi-PDF board"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="7" height="14" rx="1"/><rect x="14" y="5" width="7" height="14" rx="1"/><path d="M12 9v6M9 12h6"/></svg> New Board</button>
     <button type="button" class="menu-row" role="menuitem" data-proxy="libraryBtn"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11l8-7 8 7"/><path d="M6 10v10h12V10"/></svg> Home</button>
     <div class="menuSep" role="separator"></div>
-    <button type="button" class="menu-row" role="menuitem" data-proxy="saveAsPdfBtn"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4"/><path d="M8 20v-6h8v6"/></svg> Save<kbd>Ctrl+S</kbd></button>
-    <button type="button" id="saveAsMenuBtn" class="menu-row" role="menuitem" title="Save to a new file and keep editing that file (Ctrl+Shift+S)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4"/><path d="M8 20v-6h8v6"/></svg> Save As…<kbd>Ctrl+Shift+S</kbd></button>
-    <button type="button" class="menu-row" role="menuitem" data-proxy="exportPdfBtn"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v10"/><path d="M8 10l4 4 4-4"/><path d="M5 18h14"/></svg> Download a copy</button>
-    <button type="button" id="exportFlatBtn" class="menu-row" role="menuitem" title="Write a new PDF with every edit burned into the page (not editable later)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v10"/><path d="M8 10l4 4 4-4"/><path d="M5 18h14"/></svg> Export flattened copy…</button>
+    <button type="button" id="saveAsPdfBtn" class="menu-row" role="menuitem" data-needs-doc title="Save edits into the opened PDF (Ctrl+S)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4"/><path d="M8 20v-6h8v6"/></svg> Save<kbd>Ctrl+S</kbd></button>
+    <button type="button" id="saveAsMenuBtn" class="menu-row" role="menuitem" data-needs-doc title="Save to a new file and keep editing that file (Ctrl+Shift+S)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4"/><path d="M8 20v-6h8v6"/></svg> Save As…<kbd>Ctrl+Shift+S</kbd></button>
+    <button type="button" id="exportPdfBtn" class="menu-row" role="menuitem" data-needs-doc title="Download a copy of this PDF with your edits"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v10"/><path d="M8 10l4 4 4-4"/><path d="M5 18h14"/></svg> Download a copy</button>
+    <button type="button" id="exportFlatBtn" class="menu-row" role="menuitem" data-needs-doc title="Write a new PDF with every edit burned into the page (not editable later)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v10"/><path d="M8 10l4 4 4-4"/><path d="M5 18h14"/></svg> Export flattened copy…</button>
+    <button type="button" id="printBtn" class="menu-row" role="menuitem" data-needs-doc title="Print this document with your edits"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 9V4h10v5"/><rect x="4" y="9" width="16" height="7" rx="1"/><path d="M7 14h10v6H7z"/></svg> Print…<kbd>Ctrl+P</kbd></button>
     <div class="menuSep" role="separator"></div>
     <label class="menu-row button" for="projectFile" role="menuitem" tabindex="-1" title="Load annotations saved as a .json project file"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v10"/><path d="M8 10l4 4 4-4"/><path d="M5 18h14"/></svg> Import project (.json)</label>
     <input id="projectFile" type="file" accept="application/json" />
-    <button type="button" id="downloadProjectBtn" class="menu-row" role="menuitem" title="Save this PDF's annotations as a .json project file"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V6"/><path d="M8 10l4-4 4 4"/><path d="M5 18h14"/></svg> Export project (.json)</button>
+    <button type="button" id="downloadProjectBtn" class="menu-row" role="menuitem" data-needs-doc title="Save this PDF's annotations as a .json project file"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V6"/><path d="M8 10l4-4 4 4"/><path d="M5 18h14"/></svg> Export project (.json)</button>
     <div class="menuSep" role="separator"></div>
-    <button type="button" id="shareDriveBtn" class="menu-row" role="menuitem" title="Save to Drive and create anyone-with-link share"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V6"/><path d="M8 10l4-4 4 4"/><path d="M5 18h14"/></svg> Share via Drive</button>
-    <button type="button" id="exportSignPkgBtn" class="menu-row" role="menuitem" title="Export PDF with AcroForm fields + signing request JSON"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17c3-4 5-2 7-5s2-4 5-4 3 2 4 4"/><path d="M4 19h16"/></svg> Export fillable form + request JSON</button>
+    <button type="button" id="shareDriveBtn" class="menu-row" role="menuitem" data-needs-doc title="Save to Drive and create anyone-with-link share"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V6"/><path d="M8 10l4-4 4 4"/><path d="M5 18h14"/></svg> Share via Drive</button>
+    <button type="button" id="exportSignPkgBtn" class="menu-row" role="menuitem" data-needs-doc title="Export PDF with AcroForm fields + signing request JSON"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17c3-4 5-2 7-5s2-4 5-4 3 2 4 4"/><path d="M4 19h16"/></svg> Export fillable form + request JSON</button>
     <div class="menuSep" role="separator"></div>
     <button type="button" id="setDefaultPdfBtn" class="menu-row" role="menuitem" title="Register this app and open Windows default-app settings for PDF"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l4 4 10-10"/></svg> Set as default PDF app</button>
   </div>
@@ -1649,6 +1730,7 @@ body.prefers-reduced-motion #homeContent.homeSlideIn,body.prefers-reduced-motion
     <div class="menuSep" role="separator"></div>
     <button type="button" class="menu-row" role="menuitem" data-action="find"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M21 21l-4-4"/></svg> Find…<kbd>Ctrl+F</kbd></button>
     <button type="button" id="copyPageImageBtn" class="menu-row" role="menuitem" title="Copy the current page as an image (with your drawings)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="1"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></svg> Copy page as image</button>
+    <button type="button" id="addBookmarkBtn" class="menu-row" role="menuitem" data-needs-doc title="Bookmark the page you're on (Ctrl+B)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4h10v16l-5-4-5 4z"/></svg> Add bookmark<kbd>Ctrl+B</kbd></button>
   </div>
   <div id="appMenuView" class="appMenu" role="menu" aria-label="View">
     <button type="button" class="menu-row" role="menuitem" data-proxy="zoomInBtn"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M21 21l-4-4M11 8v6M8 11h6"/></svg> Zoom in</button>
@@ -1663,7 +1745,7 @@ body.prefers-reduced-motion #homeContent.homeSlideIn,body.prefers-reduced-motion
     <div class="menuSep" role="separator"></div>
     <button type="button" id="darkBtn" class="menu-row" role="menuitem"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg><span>Dark mode</span></button>
   </div>
-  <div id="appMenuDocument" class="appMenu" role="menu" aria-label="Document">
+  <div id="appMenuTools" class="appMenu" role="menu" aria-label="Tools">
     <button type="button" id="docOpsBtn" class="menu-row" role="menuitem"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="8" height="14" rx="1"/><rect x="13" y="5" width="8" height="14" rx="1"/></svg> Doc Ops</button>
     <button type="button" id="convertBtn" class="menu-row" role="menuitem"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V6"/><path d="M8 10l4-4 4 4"/><path d="M5 18h14"/></svg> Convert</button>
     <button type="button" id="securityBtn" class="menu-row" role="menuitem"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4l7 4v6c0 4-3 7-7 8-4-1-7-4-7-8V8z"/></svg> Security</button>
@@ -1677,8 +1759,7 @@ body.prefers-reduced-motion #homeContent.homeSlideIn,body.prefers-reduced-motion
       <button type="button" id="ocrCancelBtn" class="danger" style="display:none;padding:4px 8px;font-size:12px">Cancel OCR</button>
     </div>
     <button type="button" id="exportTextMdBtn" class="menu-row" role="menuitem" title="Write the PDF's text (and OCR text) to a Markdown note with page links"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4h8l4 4v12H7z"/><path d="M10 12h6M10 16h4"/></svg> Export text as .md</button>
-  </div>
-  <div id="appMenuTools" class="appMenu" role="menu" aria-label="Tools">
+    <div class="menuSep" role="separator"></div>
     <button type="button" id="aiBtn" class="menu-row" role="menuitem"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4h8l4 4v12H7z"/><path d="M15 4v4h4"/></svg> AI Assistant</button>
     <button type="button" id="studyBtn" class="menu-row" role="menuitem" title="Practice questions from this lecture; progress saves to a Study .md next to the PDF"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8l9-4 9 4-9 4z"/><path d="M7 10v5c3 2 7 2 10 0v-5"/></svg> Study</button>
     <div class="menuSep" role="separator"></div>
@@ -1691,6 +1772,17 @@ body.prefers-reduced-motion #homeContent.homeSlideIn,body.prefers-reduced-motion
 </div>
 </div>
 <div id="statusStrip"><div id="tabBar" role="tablist" aria-label="Open documents" hidden></div><div id="toolOptions" class="toolOptions" role="toolbar" aria-label="Tool settings" hidden></div></div>
+<div id="inkInputs" hidden>
+  <input id="color" type="color" value="#111827" title="Ink color" aria-label="Ink color"/>
+  <div id="textStyleGroup" class="textStyleGroup" role="group" aria-label="Text style">
+    <span class="optSep"></span>
+    <label class="optLabel" for="size">Size</label>
+    <input id="size" type="number" min="1" max="96" value="16" aria-label="Font size in points" title="Font size (pt)"/>
+    <button type="button" id="textBoldBtn" class="icon-btn textStyleBtn" title="Bold" aria-label="Bold" aria-pressed="false">B</button>
+    <button type="button" id="textItalicBtn" class="icon-btn textStyleBtn" title="Italic" aria-label="Italic" aria-pressed="false"><i>I</i></button>
+    <button type="button" id="textAlignBtn" class="icon-btn textStyleBtn" title="Align: left" aria-label="Text alignment"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h14"/></svg></button>
+  </div>
+</div>
 <div id="statusBubble"><div id="status" aria-live="polite">Open a PDF to begin.</div><div id="debugStage" class="mini">Debug stage: booting</div></div>
 <div id="snipMenu" role="dialog" aria-label="Snip" hidden><button type="button" id="snipCopyBtn" class="primary">Copy image</button><button type="button" id="snipSaveBtn">Save PNG</button><button type="button" id="snipCancelBtn">Cancel</button></div>
 <div id="swatchMenu" class="swatchMenu" role="menu" hidden><button type="button" id="swatchMenuRemoveBtn" role="menuitem">Remove</button></div>
@@ -1958,6 +2050,16 @@ body.prefers-reduced-motion #homeContent.homeSlideIn,body.prefers-reduced-motion
       <button type="button" id="toolsCustomizeDoneBtn" class="primary">Done</button>
     </div>
   </div>
+</div>
+<div id="zoomMenu" class="tbMenu zoomMenu" role="dialog" aria-label="Zoom" hidden>
+  <div class="zoomMenuRow">
+    <button id="zoomOutBtn" class="icon-btn" title="Zoom out" aria-label="Zoom out"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M21 21l-4-4M8 11h6"/></svg></button>
+    <select id="zoomSelect" aria-label="Zoom level"><option value="0.75">75%</option><option value="1">100%</option><option value="1.25">125%</option><option value="1.5" selected>150%</option><option value="2">200%</option><option value="2.5">250%</option></select>
+    <button id="zoomInBtn" class="icon-btn" title="Zoom in" aria-label="Zoom in"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M21 21l-4-4M11 8v6M8 11h6"/></svg></button>
+  </div>
+  <div class="tbMenuSep"></div>
+  <button type="button" class="tbMenuRow" data-zoom-proxy="fitPageBtn"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="3" width="12" height="18" rx="1"/></svg><span>Fit page</span></button>
+  <button type="button" class="tbMenuRow" data-zoom-proxy="fitWidthBtn"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4"/></svg><span>Fit width</span></button>
 </div>
 <div id="shapeMenu" role="menu" aria-label="Choose a shape" hidden>
   <button type="button" role="menuitemradio" data-shape="line" title="Line"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19L19 5"/></svg><span>Line</span></button>

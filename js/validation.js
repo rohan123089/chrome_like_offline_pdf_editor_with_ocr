@@ -1,4 +1,5 @@
 import { normalizeAlign } from "./core/textLayout.js";
+import { normalizeMarkupKind } from "./core/textMarkup.js";
 
 const allowedTypes = new Set([
   "text",
@@ -43,6 +44,11 @@ export function cleanAnnotation(ann) {
     const align = normalizeAlign(clean.align);
     if (align === "left") delete clean.align;
     else clean.align = align;
+  }
+  if ("markup" in clean) {
+    const kind = clean.type === "highlight" ? normalizeMarkupKind(clean.markup) : "highlight";
+    if (kind === "highlight") delete clean.markup;
+    else clean.markup = kind;
   }
   if (clean.type === "sticker") {
     clean.covered = clean.covered !== false;
