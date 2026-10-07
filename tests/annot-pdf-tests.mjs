@@ -4,6 +4,8 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
+import zlib from "node:zlib";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createNodeHarness } from "./node-harness.mjs";
@@ -14,6 +16,7 @@ import {
   pageGeometry,
   wrapLines,
   applyMatrix,
+  decodeLongText,
 } from "../js/core/annotPdf.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -368,7 +371,7 @@ async function editOpeData(bytes, edit) {
       const dict = doc.context.lookup(annots.get(i));
       const raw = dict.lookup(N("OPEData"));
       if (!raw) continue;
-      const next = edit(JSON.parse(raw.decodeText()));
+      const next = edit(JSON.parse(decodeLongText(PDFLib, raw)));
       if (next == null) dict.delete(N("OPEData"));
       else dict.set(N("OPEData"), PDFLib.PDFHexString.fromText(JSON.stringify(next)));
     }
@@ -434,6 +437,92 @@ await test("the writer reports images it can't embed instead of failing the whol
   assert(saved.warnings.skipped.includes("gone"), "annotation on a missing page reported");
   const back = await readOpeFile({ PDFLib, bytes: saved.bytes });
   assertEq(back.annotations.map((a) => a.id).join(), "t1", "the rest still saved");
+});
+
+/** A real PNG of noise (doesn't compress), so the data URL is large like a pasted screenshot. */
+function noisePngDataUrl(side) {
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const raw = crypto.randomBytes((side * 3 + 1) * side);
+  for (let y = 0; y < side; y++) raw[y * (side * 3 + 1)] = 0;
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(side, 0);
+  ihdr.writeUInt32BE(side, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const png = Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk("IHDR", ihdr),
+    chunk("IDAT", zlib.deflateSync(raw)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+  return `data:image/png;base64,${png.toString("base64")}`;
+}
+
+const BIG_PNG = noisePngDataUrl(300);
+const BIG_IMAGE = { id: "big", type: "image", page: 1, x: 40, y: 40, w: 200, h: 200, imageDataUrl: BIG_PNG };
+
+await test("a large pasted image reopens as an editable image", async ({ assert, assertEq }) => {
+  assert(BIG_PNG.length > 200_000, `fixture is large (${BIG_PNG.length} chars)`);
+  const saved = await writeOpeFile({ PDFLib, fontkit, baseBytes: base, annotations: [BIG_IMAGE], docId: "d", fonts });
+  assertEq(saved.warnings.skipped.length, 0, "written");
+  // The record holds the data URL once at ~1 byte per character, not 4 hex digits per character.
+  const extra = saved.bytes.length - base.byteLength;
+  assert(extra < BIG_PNG.length * 2.5, `file grew ${extra} B for a ${BIG_PNG.length}-char image`);
+  const back = await readOpeFile({ PDFLib, bytes: saved.bytes });
+  assertEq(back.annotations.length, 1, "restored as ours");
+  assertEq(back.annotations[0].imageDataUrl, BIG_PNG, "image data intact");
+  assertEq(back.unreadableIds.length, 0);
+});
+
+await test("large records from older saves (UTF-16 hex) still read back", async ({ assertEq }) => {
+  const saved = await writeOpeFile({ PDFLib, fontkit, baseBytes: base, annotations: [BIG_IMAGE, ANNOTS[0]], docId: "d", fonts });
+  const legacy = await editOpeData(saved.bytes, (rec) => rec);
+  const back = await readOpeFile({ PDFLib, bytes: legacy });
+  assertEq(back.annotations.map((a) => a.id).sort().join(), "big,t1");
+  assertEq(back.annotations.find((a) => a.id === "big").imageDataUrl, BIG_PNG);
+  assertEq(back.annotations.find((a) => a.id === "t1").text, ANNOTS[0].text);
+});
+
+await test("an annotation written twice reopens once and leaves the page", async ({ assertEq }) => {
+  const once = await writeOpeFile({ PDFLib, fontkit, baseBytes: base, annotations: [BIG_IMAGE], docId: "d", fonts });
+  // What the old journal replay produced: the file's own copy plus a second one on top.
+  const twice = await writeOpeFile({ PDFLib, fontkit, baseBytes: once.bytes, annotations: [BIG_IMAGE], docId: "d", fonts });
+  const back = await readOpeFile({ PDFLib, bytes: twice.bytes });
+  assertEq(back.annotations.length, 1, "one editable copy");
+  const render = await PDFLib.PDFDocument.load(back.baseBytes);
+  assertEq(render.getPage(0).node.Annots()?.size() || 0, 0, "both copies removed from the render bytes");
+});
+
+await test("annotations whose data can't be read are reported by id", async ({ assertEq }) => {
+  const saved = await writeOpeFile({ PDFLib, fontkit, baseBytes: base, annotations: ANNOTS.slice(0, 2), docId: "d", fonts });
+  const stripped = await editOpeData(saved.bytes, () => null);
+  const back = await readOpeFile({ PDFLib, bytes: stripped });
+  assertEq(back.unreadableIds.sort().join(), "n1,t1");
+});
+
+await test("record text with parentheses, backslashes and non-ASCII survives the literal string", async ({ assertEq }) => {
+  const text = "a (b) \\ c ) ( \\) 日本 😀 \u2028 end";
+  const ann = { id: "esc", type: "text", page: 1, x: 40, y: 40, w: 300, h: 60, text, fontSize: 12 };
+  const saved = await writeOpeFile({ PDFLib, fontkit, baseBytes: base, annotations: [ann], docId: "d", fonts });
+  const back = await readOpeFile({ PDFLib, bytes: saved.bytes });
+  assertEq(back.annotations[0].text, text);
 });
 
 await test("isEncryptedPdf spots owner-password files from the trailer", async ({ assertEq }) => {

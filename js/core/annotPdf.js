@@ -218,6 +218,43 @@ function dataUrlBytes(dataUrl) {
   return { mime: (m[1] || "").toLowerCase(), bytes: out };
 }
 
+/* ------------------------------------------------------------------ record encoding */
+
+/**
+ * /OPEData as an ASCII literal string: non-ASCII becomes JSON \u escapes, so it's 1 byte per
+ * character instead of the 4 hex digits per character of PDFHexString.fromText (UTF-16). Image
+ * records carry the whole data URL, so that difference is megabytes per pasted screenshot.
+ * PDFDocEncoding equals ASCII here, so older readers (the tablet's PDFBox) decode it unchanged.
+ */
+export function encodeRecordString(PDFLib, json) {
+  const ascii = String(json).replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  return PDFLib.PDFString.of(ascii.replace(/[\\()]/g, "\\$&"));
+}
+
+const CHUNK = 0x4000;
+
+function charCodesToString(codes) {
+  let out = "";
+  for (let i = 0; i < codes.length; i += CHUNK) out += String.fromCharCode.apply(null, codes.subarray(i, i + CHUNK));
+  return out;
+}
+
+/**
+ * Text of a PDF string object of any length. pdf-lib's decodeText spreads every character into one
+ * call (String.fromCodePoint.apply), which overflows the stack past ~100k characters.
+ */
+export function decodeLongText(PDFLib, obj) {
+  if (!(obj instanceof PDFLib.PDFString || obj instanceof PDFLib.PDFHexString)) return "";
+  const bytes = obj.asBytes();
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    const units = new Uint16Array((bytes.length - 2) >> 1);
+    for (let i = 0; i < units.length; i++) units[i] = (bytes[2 + i * 2] << 8) | bytes[3 + i * 2];
+    return charCodesToString(units);
+  }
+  if (bytes.every((b) => b < 0x80)) return charCodesToString(bytes);
+  return obj.decodeText();
+}
+
 /* ------------------------------------------------------------------ writer */
 
 const TEXT_TYPES = new Set(["text", "note", "changetext"]);
@@ -341,7 +378,7 @@ export async function writeOpeFile(opts) {
       return;
     }
     const record = { ...ann, ...extra, _viewRotation: geom.rotation, _v: 1 };
-    dict.set(PDFName.of("OPEData"), PDFHexString.fromText(JSON.stringify(record)));
+    dict.set(PDFName.of("OPEData"), encodeRecordString(PDFLib, JSON.stringify(record)));
   }
 
   /** Flatten mode: draw the appearance into the page content instead of adding an annotation. */
@@ -648,7 +685,8 @@ function transformRecord(rec, fromGeom, toGeom) {
  */
 export async function readOpeFile({ PDFLib, bytes, viewRotation = 0, fast = false }) {
   const { PDFDocument, PDFName, PDFArray, PDFDict, PDFRef } = PDFLib;
-  const result = { docId: "", annotations: [], studyDeck: null, baseBytes: null, opeCount: 0 };
+  // unreadableIds: ours by /NM but without usable data, so left on the page as plain annotations.
+  const result = { docId: "", annotations: [], studyDeck: null, baseBytes: null, opeCount: 0, unreadableIds: [] };
   const u8 = toU8(bytes);
   if (!hasOpeMarkers(u8)) return result;
   const doc = await PDFDocument.load(u8, { updateMetadata: false, ...loadSpeed(fast) });
@@ -663,6 +701,7 @@ export async function readOpeFile({ PDFLib, bytes, viewRotation = 0, fast = fals
   }
 
   const removedFieldRefs = new Set();
+  const seenIds = new Set();
   const pages = doc.getPages();
   pages.forEach((page, index) => {
     const annots = page.node.lookup(N("Annots"));
@@ -684,7 +723,7 @@ export async function readOpeFile({ PDFLib, bytes, viewRotation = 0, fast = fals
       const parent = dict.get(N("Parent"));
       let rec = null;
       try {
-        rec = JSON.parse(decodeTextObj(PDFLib, dict.lookup(N("OPEData"))) || "null");
+        rec = JSON.parse(decodeLongText(PDFLib, dict.lookup(N("OPEData"))) || "null");
       } catch {
         rec = null;
       }
@@ -693,6 +732,7 @@ export async function readOpeFile({ PDFLib, bytes, viewRotation = 0, fast = fals
       // rather than dropping it from the page and deleting it on the next save.
       if (!isLabel && (!rec?.id || !rec?.type)) {
         keep.push(raw);
+        result.unreadableIds.push(nm.slice(OPE_NM_PREFIX.length));
         continue;
       }
       removedHere = true;
@@ -700,6 +740,9 @@ export async function readOpeFile({ PDFLib, bytes, viewRotation = 0, fast = fals
       if (raw instanceof PDFRef) removedFieldRefs.add(raw.toString());
       if (parent instanceof PDFRef) removedFieldRefs.add(parent.toString());
       if (isLabel) continue;
+      // Older builds could write one annotation twice (see unreadableIds); one editable copy is enough.
+      if (seenIds.has(rec.id)) continue;
+      seenIds.add(rec.id);
       rec.page = index + 1;
       if (rec.type === "formtext") {
         const parentDict = parent instanceof PDFRef ? ctx.lookup(parent) : null;

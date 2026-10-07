@@ -6554,18 +6554,34 @@ function readFileAsDataUrl(file) {
   });
 }
 
-/** PDFs can only embed PNG and JPEG; anything else (WebP, GIF, BMP, SVG) is redrawn as PNG. */
+/** Every placed image is stored in the PDF (and in the local journal) at full size. */
+const MAX_IMAGE_SIDE = 2400;
+
+/**
+ * PDFs can only embed PNG and JPEG; anything else (WebP, GIF, BMP, SVG) is redrawn as PNG.
+ * Images larger than MAX_IMAGE_SIDE (4K / retina screenshots, phone photos) are scaled down.
+ */
 async function toEmbeddableImageDataUrl(dataUrl) {
   const url = String(dataUrl || "");
-  if (!url || /^data:image\/(png|jpe?g)[;,]/i.test(url)) return url;
+  if (!url) return url;
+  const embeddable = /^data:image\/(png|jpe?g)[;,]/i.test(url);
   const img = new Image();
   img.src = url;
-  await img.decode();
+  try {
+    await img.decode();
+  } catch (error) {
+    if (embeddable) return url;
+    throw error;
+  }
+  const w = Math.max(1, img.naturalWidth || img.width || 1);
+  const h = Math.max(1, img.naturalHeight || img.height || 1);
+  const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(w, h));
+  if (embeddable && scale === 1) return url;
   const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, img.naturalWidth || img.width || 1);
-  canvas.height = Math.max(1, img.naturalHeight || img.height || 1);
-  canvas.getContext("2d").drawImage(img, 0, 0);
-  return canvas.toDataURL("image/png");
+  canvas.width = Math.max(1, Math.round(w * scale));
+  canvas.height = Math.max(1, Math.round(h * scale));
+  canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+  return /^data:image\/jpe?g/i.test(url) ? canvas.toDataURL("image/jpeg", 0.9) : canvas.toDataURL("image/png");
 }
 
 async function readImageFileForPdf(file) {
@@ -7742,7 +7758,13 @@ async function openPdfFromArrayBuffer(
 
   // Annotations: the file is the source of truth; the local journal only wins when it holds
   // edits that never reached the file (crash / app closed mid-save) or the file has none yet.
-  const journal = readJournal(state.docId);
+  let journal = readJournal(state.docId);
+  // Annotations the file still shows but whose data couldn't be read stay in the base bytes;
+  // replaying them from the journal would write a second copy on every save.
+  const unreadable = new Set(opened.unreadableIds || []);
+  if (unreadable.size && Array.isArray(journal?.annotations)) {
+    journal = { ...journal, annotations: journal.annotations.filter((a) => !unreadable.has(a.id)) };
+  }
   const journalAnns = Array.isArray(journal?.annotations) ? journal.annotations : null;
   const journalNewer =
     journal?.pendingDisk && (!state.fileMtime || Date.parse(journal.journaledAt || 0) > state.fileMtime);
@@ -7907,16 +7929,25 @@ function placementPointForPaste() {
     cx <= rect.right &&
     cy >= rect.top &&
     cy <= rect.bottom;
+  let layout;
   if (overPage) {
-    return { page, x: Math.max(0, cx - rect.left - 40), y: Math.max(0, cy - rect.top - 40) };
+    layout = { x: Math.max(0, cx - rect.left - 40), y: Math.max(0, cy - rect.top - 40) };
+  } else {
+    const w = overlay.clientWidth || rect.width || 180;
+    const h = overlay.clientHeight || rect.height || 140;
+    layout = { x: Math.max(0, w / 2 - 90), y: Math.max(0, h / 2 - 70) };
   }
-  const w = overlay.clientWidth || rect.width || 180;
-  const h = overlay.clientHeight || rect.height || 140;
-  return {
-    page,
-    x: Math.max(0, w / 2 - 90),
-    y: Math.max(0, h / 2 - 70),
-  };
+  const pt = layoutPointToPage(layout, state.zoom);
+  // Repeated pastes without moving the mouse would stack exactly and look like one image.
+  for (let i = 0; i < 50; i++) {
+    const taken = state.annotations.some(
+      (a) => a.type === "image" && a.page === page && Math.abs(a.x - pt.x) < 2 && Math.abs(a.y - pt.y) < 2,
+    );
+    if (!taken) break;
+    pt.x += 16;
+    pt.y += 16;
+  }
+  return { page, x: pt.x, y: pt.y };
 }
 
 function wireViewerImagePaste() {
