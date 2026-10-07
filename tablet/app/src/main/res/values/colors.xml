@@ -1,0 +1,4 @@
+<resources>
+    <!-- Same as color-bg in theme.css; shown before Compose draws. -->
+    <color name="desk_bg">#F5EAD8</color>
+</resources>

@@ -26,7 +26,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,6 +44,7 @@ import com.rohanw.pdfeditor.ui.BoardsScreen
 import com.rohanw.pdfeditor.ui.EditorActions
 import com.rohanw.pdfeditor.ui.EditorScreen
 import com.rohanw.pdfeditor.ui.HomeScreen
+import com.rohanw.pdfeditor.ui.theme.DeskTheme
 
 class MainActivity : ComponentActivity() {
     private val vm: EditorViewModel by viewModels()
@@ -66,7 +66,7 @@ class MainActivity : ComponentActivity() {
         ink.hoverView = hover
 
         compose.setContent {
-            MaterialTheme {
+            DeskTheme {
                 var pendingExtract by remember { mutableStateOf("") }
                 var pendingSplit by remember { mutableStateOf<String?>(null) }
                 val opener = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -168,7 +168,9 @@ class MainActivity : ComponentActivity() {
                     vm.showLibrary && vm.docState !is DocState.Loading && vm.docState !is DocState.NeedsPassword ->
                         HomeScreen(
                             vm, onOpen = actions.open, onAddFolder = { libraryFolder.launch(null) },
-                            onBoards = { vm.finishTextEdit(); boardVm.active = true }, convert = convert,
+                            onBoards = { vm.finishTextEdit(); boardVm.active = true },
+                            onNewBoard = { vm.finishTextEdit(); boardVm.active = true; boardVm.createBoard("") },
+                            convert = convert,
                         )
                     else -> EditorScreen(vm, registry, actions)
                 }

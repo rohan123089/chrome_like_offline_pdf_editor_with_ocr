@@ -28,23 +28,23 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Redo
-import androidx.compose.material.icons.automirrored.filled.Undo
-import androidx.compose.material.icons.filled.AutoFixHigh
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.FitScreen
-import androidx.compose.material.icons.filled.Highlight
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.NearMe
-import androidx.compose.material.icons.filled.PanTool
-import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.automirrored.filled.StickyNote2
-import androidx.compose.material.icons.filled.TextFields
-import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Redo
+import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FitScreen
+import androidx.compose.material.icons.outlined.Highlight
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.NearMe
+import androidx.compose.material.icons.outlined.PanTool
+import androidx.compose.material.icons.outlined.PictureAsPdf
+import androidx.compose.material.icons.automirrored.outlined.StickyNote2
+import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -95,6 +95,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.rohanw.pdfeditor.board.BoardHit
+import com.rohanw.pdfeditor.ui.theme.Desk
 import com.rohanw.pdfeditor.board.BoardTool
 import com.rohanw.pdfeditor.board.BoardViewModel
 import com.rohanw.pdfeditor.board.CAMERA_MAX
@@ -114,8 +115,8 @@ class BoardActions(val addPdf: () -> Unit, val addImage: () -> Unit, val export:
 
 private val BOARD_PEN_COLORS = listOf("#111827", "#2563eb", "#dc2626", "#16a34a", "#9333ea", "#f59e0b")
 private val BOARD_HL_COLORS = listOf("#fff200", "#a3e635", "#67e8f9", "#f9a8d4")
-private val PAPER = Color(0xFFF7F6F1)
-private val OBJECT_BLUE = Color(0xFF2563EB)
+private val PAPER = Color(0xFFF9F4ED)
+private val OBJECT_BLUE = Color(0xFFC67139)
 
 /* ------------------------------------------------------------------ board list */
 
@@ -130,7 +131,7 @@ fun BoardsScreen(vm: BoardViewModel, onBack: () -> Unit) {
     Scaffold(
         topBar = {
             TopAppBar(
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to library") } },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to library") } },
                 title = { Text("Boards") },
                 actions = { Button(onClick = { newOpen = true }, modifier = Modifier.padding(end = 12.dp)) { Text("New board") } },
             )
@@ -248,17 +249,17 @@ fun BoardScreen(vm: BoardViewModel, actions: BoardActions) {
     Scaffold(
         topBar = {
             TopAppBar(
-                navigationIcon = { IconButton(onClick = { vm.setCamera(cam); vm.closeBoard() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to boards") } },
+                navigationIcon = { IconButton(onClick = { vm.setCamera(cam); vm.closeBoard() }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to boards") } },
                 title = { Text(board.name, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable { renameOpen = true }) },
                 actions = {
                     @Suppress("UNUSED_VARIABLE") val hv = vm.historyVersion
-                    IconButton(onClick = vm::undo, enabled = vm.canUndo()) { Icon(Icons.AutoMirrored.Filled.Undo, "Undo") }
-                    IconButton(onClick = vm::redo, enabled = vm.canRedo()) { Icon(Icons.AutoMirrored.Filled.Redo, "Redo") }
-                    IconButton(onClick = ::fitAll) { Icon(Icons.Filled.FitScreen, "Fit everything") }
-                    IconButton(onClick = actions.addPdf) { Icon(Icons.Filled.PictureAsPdf, "Add PDF") }
-                    IconButton(onClick = actions.addImage) { Icon(Icons.Filled.Image, "Add image") }
+                    IconButton(onClick = vm::undo, enabled = vm.canUndo()) { Icon(Icons.AutoMirrored.Outlined.Undo, "Undo") }
+                    IconButton(onClick = vm::redo, enabled = vm.canRedo()) { Icon(Icons.AutoMirrored.Outlined.Redo, "Redo") }
+                    IconButton(onClick = ::fitAll) { Icon(Icons.Outlined.FitScreen, "Fit everything") }
+                    IconButton(onClick = actions.addPdf) { Icon(Icons.Outlined.PictureAsPdf, "Add PDF") }
+                    IconButton(onClick = actions.addImage) { Icon(Icons.Outlined.Image, "Add image") }
                     Box {
-                        IconButton(onClick = { menuOpen = true }) { Icon(Icons.Filled.MoreVert, "More") }
+                        IconButton(onClick = { menuOpen = true }) { Icon(Icons.Outlined.MoreVert, "More") }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                             DropdownMenuItem(text = { Text("Export as PDF…") }, onClick = { menuOpen = false; vm.setCamera(cam); actions.export("${board.name}.pdf") })
                             DropdownMenuItem(text = { Text("Rename board") }, onClick = { menuOpen = false; renameOpen = true })
@@ -417,7 +418,7 @@ fun BoardScreen(vm: BoardViewModel, actions: BoardActions) {
                     Text(
                         "Add PDFs with the PDF button, or write anywhere with the pen.",
                         style = MaterialTheme.typography.bodyLarge,
-                        color = Color(0xFF6B7280),
+                        color = Desk.colors.muted,
                         modifier = Modifier.align(Alignment.Center).padding(24.dp),
                     )
                 }
@@ -464,13 +465,13 @@ private fun BoardToolRow(vm: BoardViewModel) {
                 Icon(icon, label, tint = if (vm.tool == t) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        tool(BoardTool.Hand, Icons.Filled.PanTool, "Move around")
-        tool(BoardTool.Select, Icons.Filled.NearMe, "Select and move")
-        tool(BoardTool.Pen, Icons.Filled.Edit, "Pen")
-        tool(BoardTool.Highlighter, Icons.Filled.Highlight, "Highlighter")
-        tool(BoardTool.Eraser, Icons.Filled.AutoFixHigh, "Eraser")
-        tool(BoardTool.Text, Icons.Filled.TextFields, "Text")
-        tool(BoardTool.Note, Icons.AutoMirrored.Filled.StickyNote2, "Sticky note")
+        tool(BoardTool.Hand, Icons.Outlined.PanTool, "Move around")
+        tool(BoardTool.Select, Icons.Outlined.NearMe, "Select and move")
+        tool(BoardTool.Pen, Icons.Outlined.Edit, "Pen")
+        tool(BoardTool.Highlighter, Icons.Outlined.Highlight, "Highlighter")
+        tool(BoardTool.Eraser, Icons.Outlined.AutoFixHigh, "Eraser")
+        tool(BoardTool.Text, Icons.Outlined.TextFields, "Text")
+        tool(BoardTool.Note, Icons.AutoMirrored.Outlined.StickyNote2, "Sticky note")
         Box(Modifier.size(1.dp, 28.dp).background(MaterialTheme.colorScheme.outlineVariant))
         val hl = vm.tool == BoardTool.Highlighter
         (if (hl) BOARD_HL_COLORS else BOARD_PEN_COLORS).forEach { css ->
@@ -478,7 +479,7 @@ private fun BoardToolRow(vm: BoardViewModel) {
             Box(
                 Modifier.padding(4.dp).size(26.dp)
                     .background(AnnotationPainter.color(css, doubleArrayOf(0.0, 0.0, 0.0)), CircleShape)
-                    .border(if (selected) 3.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else Color(0x33000000), CircleShape)
+                    .border(if (selected) 3.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else Desk.colors.divider, CircleShape)
                     .clickable { if (hl) vm.highlighterColor = css else vm.penColor = css },
             )
         }
@@ -488,7 +489,7 @@ private fun BoardToolRow(vm: BoardViewModel) {
             }
         }
         IconToggleButton(checked = vm.fingerDraws, onCheckedChange = { vm.fingerDraws = it }) {
-            Icon(Icons.Filled.TouchApp, "Draw with finger", tint = if (vm.fingerDraws) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(Icons.Outlined.TouchApp, "Draw with finger", tint = if (vm.fingerDraws) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -503,10 +504,10 @@ private fun SelectionBar(vm: BoardViewModel, onEditText: (String) -> Unit, modif
         Row(Modifier.padding(horizontal = 8.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             if (pdf != null) Text(pdf.name, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 8.dp))
             if (item != null && (item.type == "text" || item.type == "note")) {
-                IconButton(onClick = { onEditText(item.id) }) { Icon(Icons.Filled.TextFields, "Edit text") }
+                IconButton(onClick = { onEditText(item.id) }) { Icon(Icons.Outlined.TextFields, "Edit text") }
             }
-            if (item != null) IconButton(onClick = vm::duplicateSelected) { Icon(Icons.Filled.ContentCopy, "Duplicate") }
-            IconButton(onClick = vm::deleteSelected) { Icon(Icons.Filled.Delete, if (pdf != null) "Remove PDF from board" else "Delete") }
+            if (item != null) IconButton(onClick = vm::duplicateSelected) { Icon(Icons.Outlined.ContentCopy, "Duplicate") }
+            IconButton(onClick = vm::deleteSelected) { Icon(Icons.Outlined.Delete, if (pdf != null) "Remove PDF from board" else "Delete") }
         }
     }
 }
@@ -527,7 +528,7 @@ private fun DrawScope.drawBoard(vm: BoardViewModel, board: com.rohanw.pdfeditor.
         val selected = vm.selectedPdf == p.id
         val headerH = OBJECT_HEADER.toFloat() * s
         drawRect(Color(0x14000000), Offset(left + 3, top + 3), Size(w, totalPx))
-        drawRect(if (selected) OBJECT_BLUE else Color(0xFF374151), Offset(left, top), Size(w, headerH))
+        drawRect(if (selected) OBJECT_BLUE else Color(0xFF201E1D), Offset(left, top), Size(w, headerH))
         headerPaint.textSize = (13f * s).coerceIn(6f, 40f)
         val name = p.name.removeSuffix(".pdf")
         drawContext.canvas.nativeCanvas.save()

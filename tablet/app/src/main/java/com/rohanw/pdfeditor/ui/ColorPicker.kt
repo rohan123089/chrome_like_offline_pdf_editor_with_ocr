@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.rohanw.pdfeditor.editor.ToolSettings
+import com.rohanw.pdfeditor.ui.theme.Desk
 
 /** Rows run light to dark; columns are hues, with greys last. */
 private val GRID = listOf(
@@ -52,7 +53,7 @@ fun ColorPickerDialog(initial: String, title: String, onDismiss: () -> Unit, onP
                             Box(
                                 Modifier.size(28.dp)
                                     .background(AnnotationPainter.color(c, doubleArrayOf(0.0, 0.0, 0.0)), CircleShape)
-                                    .border(if (selected) 3.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else Color(0x33000000), CircleShape)
+                                    .border(if (selected) 3.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else Desk.colors.divider, CircleShape)
                                     .clickable { hex = c },
                             )
                         }
@@ -62,7 +63,7 @@ fun ColorPickerDialog(initial: String, title: String, onDismiss: () -> Unit, onP
                     Box(
                         Modifier.size(36.dp)
                             .background(if (valid) AnnotationPainter.color(hex, doubleArrayOf(0.0, 0.0, 0.0)) else Color.Transparent, CircleShape)
-                            .border(1.dp, Color(0x33000000), CircleShape),
+                            .border(1.dp, Desk.colors.divider, CircleShape),
                     )
                     Spacer(Modifier.width(12.dp))
                     OutlinedTextField(

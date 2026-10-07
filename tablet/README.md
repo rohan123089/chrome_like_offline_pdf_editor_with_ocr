@@ -59,6 +59,11 @@ Tick with the date when a feature matches the web app. The web source is listed 
   active tool for its options; collapses to a colour dot; position remembered), 44 dp top bar,
   pages/outline as a drawer (Menu button or finger swipe from the left edge, closes after picking
   a page), Study panel 340 dp in portrait (2026-10-04, untested on the tablet)
+- [x] Desktop look: `ui/theme/Theme.kt` mirrors `theme.css` (cream/terracotta light and dark,
+  bundled Figtree + Caprasimo, pill shapes, outline icons); top bar with Home › file breadcrumb and
+  save pill; floating bar in the desktop's #141414 with the active tool in terracotta; drawer as the
+  desktop sidebar card; Home rebuilt like `#homeBrowser` (places list, search pill, New menu, card
+  grid, details pane at ≥1000 dp, folder tints from the same `folderHue` hash) (2026-10-07, untested on the tablet)
 
 ### 2. Pen and ink (the reason for going native)
 - [x] Low-latency front-buffered strokes + motion prediction (2026-09-30, untested)

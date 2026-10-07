@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -58,7 +60,7 @@ fun PagesDrawer(
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(Color(0x66000000))
+                    .background(Color(0x4D201E1D))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -79,7 +81,8 @@ fun PagesDrawer(
                 onPicked = onClose,
                 modifier = Modifier
                     .offset { IntOffset(dragX.coerceAtMost(0f).roundToInt(), 0) }
-                    .shadow(12.dp)
+                    .padding(12.dp)
+                    .shadow(16.dp, RoundedCornerShape(28.dp))
                     .pointerInput(Unit) {
                         val closeAt = 72.dp.toPx()
                         detectHorizontalDragGestures(

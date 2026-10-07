@@ -25,23 +25,23 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoFixHigh
-import androidx.compose.material.icons.filled.Category
-import androidx.compose.material.icons.filled.DragIndicator
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.EditNote
-import androidx.compose.material.icons.filled.Gesture
-import androidx.compose.material.icons.filled.Highlight
-import androidx.compose.material.icons.filled.NearMe
-import androidx.compose.material.icons.filled.PanTool
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.StarBorder
-import androidx.compose.material.icons.filled.StickyNote2
-import androidx.compose.material.icons.filled.TextFields
-import androidx.compose.material.icons.filled.TouchApp
-import androidx.compose.material.icons.filled.UnfoldLess
-import androidx.compose.material.icons.filled.Widgets
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.Category
+import androidx.compose.material.icons.outlined.DragIndicator
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.Gesture
+import androidx.compose.material.icons.outlined.Highlight
+import androidx.compose.material.icons.outlined.NearMe
+import androidx.compose.material.icons.outlined.PanTool
+import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.outlined.StickyNote2
+import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material.icons.outlined.UnfoldLess
+import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -84,11 +84,13 @@ import com.rohanw.pdfeditor.ui.AnnotationPainter
 import com.rohanw.pdfeditor.ui.ColorPickerDialog
 import kotlin.math.roundToInt
 
-private val BarBg = Color(0xFF151515)
-private val BarFg = Color.White
-private val BarFgDim = Color(0xFFB4B4B4)
-private val BarActive = Color(0xFF2F6FED)
-private val BarLine = Color(0x33FFFFFF)
+// The desktop's floating edit bar (#editBar:not([data-dock="topbar"]) in the HTML): the active
+// tool is filled with the accent and drawn in the bar colour.
+private val BarBg = Color(0xFF141414)
+private val BarFg = Color(0xFFF4F4F5)
+private val BarFgDim = Color(0xFFA1A1AA)
+private val BarActive = Color(0xFFC67139)
+private val BarLine = Color(0x29FFFFFF)
 private val BarThickness = 52.dp
 private val BarMargin = 12.dp
 private val SnapDistance = 56.dp
@@ -274,7 +276,7 @@ private fun Bar(
     Surface(
         color = BarBg,
         contentColor = BarFg,
-        shape = RoundedCornerShape(26.dp),
+        shape = RoundedCornerShape(16.dp),
         shadowElevation = 8.dp,
     ) {
         val items: @Composable () -> Unit = {
@@ -289,7 +291,7 @@ private fun Bar(
                         onRemove = if (palette.size > 1) ({ vm.removePaletteColor(c) }) else null,
                     ) { vm.setActiveColor(c) }
                 }
-                BarButton(Icons.Filled.Add, "Add a colour", selected = false, onClick = onAddColor)
+                BarButton(Icons.Outlined.Add, "Add a colour", selected = false, onClick = onAddColor)
             }
             if (vm.favorites.isNotEmpty()) {
                 BarDivider(vertical)
@@ -301,10 +303,10 @@ private fun Bar(
         }
         val trailing: @Composable () -> Unit = {
             BarDivider(vertical)
-            BarButton(Icons.Filled.TouchApp, if (vm.fingerDraws) "Finger draws: on" else "Finger draws: off", selected = vm.fingerDraws) {
+            BarButton(Icons.Outlined.TouchApp, if (vm.fingerDraws) "Finger draws: on" else "Finger draws: off", selected = vm.fingerDraws) {
                 vm.fingerDraws = !vm.fingerDraws
             }
-            BarButton(Icons.Filled.UnfoldLess, "Shrink tool bar", selected = false, onClick = onCollapse)
+            BarButton(Icons.Outlined.UnfoldLess, "Shrink tool bar", selected = false, onClick = onCollapse)
         }
         if (vertical) {
             Column(
@@ -347,17 +349,17 @@ private fun BarTools(
     fun tool(t: Tool, icon: ImageVector, label: String) =
         BarButton(icon, label, selected = vm.tool == t) { onToolTapped(t) }
 
-    tool(Tool.Hand, Icons.Filled.PanTool, "Scroll")
-    tool(Tool.Select, Icons.Filled.NearMe, "Select")
-    tool(Tool.Lasso, Icons.Filled.Gesture, "Lasso select")
-    tool(Tool.Pen, Icons.Filled.Edit, "Pen")
-    tool(Tool.Highlighter, Icons.Filled.Highlight, "Highlighter")
-    tool(Tool.Eraser, Icons.Filled.AutoFixHigh, "Eraser")
+    tool(Tool.Hand, Icons.Outlined.PanTool, "Scroll")
+    tool(Tool.Select, Icons.Outlined.NearMe, "Select")
+    tool(Tool.Lasso, Icons.Outlined.Gesture, "Lasso select")
+    tool(Tool.Pen, Icons.Outlined.Edit, "Pen")
+    tool(Tool.Highlighter, Icons.Outlined.Highlight, "Highlighter")
+    tool(Tool.Eraser, Icons.Outlined.AutoFixHigh, "Eraser")
     ShapeButton(vm, onToggleOptions)
-    tool(Tool.Text, Icons.Filled.TextFields, "Text")
+    tool(Tool.Text, Icons.Outlined.TextFields, "Text")
     @Suppress("DEPRECATION")
-    tool(Tool.Note, Icons.Filled.StickyNote2, "Note")
-    tool(Tool.ChangeText, Icons.Filled.EditNote, "Change text")
+    tool(Tool.Note, Icons.Outlined.StickyNote2, "Note")
+    tool(Tool.ChangeText, Icons.Outlined.EditNote, "Change text")
     MoreToolsButton(vm, onImage, onSignature)
 }
 
@@ -365,7 +367,7 @@ private fun BarTools(
 private fun ShapeButton(vm: EditorViewModel, onToggleOptions: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        BarButton(Icons.Filled.Category, "Shapes", selected = vm.tool == Tool.Shape) { open = true }
+        BarButton(Icons.Outlined.Category, "Shapes", selected = vm.tool == Tool.Shape) { open = true }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             val labels = mapOf(
                 "line" to "Line", "arrow" to "Arrow", "doublearrow" to "Double arrow", "rect" to "Rectangle",
@@ -394,7 +396,7 @@ private fun MoreToolsButton(vm: EditorViewModel, onImage: () -> Unit, onSignatur
         Tool.FormCheck to "Form checkbox", Tool.SigField to "Signature field",
     )
     Box {
-        BarButton(Icons.Filled.Widgets, "More tools", selected = vm.tool.dragRect) { open = true }
+        BarButton(Icons.Outlined.Widgets, "More tools", selected = vm.tool.dragRect) { open = true }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             boxTools.forEach { (tool, label) ->
                 DropdownMenuItem(text = { Text(label) }, onClick = { pickTool(vm, tool); open = false })
@@ -424,7 +426,7 @@ private fun BarButton(
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, null, tint = BarFg, modifier = Modifier.size(22.dp))
+        Icon(icon, null, tint = if (selected) BarBg else BarFg, modifier = Modifier.size(22.dp))
     }
 }
 
@@ -438,7 +440,7 @@ private fun Grip(dragHandle: Modifier, vertical: Boolean) {
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            Icons.Filled.DragIndicator, null, tint = BarFgDim,
+            Icons.Outlined.DragIndicator, null, tint = BarFgDim,
             modifier = Modifier.size(20.dp).rotate(if (vertical) 90f else 0f),
         )
     }
@@ -554,7 +556,7 @@ private fun ToolOptionsPanel(vm: EditorViewModel) {
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(if (saved) Icons.Filled.Star else Icons.Filled.StarBorder, null, Modifier.size(18.dp), tint = BarFg)
+                    Icon(if (saved) Icons.Outlined.Star else Icons.Outlined.StarBorder, null, Modifier.size(18.dp), tint = BarFg)
                     Spacer(Modifier.width(6.dp))
                     Text(if (saved) "Saved as a favourite" else "Save pen as a favourite")
                 }
@@ -596,7 +598,7 @@ private fun WidthDot(width: Double, maxW: Double, selected: Boolean, onClick: ()
         contentAlignment = Alignment.Center,
     ) {
         val d = (6 + 14 * (width / maxW)).dp
-        Box(Modifier.size(d).background(BarFg, CircleShape))
+        Box(Modifier.size(d).background(if (selected) BarBg else BarFg, CircleShape))
     }
 }
 
@@ -610,6 +612,6 @@ private fun DarkChip(label: String, selected: Boolean, onClick: () -> Unit) {
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
     ) {
-        Text(label, style = MaterialTheme.typography.labelLarge)
+        Text(label, style = MaterialTheme.typography.labelLarge, color = if (selected) BarBg else BarFg)
     }
 }

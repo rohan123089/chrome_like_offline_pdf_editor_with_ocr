@@ -54,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.rohanw.pdfeditor.ai.AiAction
+import com.rohanw.pdfeditor.ui.theme.Desk
 import com.rohanw.pdfeditor.ai.AiConfig
 import com.rohanw.pdfeditor.ai.EnginePref
 import com.rohanw.pdfeditor.ai.Ollama
@@ -189,7 +190,7 @@ private fun Card(content: @Composable () -> Unit) {
 @Composable
 private fun ProgressBar(mastered: Int, learning: Int, missed: Int, new: Int) {
     val total = mastered + learning + missed + new
-    Row(Modifier.fillMaxWidth().height(8.dp).background(Color(0xFFE5E7EB), RoundedCornerShape(4.dp))) {
+    Row(Modifier.fillMaxWidth().height(8.dp).background(Desk.colors.surface, RoundedCornerShape(4.dp))) {
         if (total == 0) return@Row
         listOf(mastered to "mastered", learning to "learning", missed to "missed", new to "new").forEach { (n, k) ->
             if (n > 0) Box(Modifier.weight(n.toFloat()).fillMaxHeight().background(STATUS_COLOR.getValue(k)))

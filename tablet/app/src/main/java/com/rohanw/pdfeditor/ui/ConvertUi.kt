@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.rohanw.pdfeditor.convert.Conversion
+import com.rohanw.pdfeditor.ui.theme.Desk
 import com.rohanw.pdfeditor.editor.EditorViewModel
 
 /** Conversions that make a new PDF; needs the Activity's pickers. */
@@ -123,7 +124,7 @@ fun CompareDialog(result: Conversion.CompareResult, onDismiss: () -> Unit) {
             Column(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Compare", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                    IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, "Close") }
+                    IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, "Close") }
                 }
                 Text(result.summary, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodyMedium)
                 Text(
@@ -140,7 +141,7 @@ fun CompareDialog(result: Conversion.CompareResult, onDismiss: () -> Unit) {
                     Text("No visible differences.", Modifier.padding(20.dp))
                 }
                 LazyColumn(
-                    Modifier.fillMaxSize().background(Color(0xFFE5E7EB)),
+                    Modifier.fillMaxSize().background(Desk.colors.workspace),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {

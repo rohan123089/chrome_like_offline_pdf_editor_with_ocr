@@ -18,7 +18,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.OpenWith
+import androidx.compose.material.icons.outlined.OpenWith
 import androidx.compose.material3.Icon
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.gestures.drag
@@ -98,7 +98,8 @@ private const val TILE_MAX_PIXELS = 16_000_000f
 
 /** A full-resolution render of part of a page; position and size are page pixels at [atPageWidth]. */
 private class Tile(val image: ImageBitmap, val x: Float, val y: Float, val w: Float, val h: Float, val atPageWidth: Float)
-private val SELECT_BLUE = Color(0xFF2563EB)
+// Annotation selection uses the desktop accent (dashed terracotta outline).
+private val SELECT_ACCENT = Color(0xFFC67139)
 private val FIELD_TINT = Color(0x2E60A5FA)
 
 @Composable
@@ -472,28 +473,28 @@ private fun PageItem(
             if (selRects.isNotEmpty()) {
                 val a = selRects.first()
                 val b = selRects.last()
-                drawCircle(SELECT_BLUE, handleR * 0.6f, Offset((a.x1 * scale).toFloat(), (a.y1 * scale).toFloat()))
-                drawCircle(SELECT_BLUE, handleR * 0.6f, Offset((b.x2 * scale).toFloat(), (b.y2 * scale).toFloat()))
+                drawCircle(SELECT_ACCENT, handleR * 0.6f, Offset((a.x1 * scale).toFloat(), (a.y1 * scale).toFloat()))
+                drawCircle(SELECT_ACCENT, handleR * 0.6f, Offset((b.x2 * scale).toFloat(), (b.y2 * scale).toFloat()))
             }
             val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 6f))
             if (vm.tool == Tool.Text || vm.tool == Tool.Note || vm.tool == Tool.ChangeText) {
                 pageAnns.filter { Edits.isTextual(it) && it.id != editingId }.forEach { a ->
                     val tl = Offset((a.x * scale).toFloat(), (a.y * scale).toFloat())
                     val sz = Size((a.w * scale).toFloat(), (a.h * scale).toFloat())
-                    drawRect(Color(0x662563EB), tl, sz, style = Stroke(width = 1.5f, pathEffect = dash))
-                    drawCircle(Color(0x992563EB), handleR * 0.3f, Offset(tl.x + sz.width, tl.y + sz.height))
+                    drawRect(Color(0x66C67139), tl, sz, style = Stroke(width = 1.5f, pathEffect = dash))
+                    drawCircle(Color(0x99C67139), handleR * 0.3f, Offset(tl.x + sz.width, tl.y + sz.height))
                 }
             }
             selectedHere.forEach { a ->
                 val tl = Offset((a.x * scale).toFloat() - 3, (a.y * scale).toFloat() - 3)
                 val sz = Size((a.w * scale).toFloat() + 6, (a.h * scale).toFloat() + 6)
-                drawRect(SELECT_BLUE, tl, sz, style = Stroke(width = 2f, pathEffect = dash))
+                drawRect(SELECT_ACCENT, tl, sz, style = Stroke(width = 2f, pathEffect = dash))
             }
             if (selectedHere.size > 1) Edits.boundsOf(selectedHere)?.let { b ->
                 val tl = Offset((b.x1 * scale).toFloat() - 8, (b.y1 * scale).toFloat() - 8)
                 val sz = Size((b.width * scale).toFloat() + 16, (b.height * scale).toFloat() + 16)
-                drawRect(Color(0x142563EB), tl, sz)
-                drawRect(SELECT_BLUE, tl, sz, style = Stroke(width = 2.5f))
+                drawRect(Color(0x14C67139), tl, sz)
+                drawRect(SELECT_ACCENT, tl, sz, style = Stroke(width = 2.5f))
             }
             if (lasso.size > 1) {
                 val path = Path().apply {
@@ -501,13 +502,13 @@ private fun PageItem(
                     for (i in 1 until lasso.size) lineTo((lasso[i].first * scale).toFloat(), (lasso[i].second * scale).toFloat())
                     close()
                 }
-                drawPath(path, Color(0x1A2563EB))
-                drawPath(path, SELECT_BLUE, style = Stroke(width = 2f, pathEffect = dash))
+                drawPath(path, Color(0x1AC67139))
+                drawPath(path, SELECT_ACCENT, style = Stroke(width = 2f, pathEffect = dash))
             }
             if (vm.tool == Tool.Select) selectedHere.singleOrNull()?.let { a ->
                 val c = Offset(((a.x + a.w) * scale).toFloat(), ((a.y + a.h) * scale).toFloat())
                 drawCircle(Color.White, handleR * 0.75f, c)
-                drawCircle(SELECT_BLUE, handleR * 0.55f, c)
+                drawCircle(SELECT_ACCENT, handleR * 0.55f, c)
             }
         }
         val editing = pageAnns.firstOrNull { it.id == editingId }
@@ -537,7 +538,7 @@ private fun TextEditor(vm: EditorViewModel, ann: Annotation, scale: Float) {
                 .offset((ann.x * scale).toFloat().toDp(), (ann.y * scale).toFloat().toDp())
                 .size((ann.w * scale).toFloat().toDp(), (ann.h * scale).toFloat().toDp())
                 .background(if (ann.type == "changetext") Color.White else Color.Transparent)
-                .border(1.dp, SELECT_BLUE)
+                .border(1.dp, SELECT_ACCENT)
                 .padding((pad * scale).toFloat().toDp())
                 .focusRequester(focus)
                 .onFocusChanged { f ->
@@ -568,7 +569,7 @@ private fun TextBoxGrips(vm: EditorViewModel, ann: Annotation, scale: Float) {
             Modifier
                 .offset(((left + right) / 2).toDp() - grip / 2, top.toDp() - gripH - 6.dp)
                 .size(grip, gripH)
-                .background(SELECT_BLUE, RoundedCornerShape(12.dp))
+                .background(SELECT_ACCENT, RoundedCornerShape(12.dp))
                 .pointerInput(ann.id) { detectTapGestures { } }
                 .pointerInput(ann.id, scale) {
                     detectDragGestures(onDragStart = { vm.beginEditGesture() }) { change, drag ->
@@ -578,14 +579,14 @@ private fun TextBoxGrips(vm: EditorViewModel, ann: Annotation, scale: Float) {
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Filled.OpenWith, "Move text box", tint = Color.White, modifier = Modifier.size(16.dp))
+            Icon(Icons.Outlined.OpenWith, "Move text box", tint = Color.White, modifier = Modifier.size(16.dp))
         }
         Box(
             Modifier
                 .offset(right.toDp() - knob / 2, bottom.toDp() - knob / 2)
                 .size(knob)
                 .background(Color.White, CircleShape)
-                .border(3.dp, SELECT_BLUE, CircleShape)
+                .border(3.dp, SELECT_ACCENT, CircleShape)
                 .pointerInput(ann.id) { detectTapGestures { } }
                 .pointerInput(ann.id, scale) {
                     detectDragGestures(onDragStart = { vm.beginEditGesture() }) { change, drag ->

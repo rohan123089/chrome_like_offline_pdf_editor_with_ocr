@@ -3,6 +3,12 @@ package com.rohanw.pdfeditor.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,23 +35,22 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Redo
-import androidx.compose.material.icons.automirrored.filled.RotateLeft
-import androidx.compose.material.icons.automirrored.filled.RotateRight
-import androidx.compose.material.icons.automirrored.filled.Undo
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.FlipToFront
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Save
-import androidx.compose.material.icons.filled.School
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.automirrored.outlined.Redo
+import androidx.compose.material.icons.automirrored.outlined.RotateLeft
+import androidx.compose.material.icons.automirrored.outlined.RotateRight
+import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.FlipToFront
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.School
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,7 +61,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -74,9 +78,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -86,6 +93,7 @@ import com.rohanw.pdfeditor.editor.EditorEvent
 import com.rohanw.pdfeditor.editor.EditorViewModel
 import com.rohanw.pdfeditor.ink.PageRegistry
 import com.rohanw.pdfeditor.pdf.StampPosition
+import com.rohanw.pdfeditor.ui.theme.Desk
 import com.rohanw.pdfeditor.ui.toolbar.FloatingToolBar
 
 /** Things that need an Activity (system pickers). */
@@ -135,41 +143,30 @@ fun EditorScreen(vm: EditorViewModel, registry: PageRegistry, actions: EditorAct
         topBar = {
             CompactTopBar {
                 if (state is DocState.Ready) {
-                    BarIcon(Icons.Filled.Menu, "Pages and outline", tint = if (drawerOpen) MaterialTheme.colorScheme.primary else LocalContentColor.current) {
-                        drawerOpen = !drawerOpen
-                    }
+                    BarIcon(Icons.Outlined.Menu, "Pages and outline", active = drawerOpen) { drawerOpen = !drawerOpen }
                 }
-                Text(
-                    text = (state as? DocState.Ready)?.title?.let { if (vm.dirty) "$it •" else it } ?: "Offline PDF Editor",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                Breadcrumb(
+                    title = (state as? DocState.Ready)?.title,
+                    onHome = actions.home,
+                    modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
                 )
                 if (state is DocState.Ready) {
-                    BarIcon(Icons.Filled.Search, "Find") { searchOpen = !searchOpen; if (!searchOpen) vm.clearSearch() }
-                    BarIcon(Icons.Filled.School, "Study and AI tools", tint = if (studyOpen) MaterialTheme.colorScheme.primary else LocalContentColor.current) {
-                        studyOpen = !studyOpen
-                    }
-                    BarIcon(Icons.AutoMirrored.Filled.Undo, "Undo", enabled = canUndo, onClick = vm::undo)
-                    BarIcon(Icons.AutoMirrored.Filled.Redo, "Redo", enabled = canRedo, onClick = vm::redo)
-                    if (vm.saving) {
-                        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        }
-                    } else {
-                        BarIcon(Icons.Filled.Save, "Save", onClick = vm::save)
-                    }
+                    SavePill(saving = vm.saving, dirty = vm.dirty, onSave = vm::save, onSaveAs = actions.saveAs)
+                    Spacer(Modifier.width(6.dp))
+                    BarIcon(Icons.Outlined.Search, "Find", active = searchOpen) { searchOpen = !searchOpen; if (!searchOpen) vm.clearSearch() }
+                    BarIcon(Icons.Outlined.School, "Study and AI tools", active = studyOpen) { studyOpen = !studyOpen }
+                    BarIcon(Icons.AutoMirrored.Outlined.Undo, "Undo", enabled = canUndo, onClick = vm::undo)
+                    BarIcon(Icons.AutoMirrored.Outlined.Redo, "Redo", enabled = canRedo, onClick = vm::redo)
                 }
-                BarIcon(Icons.Filled.FolderOpen, "Open", onClick = actions.open)
+                BarIcon(Icons.Outlined.FolderOpen, "Open", onClick = actions.open)
                 Box {
-                    BarIcon(Icons.Filled.MoreVert, "More") { menuOpen = true }
+                    BarIcon(Icons.Outlined.MoreVert, "More") { menuOpen = true }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         val ready = state is DocState.Ready
                         @Composable
                         fun item(label: String, enabled: Boolean = ready, run: () -> Unit) =
                             DropdownMenuItem(text = { Text(label) }, enabled = enabled, onClick = { menuOpen = false; run() })
-                        item("Library", enabled = true) { actions.home() }
+                        item("Home", enabled = true) { actions.home() }
                         item("Save as…") { actions.saveAs() }
                         HorizontalDivider()
                         item("Insert image…") { actions.pickImage() }
@@ -217,7 +214,7 @@ fun EditorScreen(vm: EditorViewModel, registry: PageRegistry, actions: EditorAct
             ConvertingLine(vm)
             Row(Modifier.weight(1f).fillMaxWidth()) {
                 Box(
-                    Modifier.weight(1f).fillMaxSize().background(Color(0xFFE5E7EB))
+                    Modifier.weight(1f).fillMaxSize().background(Desk.colors.workspace)
                         .edgeSwipeToOpen(enabled = state is DocState.Ready && !drawerOpen) { drawerOpen = true },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -303,32 +300,109 @@ private fun PasswordDialog(wrong: Boolean, onSubmit: (String) -> Unit) {
 
 /* ------------------------------------------------------------------ top bar */
 
-/** One slim 44 dp row in place of the Material TopAppBar; drawing tools live in the floating bar. */
+/** One slim 44 dp row in place of the Material TopAppBar, styled like the desktop's #toolbar. */
 @Composable
 private fun CompactTopBar(content: @Composable RowScope.() -> Unit) {
-    Surface(tonalElevation = 2.dp) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                .height(44.dp)
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            content = content,
-        )
+    val d = Desk.colors
+    Surface(color = d.bg, contentColor = d.text) {
+        Column {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                    .height(44.dp)
+                    .padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                content = content,
+            )
+            HorizontalDivider(color = d.divider)
+        }
     }
 }
 
+/** The desktop's .icon-btn: a plain circle that fills with the accent while its panel is open. */
 @Composable
 private fun BarIcon(
     icon: ImageVector,
     label: String,
     enabled: Boolean = true,
-    tint: Color = LocalContentColor.current,
+    active: Boolean = false,
     onClick: () -> Unit,
 ) {
-    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(40.dp)) {
-        Icon(icon, label, Modifier.size(22.dp), tint = if (enabled) tint else tint.copy(alpha = 0.38f))
+    val d = Desk.colors
+    val tint = when {
+        active -> d.bg
+        enabled -> d.text
+        else -> d.text.copy(alpha = 0.38f)
+    }
+    Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(if (active) d.accent else Color.Transparent)
+                .clickable(enabled = enabled, onClickLabel = label, onClick = onClick)
+                .semantics { contentDescription = label },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, null, Modifier.size(21.dp), tint = tint)
+        }
+    }
+}
+
+/** "Home › file.pdf", like the desktop's .docCrumb. */
+@Composable
+private fun Breadcrumb(title: String?, onHome: () -> Unit, modifier: Modifier = Modifier) {
+    val d = Desk.colors
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "Home",
+            style = MaterialTheme.typography.labelLarge,
+            color = d.muted,
+            modifier = Modifier
+                .clip(CircleShape)
+                .clickable(onClickLabel = "Go to Home", onClick = onHome)
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+        )
+        if (title != null) {
+            Text("›", color = d.muted, modifier = Modifier.padding(horizontal = 2.dp))
+            Text(
+                title,
+                style = MaterialTheme.typography.labelLarge,
+                color = d.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 6.dp),
+            )
+        }
+    }
+}
+
+/** The desktop's #saveStatus pill. Tapping saves pending edits, or offers Save as when clean. */
+@Composable
+private fun SavePill(saving: Boolean, dirty: Boolean, onSave: () -> Unit, onSaveAs: () -> Unit) {
+    val d = Desk.colors
+    val (dot, label) = when {
+        saving -> Color(0xFF2563EB) to "Saving…"
+        dirty -> Color(0xFFD97706) to "Save"
+        else -> Color(0xFF16A34A) to "Saved"
+    }
+    val pulse = if (saving) {
+        val t = rememberInfiniteTransition(label = "save")
+        t.animateFloat(1f, 0.35f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "dot").value
+    } else 1f
+    Row(
+        Modifier
+            .clip(CircleShape)
+            .background(d.surface)
+            .border(1.dp, d.divider, CircleShape)
+            .clickable(enabled = !saving, onClickLabel = if (dirty) "Save" else "Save as") { if (dirty) onSave() else onSaveAs() }
+            .padding(horizontal = 11.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(8.dp).background(dot.copy(alpha = pulse), CircleShape))
+        Spacer(Modifier.width(7.dp))
+        Text(label, style = MaterialTheme.typography.labelMedium, color = d.text)
     }
 }
 
@@ -340,7 +414,7 @@ private fun Swatch(css: String, selected: Boolean, onRemove: (() -> Unit)? = nul
     Box {
         Box(
             Modifier.padding(3.dp).size(30.dp).background(color, CircleShape)
-                .border(if (selected) 3.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else Color(0x33000000), CircleShape)
+                .border(if (selected) 3.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else Desk.colors.divider, CircleShape)
                 .combinedClickable(onClick = onClick, onLongClick = onRemove?.let { { menu = true } }),
         )
         if (onRemove != null) {
@@ -356,13 +430,14 @@ private fun Swatch(css: String, selected: Boolean, onRemove: (() -> Unit)? = nul
 @Composable
 private fun SearchBar(vm: EditorViewModel, onClose: () -> Unit) {
     var query by remember { mutableStateOf("") }
-    Surface(tonalElevation = 1.dp) {
+    Surface(color = Desk.colors.bg) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 query,
                 { query = it; vm.search(it) },
                 singleLine = true,
                 placeholder = { Text("Find in document") },
+                shape = CircleShape,
                 modifier = Modifier.weight(1f),
             )
             val n = vm.searchResults.size
@@ -375,16 +450,22 @@ private fun SearchBar(vm: EditorViewModel, onClose: () -> Unit) {
                 modifier = Modifier.padding(horizontal = 12.dp),
                 style = MaterialTheme.typography.bodyMedium,
             )
-            IconButton(onClick = { vm.nextResult(-1) }, enabled = n > 0) { Icon(Icons.Filled.KeyboardArrowUp, "Previous") }
-            IconButton(onClick = { vm.nextResult(1) }, enabled = n > 0) { Icon(Icons.Filled.KeyboardArrowDown, "Next") }
-            IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close search") }
+            IconButton(onClick = { vm.nextResult(-1) }, enabled = n > 0) { Icon(Icons.Outlined.KeyboardArrowUp, "Previous") }
+            IconButton(onClick = { vm.nextResult(1) }, enabled = n > 0) { Icon(Icons.Outlined.KeyboardArrowDown, "Next") }
+            IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, "Close search") }
         }
     }
 }
 
 @Composable
 private fun FloatingBar(content: @Composable () -> Unit) {
-    Surface(shape = RoundedCornerShape(28.dp), tonalElevation = 6.dp, shadowElevation = 6.dp, modifier = Modifier.padding(4.dp)) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Desk.colors.panel,
+        border = BorderStroke(1.dp, Desk.colors.divider),
+        shadowElevation = 6.dp,
+        modifier = Modifier.padding(4.dp),
+    ) {
         Row(Modifier.padding(horizontal = 8.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) { content() }
     }
 }
@@ -393,18 +474,18 @@ private fun FloatingBar(content: @Composable () -> Unit) {
 private fun SelectionBar(vm: EditorViewModel) {
     val sel = vm.selected
     FloatingBar {
-        IconButton(onClick = vm::deleteSelected) { Icon(Icons.Filled.Delete, "Delete") }
-        IconButton(onClick = vm::duplicateSelected) { Icon(Icons.Filled.ContentCopy, "Duplicate") }
-        IconButton(onClick = vm::bringSelectedToFront) { Icon(Icons.Filled.FlipToFront, "Bring to front") }
+        IconButton(onClick = vm::deleteSelected) { Icon(Icons.Outlined.Delete, "Delete") }
+        IconButton(onClick = vm::duplicateSelected) { Icon(Icons.Outlined.ContentCopy, "Duplicate") }
+        IconButton(onClick = vm::bringSelectedToFront) { Icon(Icons.Outlined.FlipToFront, "Bring to front") }
         sel.singleOrNull()?.takeIf { Edits.isTextual(it) }?.let { a ->
-            IconButton(onClick = { vm.beginTextEdit(a.id) }) { Icon(Icons.Filled.TextFields, "Edit text") }
+            IconButton(onClick = { vm.beginTextEdit(a.id) }) { Icon(Icons.Outlined.TextFields, "Edit text") }
         }
         if (sel.any { Edits.recolorable(it) }) {
             Spacer(Modifier.width(6.dp))
             val palette = if (sel.all { it.type == "highlight" || it.highlighter }) vm.highlighterPalette else vm.penPalette
             palette.forEach { c -> Swatch(c, selected = sel.all { it.color == c }) { vm.recolorSelected(c) } }
         }
-        IconButton(onClick = { vm.select(null) }) { Icon(Icons.Filled.Close, "Deselect") }
+        IconButton(onClick = { vm.select(null) }) { Icon(Icons.Outlined.Close, "Deselect") }
     }
 }
 
@@ -419,7 +500,7 @@ private fun TextSelectionBar(vm: EditorViewModel) {
             vm.textSelection = null
         }) { Text("Copy") }
         TextButton(onClick = vm::highlightTextSelection) { Text("Highlight") }
-        IconButton(onClick = { vm.textSelection = null }) { Icon(Icons.Filled.Close, "Clear selection") }
+        IconButton(onClick = { vm.textSelection = null }) { Icon(Icons.Outlined.Close, "Clear selection") }
     }
 }
 
@@ -467,13 +548,13 @@ private fun PageMenuDialog(vm: EditorViewModel, index: Int, count: Int, onDismis
                         Text(label, color = if (enabled) Color.Unspecified else MaterialTheme.colorScheme.outline)
                     }
                 }
-                row("Rotate left", Icons.AutoMirrored.Filled.RotateLeft) { vm.rotatePages(listOf(index), -90) }
-                row("Rotate right", Icons.AutoMirrored.Filled.RotateRight) { vm.rotatePages(listOf(index), 90) }
-                row("Move up", Icons.Filled.KeyboardArrowUp, enabled = index > 0) { vm.movePage(index, index - 1) }
-                row("Move down", Icons.Filled.KeyboardArrowDown, enabled = index < count - 1) { vm.movePage(index, index + 1) }
-                row("Duplicate", Icons.Filled.ContentCopy) { vm.duplicatePage(index) }
+                row("Rotate left", Icons.AutoMirrored.Outlined.RotateLeft) { vm.rotatePages(listOf(index), -90) }
+                row("Rotate right", Icons.AutoMirrored.Outlined.RotateRight) { vm.rotatePages(listOf(index), 90) }
+                row("Move up", Icons.Outlined.KeyboardArrowUp, enabled = index > 0) { vm.movePage(index, index - 1) }
+                row("Move down", Icons.Outlined.KeyboardArrowDown, enabled = index < count - 1) { vm.movePage(index, index + 1) }
+                row("Duplicate", Icons.Outlined.ContentCopy) { vm.duplicatePage(index) }
                 row("Insert blank page after") { vm.insertBlankPage(index) }
-                row("Delete", Icons.Filled.Delete, enabled = count > 1) { vm.deletePages(listOf(index)) }
+                row("Delete", Icons.Outlined.Delete, enabled = count > 1) { vm.deletePages(listOf(index)) }
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
