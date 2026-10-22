@@ -54,6 +54,12 @@ export function cleanAnnotation(ann) {
     clean.covered = clean.covered !== false;
     if (clean.label == null) clean.label = "Tap to reveal";
   }
+  // Who made it (an AI connection's name); written to the PDF as the annotation's /T.
+  if ("author" in clean) {
+    const author = typeof clean.author === "string" ? clean.author.replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 80) : "";
+    if (author) clean.author = author;
+    else delete clean.author;
+  }
   return clean;
 }
 

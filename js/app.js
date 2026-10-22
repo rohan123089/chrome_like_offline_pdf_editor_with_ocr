@@ -16,6 +16,10 @@ import { comparePdfs } from "./core/compare.js";
 import { tryOpenEncryptedPdf, getSecuritySupportMessage, compressPdf, protectPdfWithPassword, exportUnlockedPdf, rebuildPdfAsPlainBytes, formatBytes } from "./core/security.js";
 import { createAiPanel } from "./aiPanel.js";
 import { createStudyPanel } from "./studyPanel.js";
+import { createRecorderPanel } from "./recorderPanel.js";
+import { addTranscriptLink } from "./core/transcriptDoc.js";
+import { insertLineAfterHeading, isTranscriptNote } from "./core/recorderAnchor.js";
+import { needsOcr, pagesToAdopt, readSharedOcr } from "./core/sharedOcrCache.js";
 import { createNoteSurfaces } from "./noteSurfaces.js";
 import { createFindBar } from "./find/findBar.js";
 import { createPdfFind } from "./find/pdfFind.js";
@@ -40,6 +44,7 @@ import {
 } from "./toolPrefs.js";
 import { createToolOptionsUi, makeSwatch } from "./toolOptionsUi.js";
 import { createSplitView } from "./splitView.js";
+import { listSplitCandidateTabs } from "./splitSources.js";
 import { renderPageRegion, canvasToPngBlob, copyPngToClipboard, snipFileName, textNoteName, pagesToMarkdown } from "./snip.js";
 import { createStudyStore, deckToEmbedded } from "./studyStore.js";
 import { buildPdfFile, openPdfFile, warmSaveEngine, rewritePages, isEncryptedPdf } from "./core/saveEngine.js";
@@ -164,7 +169,11 @@ import {
 } from "./core/inkTools.js";
 import { textPadFor, normalizeAlign, makePlainTextEditable, isEditableNode, readEditableText } from "./core/textLayout.js";
 import { cleanAnnotation, validateImportedProject } from "./validation.js";
+import { installEditorTools } from "./mcp/editorTools.js";
+import { handleMcp } from "./mcp/rendererInvoke.js";
+import { initAiAccess } from "./mcp/aiAccessPanel.js";
 import { resolvePerfBudgets } from "./core/perfBudgets.js";
+import { perfEnabled, perfTimer, perfOpenStarted, perfWatchScroll, perfRecord } from "./core/perfTrace.js";
 import { peekBoardSessionMeta, loadBoardSession, markLastSessionLibrary } from "./board/boardSession.js";
 import { readClipboardPayload } from "./board/clipboard.js";
 import { initHome } from "./home/homeController.js";
@@ -183,8 +192,8 @@ import {
   FileExistsError,
 } from "./home/folderSources.js";
 import { readNotes, writeNotes, migrateNotes } from "./home/notesStore.js";
-import { recordOpen, updateStats, movedRel } from "./home/fileStats.js";
-import { captureDocument, addOcrText, forgetDocumentText } from "./home/textIndex.js";
+import { recordOpen, updateStats, movedRel, getStats, loadStats, flushStats } from "./home/fileStats.js";
+import { captureDocument, addOcrText, forgetDocumentText, searchText } from "./home/textIndex.js";
 import { homeGet, homePut } from "./home/homeDb.js";
 import { thumbKey as homeThumbKey, peekThumb as peekHomeThumb } from "./home/thumbnails.js";
 import { matchRootLinks, mergeRootLists } from "./home/homeModel.js";
@@ -200,6 +209,7 @@ import {
   computeFitPageZoom,
   computeCenteredScrollLeft,
   computePreservedScrollTop,
+  computeShellScrollTop,
   thumbDisplayLabel,
   createRenderGate,
   resolveRenderDpr,
@@ -234,6 +244,7 @@ import {
   centerViewerHorizontally as centerViewerHorizontallyCore,
   centerViewerOnOpen as centerViewerOnOpenCore,
   getVisiblePage as getVisiblePageCore,
+  shellsInView,
   planOpenRecenter,
   resolveOutlineDestPage,
 } from "./viewerCore/index.js";
@@ -285,6 +296,8 @@ const state = {
   fileSize: 0,
   /** Study deck read from the PDF (`ope-study.json`), kept until the Study panel loads its own. */
   embeddedStudyDeck: null,
+  /** Notes linked to the PDF (`ope-links.json`): `{ transcripts: [{ file, title, created }], updated }`. */
+  embeddedLinks: null,
   /** IndexedDB key of the remembered browser file handle. */
   fileHandleKey: "",
   /** false once the browser withdrew write permission for `pdfFileHandle`. */
@@ -307,6 +320,12 @@ const state = {
 };
 /** Bumped on every open; async open/load steps bail out when it changes under them. */
 let openGeneration = 0;
+/** Set by a tab switch for the open it starts: `{ page, zoom, fitMode, snapshot }` to come back to. */
+let nextOpenView = null;
+/** The page the first layout of an open scrolls to, before any page is mounted. */
+let openLandingPage = 0;
+/** What the pages in view looked like when this document's tab was left: `{ doc, pages: Map<page, canvas> }`. */
+let openSnapshot = null;
 /** Autosave of the open PDF into its own file (real annotations + doc id + study deck). */
 const docSave = createSaveController({
   save: () => saveDocumentToFile(),
@@ -322,6 +341,23 @@ let editorOcrRunning = false;
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "libs/pdf.worker.min.js";
 
+let editorPdfjsWorker = null;
+/**
+ * One pdf.js worker for every document the editor opens: by default each open starts its own
+ * and loads the worker script again. Destroying a document leaves a shared worker running.
+ */
+function sharedPdfjsWorker() {
+  if (editorPdfjsWorker?.destroyed) editorPdfjsWorker = null;
+  if (!editorPdfjsWorker && typeof pdfjsLib.PDFWorker === "function") {
+    try {
+      editorPdfjsWorker = new pdfjsLib.PDFWorker({ name: "pdf-editor" });
+    } catch {
+      editorPdfjsWorker = null;
+    }
+  }
+  return editorPdfjsWorker || undefined;
+}
+
 const DB_NAME = "chromeLikePdfEditorDB";
 const DB_VERSION = 1;
 const STORE = "session";
@@ -333,21 +369,31 @@ let interactiveZoomController = null;
 const statusEl = $("status");
 /** Second document beside this one; created at boot once the page helpers exist. */
 let splitView = null;
+/** Recorder & transcripts (desktop); created once the AI panel exists. */
+let recorderPanel = null;
 const noteSurfaces = createNoteSurfaces({
   $,
   api: window.electronAPI || {},
   status: (message) => status(message),
   onOpenPdf: (pdfPath, page) => openPdfPathAt(pdfPath, page),
-  onSideOpen: () => splitView?.close(),
+  onSideOpen: () => splitView?.close() ?? true,
   onDocContentChange: () => {
     findBar.closeIf("pdf");
     if (findBar.owner === "note") findBar.swap(noteSurfaces.docFindProvider());
   },
-  onDocClosed: () => findBar.closeIf("note"),
+  onDocShown: (info) => docTabs.noteShown(noteTabInfo(info), { navigated: info.navigated }),
+  onDocClosed: ({ dismissed } = {}) => {
+    findBar.closeIf("note");
+    docTabs.noteHidden({ dismissed });
+  },
   onSideContentChange: () => {
     if (findBar.owner === "side") findBar.swap(noteSurfaces.findProvider("side"));
   },
   onSideClosed: () => findBar.closeIf("side"),
+  onSplitContentChange: () => {
+    if (findBar.owner === "split") findBar.swap(noteSurfaces.findProvider("split"));
+  },
+  onRetidy: window.electronAPI?.whisperStatus ? (view) => recorderPanel?.retidy(view) : null,
 });
 const findBar = createFindBar({
   root: $("findBar"),
@@ -379,7 +425,28 @@ const docTabs = createDocTabs({
   flush: () => flushDocumentSave(),
   status: (message) => status(message),
   onChange: () => splitView?.sourcesChanged(),
+  captureView: () => captureViewSnapshot(),
+  prefetch: (tab) => prefetchTabFile(tab),
+  openNote: (tab) => openNoteTab(tab),
+  closeNote: () => noteSurfaces.closeDoc(),
+  isCovered: () => state.libraryVisible,
 });
+/** Browser notes opened from a file handle have no path; each handle gets a stable tab id. */
+const noteHandleIds = new WeakMap();
+let nextNoteHandleId = 1;
+
+function noteTabInfo({ path, name, handle }) {
+  if (path) return { name, sourcePath: path };
+  if (!handle) return { name };
+  if (!noteHandleIds.has(handle)) noteHandleIds.set(handle, `note-${nextNoteHandleId++}`);
+  return { name, docId: noteHandleIds.get(handle), handle };
+}
+
+async function openNoteTab(tab) {
+  if (tab.sourcePath) await noteSurfaces.openDoc(tab.sourcePath);
+  else if (tab.handle) await noteSurfaces.openDocText(await (await tab.handle.getFile()).text(), tab.name, { handle: tab.handle });
+  return { opened: noteSurfaces.isDocOpen() && docTabs.shownId === tab.id };
+}
 const emptyEl = $("empty");
 const thumbsEl = $("thumbs");
 const outlineEl = $("outline");
@@ -574,8 +641,36 @@ function isPdfiumPaintActive() {
   );
 }
 
+/**
+ * A Pdfium backend kept between documents: its worker and WASM stay loaded, so the next open
+ * skips starting them (and waiting for this one to shut down). The old document is closed by
+ * the next `open()`, in the worker, while pdf.js parses the new one.
+ */
+let parkedViewerBackend = null;
+
+async function parkViewerBackend() {
+  pdfiumSessionOk = false;
+  const be = viewerBackend;
+  if (!be) return;
+  if (parkedViewerBackend || typeof be.renderVisibleTiles !== "function" || typeof be.open !== "function") {
+    await destroyViewerBackend();
+    return;
+  }
+  viewerBackend = null;
+  be.pause?.();
+  parkedViewerBackend = be;
+}
+
+function takeParkedViewerBackend() {
+  const be = parkedViewerBackend;
+  parkedViewerBackend = null;
+  return be;
+}
+
 async function destroyViewerBackend() {
   pdfiumSessionOk = false;
+  const parked = takeParkedViewerBackend();
+  if (parked) parked.destroy?.().catch?.(() => {});
   const be = viewerBackend;
   viewerBackend = null;
   if (!be) return;
@@ -601,6 +696,8 @@ function viewerBackendCommonOpts() {
     yieldFn: yieldToMain,
     dpr: () => resolveRenderDpr(window.devicePixelRatio || 1, getDeviceProfile()),
     cacheEntries: budgets.tileCacheEntries,
+    cacheBytes: budgets.tileCacheBytes,
+    wholePageMaxPixels: budgets.wholePageMaxPixels,
     concurrency: budgets.tileConcurrency,
   };
 }
@@ -625,12 +722,15 @@ function getOrCreateViewerBackend() {
 
 /**
  * Open Pdfium when flags are on. On failure: destroy backend, warn once, keep pdf.js paint.
+ * `activate: false` opens it without painting yet (the caller turns painting on once pdf.js
+ * has the same document, so the old pages on screen are never painted over).
  * @param {ArrayBuffer|Uint8Array} arrayBuffer
  * @param {string} [password]
+ * @param {{ activate?: boolean }} [opts]
  * @returns {Promise<boolean>}
  */
-async function tryOpenPdfiumBackend(arrayBuffer, password = "") {
-  await destroyViewerBackend();
+async function tryOpenPdfiumBackend(arrayBuffer, password = "", { activate = true } = {}) {
+  await parkViewerBackend();
   if (
     resolveViewerBackendKind({
       nativeViewer: isFeatureEnabled("nativeViewer"),
@@ -639,32 +739,36 @@ async function tryOpenPdfiumBackend(arrayBuffer, password = "") {
   ) {
     return false;
   }
+  let be = null;
   try {
-    viewerBackend = createViewerBackendForFlags(
-      { nativeViewer: true, pdfiumViewer: true },
-      {
-        createPdfJs: (opts) => createPdfJsBackend({ ...opts, pdfjsLib }),
-        createPdfium: (opts) => createPdfiumWasmBackend(opts),
-      },
-      viewerBackendCommonOpts(),
-    );
-    if (!viewerBackend?.open) throw new Error("Pdfium backend missing open()");
-    const data =
-      arrayBuffer instanceof ArrayBuffer
-        ? arrayBuffer.slice(0)
-        : arrayBuffer.buffer.slice(
-            arrayBuffer.byteOffset,
-            arrayBuffer.byteOffset + arrayBuffer.byteLength
-          );
-    await viewerBackend.open({ data, password: password || undefined });
-    viewerBackend.setViewTransform?.({
+    be =
+      takeParkedViewerBackend() ||
+      createViewerBackendForFlags(
+        { nativeViewer: true, pdfiumViewer: true },
+        {
+          createPdfJs: (opts) => createPdfJsBackend({ ...opts, pdfjsLib }),
+          createPdfium: (opts) => createPdfiumWasmBackend(opts),
+        },
+        viewerBackendCommonOpts(),
+      );
+    viewerBackend = be;
+    if (!be?.open) throw new Error("Pdfium backend missing open()");
+    // open() copies the bytes before handing them to its worker; no copy needed here.
+    await be.open({ data: arrayBuffer, password: password || undefined });
+    if (viewerBackend !== be) throw Object.assign(new Error("Replaced by a newer open."), { name: "StaleOpenError" });
+    be.setViewTransform?.({
       scale: state.zoom,
       scrollX: viewer?.scrollLeft || 0,
       scrollY: viewer?.scrollTop || 0,
     });
-    pdfiumSessionOk = true;
+    if (activate) pdfiumSessionOk = true;
     return true;
   } catch (error) {
+    // Another open replaced this backend meanwhile: leave the newer one alone.
+    if (viewerBackend !== be) {
+      be?.destroy?.().catch?.(() => {});
+      return false;
+    }
     console.warn("[pdf-editor] Pdfium init failed — falling back to pdf.js", error);
     await destroyViewerBackend();
     if (statusEl) statusEl.textContent = "Pdfium unavailable — using pdf.js renderer.";
@@ -829,6 +933,7 @@ function ensurePageVirtualizer() {
     viewer,
     pagesEl,
     bufferPages: budgets.bufferPages,
+    aheadPages: budgets.aheadPages,
     maxConcurrent: resolveViewerMaxConcurrent(profile),
     fullSettleMs: resolveViewerFullSettleMs(profile),
     getNumPages: () => state.pdfDoc?.numPages || 0,
@@ -841,7 +946,8 @@ function ensurePageVirtualizer() {
       // Already painted (e.g. zoom settle): keep those pixels stretched to the new
       // size rather than swapping in the blurry sidebar thumb.
       if (isPdfiumPaintActive() && shell.querySelector(".pdfTileLayer canvas")) {
-        await paintPdfiumTiles([pageNumber], "preview");
+        // Mid-fling the stretched pixels will do; the settle pass sharpens them.
+        if (!pageVirtualizer?.isScrollingFast?.()) await paintPdfiumTiles([pageNumber], "preview");
         return;
       }
       const painted = shell.querySelector("canvas.pdfCanvas");
@@ -850,8 +956,9 @@ function ensurePageVirtualizer() {
         painted.style.height = `${info.height}px`;
         return;
       }
-      // Prefer an instant blit from the sidebar thumb when available.
-      const thumbCanvas = thumbsEl?.querySelector(`.thumb[data-page="${pageNumber}"][data-painted="1"] canvas`);
+      // Prefer an instant blit: the page as it was when its tab was left, else the sidebar thumb.
+      const thumbCanvas =
+        takeSnapshotPage(pageNumber) || thumbsEl?.querySelector(`.thumb[data-page="${pageNumber}"][data-painted="1"] canvas`);
       if (
         thumbCanvas &&
         info &&
@@ -867,7 +974,19 @@ function ensurePageVirtualizer() {
       if (isPdfiumPaintActive()) {
         // Spans from the old zoom would sit in the wrong place until the full pass rebuilds them.
         shell.querySelector(".textLayer")?.replaceChildren();
-        await paintPdfiumTiles([pageNumber], "preview");
+        // A low-res stand-in from the Pdfium worker; sharp pixels come from the scroll sync /
+        // settle pass, so a fling never queues full-resolution work for pages it flies past.
+        const thumb = thumbsEl?.querySelector(`.thumb[data-page="${pageNumber}"]`);
+        if (!thumb || !info) {
+          await paintPdfiumTiles([pageNumber], "preview");
+          return;
+        }
+        const doc = state.pdfDoc;
+        await paintThumb(thumb, doc, () => state.pdfDoc === doc && !pageStructurePending, { urgent: true }).catch(() => {});
+        const source = thumb.dataset.painted === "1" ? thumb.querySelector("canvas") : null;
+        if (source && isCurrent() && shell.dataset.renderQuality !== "full") {
+          blitThumbToShell(shell, source, info.width, info.height);
+        }
         return;
       }
       const result = await renderPageIntoShell({
@@ -902,14 +1021,16 @@ function ensurePageVirtualizer() {
         if (!isCurrent()) return;
         await paintPdfiumTiles([pageNumber], "full");
         if (!isCurrent()) return;
-        renderAnnotations();
-        applyPointerMode();
-        // Pdfium paints the pixels; pdf.js still supplies the selectable text on top.
-        try {
-          await fillTextLayer({ pdfDoc: state.pdfDoc, shell, scale: state.zoom, rotation: state.rotation, pageNumber, buildTextSpan, isCurrent });
-        } catch (error) {
-          console.warn("Text layer failed", error);
-        }
+        renderAnnotations({ pages: [pageNumber] });
+        // Pdfium paints the pixels; pdf.js still supplies the selectable text on top. Hundreds
+        // of spans per page: build them when the main thread is free, not mid-scroll.
+        const doc = state.pdfDoc;
+        whenIdle(() => {
+          if (!isCurrent() || state.pdfDoc !== doc) return;
+          fillTextLayer({ pdfDoc: doc, shell, scale: state.zoom, rotation: state.rotation, pageNumber, buildTextSpan, isCurrent })
+            .then((done) => done && applyPointerMode({ pages: [pageNumber] }))
+            .catch((error) => console.warn("Text layer failed", error));
+        });
         return;
       }
       const dpr = resolveRenderDpr(window.devicePixelRatio || 1, getDeviceProfile());
@@ -934,8 +1055,7 @@ function ensurePageVirtualizer() {
         pageRenderTasks.delete(pageNumber);
         return;
       }
-      renderAnnotations();
-      applyPointerMode();
+      renderAnnotations({ pages: [pageNumber] });
     },
     unmountPage: (pageNumber) => {
       if (pageStructurePending) return;
@@ -967,7 +1087,7 @@ function ensurePageVirtualizer() {
           }
           const shell = pagesEl?.querySelector(`.pageShell[data-page="${pageNumber}"]`);
           if (shell) clearPageSlot(shell);
-        }, 2800)
+        }, budgets.softRetainMs || 2800)
       );
     },
     onAfterSync: (desired, meta) => {
@@ -991,6 +1111,54 @@ function setDebugStage(stage) {
   const el = $("debugStage");
   if (el) el.textContent = `Debug stage: ${stage}`;
 }
+
+/**
+ * What one on-screen page looks like right now (perf tracing only): nothing, a blurry stand-in,
+ * sharp in some places only, or sharp everywhere it is visible.
+ */
+function perfShellState(shell, rect, viewRect) {
+  const canvas = shell.querySelector("canvas.pdfCanvas");
+  if (canvas?.dataset.quality === "full") return "full";
+  const w = shell.offsetWidth || rect.width;
+  const h = shell.offsetHeight || rect.height;
+  const s = rect.height / (h || 1) || 1;
+  const vis = {
+    left: Math.max(0, (viewRect.left - rect.left) / s),
+    top: Math.max(0, (viewRect.top - rect.top) / s),
+    right: Math.min(w, (viewRect.right - rect.left) / s),
+    bottom: Math.min(h, (viewRect.bottom - rect.top) / s),
+  };
+  const visArea = Math.max(1, (vis.right - vis.left) * (vis.bottom - vis.top));
+  let sharp = 0;
+  let stale = 0;
+  for (const tile of shell.querySelectorAll(".pdfTileLayer canvas")) {
+    if (tile.style.visibility === "hidden") continue;
+    const l = parseFloat(tile.style.left) || 0;
+    const t = parseFloat(tile.style.top) || 0;
+    const r = l + (parseFloat(tile.style.width) || 0);
+    const b = t + (parseFloat(tile.style.height) || 0);
+    const area = Math.max(0, Math.min(r, vis.right) - Math.max(l, vis.left)) * Math.max(0, Math.min(b, vis.bottom) - Math.max(t, vis.top));
+    if (tile.dataset.stale === "1") stale += area;
+    else sharp += area;
+  }
+  if (sharp / visArea >= 0.98) return "full";
+  if (sharp / visArea > 0.02) return "partial";
+  if (canvas || stale / visArea > 0.5) return "preview";
+  return "blank";
+}
+
+function perfClassifyVisiblePages() {
+  const out = { blank: 0, preview: 0, partial: 0, full: 0 };
+  if (!viewer || !pagesEl || pagesEl.classList.contains("hidden") || !state.pdfDoc) return out;
+  const { viewRect, list } = shellsInView(viewerHost);
+  for (const { shell, rect } of list) {
+    if (shell.dataset.stale === "1" || rect.width < 2) continue;
+    out[perfShellState(shell, rect, viewRect)] += 1;
+  }
+  return out;
+}
+
+perfWatchScroll(viewer, perfClassifyVisiblePages);
 
 
 function status(message) {
@@ -1797,11 +1965,12 @@ function redoState() {
 }
 
 async function resetForNewPdf() {
+  flushStatsPage();
   destroyPageVirtualizer();
   const prevDoc = state.pdfDoc;
   state.pdfDoc = null;
   syncDocChrome();
-  const teardown = destroyViewerBackend();
+  const teardown = parkViewerBackend();
   try {
     prevDoc?.destroy?.();
   } catch {
@@ -1824,6 +1993,8 @@ async function resetForNewPdf() {
   state.fileHandleWritable = true;
   state.saveBlocked = "";
   state.embeddedStudyDeck = null;
+  state.embeddedLinks = null;
+  recorderPanel?.refreshLinked();
   state.dirty = false;
   state.zoom = 1.5;
   state.viewerFitMode = "width";
@@ -2078,14 +2249,18 @@ function setCurrentTool(tool, { quiet = false } = {}) {
   }
 }
 
-function applyPointerMode() {
+/** @param {{ pages?: number[] | null }} [opts] `pages`: just those pages (one mounting). */
+function applyPointerMode({ pages = null } = {}) {
   const allowTextSelection = state.tool === "highlight" || state.tool === "changetext";
   const touchAction = overlayTouchActionForTool(state.tool);
   const dragRectTools = new Set(["redact", "sticker", "formtext", "formcheck", "sigfield", "snip"]);
   const root = pagesEl || document;
   // Draw/shape/erase/snip act on the page itself, so existing marks must not catch the pointer.
   const passThrough = state.tool === "draw" || state.tool === "shape" || state.tool === "erase" || state.tool === "snip";
+  const only = pages ? new Set(pages.map(Number)) : null;
+  const inScope = (el) => !only || only.has(Number(el.closest(".pageShell")?.dataset.page));
   root.querySelectorAll(".overlay").forEach((overlay) => {
+    if (!inScope(overlay)) return;
     overlay.style.pointerEvents = allowTextSelection ? "none" : "auto";
     overlay.style.touchAction = touchAction;
     overlay.style.cursor = dragRectTools.has(state.tool) ? "crosshair" : "";
@@ -2094,6 +2269,7 @@ function applyPointerMode() {
     overlay.classList.toggle("selectMode", state.tool === "select");
   });
   root.querySelectorAll(".textLayer").forEach((layer) => {
+    if (!inScope(layer)) return;
     layer.style.pointerEvents = allowTextSelection ? "auto" : "none";
     layer.style.touchAction = allowTextSelection ? touchAction : "";
     layer.classList.toggle("changetextMode", state.tool === "changetext");
@@ -2119,6 +2295,7 @@ function getVisiblePage() {
 }
 
 function scrollToPage(page, smooth = false) {
+  pageJumps += 1;
   // Suppress fit/layout sync so sidebar chrome cannot reset scroll mid-jump.
   beginLayoutSyncSuppress();
   window.clearTimeout(viewerLayoutSyncTimer);
@@ -2413,12 +2590,18 @@ function renderAnnotationDrawing(annotation, container) {
   container.append(canvas);
 }
 
-function renderAnnotations() {
+/**
+ * `pages`: only those pages' overlays (a page mounting while scrolling); default all of them.
+ * @param {{ pages?: number[] | null }} [opts]
+ */
+function renderAnnotations({ pages = null } = {}) {
   const root = pagesEl || document;
+  const only = pages ? new Set(pages.map(Number)) : null;
   // Preserve in-progress typing across wipes (virtualizer / tool switches remount overlays).
   const liveBody = document.activeElement?.closest?.(".annBody");
   const liveAnn = liveBody?.closest?.(".ann");
-  const liveId = liveAnn?.dataset?.id || null;
+  let liveId = liveAnn?.dataset?.id || null;
+  if (liveId && only && !only.has(Number(liveAnn.closest(".overlay")?.dataset.page))) liveId = null;
   if (liveId && liveBody?.isContentEditable) {
     const live = state.annotations.find((a) => a.id === liveId);
     if (live && isEditableTextAnnotation(live)) {
@@ -2428,7 +2611,7 @@ function renderAnnotations() {
   }
   // Per-annotation diff: a node whose content and display flags are unchanged is kept as is
   // (no flash, no lost focus); only changed, new or removed annotations touch the DOM.
-  const overlays = [...root.querySelectorAll(".overlay")];
+  const overlays = [...root.querySelectorAll(".overlay")].filter((o) => !only || only.has(Number(o.dataset.page)));
   const overlayOfPage = new Map(overlays.map((o) => [Number(o.dataset.page), o]));
   const existing = new Map();
   for (const overlay of overlays) {
@@ -2585,7 +2768,7 @@ function renderAnnotations() {
     }
   }
   if (selectedMount) buildAnnMiniToolbar(selectedMount.overlay, selectedMount.annotation, selectedMount.layout);
-  applyPointerMode();
+  applyPointerMode({ pages });
   syncSelectionChrome();
 }
 
@@ -2811,8 +2994,8 @@ function scheduleActiveThumbSync() {
 }
 
 function syncActiveThumb() {
-  scheduleStatsPage();
   const page = String(getVisiblePage());
+  scheduleStatsPage(Number(page));
   const thumbs = thumbsEl?.querySelectorAll(".thumb") || [];
   thumbs.forEach((thumb) => {
     thumb.classList.toggle("active", thumb.dataset.page === page);
@@ -2891,20 +3074,101 @@ function takeCachedThumb(key) {
   return bmp;
 }
 
+function storeThumbBitmap(key, bmp) {
+  const prior = thumbBitmapCache.get(key);
+  if (prior && prior !== bmp) prior.close?.();
+  thumbBitmapCache.delete(key);
+  thumbBitmapCache.set(key, bmp);
+  while (thumbBitmapCache.size > THUMB_CACHE_LIMIT) {
+    const [oldKey, oldBmp] = thumbBitmapCache.entries().next().value;
+    thumbBitmapCache.delete(oldKey);
+    oldBmp?.close?.();
+  }
+}
+
 function cacheThumbPixels(key, canvas) {
   if (typeof createImageBitmap !== "function") return;
   createImageBitmap(canvas)
-    .then((bmp) => {
-      thumbBitmapCache.get(key)?.close?.();
-      thumbBitmapCache.delete(key);
-      thumbBitmapCache.set(key, bmp);
-      while (thumbBitmapCache.size > THUMB_CACHE_LIMIT) {
-        const [oldKey, oldBmp] = thumbBitmapCache.entries().next().value;
-        thumbBitmapCache.delete(oldKey);
-        oldBmp?.close?.();
-      }
-    })
+    .then((bmp) => storeThumbBitmap(key, bmp))
     .catch(() => {});
+}
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Run `fn` when the main thread is free (at most `timeout` ms from now). */
+function whenIdle(fn, timeout = 250) {
+  if (typeof requestIdleCallback === "function") requestIdleCallback(() => fn(), { timeout });
+  else setTimeout(fn, 30);
+}
+
+const SNAPSHOT_MAX_PIXELS = 1_200_000;
+
+/**
+ * The pages in view, each flattened to one canvas (page pixels only; marks are drawn live on
+ * top), so switching back to this document's tab shows them while the real pages render.
+ */
+function captureViewSnapshot() {
+  if (!state.pdfDoc || !viewer || !pagesEl || isBoardMode()) return null;
+  const pages = new Map();
+  for (const { shell, rect: r } of shellsInView(viewerHost).list) {
+    if (shell.dataset.stale === "1" || r.width < 2 || r.height < 2) continue;
+    const sources = [...shell.querySelectorAll("canvas.pdfCanvas, .pdfTileLayer canvas")].filter(
+      (c) => c.width > 1 && c.style.visibility !== "hidden" && c.dataset.stale !== "1",
+    );
+    if (!sources.length) continue;
+    const fit = Math.min(window.devicePixelRatio || 1, Math.sqrt(SNAPSHOT_MAX_PIXELS / (r.width * r.height)));
+    const out = document.createElement("canvas");
+    out.width = Math.max(1, Math.round(r.width * fit));
+    out.height = Math.max(1, Math.round(r.height * fit));
+    const ctx = out.getContext("2d");
+    if (!ctx) continue;
+    for (const c of sources) {
+      const cr = c.getBoundingClientRect();
+      ctx.drawImage(c, (cr.left - r.left) * fit, (cr.top - r.top) * fit, cr.width * fit, cr.height * fit);
+    }
+    pages.set(Number(shell.dataset.page), out);
+    if (pages.size >= 4) break;
+  }
+  return pages.size ? { pages, hash: state.contentHash || "", rotation: state.rotation || 0 } : null;
+}
+
+/** A page's tab-switch snapshot, handed out once (the real render replaces it). */
+function takeSnapshotPage(pageNumber) {
+  if (!openSnapshot || openSnapshot.doc !== state.pdfDoc) return null;
+  const canvas = openSnapshot.pages.get(pageNumber) || null;
+  openSnapshot.pages.delete(pageNumber);
+  if (!openSnapshot.pages.size) openSnapshot = null;
+  return canvas;
+}
+
+/**
+ * Thumbnail pixels from the Pdfium worker, off the main thread, so building the sidebar (and the
+ * blurry stand-ins shown while flinging) never janks scrolling. Background builds (`urgent`
+ * false) let the pages on screen render first. Null: use pdf.js.
+ */
+async function renderThumbViaPdfium(pageNumber, live, urgent) {
+  const be = viewerBackend;
+  if (!isPdfiumPaintActive() || pageStructurePending || typeof be?.renderPageImage !== "function") return null;
+  if (!urgent) {
+    for (let waited = 0; waited < 1500 && be.isBusy?.(); waited += 30) {
+      await pause(30);
+      if (!live() || be !== viewerBackend) return null;
+    }
+  }
+  let result = null;
+  try {
+    result = await be.renderPageImage({ page: pageNumber, scale: THUMB_SCALE });
+  } catch {
+    return null;
+  }
+  if (!result) return null;
+  if (result.bitmap) return result.bitmap;
+  if (!result.data) return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = result.width;
+  canvas.height = result.height;
+  canvas.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(result.data), result.width, result.height), 0, 0);
+  return canvas;
 }
 
 function drawIntoThumb(thumb, source) {
@@ -2917,7 +3181,7 @@ function drawIntoThumb(thumb, source) {
 }
 
 /** Paint one frame from the cache or pdf.js. `live()` false = the sidebar moved on; drop it. */
-async function paintThumb(thumb, doc, live = () => true) {
+async function paintThumb(thumb, doc, live = () => true, { urgent = false } = {}) {
   const pageNumber = Number(thumb?.dataset.page);
   if (!doc || !thumb?.isConnected || !(pageNumber >= 1 && pageNumber <= doc.numPages)) return;
   const key = thumbCacheKey(pageNumber);
@@ -2927,6 +3191,19 @@ async function paintThumb(thumb, doc, live = () => true) {
     drawIntoThumb(thumb, hit);
     return;
   }
+  const viaPdfium = await renderThumbViaPdfium(pageNumber, live, urgent);
+  if (viaPdfium) {
+    const stillOurs = live() && Number(thumb.dataset.page) === pageNumber && thumb.isConnected && key === thumbCacheKey(pageNumber);
+    if (!stillOurs) {
+      viaPdfium.close?.();
+      return;
+    }
+    drawIntoThumb(thumb, viaPdfium);
+    if (typeof ImageBitmap !== "undefined" && viaPdfium instanceof ImageBitmap) storeThumbBitmap(key, viaPdfium);
+    else cacheThumbPixels(key, viaPdfium);
+    return;
+  }
+  if (!live() || Number(thumb.dataset.page) !== pageNumber) return;
   const page = await doc.getPage(pageNumber);
   if (!live() || Number(thumb.dataset.page) !== pageNumber) return;
   const viewport = page.getViewport({ scale: THUMB_SCALE, rotation: effectiveRotation(page, state.rotation) });
@@ -3379,7 +3656,7 @@ async function swapInPageBytes(gen) {
   const superseded = () => gen !== openGeneration || Boolean(pageEdits.plan);
   const u8 = new Uint8Array(state.pdfBytes);
   const password = state.pdfPassword || undefined;
-  const doc = await pdfjsLib.getDocument({ data: u8.slice(), password }).promise;
+  const doc = await pdfjsLib.getDocument({ data: u8.slice(), password, worker: sharedPdfjsWorker() }).promise;
   if (gen !== openGeneration) {
     doc.destroy?.().catch?.(() => {});
     return;
@@ -3882,6 +4159,16 @@ async function renderPagesVirtualized({
 
 function applyRenderScroll(opts, prevScroll) {
   if (!viewer) return;
+  if (openLandingPage) {
+    const shell = pagesEl?.querySelector(`.pageShell[data-page="${openLandingPage}"]:not([data-stale])`);
+    openLandingPage = 0;
+    if (shell) {
+      viewer.scrollTop = computeShellScrollTop(viewer, shell);
+      // Keeps the scroll above (it only resets a viewer still near the top).
+      if (opts.centerScroll) centerViewerOnOpen();
+      return;
+    }
+  }
   if (opts.centerScroll) {
     centerViewerOnOpen();
     return;
@@ -4360,8 +4647,40 @@ async function saveSnip(page, rect) {
   await saveBesidePdfOrDownload(snipFileName(state.pdfName, page), { blob });
 }
 
+let lastNoteSurface = null;
+document.addEventListener("focusin", () => {
+  const which = noteSurfaces.focusedNote();
+  if (which) lastNoteSurface = which;
+});
+
+/** The open .md note a snip goes into: the one last typed in, else the side note, else the note tab. */
+function snipTargetNote() {
+  const usable = (which) => {
+    const openWhich = which === "side" ? noteSurfaces.isSideOpen() : which === "split" ? noteSurfaces.isSplitOpen() : noteSurfaces.isDocOpen();
+    const v = noteSurfaces.view(which);
+    return openWhich && v?.path && /\.(md|markdown)$/i.test(v.path) ? v : null;
+  };
+  return (lastNoteSurface && usable(lastNoteSurface)) || usable("side") || usable("split") || usable("doc");
+}
+
+async function insertSnipIntoNote(page, rect) {
+  const view = snipTargetNote();
+  if (!view) {
+    status("Open a .md note beside the PDF first (Notes pane), then insert the snip.");
+    return;
+  }
+  const blob = await canvasToPngBlob(await renderSnipCanvas(page, rect));
+  const stem = snipFileName(state.pdfName, page).replace(/\.png$/i, "");
+  const pdfFile = state.pdfSourcePath ? state.pdfSourcePath.split(/[\\/]/).pop() : "";
+  const label = `${(state.pdfName || "PDF").replace(/\.pdf$/i, "")}, p. ${page}`;
+  const link = pdfFile ? `[[${pdfFile}#page=${page}|${label}]]` : "";
+  const saved = await view.insertImage(new Uint8Array(await blob.arrayBuffer()), stem, link);
+  status(`Added ${saved.name} to “${view.title}”.`);
+}
+
 async function exportTextAsMarkdown() {
   if (!state.pdfDoc || isBoardMode()) return status("Open a PDF first.");
+  await ensurePageText();
   const pages = [...state.pageTextCache].sort((a, b) => a.page - b.page).map(aiPageEntry);
   if (!pages.some((p) => p.text.trim())) {
     status("This PDF has no text yet. Run OCR first (More → OCR All), then export.");
@@ -4770,27 +5089,82 @@ function handleOverlayDown(event, page, overlay) {
   }
 }
 
-async function extractText() {
-  state.pageTextCache = [];
-  let total = 0;
-  for (let page = 1; page <= state.pdfDoc.numPages; page += 1) {
-    try {
-      const pageRef = await state.pdfDoc.getPage(page);
-      const content = await pageRef.getTextContent();
-      // Line breaks are kept: they're what separates slide bullets for the study question builder.
-      let text = "";
-      for (const item of content.items) {
-        if (typeof item.str !== "string") continue;
-        text += item.str + (item.hasEOL ? "\n" : " ");
-      }
-      text = text.replace(/[ \t]+/g, " ").replace(/ ?\n ?/g, "\n").trim();
-      total += text.length;
-      state.pageTextCache.push({ page, text, ocrText: "" });
-    } catch {
-      state.pageTextCache.push({ page, text: "", ocrText: "" });
-    }
+/* ---------- Page text ----------
+ * Every page's text (search, study tools, AI, Home's index) is read in the background after the
+ * document is on screen, the page in view first. Until then a page's entry has
+ * `textPending: true` and empty text; anything that needs the whole document awaits
+ * `ensurePageText()`. Page edits renumber entries meanwhile, so each page is looked up by its
+ * entry's current number against the current document. */
+const pageTextJob = { runner: null };
+
+async function readPageText(doc, pageNumber) {
+  const pageRef = await doc.getPage(pageNumber);
+  const content = await pageRef.getTextContent();
+  // Line breaks are kept: they're what separates slide bullets for the study question builder.
+  let text = "";
+  for (const item of content.items) {
+    if (typeof item.str !== "string") continue;
+    text += item.str + (item.hasEOL ? "\n" : " ");
   }
-  if (total < 20) status("Search text is limited; this may be scanned/image-only.");
+  return text.replace(/[ \t]+/g, " ").replace(/ ?\n ?/g, "\n").trim();
+}
+
+function pageTextComplete() {
+  return !state.pageTextCache.some((t) => t.textPending);
+}
+
+/** Lay out an empty entry per page and start reading them (not awaited by the open). */
+function startPageTextExtraction() {
+  const n = state.pdfDoc?.numPages || 0;
+  state.pageTextCache = Array.from({ length: n }, (_, i) => ({ page: i + 1, text: "", ocrText: "", textPending: true }));
+  pageTextJob.runner = null;
+  void ensurePageText().catch(() => {});
+}
+
+/** Resolves once every page's text is in `state.pageTextCache` (or the document changed). */
+function ensurePageText() {
+  if (pageTextJob.runner) return pageTextJob.runner;
+  if (!state.pdfDoc || pageTextComplete()) return Promise.resolve();
+  const run = readAllPageText(openGeneration).finally(() => {
+    if (pageTextJob.runner === run) pageTextJob.runner = null;
+  });
+  pageTextJob.runner = run;
+  return run;
+}
+
+async function readAllPageText(gen) {
+  const timer = perfTimer("pageText");
+  let read = 0;
+  let total = 0;
+  // Measured once: getVisiblePage() lays out every page shell, a long task mid-scroll.
+  const first = Number(getVisiblePage()) || 1;
+  for (;;) {
+    if (gen !== openGeneration || !state.pdfDoc) return;
+    if (pageStructurePending || pageVirtualizer?.isScrollingFast?.()) {
+      await pause(120);
+      continue;
+    }
+    const entry =
+      state.pageTextCache.find((t) => t.textPending && t.page >= first) || state.pageTextCache.find((t) => t.textPending);
+    if (!entry) break;
+    const doc = state.pdfDoc;
+    let text = "";
+    try {
+      text = await readPageText(doc, entry.page);
+    } catch {
+      text = "";
+    }
+    if (gen !== openGeneration) return;
+    // Renumbered by a page edit meanwhile: read it again against the new numbering.
+    if (state.pdfDoc !== doc || pageStructurePending || !state.pageTextCache.includes(entry)) continue;
+    entry.text = text;
+    delete entry.textPending;
+    read += 1;
+    total += text.length;
+    await yieldToMain();
+  }
+  timer.end();
+  if (read === (state.pdfDoc?.numPages || 0) && total < 20) status("Search text is limited; this may be scanned/image-only.");
 }
 
 function upsertOcrText(pageNumber, ocrText) {
@@ -4800,6 +5174,31 @@ function upsertOcrText(pageNumber, ocrText) {
   updateHomeStats({ ocrPages: ocrPageCount() });
   const loc = currentHomeLocation();
   if (loc) addOcrText(loc.root.id, loc.rel, pageNumber, ocrText).catch(() => {});
+}
+
+/**
+ * OCR text Organizer's hub already made for this exact file (shared cache, keyed by its bytes),
+ * for pages whose own text layer is too thin: scanned slides become searchable and readable by
+ * the AI and the recorder without running Tesseract here.
+ */
+async function adoptSharedOcr(gen) {
+  const api = window.electronAPI;
+  const filePath = state.pdfSourcePath;
+  if (!api?.ocrCacheRead || !filePath || isBoardMode()) return;
+  const cached = await readSharedOcr(api, filePath);
+  if (gen !== openGeneration || !Object.keys(cached).length) return;
+  await ensurePageText();
+  if (gen !== openGeneration) return;
+  const loc = currentHomeLocation();
+  let adopted = 0;
+  for (const { page, text } of pagesToAdopt(state.pageTextCache, cached)) {
+    const entry = state.pageTextCache.find((p) => p.page === page);
+    if (!entry || !needsOcr(entry.text)) continue;
+    entry.ocrText = text;
+    adopted += 1;
+    if (loc) addOcrText(loc.root.id, loc.rel, page, text).catch(() => {});
+  }
+  if (adopted) updateHomeStats({ ocrPages: ocrPageCount() });
 }
 
 /* ---------- Bookmarks (Outline tab) ---------- */
@@ -5419,8 +5818,10 @@ function wireSidebarEdgeGestures() {
   });
 }
 
-async function loadPdf(arrayBuffer, password = "") {
+/** `view`: where to land (a tab switch): `{ page, zoom, fitMode, snapshot }`. */
+async function loadPdf(arrayBuffer, password = "", { view = null } = {}) {
   setDebugStage("loadPdf:start");
+  openSnapshot = null;
   beginLayoutSyncSuppress();
   window.clearTimeout(viewerLayoutSyncTimer);
   if (viewerLayoutSyncRaf) {
@@ -5443,6 +5844,7 @@ async function loadPdf(arrayBuffer, password = "") {
     pagesEl.style.marginTop = "";
   }
   const gen = openGeneration;
+  const loadTimer = perfTimer("loadPdf");
   try {
     hideDriveLibraryView();
     applySidebarForDocumentSurface();
@@ -5450,7 +5852,7 @@ async function loadPdf(arrayBuffer, password = "") {
     destroyPageVirtualizer();
     cancelThumbnails();
     viewerDocSerial += 1;
-    await destroyViewerBackend();
+    await parkViewerBackend();
     state.basePageSizes = [];
     // The old pages stay on screen (inert) until the new layout replaces them in one step,
     // so switching documents never shows an empty viewer.
@@ -5459,12 +5861,31 @@ async function loadPdf(arrayBuffer, password = "") {
     resultsEl.innerHTML = "";
     findBar.closeIf("pdf");
     status("Opening PDF...");
+    loadTimer.lap("teardown");
     const prevDoc = state.pdfDoc;
+    // Pdfium underlay (Electron); pdf.js stays for text/outline/thumbs. Fail → pdf.js paint.
+    // Both parse the file at once, in their own workers; Pdfium starts painting once pdf.js
+    // has the document too.
+    const wantedPdfium =
+      resolveViewerBackendKind({
+        nativeViewer: isFeatureEnabled("nativeViewer"),
+        pdfiumViewer: isFeatureEnabled("pdfiumViewer"),
+      }) === "pdfium";
+    const pdfiumOpening = tryOpenPdfiumBackend(arrayBuffer, password, { activate: false });
     const loadingTask = pdfjsLib.getDocument({
       data: arrayBuffer.slice(0),
       password: password || undefined,
+      worker: sharedPdfjsWorker(),
     });
-    const loadedDoc = await loadingTask.promise;
+    let loadedDoc;
+    try {
+      loadedDoc = await loadingTask.promise;
+    } catch (error) {
+      // Wrong password etc.: let the Pdfium open settle so a retry starts from a clean slate.
+      await pdfiumOpening.catch(() => false);
+      throw error;
+    }
+    loadTimer.lap("pdfjsParse");
     if (gen !== openGeneration) {
       // A newer open started while this one loaded; drop ours so it can't overwrite the newer document.
       loadedDoc.destroy?.().catch?.(() => {});
@@ -5474,6 +5895,7 @@ async function loadPdf(arrayBuffer, password = "") {
     syncDocChrome();
     // Page 1's thumbnail first: the first page layout blits it in, so page 1 is never blank.
     await seedFirstThumb(loadedDoc);
+    loadTimer.lap("firstThumb");
     if (gen !== openGeneration) throw Object.assign(new Error("Superseded by a newer open."), { name: "StaleOpenError" });
     if (viewer) {
       viewer.scrollTop = 0;
@@ -5485,14 +5907,20 @@ async function loadPdf(arrayBuffer, password = "") {
     }
     setDebugStage(`loadPdf:opened:${state.pdfDoc?.numPages || 0}p`);
 
-    // Pdfium underlay (Electron); pdf.js stays for text/outline/thumbs. Fail → pdf.js paint.
-    const wantedPdfium =
-      resolveViewerBackendKind({
-        nativeViewer: isFeatureEnabled("nativeViewer"),
-        pdfiumViewer: isFeatureEnabled("pdfiumViewer"),
-      }) === "pdfium";
-    const pdfiumOk = await tryOpenPdfiumBackend(arrayBuffer, password);
+    const pdfiumOk = await pdfiumOpening;
+    if (gen !== openGeneration) throw Object.assign(new Error("Superseded by a newer open."), { name: "StaleOpenError" });
+    if (pdfiumOk && viewerBackend) pdfiumSessionOk = true;
+    loadTimer.lap("pdfiumOpen");
 
+    // A tab coming back lays out at its page and zoom straight away rather than at page 1.
+    const landing = view?.page > 1 && view.page <= loadedDoc.numPages ? Math.round(view.page) : 0;
+    if (view?.fitMode === "manual" && Number(view.zoom) > 0) {
+      state.viewerFitMode = "manual";
+      state.zoom = Math.max(0.25, Math.min(3, Number(view.zoom)));
+      syncZoomSelect();
+    }
+    if (view?.snapshot?.pages?.size) openSnapshot = { doc: loadedDoc, pages: new Map(view.snapshot.pages) };
+    openLandingPage = landing;
     const openPolicy = planOpenRecenter(state.viewerFitMode);
     if (openPolicy.fit === "width") {
       await fitWidthToViewer({ keepMode: true });
@@ -5503,16 +5931,22 @@ async function loadPdf(arrayBuffer, password = "") {
     } else {
       await renderPages({ centerScroll: openPolicy.centerScroll });
     }
+    openLandingPage = 0;
     // Phase 5: first-screen tile/page prefetch after open settle.
     const budgets = resolvePerfBudgets(getDeviceProfile());
     if (budgets.prefetchFirstScreen) {
       ensurePageVirtualizer().refresh({ immediate: true, preservePaint: true });
       if (pdfiumOk && isPdfiumPaintActive()) {
-        void paintPdfiumTiles([1, 2, 3].filter((p) => p <= (state.pdfDoc?.numPages || 0)), "prefetch");
+        const first = landing || 1;
+        void paintPdfiumTiles([first, first + 1, first + 2].filter((p) => p <= (state.pdfDoc?.numPages || 0)), "prefetch");
       }
     }
+    loadTimer.lap("layout");
+    startPageTextExtraction();
+    void adoptSharedOcr(openGeneration).catch(() => {});
     await buildOutline();
-    await extractText();
+    loadTimer.lap("outline");
+    loadTimer.end();
     if (wantedPdfium && !pdfiumOk) {
       status(
         `Opened ${state.pdfName || "PDF"} · ${state.pdfDoc.numPages} page(s). Pdfium unavailable — using pdf.js.`
@@ -5529,6 +5963,7 @@ async function loadPdf(arrayBuffer, password = "") {
     }
     throw error;
   } finally {
+    if (gen === openGeneration) openLandingPage = 0;
     pagesEl.classList.remove("doc-swapping");
     endLayoutSyncSuppress();
   }
@@ -5592,6 +6027,7 @@ function showDriveLibraryView({ refresh = true, keepNote = false } = {}) {
   markLastSessionLibrary();
   syncLibrarySidebarVisibility();
   homeBrowser?.show();
+  docTabs.refresh();
   if (refresh && isDriveConnected()) refreshDriveLibraryViews({ quiet: true }).catch(() => {});
   status("Home");
 }
@@ -5604,6 +6040,7 @@ function hideDriveLibraryView() {
   syncLibrarySidebarVisibility();
   applySidebarForDocumentSurface();
   scheduleViewerLayoutSync();
+  docTabs.refresh();
 }
 
 async function continueFromLibrary() {
@@ -5729,7 +6166,10 @@ function homeContinueTarget() {
 function showHomePreviewOnFirstPage(url) {
   const shell = pagesEl.querySelector('.pageShell[data-page="1"]:not([data-stale])');
   if (!url || !shell) return;
-  const painted = () => shell.querySelector("canvas.pdfCanvas, .pdfTileLayer canvas, .pdfTileLayer img");
+  // Pdfium holds a page's tiles hidden until the whole page is there.
+  const painted = () =>
+    shell.querySelector("canvas.pdfCanvas, .pdfTileLayer img") ||
+    [...shell.querySelectorAll(".pdfTileLayer canvas")].some((c) => c.style.visibility !== "hidden");
   if (painted()) return;
   const img = document.createElement("img");
   img.className = "pageHomePreview";
@@ -5744,7 +6184,7 @@ function showHomePreviewOnFirstPage(url) {
   const observer = new MutationObserver(() => {
     if (painted() || !shell.isConnected) done();
   });
-  observer.observe(shell, { childList: true, subtree: true });
+  observer.observe(shell, { childList: true, subtree: true, attributes: true, attributeFilter: ["style"] });
   const timer = setTimeout(done, 8000);
 }
 
@@ -5762,7 +6202,7 @@ async function openHomeFile(root, file, { page = 0, query = "" } = {}) {
   hideDriveLibraryView();
   showSidebarTab("thumbs");
   recordRecentPdf({ edited: false, cacheBytes: true }).catch(() => {});
-  await trackHomeOpen();
+  await trackHomeOpen({ waitForIndex: Boolean(page || query) });
   pullNewerDriveNotes().catch(() => {});
   if (page || query) revealSearchHit(page, query);
 }
@@ -5829,7 +6269,8 @@ function updateHomeStats(patch) {
   if (loc) updateStats(loc.root.id, loc.rel, patch);
 }
 
-async function trackHomeOpen() {
+/** `waitForIndex`: also wait for Home's index (and OCR it brings back), e.g. to show a search hit. */
+async function trackHomeOpen({ waitForIndex = false } = {}) {
   const loc = currentHomeLocation();
   if (!loc || !state.pdfDoc) return;
   recordOpen(loc.root.id, loc.rel, {
@@ -5837,6 +6278,7 @@ async function trackHomeOpen() {
     pageCount: state.pdfDoc.numPages || 0,
     size: state.pdfBytes?.byteLength || 0,
   });
+  resumeReadingPosition(loc).catch(() => {});
   const driveId = state._drivePdfFileId || getLinkForFingerprint(state.pdfFingerprint)?.pdfFileId || null;
   updateStats(loc.root.id, loc.rel, {
     annotationCount: (state.annotations || []).length,
@@ -5844,12 +6286,15 @@ async function trackHomeOpen() {
     ocrPages: ocrPageCount(),
     ...(driveId ? { driveId } : {}),
   });
-  await indexOpenDocument(loc).catch(() => {});
+  const indexing = indexOpenDocument(loc).catch(() => {});
+  if (waitForIndex) await indexing;
 }
 
 /** Give Home's search the text this PDF just yielded, and bring back OCR done on an earlier visit. */
 async function indexOpenDocument(loc) {
   const fp = state.pdfFingerprint;
+  await ensurePageText();
+  if (state.pdfFingerprint !== fp) return;
   const onDisk = homeBrowser?.fileInfo(loc.root.id, loc.rel);
   const pages = [];
   for (const p of state.pageTextCache) pages[p.page - 1] = p.text || "";
@@ -5872,13 +6317,48 @@ async function indexOpenDocument(loc) {
 }
 
 let statsPageTimer = 0;
-function scheduleStatsPage() {
-  if (!state.pdfDoc || (!state.homeSource && !state.pdfSourcePath)) return;
+/** The page waiting to be recorded, bound to the file it was read in so a close or switch can't misfile it. */
+let pendingStatsPage = null;
+/** Page tracking starts only once the saved position was applied, or the first paint at page 1 would overwrite it. */
+let statsPageGen = -1;
+let resumedGen = -1;
+let pageJumps = 0;
+
+function scheduleStatsPage(page) {
+  if (!state.pdfDoc || statsPageGen !== openGeneration || !page) return;
+  if (!pagesEl.querySelector(".pageShell")) return;
+  if (pendingStatsPage?.gen !== openGeneration) {
+    const loc = currentHomeLocation();
+    if (!loc) return;
+    pendingStatsPage = { gen: openGeneration, rootId: loc.root.id, rel: loc.rel };
+  }
+  pendingStatsPage.lastPage = page;
+  pendingStatsPage.pageCount = state.pdfDoc.numPages || 0;
   clearTimeout(statsPageTimer);
-  statsPageTimer = setTimeout(() => {
-    const page = Number(getVisiblePage()) || 0;
-    if (page) updateHomeStats({ lastPage: page, pageCount: state.pdfDoc?.numPages || 0 });
-  }, 1200);
+  statsPageTimer = setTimeout(flushStatsPage, 1200);
+}
+
+function flushStatsPage() {
+  clearTimeout(statsPageTimer);
+  statsPageTimer = 0;
+  const p = pendingStatsPage;
+  pendingStatsPage = null;
+  if (p?.lastPage) updateStats(p.rootId, p.rel, { lastPage: p.lastPage, pageCount: p.pageCount });
+}
+
+/** Reopen at the page last read; a jump the opener asked for (tab, search hit, link) wins. */
+async function resumeReadingPosition(loc) {
+  const gen = openGeneration;
+  if (resumedGen === gen) return;
+  resumedGen = gen;
+  const jumps = pageJumps;
+  await loadStats();
+  if (gen !== openGeneration || !state.pdfDoc) return;
+  const last = Number(getStats(loc.root.id, loc.rel)?.lastPage) || 0;
+  if (pageJumps === jumps && last > 1 && last <= state.pdfDoc.numPages && Number(getVisiblePage()) <= 1) {
+    scrollToPage(last);
+  }
+  statsPageGen = gen;
 }
 
 /**
@@ -5957,6 +6437,14 @@ function initHomeBrowser() {
     trashDriveFiles: trashHomeDriveFiles,
     linkRoot: linkHomeRoot,
     isBusy: () => editorOcrRunning || getTasks().some((t) => t.status === "running"),
+    runTask: (kind, run) => runTask(kind, run),
+    ai: {
+      config: () => aiPanel.config(),
+      saveConsent: () => aiPanel.saveConsent(),
+      engineText: () => aiPanel.engineText(),
+      confirmOnline: (c, opts) => aiPanel.confirmOnlineSend(c, opts),
+      openSettings: () => aiPanel.open(""),
+    },
     beforeFileOps: beforeHomeFileOps,
     fileMoved: onHomeFileMoved,
     fileDeleted: onHomeFileDeleted,
@@ -6386,11 +6874,37 @@ function renderRecentSidebarList() {
 }
 
 /** Read the real file behind a Recent/session entry: path (desktop) or remembered handle (browser). */
+const TAB_PREFETCH_MS = 15000;
+/** A file read started by hovering its tab: `{ path, reading, at }`. */
+let tabPrefetch = null;
+
+function prefetchTabFile(tab) {
+  if (!tab?.sourcePath || !window.electronAPI?.readPdfFile || !isPdfFile(tab.sourcePath)) return;
+  if (tabPrefetch && samePath(tabPrefetch.path, tab.sourcePath) && Date.now() - tabPrefetch.at < TAB_PREFETCH_MS) return;
+  const reading = window.electronAPI.readPdfFile(tab.sourcePath);
+  reading.catch(() => {});
+  const entry = { path: tab.sourcePath, reading, at: Date.now() };
+  tabPrefetch = entry;
+  setTimeout(() => {
+    if (tabPrefetch === entry) tabPrefetch = null;
+  }, TAB_PREFETCH_MS);
+}
+
+/** The hovered tab's read, if it's this file and the file hasn't changed since (`st`: its stat now). */
+async function takePrefetchedRead(sourcePath, st) {
+  const p = tabPrefetch;
+  if (!p || !samePath(p.path, sourcePath) || Date.now() - p.at > TAB_PREFETCH_MS) return null;
+  tabPrefetch = null;
+  const read = await p.reading.catch(() => null);
+  if (!read?.buffer || !st?.exists || Math.abs((read.mtimeMs || 0) - st.mtimeMs) > 1 || read.size !== st.size) return null;
+  return read;
+}
+
 async function openFromDiskLocation({ sourcePath = "", fileHandleKey = "", interactive = true, rotation = 0 } = {}) {
   if (sourcePath && window.electronAPI?.readPdfFile) {
     const st = window.electronAPI.statFile ? await window.electronAPI.statFile(sourcePath).catch(() => null) : null;
     if (st && st.exists === false) return { opened: false, missing: true };
-    const read = await window.electronAPI.readPdfFile(sourcePath);
+    const read = (await takePrefetchedRead(sourcePath, st)) || (await window.electronAPI.readPdfFile(sourcePath));
     await openDocumentFromElectronRead(read, sourcePath, { rotation });
     return { opened: true };
   }
@@ -6673,6 +7187,12 @@ function searchPdf() {
   const query = searchInput.value.trim().toLowerCase();
   resultsEl.innerHTML = "";
   if (!query) return;
+  // Still reading page text: show what's in so far, then search again once it's all here.
+  if (!pageTextComplete()) {
+    void ensurePageText().then(() => {
+      if (searchInput.value.trim().toLowerCase() === query) searchPdf();
+    });
+  }
   let count = 0;
   for (const pageText of state.pageTextCache) {
     const sources = [
@@ -7182,6 +7702,7 @@ async function buildCurrentFileBytes(baseBytes = null) {
     annotations: annotationsForFile(),
     docId: state.docId,
     studyDeck: currentEmbeddedDeck(),
+    links: state.embeddedLinks,
     viewRotation: state.rotation || 0,
     outline: outlineForFile(),
   });
@@ -7940,6 +8461,8 @@ async function openPdfFromArrayBuffer(
   password = "",
   { fileHandle = null, sourcePath = "", fileMtime = 0, fileSize = 0, readOnly = false, docIdHint = "", reload = false, fitMode = "", rotation = 0 } = {},
 ) {
+  const landView = reload ? null : nextOpenView;
+  nextOpenView = null;
   if (isBoardMode()) {
     const dirty = isBoardDirty();
     const ok = !dirty || window.confirm("Leave the board and open this PDF? Unsaved board changes are kept in local session until Drive save.");
@@ -7952,15 +8475,18 @@ async function openPdfFromArrayBuffer(
     status(`${state.pdfName} is already open.`);
     return;
   }
+  const openTimer = perfTimer("open");
+  perfOpenStarted(perfClassifyVisiblePages);
   if (!reload) await docTabs.noteLeaving();
   // The current document's edits land in its own file before anything is replaced.
   if (!reload) await flushDocumentSave();
+  openTimer.lap("flushPrevious");
   const gen = ++openGeneration;
   const stale = () => gen !== openGeneration;
 
   const original = arrayBuffer.slice(0);
-  const contentHash = await sha256(original);
-  if (stale()) return;
+  // Hashing runs off the main thread; read the file's saved edits meanwhile.
+  const hashing = sha256(original);
   let opened = { docId: "", annotations: [], studyDeck: null, baseBytes: null, opeCount: 0 };
   let saveBlocked = "";
   // A different file starts upright (like Chrome); a reload of the same file keeps the view's turn.
@@ -7979,7 +8505,16 @@ async function openPdfFromArrayBuffer(
   if (!saveBlocked && isEncryptedPdf(original)) {
     saveBlocked = "This PDF is encrypted, so edits can't be saved into it. Use Save As to keep an editable copy.";
   }
+  openTimer.lap("readSavedEdits");
+  const contentHash = await hashing;
+  openTimer.lap("hash");
   if (stale()) return;
+  // The file changed on disk (or turned) since its tab was left: its old pixels would mislead.
+  const snap = landView?.snapshot;
+  const view = landView && {
+    ...landView,
+    snapshot: snap && snap.hash === contentHash && snap.rotation === viewRotation ? snap : null,
+  };
   const renderBytes = opened.baseBytes ? toArrayBuffer(opened.baseBytes) : original;
 
   state.homeSource = null;
@@ -7987,8 +8522,10 @@ async function openPdfFromArrayBuffer(
   state.rotation = viewRotation;
   updateFileNameLabel();
   await resetForNewPdf();
+  openTimer.lap("reset");
   if (stale()) return;
-  state.pdfBytes = renderBytes.slice(0);
+  // `original` is already this open's own copy.
+  state.pdfBytes = renderBytes === original ? original : renderBytes.slice(0);
   state.contentHash = contentHash;
   state.pdfFileHandle = fileHandle || null;
   state.pdfSourcePath = sourcePath || "";
@@ -8007,6 +8544,7 @@ async function openPdfFromArrayBuffer(
   state.pdfFingerprint = ident.docId;
   migrateLegacyDocData(ident.legacyKeys, ident.docId);
   state.embeddedStudyDeck = opened.studyDeck || null;
+  state.embeddedLinks = opened.links || null;
 
   let pw = password || "";
   // Pages appear while loadPdf is still running; marks made then would be replaced by the
@@ -8016,7 +8554,7 @@ async function openPdfFromArrayBuffer(
   try {
     try {
       state.pdfPassword = pw;
-      await loadPdf(state.pdfBytes, pw);
+      await loadPdf(state.pdfBytes, pw, { view });
     } catch (error) {
       if (stale()) return;
       const needsPassword = /password/i.test(`${error?.name || ""} ${error?.message || ""}`);
@@ -8025,13 +8563,15 @@ async function openPdfFromArrayBuffer(
       if (!pw) throw new Error("Password required to open this PDF.");
       state.pdfPassword = pw;
       state.saveBlocked = "This PDF is password protected, so edits can't be saved into it. Use Save As to keep an editable copy.";
-      await loadPdf(state.pdfBytes, pw);
+      await loadPdf(state.pdfBytes, pw, { view });
     }
   } finally {
     // A newer open that already started loading owns the flag.
     if (docOpeningGen === gen) docOpening = false;
   }
+  openTimer.lap("loadPdf");
   if (stale()) return;
+  recorderPanel?.refreshLinked();
 
   // Annotations: the file is the source of truth; the local journal only wins when it holds
   // edits that never reached the file (crash / app closed mid-save) or the file has none yet.
@@ -8079,12 +8619,18 @@ async function openPdfFromArrayBuffer(
   syncRedactionBanner();
   // A file this version saved has a doc id even when it holds no annotations.
   maybeNoteFlattenedLegacyFile(opened.opeCount || (opened.docId ? 1 : 0)).catch(() => {});
-  await persistSession({ bytes: true });
-  if (stale()) return;
+  openTimer.lap("annotations");
+  // The restore copy is written while the tab bar and Home catch up (bytes before the meta
+  // that points at them, as before).
+  const persisting = persistSession({ bytes: true });
   if (!reload) docTabs.noteOpened(currentTabInfo());
   trackHomeOpen().catch(() => {});
   if (sourcePath || fileHandle) pullNewerDriveNotes().catch(() => {});
   warmSaveEngine();
+  await persisting;
+  openTimer.lap("persistSession");
+  openTimer.end();
+  if (stale()) return;
   return true;
 }
 
@@ -8107,33 +8653,43 @@ function currentTabInfo() {
 
 /** Reopen a tab's document: from its file when it has one, else from the bytes kept in memory. */
 async function openDocTab(tab) {
-  if (tab.sourcePath || (tab.fileHandleKey && !tab.handle)) {
-    const res = await openFromDiskLocation({ sourcePath: tab.sourcePath, fileHandleKey: tab.fileHandleKey, interactive: true });
-    if (res.missing) return res;
-  } else if (tab.handle) {
-    await openPdfFromFile(await tab.handle.getFile(), "", { fileHandle: tab.handle });
-  } else if (tab.bytes) {
-    await openPdfFromArrayBuffer(tab.name, toArrayBuffer(tab.bytes).slice(0), "", { docIdHint: tab.docId });
+  // The open lays out at the tab's page and zoom and shows its snapshot (loadPdf).
+  nextOpenView = tab.view ? { ...tab.view, snapshot: tab.snapshot || null } : null;
+  try {
+    if (tab.sourcePath || (tab.fileHandleKey && !tab.handle)) {
+      const res = await openFromDiskLocation({ sourcePath: tab.sourcePath, fileHandleKey: tab.fileHandleKey, interactive: true });
+      if (res.missing) return res;
+    } else if (tab.handle) {
+      await openPdfFromFile(await tab.handle.getFile(), "", { fileHandle: tab.handle });
+    } else if (tab.bytes) {
+      await openPdfFromArrayBuffer(tab.name, toArrayBuffer(tab.bytes).slice(0), "", { docIdHint: tab.docId });
+    }
+  } finally {
+    nextOpenView = null;
   }
+  tab.snapshot = null;
   if (docTabs.activeId !== tab.id) return { opened: false };
   hideDriveLibraryView();
+  // Fallbacks for when the first layout couldn't land there (e.g. a password prompt).
   const view = tab.view;
   if (view?.fitMode === "manual" && view.zoom && Math.abs(view.zoom - state.zoom) > 0.01) {
     await setZoom(view.zoom, { fitMode: "manual", scroll: "none" });
   }
-  if (view?.page > 1 && state.pdfDoc && view.page <= state.pdfDoc.numPages) scrollToPage(view.page);
+  if (view?.page > 1 && state.pdfDoc && view.page <= state.pdfDoc.numPages && getVisiblePage() !== view.page) {
+    scrollToPage(view.page);
+  }
   return { opened: true };
 }
 
 /** The last tab was closed: drop the document and show Home. */
 async function closeActiveDocument() {
-  splitView?.close();
+  await splitView?.close?.();
   await closeSingleDocumentForBoard();
   await resetForNewPdf();
   state.pdfName = "";
   state.pdfFingerprint = "";
   updateFileNameLabel();
-  showDriveLibraryView({ refresh: false });
+  showDriveLibraryView({ refresh: false, keepNote: true });
 }
 
 function pdfLibLoadOptions() {
@@ -9022,7 +9578,7 @@ $("outlineTab").onclick = () => showSidebarTab("outline");
 $("resultsTab").onclick = () => showSidebarTab("results");
 $("recentTab")?.addEventListener("click", () => showSidebarTab("recent"));
 $("driveTab")?.addEventListener("click", () => showSidebarTab("drive"));
-$("libraryBtn")?.addEventListener("click", async () => {
+async function goHomeAsNewTab() {
   const plan = planOpenLibrary({
     isBoardMode: isBoardMode(),
     hasOpenPdf: Boolean(state.pdfDoc),
@@ -9032,7 +9588,40 @@ $("libraryBtn")?.addEventListener("click", async () => {
   }
   showDriveLibraryView({ refresh: true });
   status(plan.message);
+}
+
+function openNewEditorWindow() {
+  if (window.electronAPI?.newEditorWindow) {
+    window.electronAPI.newEditorWindow().catch(() => {});
+    return;
+  }
+  window.open(location.href, "_blank", "noopener");
+}
+
+$("libraryBtn")?.addEventListener("click", () => {
+  void goHomeAsNewTab();
 });
+$("newTabBtn")?.addEventListener("click", () => {
+  void goHomeAsNewTab();
+});
+$("newWindowBtn")?.addEventListener("click", () => openNewEditorWindow());
+window.electronAPI?.onNewTab?.(() => {
+  void goHomeAsNewTab();
+});
+document.addEventListener(
+  "keydown",
+  (event) => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.repeat) return;
+    // Electron intercepts these in before-input-event so a focused note cannot swallow them.
+    if (window.electronAPI?.newEditorWindow) return;
+    const key = event.key.toLowerCase();
+    if (key !== "t" && key !== "n") return;
+    event.preventDefault();
+    if (key === "t") void goHomeAsNewTab();
+    else openNewEditorWindow();
+  },
+  true,
+);
 
 $("zoomSelect").onchange = async (event) => {
   if (isBoardMode()) {
@@ -9398,6 +9987,8 @@ function pagePointSize(page) {
 
 $("snipCopyBtn").onclick = snipAction((page, rect) => copyPageImage(page, rect), "Couldn't copy the snip.");
 $("snipSaveBtn").onclick = snipAction((page, rect) => saveSnip(page, rect), "Couldn't save the snip.");
+$("snipNoteBtn").hidden = !window.electronAPI?.writeNoteAttachment;
+$("snipNoteBtn").onclick = snipAction((page, rect) => insertSnipIntoNote(page, rect), "Couldn't add the snip to the note.");
 $("snipCancelBtn").onclick = () => closeSnipMenu();
 $("snipMenu").addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
@@ -9837,6 +10428,7 @@ const aiPanel = createAiPanel({
 function aiActionHandler(action, failMessage) {
   return async () => {
     try {
+      await ensurePageText();
       await aiPanel.run(action);
     } catch (error) {
       handleError(error, failMessage);
@@ -9887,6 +10479,7 @@ const studyPanel = createStudyPanel({
   getDocId: () => state.docId || "",
   getEmbeddedDeck: () => state.embeddedStudyDeck,
   getPages: () => [...state.pageTextCache].sort((a, b) => a.page - b.page).map(aiPageEntry),
+  ensurePages: () => ensurePageText(),
   getPageCount: () => state.pdfDoc?.numPages || 0,
   getPdfName: () => (state.pdfDoc && !isBoardMode() ? state.pdfName || "" : ""),
   getCurrentPage: () => Number(getVisiblePage()) || 1,
@@ -9960,10 +10553,146 @@ $("studyBtn").onclick = studyAction(() => {
   return studyPanel.open();
 }, "Couldn't open Study.");
 $("studyToolBtn").onclick = studyAction(() => studyPanel.toggle(), "Couldn't open Study.");
+
+/** The single PDF the recorder links its transcript to (none on Home or a board). */
+function recorderDoc() {
+  if (!state.pdfDoc || isBoardMode() || state.libraryVisible) return null;
+  return { path: state.pdfSourcePath || "", name: state.pdfName || "", docId: state.docId || "" };
+}
+
+/** "doc" / "side": the note the user last worked in, so clicking the toolbar mic still anchors to it. */
+let recorderLastNote = null;
+$("noteDoc")?.addEventListener("focusin", () => (recorderLastNote = "doc"));
+$("sidePane")?.addEventListener("focusin", () => (recorderLastNote = "side"));
+$("splitPane")?.addEventListener("focusin", () => {
+  if (noteSurfaces.isSplitOpen()) recorderLastNote = "split";
+});
+
+function recorderNoteView(which) {
+  const open =
+    which === "doc" ? noteSurfaces.isDocOpen() : which === "split" ? noteSurfaces.isSplitOpen() : noteSurfaces.isSideOpen();
+  const view = open ? noteSurfaces.view(which) : null;
+  if (!view?.path || !/\.(md|markdown)$/i.test(view.path) || !view.canWrite || isTranscriptNote(view.liveText())) return null;
+  return view;
+}
+
+/** What a recording started now is anchored to: the note being written, the PDF, or the Home folder. */
+function recorderAnchor() {
+  const order = [noteSurfaces.focusedNote(), recorderLastNote, "doc", "side", "split"].filter(Boolean);
+  const view = order.map(recorderNoteView).find(Boolean) || null;
+  const note = view ? { path: view.path, title: view.title } : null;
+  let folder = null;
+  if (state.libraryVisible) {
+    const at = homeBrowser?.currentFolder?.();
+    const abs = at ? absPathFor(at.root, at.rel) : "";
+    if (abs) folder = { path: abs, label: at.rel ? `${at.root.name || "Home"}/${at.rel}` : at.root.name || abs };
+  }
+  return { note, pdf: recorderDoc(), folder };
+}
+
+/** The open note view showing `notePath` in this window, if any. */
+function recorderViewFor(notePath) {
+  for (const which of ["doc", "side"]) {
+    const view = recorderNoteView(which);
+    if (view && samePath(view.path, notePath)) return view;
+  }
+  return null;
+}
+
+recorderPanel = createRecorderPanel({
+  $,
+  status,
+  api: window.electronAPI || {},
+  getDoc: recorderDoc,
+  getAnchor: recorderAnchor,
+  // Through the view showing the note when there is one (its unsaved edits stay intact), else
+  // the note window that has it, else straight into the file.
+  insertNoteLink: async (note, line) => {
+    const api = window.electronAPI || {};
+    const view = recorderViewFor(note.path);
+    if (view) return view.insertLineAfterHeading(line);
+    const remote = await api.recorderNoteCommand?.({ notePath: note.path, kind: "insert-link", text: line }).catch(() => null);
+    if (remote) return remote;
+    const file = await api.readTextFile(note.path);
+    if (file.truncated) return { ok: false, error: "the note is too large" };
+    const next = insertLineAfterHeading(file.text, line);
+    if (next === file.text.replace(/\r\n?/g, "\n")) return { ok: true };
+    const res = await api.writeTextFile(note.path, next, file.mtimeMs);
+    return res?.conflict ? { ok: false, error: "the note changed on disk" } : { ok: true };
+  },
+  noteSnapshot: async (note) => {
+    const view = recorderViewFor(note.path);
+    if (view) return view.liveText();
+    const remote = await window.electronAPI?.recorderNoteCommand?.({ notePath: note.path, kind: "snapshot" }).catch(() => null);
+    return typeof remote?.text === "string" ? remote.text : null;
+  },
+  getCurrentPage: () => Number(getVisiblePage()) || 1,
+  getPages: () => [...state.pageTextCache].sort((a, b) => a.page - b.page).map(aiPageEntry),
+  getPageCount: () => (recorderDoc() ? state.pdfDoc?.numPages || 0 : 0),
+  ensurePages: () => ensurePageText(),
+  // Bookmarks two levels deep with their pages resolved: [{ title, page, depth }].
+  getOutline: async () => {
+    const out = [];
+    const walk = async (items, depth) => {
+      for (const node of items || []) {
+        if (out.length >= 400) return;
+        const page = await bookmarkPage(node).catch(() => null);
+        if (page) out.push({ title: node.title, page, depth });
+        if (depth < 1) await walk(node.items, depth + 1);
+      }
+    };
+    await walk(currentOutlineItems() || [], 0);
+    return out;
+  },
+  // Other PDFs and notes in pinned Home folders, for the notes' cross-references.
+  searchHome: (term) => searchText(term, { limit: 8 }),
+  homePathFor: (r) => {
+    const root = getRoot(r.rootId);
+    return root ? absPathFor(root, r.rel) : "";
+  },
+  ai: {
+    config: () => aiPanel.config(),
+    saveConsent: () => aiPanel.saveConsent(),
+    confirmOnline: (c) => aiPanel.confirmOnlineSend(c),
+    openSettings: () => aiPanel.open(""),
+  },
+  // Never over the note the recording was anchored to: beside the PDF, else a note window.
+  openNote: (notePath, { beside, avoid = "" }) => {
+    const docShowsAnchor = avoid && noteSurfaces.isDocOpen() && samePath(noteSurfaces.view("doc")?.path, avoid);
+    const sideShowsAnchor = avoid && noteSurfaces.isSideOpen() && samePath(noteSurfaces.view("side")?.path, avoid);
+    if (beside && recorderDoc() && !docShowsAnchor && !sideShowsAnchor) return noteSurfaces.openSide(notePath);
+    if ((docShowsAnchor || sideShowsAnchor) && window.electronAPI?.openNoteWindow) return window.electronAPI.openNoteWindow(notePath);
+    return noteSurfaces.openDoc(notePath);
+  },
+  getLinkNames: (pdfPath) => (pdfPath && pdfPath === state.pdfSourcePath ? (state.embeddedLinks?.transcripts || []).map((t) => t.file) : []),
+  // The link rides inside the PDF like the Study deck, saved by the normal autosave. A recording
+  // whose PDF was closed meanwhile is still found by its "<pdf> - Transcript" file name.
+  addLink: (pdfPath, item) => {
+    if (!recorderDoc() || state.pdfSourcePath !== pdfPath) return false;
+    state.embeddedLinks = addTranscriptLink(state.embeddedLinks, item);
+    docSave.schedule();
+    return true;
+  },
+  closeMenus: () => setMoreMenuOpen(false),
+});
+window.electronAPI?.onRecorderRequest?.((msg) => recorderPanel.request(msg));
+// Ctrl+Shift+R arrives from main (it never reaches the page as a key), so it works on Home and in notes too.
+window.electronAPI?.onRecorderHotkey?.(() => recorderPanel.supported && recorderPanel.toggle());
 $("studyCloseBtn").onclick = () => studyPanel.close();
 $("studyGenerateBtn").onclick = studyAction(() => studyPanel.generate(), "Couldn't generate questions.");
 $("studyStopBtn").onclick = () => studyPanel.stop();
 $("studyEngineChangeBtn").onclick = () => aiPanel.open("");
+$("studyMultiBtn").onclick = studyAction(async () => {
+  if (!homeBrowser) {
+    status("Pin a folder on Home first, then pick files from it.");
+    return;
+  }
+  const src = state.homeSource || (() => {
+    const hit = matchSourcePath(state.pdfSourcePath);
+    return hit?.root && hit.rel ? { rootId: hit.root.id, rel: hit.rel } : null;
+  })();
+  await homeBrowser.openQuestionMaker(src && !isBoardMode() ? [src] : []);
+}, "Couldn't open Make questions.");
 $("studyShowAnswerBtn").onclick = () => studyPanel.showAnswer();
 $("studyMissedBtn").onclick = () => studyPanel.missed();
 $("studyGotItBtn").onclick = () => studyPanel.gotIt();
@@ -10527,15 +11256,16 @@ function findSeed(text) {
   return t && t.length <= 200 && !/\n/.test(t) ? t : null;
 }
 
-/** The note Ctrl+F/S/E act on ("doc" | "side"): the one with focus or being searched, else the note document. */
+/** The note Ctrl+F/S/E act on ("doc" | "side" | "split"): the one with focus or being searched, else the note document. */
 function activeNote() {
   const focused = noteSurfaces.focusedNote();
   if (focused) return focused;
   if (findBar.isOpen() && $("findBar").contains(document.activeElement)) {
     if (findBar.owner === "side") return "side";
+    if (findBar.owner === "split") return "split";
     if (findBar.owner === "note") return "doc";
   }
-  return noteSurfaces.isDocOpen() ? "doc" : null;
+  return noteSurfaces.isDocOpen() ? "doc" : noteSurfaces.isSplitOpen() ? "split" : null;
 }
 
 /** Ctrl+F: find in the note on screen, else in the open PDF. False when there's nothing to search. */
@@ -10544,8 +11274,9 @@ function openFindBar() {
   if (note) {
     const provider = noteSurfaces.findProvider(note);
     if (!provider) return false;
-    const side = note === "side";
-    findBar.open(provider, { owner: side ? "side" : "note", anchor: $(side ? "sidePaneBody" : "noteDocBody"), query: findSeed(noteSurfaces.selectedText(note)) });
+    const owner = note === "side" ? "side" : note === "split" ? "split" : "note";
+    const anchor = $(note === "side" ? "sidePaneBody" : note === "split" ? "splitNoteHost" : "noteDocBody");
+    findBar.open(provider, { owner, anchor, query: findSeed(noteSurfaces.selectedText(note)) });
     return true;
   }
   if (state.libraryVisible || isBoardMode() || !state.pdfDoc) return false;
@@ -10738,6 +11469,8 @@ if (!isFeatureEnabled("aiEnabled")) $("aiBtn").disabled = true;
 window.addEventListener("beforeunload", (event) => {
   // Electron closes go through the confirm-close handshake, which can await the save.
   if (window.electronAPI?.onConfirmCloseIfDirty) return;
+  flushStatsPage();
+  void flushStats();
   if (studyStore.dirty) {
     studyStore.flushSync();
     void studyStore.flush();
@@ -10775,6 +11508,7 @@ async function startNewBoard() {
 }
 
 async function closeSingleDocumentForBoard() {
+  flushStatsPage();
   await flushDocumentSave();
   openGeneration += 1;
   try {
@@ -10864,6 +11598,48 @@ initBoardController({
   },
 });
 
+if (window.electronAPI?.mcpHandle) {
+  installEditorTools({
+    state,
+    docTabs,
+    noteSurfaces,
+    openPdfPathAt,
+    samePath,
+    executeCommand,
+    noteAnnotationsChanged,
+    showUndoToast,
+    uid,
+    getVisiblePage,
+    scrollToPage,
+    flushDocumentSave,
+    overlayForPage,
+    openPdfFile,
+    pdfjsWorker: sharedPdfjsWorker,
+    toolColor,
+    isBoardMode,
+    addAnnotations: (list) => {
+      const clean = list.map(cleanAnnotation).filter(Boolean);
+      if (!clean.length) return [];
+      pushHistory();
+      state.annotations.push(...clean);
+      sanitizeAllAnnotations();
+      scheduleRenderAnnotations();
+      noteAnnotationsChanged();
+      return clean.map((a) => a.id);
+    },
+    pdfSelection: () => {
+      const sel = collectSelectionPageBoxes();
+      return sel ? { text: sel.selectedText, pages: [...sel.byPage.keys()].sort((a, b) => a - b) } : null;
+    },
+  });
+  handleMcp("note.open", async ({ path, beside = false }) => {
+    if (beside) await noteSurfaces.openSide(path);
+    else await noteSurfaces.openDoc(path);
+    return { path, opened: true };
+  });
+  initAiAccess({ $, status, showUndoToast, noteSurfaces });
+}
+
 if (window.electronAPI?.onOpenPdfPath && window.electronAPI?.readPdfFile) {
   window.electronAPI.onOpenPdfPath(async (filePath, opts = {}) => {
     try {
@@ -10886,6 +11662,22 @@ if (window.electronAPI?.onOpenPdfPath && window.electronAPI?.readPdfFile) {
 if (window.electronAPI?.onConfirmCloseIfDirty) {
   window.electronAPI.onConfirmCloseIfDirty(async () => {
     const api = window.electronAPI;
+    flushStatsPage();
+    await flushStats().catch(() => {});
+    if (recorderPanel?.isBusy()) {
+      api.answerConfirmClose("asking");
+      if (!window.confirm("A recording is still running.\n\nOK = stop it, save the transcript and close · Cancel = keep recording")) {
+        api.answerConfirmClose(false);
+        return;
+      }
+      api.answerConfirmClose("saving");
+      const heartbeat = setInterval(() => api.answerConfirmClose("saving"), 5000);
+      try {
+        await recorderPanel.stopForClose();
+      } finally {
+        clearInterval(heartbeat);
+      }
+    }
     if (noteSurfaces.anyDirty) {
       api.answerConfirmClose("saving");
       const res = await noteSurfaces.saveAll();
@@ -10936,7 +11728,7 @@ if (window.electronAPI?.onConfirmCloseIfDirty) {
 
 /** {page, fy} at the top edge of the main viewer: the page there and how far down it we are. */
 function mainScrollAnchor() {
-  if (!state.pdfDoc) return null;
+  if (!state.pdfDoc || noteSurfaces.isDocOpen()) return null;
   const shells = [...pagesEl.querySelectorAll('.pageShell:not([data-stale="1"])')];
   if (!shells.length) return null;
   const top = viewer.getBoundingClientRect().top;
@@ -10954,7 +11746,7 @@ function mainScrollAnchor() {
 
 function scrollMainToAnchor({ page, fy }) {
   const count = state.pdfDoc?.numPages || 0;
-  if (!count) return;
+  if (!count || noteSurfaces.isDocOpen()) return;
   const shell = viewerHost.getShell(Math.max(1, Math.min(count, page)));
   if (!shell) return;
   const r = shell.getBoundingClientRect();
@@ -10962,9 +11754,21 @@ function scrollMainToAnchor({ page, fy }) {
   viewer.scrollTop += r.top - viewer.getBoundingClientRect().top + f * r.height;
 }
 
+function splitNoteSource(name, { path = "", text = "", handle = null } = {}) {
+  return { kind: "note", name, path, text, handle };
+}
+
 async function loadSplitSource(id) {
   const tab = docTabs.get(id);
   if (!tab) throw new Error("that document isn't open anymore");
+  if (tab.kind === "note") {
+    if (tab.sourcePath) return splitNoteSource(tab.name, { path: tab.sourcePath });
+    if (tab.handle) {
+      const file = await tab.handle.getFile();
+      return splitNoteSource(tab.name, { text: await file.text(), handle: tab.handle });
+    }
+    throw new Error("only notes saved as files can be shown beside");
+  }
   if (id === docTabs.activeId) return { name: tab.name, bytes: await buildCurrentFileBytes() };
   if (tab.bytes) return { name: tab.name, bytes: tab.bytes };
   if (tab.sourcePath && window.electronAPI?.readPdfFile) {
@@ -10984,20 +11788,43 @@ async function pickSplitFile() {
   if (api?.pickPdfFile && api.readPdfFile) {
     const filePath = await api.pickPdfFile();
     if (!filePath) return null;
+    if (isNoteFile(filePath) && api.readTextFile) {
+      return splitNoteSource(filePath.split(/[\\/]/).pop() || "Note.md", { path: filePath });
+    }
+    if (isHtmlFile(filePath)) {
+      const read = await api.readPdfFile(filePath);
+      const html = new TextDecoder("utf-8").decode(new Uint8Array(read.buffer));
+      const title = (read.fileName || "HTML").replace(/\.html?$/i, "") || "HTML document";
+      const pdfBytes = await htmlToPdf(html, { title, pageSize: "letter" });
+      const u8 = pdfBytes instanceof Uint8Array ? pdfBytes : new Uint8Array(pdfBytes);
+      return { name: htmlNameToPdfName(read.fileName || title), bytes: u8 };
+    }
     if (!isPdfFile(filePath)) {
-      status("Choose a PDF to show beside this one.");
+      status("Choose a PDF, Markdown, text or HTML file to show beside this one.");
       return null;
     }
     const read = await api.readPdfFile(filePath);
     return { name: read.fileName, bytes: read.buffer };
   }
   const file = await new Promise((resolve) => {
-    const input = Object.assign(document.createElement("input"), { type: "file", accept: "application/pdf,.pdf" });
+    const input = Object.assign(document.createElement("input"), {
+      type: "file",
+      accept: "application/pdf,.pdf,text/markdown,.md,.markdown,text/plain,.txt,text/html,.html,.htm",
+    });
     input.addEventListener("change", () => resolve(input.files?.[0] || null), { once: true });
     input.addEventListener("cancel", () => resolve(null), { once: true });
     input.click();
   });
-  return file ? { name: file.name, bytes: await file.arrayBuffer() } : null;
+  if (!file) return null;
+  if (isNoteFile(file)) return splitNoteSource(file.name, { text: await file.text() });
+  if (isHtmlFile(file)) {
+    const html = await file.text();
+    const title = String(file.name || "").replace(/\.html?$/i, "") || "HTML document";
+    const pdfBytes = await htmlToPdf(html, { title, pageSize: "letter" });
+    const u8 = pdfBytes instanceof Uint8Array ? pdfBytes : new Uint8Array(pdfBytes);
+    return { name: htmlNameToPdfName(file.name), bytes: u8 };
+  }
+  return { name: file.name, bytes: await file.arrayBuffer() };
 }
 
 /** This document's page as saved (annotations included), for the split view's page diff. */
@@ -11024,12 +11851,22 @@ async function renderSavedPageCanvas(pageNum, widthPx) {
 splitView = createSplitView({
   $,
   pdfjs: pdfjsLib,
-  listSources: () => docTabs.list().map((t) => ({ id: t.id, name: t.name, active: t.active })),
+  listSources: () =>
+    listSplitCandidateTabs(docTabs.list()).map((t) => ({ id: t.id, name: t.name, active: t.active, note: t.kind === "note" })),
   loadSource: loadSplitSource,
   pickFile: pickSplitFile,
   getMainAnchor: mainScrollAnchor,
   scrollMainTo: scrollMainToAnchor,
   renderMainPage: renderSavedPageCanvas,
+  openNote: async (src) => {
+    if (src.path) return noteSurfaces.openSplit(src.path);
+    return noteSurfaces.openSplitText(src.text || "", src.name || "Note.md", { handle: src.handle || null });
+  },
+  closeNote: async () => {
+    findBar.closeIf("split");
+    return noteSurfaces.closeSplit();
+  },
+  noteEditorFocused: () => Boolean(noteSurfaces.view("split")?.editorFocused),
   onOpen: () => noteSurfaces.closeSide(),
   status: (message) => status(message),
 });
@@ -11037,7 +11874,9 @@ viewer.addEventListener("scroll", () => splitView.onMainScroll(), { passive: tru
 
 function toggleSplitView() {
   if (splitView.isOpen()) return splitView.close();
-  if (!state.pdfDoc || isBoardMode() || state.libraryVisible) return status("Open a PDF first, then show a second document beside it.");
+  if (isBoardMode() || (!noteSurfaces.isDocOpen() && (!state.pdfDoc || state.libraryVisible))) {
+    return status("Open a document first, then show a second one beside it.");
+  }
   splitView.open();
 }
 const splitViewBtn = $("splitViewBtn");
@@ -11064,24 +11903,20 @@ document.addEventListener("keydown", (e) => {
   const closing = !e.shiftKey && (e.code === "KeyW" || key.toLowerCase() === "w");
   if (!step && !closing) return;
   if (isBoardMode() || PANEL_MODAL_IDS.some((id) => isPanelModalOpen(id))) return;
-  if (noteSurfaces.isDocOpen()) {
-    if (closing) {
-      e.preventDefault();
-      noteSurfaces.closeDoc();
-    }
-    return;
-  }
-  if (state.libraryVisible || !state.pdfDoc) return;
+  const inNote = noteSurfaces.isDocOpen() || noteSurfaces.focusedNote();
+  if (!inNote && (state.libraryVisible || !state.pdfDoc)) return;
   const typing = isTypingTarget(document.activeElement);
   if (step) {
-    if (typing || docTabs.count < 2) return;
+    // A note's editor always has focus, so typing there doesn't block switching tabs.
+    if ((typing && !inNote) || docTabs.count < 2) return;
     e.preventDefault();
     docTabs.cycle(step);
     return;
   }
   e.preventDefault();
-  if (typing) document.activeElement.blur();
-  docTabs.close();
+  if (typing && !inNote) document.activeElement.blur();
+  if (noteSurfaces.isDocOpen() && !docTabs.shownId) noteSurfaces.closeDoc({ dismiss: true });
+  else docTabs.close();
 });
 
 docTabs.restore();
@@ -11263,7 +12098,11 @@ window.__pdfEditorDebug = Object.freeze({
   },
   studyQuestions: () => (studyStore.deck?.questions || []).map((q) => ({ id: q.id, type: q.type, prompt: q.prompt })),
   openSideNote: (notePath) => noteSurfaces.openSide(notePath),
+  noteView: (which) => noteSurfaces.view(which),
   showHome: () => showDriveLibraryView({ refresh: false }),
+  /** Desktop only: open a PDF by path the way a double-click does (used by the perf bench). */
+  openPath: (pdfPath) => openPdfPathAt(pdfPath),
+  visiblePage: () => Number(getVisiblePage()) || 0,
   docFile: () => ({ sourcePath: state.pdfSourcePath || "", name: state.pdfName || "", homeSource: state.homeSource ? { ...state.homeSource } : null, dirty: Boolean(state.dirty), sidePath: noteSurfaces.sidePath }),
 });
 window.__pdfEditorBooted = true;

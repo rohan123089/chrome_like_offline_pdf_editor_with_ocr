@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer, webUtils } = require("electron");
+const { contextBridge, ipcRenderer, webUtils, webFrame } = require("electron");
 
 contextBridge.exposeInMainWorld("electronAPI", {
   writePdfAtomic(payload) {
@@ -34,6 +34,14 @@ contextBridge.exposeInMainWorld("electronAPI", {
   },
   notifyReady() {
     return ipcRenderer.invoke("renderer-ready");
+  },
+  newEditorWindow() {
+    return ipcRenderer.invoke("new-editor-window");
+  },
+  onNewTab(callback) {
+    const handler = () => callback();
+    ipcRenderer.on("chrome-new-tab", handler);
+    return () => ipcRenderer.removeListener("chrome-new-tab", handler);
   },
   readPdfFile(filePath) {
     return ipcRenderer.invoke("read-pdf-file", filePath);
@@ -94,6 +102,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
   readNoteImage(notePath, src) {
     return ipcRenderer.invoke("read-note-image", { notePath, src });
   },
+  readNoteMedia(notePath, src) {
+    return ipcRenderer.invoke("read-note-media", { notePath, src });
+  },
   openNoteWindow(path, subpath = "") {
     return ipcRenderer.invoke("open-note-window", { path, subpath });
   },
@@ -138,6 +149,21 @@ contextBridge.exposeInMainWorld("electronAPI", {
   homeEntryInfo(payload) {
     return ipcRenderer.invoke("home-entry-info", payload);
   },
+  /** Note bundle export: collect and hash → { planId, counts, totalBytes, notes, skipped, … }. */
+  bundlePreview(notePath, depth, includeFiles = true) {
+    return ipcRenderer.invoke("bundle-preview", { notePath, depth, includeFiles });
+  },
+  /** Asks where to save, then zips the previewed plan with the rendered pages; null when cancelled. */
+  bundleWrite(planId, pages, indexHtml) {
+    return ipcRenderer.invoke("bundle-write", { planId, pages, indexHtml });
+  },
+  bundleCancel(planId) {
+    return ipcRenderer.invoke("bundle-cancel", planId);
+  },
+  /** source "zip" | "folder": asks for the bundle (and, the first time, where imports go). */
+  bundleImport(source) {
+    return ipcRenderer.invoke("bundle-import", { source });
+  },
   registerAsDefaultPdf() {
     return ipcRenderer.invoke("register-as-default-pdf");
   },
@@ -171,6 +197,24 @@ contextBridge.exposeInMainWorld("electronAPI", {
   },
   aiStreamAbort(requestId) {
     return ipcRenderer.invoke("ai-stream-abort", requestId);
+  },
+  aiClaudeDetect() {
+    return ipcRenderer.invoke("ai-claude-detect");
+  },
+  async aiClaudeRun(payload, onDelta) {
+    const requestId = String(payload?.requestId || "");
+    const handler = (_event, msg) => {
+      if (msg?.requestId === requestId && msg.type === "delta") onDelta?.(msg.text);
+    };
+    ipcRenderer.on("ai-claude-event", handler);
+    try {
+      return await ipcRenderer.invoke("ai-claude-run", payload);
+    } finally {
+      ipcRenderer.removeListener("ai-claude-event", handler);
+    }
+  },
+  aiClaudeCancel(requestId) {
+    return ipcRenderer.invoke("ai-claude-cancel", requestId);
   },
   ollamaEnsureRunning() {
     return ipcRenderer.invoke("ollama-ensure-running");
@@ -249,8 +293,274 @@ contextBridge.exposeInMainWorld("electronAPI", {
   syncTopFolders(root) {
     return ipcRenderer.invoke("sync-top-folders", root);
   },
+  whisperStatus() {
+    return ipcRenderer.invoke("whisper-status");
+  },
+  whisperStart(payload) {
+    return ipcRenderer.invoke("whisper-start", payload);
+  },
+  whisperStop() {
+    return ipcRenderer.invoke("whisper-stop");
+  },
+  /** pcm: 16 kHz mono Int16 samples (as a Uint8Array view); resolves { ok, segments } or { ok: false, error }. */
+  whisperTranscribeChunk(payload) {
+    return ipcRenderer.invoke("whisper-transcribe-chunk", payload);
+  },
+  whisperDraft(payload) {
+    return ipcRenderer.invoke("whisper-draft", payload);
+  },
+  whisperModels() {
+    return ipcRenderer.invoke("whisper-models");
+  },
+  async whisperModelDownload(payload, onProgress) {
+    const requestId = String(payload?.requestId || "");
+    const handler = (_event, msg) => {
+      if (msg?.requestId === requestId) onProgress?.({ loaded: msg.loaded, total: msg.total });
+    };
+    ipcRenderer.on("whisper-model-event", handler);
+    try {
+      return await ipcRenderer.invoke("whisper-model-download", payload);
+    } finally {
+      ipcRenderer.removeListener("whisper-model-event", handler);
+    }
+  },
+  whisperModelCancel(requestId) {
+    return ipcRenderer.invoke("whisper-model-cancel", requestId);
+  },
+  whisperModelDelete(id) {
+    return ipcRenderer.invoke("whisper-model-delete", { id });
+  },
+  /** { nvidia, card, installed, enabled, active, device, reason, downloadSize } */
+  whisperGpuStatus() {
+    return ipcRenderer.invoke("whisper-gpu-status");
+  },
+  /** onProgress({ phase: "download" | "extract" | "warm", loaded, total }) */
+  async whisperGpuInstall(payload, onProgress) {
+    const requestId = String(payload?.requestId || "");
+    const handler = (_event, msg) => {
+      if (msg?.requestId === requestId) onProgress?.({ phase: msg.phase, loaded: msg.loaded, total: msg.total });
+    };
+    ipcRenderer.on("whisper-gpu-event", handler);
+    try {
+      return await ipcRenderer.invoke("whisper-gpu-install", payload);
+    } finally {
+      ipcRenderer.removeListener("whisper-gpu-event", handler);
+    }
+  },
+  whisperGpuCancel(requestId) {
+    return ipcRenderer.invoke("whisper-gpu-cancel", requestId);
+  },
+  whisperGpuRemove() {
+    return ipcRenderer.invoke("whisper-gpu-remove");
+  },
+  whisperGpuSet(enabled) {
+    return ipcRenderer.invoke("whisper-gpu-set", { enabled });
+  },
+  /**
+   * Whether the system spellchecker accepts each word (synchronous), or null when it has no
+   * dictionary loaded (then it would accept everything).
+   */
+  knownWords(words) {
+    try {
+      if (!webFrame?.isWordMisspelled || !webFrame.isWordMisspelled("qzvxkjbwrt")) return null;
+      return (Array.isArray(words) ? words : []).map((w) => !webFrame.isWordMisspelled(String(w)));
+    } catch {
+      return null;
+    }
+  },
+  recorderFolderGet() {
+    return ipcRenderer.invoke("recorder-folder-get");
+  },
+  recorderFolderPick() {
+    return ipcRenderer.invoke("recorder-folder-pick");
+  },
+  transcriptCreate(payload) {
+    return ipcRenderer.invoke("transcript-create", payload);
+  },
+  transcriptAppend(id, text) {
+    return ipcRenderer.invoke("transcript-append", { id, text });
+  },
+  transcriptWrite(id, text) {
+    return ipcRenderer.invoke("transcript-write", { id, text });
+  },
+  transcriptDiscard(id) {
+    return ipcRenderer.invoke("transcript-discard", { id });
+  },
+  transcriptsList(pdfPath, names = []) {
+    return ipcRenderer.invoke("transcripts-list", { pdfPath, names });
+  },
+  recordingBegin(payload) {
+    return ipcRenderer.invoke("recording-begin", payload);
+  },
+  recordingAppend(id, bytes) {
+    return ipcRenderer.invoke("recording-append", { id, bytes });
+  },
+  recordingFinish(payload) {
+    return ipcRenderer.invoke("recording-finish", payload);
+  },
+  /** 16 kHz PCM kept for the second pass and crash recovery: { transcriptId, meta, terms } -> { ok, id }. */
+  recordingPcmBegin(payload) {
+    return ipcRenderer.invoke("recording-pcm-begin", payload);
+  },
+  recordingPcmAppend(id, bytes) {
+    return ipcRenderer.invoke("recording-pcm-append", { id, bytes });
+  },
+  /** { id, state?, meta?, timeline?, levels?, terms?, audioSec? } */
+  recordingState(payload) {
+    return ipcRenderer.invoke("recording-state", payload);
+  },
+  recordingPcmDiscard(id) {
+    return ipcRenderer.invoke("recording-pcm-discard", { id });
+  },
+  recordingsPending() {
+    return ipcRenderer.invoke("recordings-pending");
+  },
+  recordingRecover(id) {
+    return ipcRenderer.invoke("recording-recover", { id });
+  },
+  /** Second pass over a recording's PCM; onProgress({ done, total }) in seconds of audio. */
+  async transcribeJob(payload, onProgress) {
+    const requestId = String(payload?.requestId || "");
+    const handler = (_event, msg) => {
+      if (msg?.requestId === requestId) onProgress?.({ done: msg.done, total: msg.total });
+    };
+    ipcRenderer.on("transcribe-job-event", handler);
+    try {
+      return await ipcRenderer.invoke("transcribe-job", payload);
+    } finally {
+      ipcRenderer.removeListener("transcribe-job-event", handler);
+    }
+  },
+  transcribeJobCancel(requestId) {
+    return ipcRenderer.invoke("transcribe-job-cancel", requestId);
+  },
+  /** Shared OCR cache (Organizer's hub) for a PDF the user opened → { sha, hit, pages: { n: text } } or null. */
+  ocrCacheRead(filePath) {
+    return ipcRenderer.invoke("ocr-cache-read", { filePath });
+  },
+  /** Vault dictionary: folders picked in a dialog, scanned for note titles, aliases and terms. */
+  vocabStatus() {
+    return ipcRenderer.invoke("vocab-status");
+  },
+  /** { add: true } opens a folder picker; { remove: folder } drops one. Resolves with the new status. */
+  vocabSetFolders(payload) {
+    return ipcRenderer.invoke("vocab-set-folders", payload);
+  },
+  vocabSetWords(words) {
+    return ipcRenderer.invoke("vocab-set-words", { words });
+  },
+  vocabRebuild() {
+    return ipcRenderer.invoke("vocab-rebuild");
+  },
+  /** { titles: [{ title, aliases, path }], terms: [{ term, kind, count, path }], myWords } */
+  vocabTerms() {
+    return ipcRenderer.invoke("vocab-terms");
+  },
+  /** Note window → main window: { notePath } starts a recording anchored to that note, { stop: true } stops. */
+  recorderRequest(payload) {
+    return ipcRenderer.invoke("recorder-request", payload);
+  },
+  onRecorderRequest(callback) {
+    const handler = (_event, msg) => callback(msg || {});
+    ipcRenderer.on("recorder-request", handler);
+    return () => ipcRenderer.removeListener("recorder-request", handler);
+  },
+  /** Main window: publish the recorder phase to note windows. */
+  recorderPublishState(state) {
+    return ipcRenderer.invoke("recorder-state", state);
+  },
+  recorderStateGet() {
+    return ipcRenderer.invoke("recorder-state-get");
+  },
+  /** Ctrl+Shift+R (main swallows it so it can't force-reload the window). */
+  onRecorderHotkey(callback) {
+    const handler = () => callback();
+    ipcRenderer.on("recorder-hotkey", handler);
+    return () => ipcRenderer.removeListener("recorder-hotkey", handler);
+  },
+  onRecorderState(callback) {
+    const handler = (_event, msg) => callback(msg || {});
+    ipcRenderer.on("recorder-state", handler);
+    return () => ipcRenderer.removeListener("recorder-state", handler);
+  },
+  /** Main window: ask the note window showing `notePath` to run `kind` ("insert-link" | "snapshot"); null when none has it. */
+  recorderNoteCommand(payload) {
+    return ipcRenderer.invoke("recorder-note-command", payload);
+  },
+  /** Note window: answer recorder note commands; `handler(msg)` returns undefined when the note isn't this window's. */
+  onRecorderNoteCommand(handler) {
+    const listener = async (_event, msg) => {
+      let result;
+      try {
+        result = await handler(msg || {});
+      } catch (error) {
+        result = { ok: false, error: error?.message || String(error) };
+      }
+      ipcRenderer.invoke("recorder-note-reply", { reqId: msg?.reqId, handled: result !== undefined, result }).catch(() => {});
+    };
+    ipcRenderer.on("recorder-note-command", listener);
+    return () => ipcRenderer.removeListener("recorder-note-command", listener);
+  },
   /** Recolor the window's min/max/close buttons; resolves false when the window has native chrome. */
   setTitleBarColors(colors) {
     return ipcRenderer.invoke("window-chrome-colors", colors);
   },
+  /** AI Access: `handler(method, params)` answers requests from the AI connector in main. */
+  mcpHandle(handler) {
+    mcpHandler = typeof handler === "function" ? handler : null;
+  },
+  mcpSettings() {
+    return ipcRenderer.invoke("mcp-settings-get");
+  },
+  mcpSetSettings(patch) {
+    return ipcRenderer.invoke("mcp-settings-set", patch);
+  },
+  mcpSetHomeRoots(roots) {
+    return ipcRenderer.invoke("mcp-home-roots", roots);
+  },
+  mcpConnection(action, payload) {
+    return ipcRenderer.invoke("mcp-connection", { action, ...(payload || {}) });
+  },
+  mcpActivity(id = "") {
+    return ipcRenderer.invoke("mcp-activity", { id });
+  },
+  mcpTest(id) {
+    return ipcRenderer.invoke("mcp-test", { id });
+  },
+  mcpSetup(id, target) {
+    return ipcRenderer.invoke("mcp-setup", { id, target });
+  },
+  mcpCopy(text) {
+    return ipcRenderer.invoke("mcp-copy", text);
+  },
+  mcpReach() {
+    return ipcRenderer.invoke("mcp-reach");
+  },
+  mcpUndoNote(backupId) {
+    return ipcRenderer.invoke("mcp-undo-note", backupId);
+  },
+  /** Human paste into a note: saves PNG bytes in the vault's attachment folder → { name, embed, path }. */
+  writeNoteAttachment(notePath, stem, buffer) {
+    return ipcRenderer.invoke("write-note-attachment", { notePath, stem, buffer });
+  },
+  onMcpEvent(callback) {
+    const handler = (_event, msg) => callback(msg);
+    ipcRenderer.on("mcp-event", handler);
+    return () => ipcRenderer.removeListener("mcp-event", handler);
+  },
+});
+
+let mcpHandler = null;
+ipcRenderer.on("mcp-invoke", async (_event, msg) => {
+  const id = msg?.id;
+  if (!mcpHandler) {
+    ipcRenderer.send("mcp-reply", { id, ok: false, code: "no-handler", error: "This window doesn't answer AI requests." });
+    return;
+  }
+  try {
+    const result = await mcpHandler(String(msg.method || ""), msg.params || {});
+    ipcRenderer.send("mcp-reply", { id, ok: true, result });
+  } catch (error) {
+    ipcRenderer.send("mcp-reply", { id, ok: false, code: error?.code || "", error: error?.message || String(error) });
+  }
 });

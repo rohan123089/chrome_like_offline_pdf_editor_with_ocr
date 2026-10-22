@@ -199,16 +199,47 @@ export function centerViewerOnOpen(host) {
   }
 }
 
-/** Most-visible page from mounted shells vs the viewer viewport. */
-export function getVisiblePage(host) {
+/**
+ * The page shells overlapping the viewer, with their rects. Shells run down the page in order, so
+ * the first one in view is found by bisection: a 300-page document measures ~10 shells, not 300.
+ * @returns {{ viewRect: DOMRect | null, list: { shell: HTMLElement, rect: DOMRect }[] }}
+ */
+export function shellsInView(host) {
   const pagesEl = host?.pagesEl;
   const viewer = host?.viewerEl;
-  const shells = [...(pagesEl?.querySelectorAll(".pageShell") || [])];
-  if (!shells.length || !viewer) return 1;
-  const vRect = viewer.getBoundingClientRect();
-  const entries = shells.map((shell) => {
-    const r = shell.getBoundingClientRect();
-    return { page: Number(shell.dataset.page), top: r.top, bottom: r.bottom };
-  });
-  return resolveMostVisiblePage(entries, vRect.top, vRect.bottom);
+  if (!pagesEl || !viewer) return { viewRect: null, list: [] };
+  // Mid-swap the old document's (stale) shells are what's on screen until the new ones exist.
+  let shells = pagesEl.querySelectorAll(".pageShell:not([data-stale])");
+  if (!shells.length) shells = pagesEl.querySelectorAll(".pageShell");
+  const viewRect = viewer.getBoundingClientRect();
+  let lo = 0;
+  let hi = shells.length - 1;
+  let first = shells.length;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (shells[mid].getBoundingClientRect().bottom > viewRect.top) {
+      first = mid;
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  const list = [];
+  // One back: in two-page rows a shorter left page can end above its taller neighbour.
+  for (let i = Math.max(0, first - 1); i < shells.length; i += 1) {
+    const rect = shells[i].getBoundingClientRect();
+    if (rect.top >= viewRect.bottom) break;
+    if (rect.bottom > viewRect.top) list.push({ shell: shells[i], rect });
+  }
+  return { viewRect, list };
+}
+
+/** Most-visible page from mounted shells vs the viewer viewport. */
+export function getVisiblePage(host) {
+  const first = host?.pagesEl?.querySelector(".pageShell");
+  if (!first || !host?.viewerEl) return 1;
+  const { viewRect, list } = shellsInView(host);
+  if (!list.length) return Math.max(1, Number(first.dataset.page) || 1);
+  const entries = list.map(({ shell, rect }) => ({ page: Number(shell.dataset.page), top: rect.top, bottom: rect.bottom }));
+  return resolveMostVisiblePage(entries, viewRect.top, viewRect.bottom);
 }

@@ -8,6 +8,7 @@
  *   concurrency?: number,
  *   renderTile: (req: object, gen: number) => Promise<object|null|undefined>,
  *   onTile?: (req: object, result: object, gen: number) => void,
+ *   onStale?: (req: object, result: object, gen: number) => void,
  *   onError?: (req: object, error: Error, gen: number) => void,
  * }} opts
  */
@@ -15,6 +16,7 @@ export function createTileScheduler(opts) {
   const concurrency = Math.max(1, Math.min(4, Number(opts.concurrency) || 1));
   const renderTile = opts.renderTile;
   const onTile = typeof opts.onTile === "function" ? opts.onTile : null;
+  const onStale = typeof opts.onStale === "function" ? opts.onStale : null;
   const onError = typeof opts.onError === "function" ? opts.onError : null;
 
   let generation = 0;
@@ -53,8 +55,11 @@ export function createTileScheduler(opts) {
       Promise.resolve()
         .then(() => renderTile(req, gen))
         .then((result) => {
-          if (gen !== generation) return;
-          if (result != null && onTile) onTile(req, result, gen);
+          if (result == null) return;
+          // A finished render from an older generation is off-screen now, but its pixels
+          // are still right for its key; the owner may keep them.
+          if (gen !== generation) onStale?.(req, result, gen);
+          else onTile?.(req, result, gen);
         })
         .catch((err) => {
           if (gen !== generation) return;

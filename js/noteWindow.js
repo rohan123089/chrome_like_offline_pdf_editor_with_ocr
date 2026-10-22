@@ -1,10 +1,11 @@
 /**
  * note.html: one note in its own window (opened with the `open-note-window` IPC), editable like
- * the note in the main window: Ctrl+E edit/preview (.md), .txt straight into the editor, autosave,
+ * the note in the main window: Reading / Live / Word / Source (.md, Ctrl+E toggles reading and
+ * editing), .txt straight into the editor, autosave,
  * Ctrl+S, Ctrl+F. Closing the window saves first (close handshake with the main process).
  */
 
-import { createNoteView, showSaveState } from "./noteView.js";
+import { createNoteView, showSaveState, wireNoteHeader } from "./noteView.js";
 import { createFindBar } from "./find/findBar.js";
 import { setBuiltinProvider } from "./core/ai.js";
 import { builtinProvider, builtinSupported } from "./core/aiEngines/builtin.js";
@@ -42,8 +43,10 @@ const view = createNoteView({
     $("noteTitle").textContent = title;
     $("noteBackBtn").disabled = !view?.canGoBack;
     $("noteObsidianBtn").hidden = !api.openInObsidian || !/\.(md|markdown)$/i.test(view?.path || "");
+    if (view) renderRecorder();
   },
-  onState: (s) => showSaveState({ pill: $("noteSaveState"), editBtn: $("noteEditBtn"), tidyBtn: $("noteTidyBtn"), aiBtn: $("noteAiParaBtn") }, s),
+  onState: (s) =>
+    showSaveState({ pill: $("noteSaveState"), modeSwitch: $("noteModeSwitch"), fontBtn: $("noteFontBtn"), tidyBtn: $("noteTidyBtn"), aiBtn: $("noteAiParaBtn") }, s),
   onContentChange: () => {
     if (findBar.isOpen()) findBar.swap(view.findProvider());
   },
@@ -61,7 +64,7 @@ function findSeed(text) {
 }
 
 $("noteBackBtn").addEventListener("click", () => view.back());
-$("noteEditBtn").addEventListener("click", () => view.toggleMode());
+wireNoteHeader({ modeSwitch: $("noteModeSwitch"), fontBtn: $("noteFontBtn") }, () => view);
 $("noteTidyBtn").addEventListener("click", () => view.tidy());
 $("noteAiParaBtn").addEventListener("click", () => view.aiParagraphs());
 $("noteObsidianBtn").addEventListener("click", () => {
@@ -100,6 +103,76 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     document.activeElement.blur();
   }
+});
+
+// ---------- recorder (it runs in the main window; main relays requests and its state) ----------
+
+const REC_ACTIVE = new Set(["starting", "recording", "paused", "finishing", "refining", "tidying"]);
+const REC_LABELS = { finishing: "Finishing…", refining: "Re-transcribing…", tidying: "Writing notes…" };
+let recState = { phase: "idle" };
+
+function isThisNote(p) {
+  const norm = (x) => String(x || "").replace(/\\/g, "/").toLowerCase();
+  return Boolean(p && view.path) && norm(p) === norm(view.path);
+}
+
+function formatElapsed(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = String(s % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${r}` : `${m}:${r}`;
+}
+
+function renderRecorder() {
+  const btn = $("noteRecBtn");
+  const box = $("noteRecState");
+  if (!btn || !api.recorderRequest) return;
+  const canRecord = /\.(md|markdown)$/i.test(view.path || "");
+  const active = REC_ACTIVE.has(recState.phase);
+  const mine = active && isThisNote(recState.anchorPath);
+  btn.hidden = !canRecord;
+  box.hidden = !mine;
+  box.dataset.phase = recState.phase;
+  $("noteRecTime").textContent = REC_LABELS[recState.phase] || formatElapsed(recState.elapsed);
+  const canStop = mine && (recState.phase === "recording" || recState.phase === "paused");
+  btn.toggleAttribute("data-active", canStop);
+  $("noteRecLabel").textContent = canStop ? " Stop" : "";
+  btn.disabled = active && !canStop;
+  btn.title = canStop ? "Stop recording" : active ? "A recording is running in the main window" : "Record & transcribe, linked to this note (Ctrl+Shift+R)";
+}
+
+function recorderToggle() {
+  if (!api.recorderRequest || !/\.(md|markdown)$/i.test(view.path || "")) return;
+  const active = REC_ACTIVE.has(recState.phase);
+  if (active && isThisNote(recState.anchorPath)) {
+    api.recorderRequest({ stop: true });
+    status("Stopping the recording…");
+  } else if (active) status("A recording is already running in the main window.");
+  else {
+    api.recorderRequest({ notePath: view.path }).then((res) => {
+      if (res && !res.ok) status(res.error || "Couldn't start recording.");
+    });
+    status("Starting the recorder in the main window…");
+  }
+}
+
+$("noteRecBtn")?.addEventListener("click", recorderToggle);
+api.onRecorderHotkey?.(recorderToggle);
+api.onRecorderState?.((state) => {
+  recState = state;
+  renderRecorder();
+  if (state.message && (isThisNote(state.anchorPath) || !state.anchorPath)) status(state.message);
+});
+api.recorderStateGet?.().then((state) => {
+  if (state) recState = state;
+  renderRecorder();
+});
+api.onRecorderNoteCommand?.(async (msg) => {
+  if (!isThisNote(msg.notePath)) return undefined;
+  if (msg.kind === "snapshot") return { ok: true, text: view.liveText() };
+  if (msg.kind === "insert-link") return view.insertLineAfterHeading(msg.text);
+  return undefined;
 });
 
 api.onNoteWindowCloseRequest?.(async () => {

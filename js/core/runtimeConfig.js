@@ -28,6 +28,17 @@ export function getRuntimeConfig() {
     aiApiKeys: plainObject(pick("aiApiKeys", {})),
     aiModel: pick("aiModel", ""),
     aiBuiltinModel: pick("aiBuiltinModel", ""),
+    // Recorder. Its default folder lives in the main process (recorder.json), which alone may write there.
+    recorderMicId: pick("recorderMicId", ""),
+    recorderMic: Boolean(pick("recorderMic", true)),
+    recorderSystemAudio: Boolean(pick("recorderSystemAudio", true)),
+    recorderLiveCaptions: Boolean(pick("recorderLiveCaptions", false)),
+    recorderKeepAudio: pick("recorderKeepAudio", "ask"),
+    recorderPass2: pick("recorderPass2", ""),
+    whisperModel: pick("whisperModel", "base.en"),
+    whisperDraftModel: pick("whisperDraftModel", "tiny.en"),
+    tidyStyle: pick("tidyStyle", "lecture"),
+    tidyCustomPrompt: pick("tidyCustomPrompt", ""),
   };
 
   function pick(key, fallback) {

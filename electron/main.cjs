@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, session, desktopCapturer } = require("electron");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -6,6 +6,7 @@ const path = require("node:path");
 const { URL } = require("node:url");
 const { registerPdfFileAssociation, openWindowsDefaultAppsSettings } = require("./registerPdfAssociation.cjs");
 const { registerAiBridge } = require("./aiBridge.cjs");
+const { registerClaudeCode } = require("./claudeCodeHost.cjs");
 const { registerAiModelScheme, registerAiModels } = require("./aiModels.cjs");
 const { registerAiHost } = require("./aiHost.cjs");
 const { registerStudyFiles } = require("./studyFiles.cjs");
@@ -15,6 +16,17 @@ const { registerNoteFiles } = require("./noteFiles.cjs");
 const { registerTextFiles, isTextDocPath } = require("./textFiles.cjs");
 const { registerHomeFileOps, registerHomeRoot, trashIntoFolder } = require("./homeFileOps.cjs");
 const { windowChromeOptions, applyWindowChrome, registerWindowChrome } = require("./windowChrome.cjs");
+const { registerWhisperModels } = require("./whisperModels.cjs");
+const { registerWhisperHost } = require("./whisperHost.cjs");
+const { registerWhisperGpu } = require("./whisperGpu.cjs");
+const { registerTranscribeJob } = require("./transcribeJob.cjs");
+const { registerTranscriptFiles } = require("./transcriptFiles.cjs");
+const { registerRecorderBridge } = require("./recorderBridge.cjs");
+const { registerSharedOcrCache } = require("./sharedOcrCache.cjs");
+const { registerVocabIndex } = require("./vocabIndex.cjs");
+const { registerAiAccess } = require("./aiAccessHost.cjs");
+const { registerExportBundle } = require("./exportBundle.cjs");
+const { registerImportBundle } = require("./importBundle.cjs");
 
 registerAiModelScheme();
 
@@ -31,12 +43,51 @@ if (process.platform === "win32") {
 // lock, which is keyed on userData) so they never collide with a copy Rohan has open.
 const E2E_PROFILE = process.env.OPE_E2E_USER_DATA || "";
 if (E2E_PROFILE) app.setPath("userData", E2E_PROFILE);
+// A never-shown window gets about one animation frame a second, which makes scroll timing
+// meaningless; the perf bench asks for a real, unfocused window parked off-screen instead.
+const E2E_OFFSCREEN = Boolean(E2E_PROFILE) && process.env.OPE_E2E_OFFSCREEN === "1";
+if (E2E_OFFSCREEN) {
+  for (const flag of ["disable-renderer-backgrounding", "disable-background-timer-throttling", "disable-backgrounding-occluded-windows"]) {
+    app.commandLine.appendSwitch(flag);
+  }
+}
 
+const editorWindows = new Set();
+const windowMeta = new WeakMap();
+/** Last focused editor window — file-open, dialogs, and AI still talk to this one. */
 let mainWindow = null;
 let pendingOpenPath = null;
 let pendingOpenOpts = {};
-let rendererReady = false;
-let dirtyCloseResolver = null;
+
+function metaFor(win) {
+  if (!win || win.isDestroyed()) return { ready: false, dirtyCloseResolver: null, closeTimeoutTimer: null };
+  let m = windowMeta.get(win);
+  if (!m) {
+    m = { ready: false, dirtyCloseResolver: null, closeTimeoutTimer: null };
+    windowMeta.set(win, m);
+  }
+  return m;
+}
+
+function getEditorWindow() {
+  const focused = BrowserWindow.getFocusedWindow();
+  if (focused && editorWindows.has(focused) && !focused.isDestroyed()) return focused;
+  if (mainWindow && !mainWindow.isDestroyed()) return mainWindow;
+  for (const win of editorWindows) {
+    if (!win.isDestroyed()) return win;
+  }
+  return null;
+}
+
+function isWindowReady(win) {
+  return Boolean(win && !win.isDestroyed() && windowMeta.get(win)?.ready);
+}
+
+function sendToEditorWindows(channel, ...args) {
+  for (const win of editorWindows) {
+    if (!win.isDestroyed()) win.webContents.send(channel, ...args);
+  }
+}
 
 function isOpenableDocPath(filePath) {
   return typeof filePath === "string" && /\.(pdf|html?|md|markdown|txt)$/i.test(filePath);
@@ -52,8 +103,9 @@ function isHtmlPath(filePath) {
 
 function sendOpenPdfPath(filePath, opts = {}) {
   if (!filePath || !isOpenableDocPath(filePath)) return;
-  if (mainWindow?.webContents && rendererReady) {
-    mainWindow.webContents.send("open-pdf-path", filePath, opts);
+  const win = getEditorWindow();
+  if (win?.webContents && isWindowReady(win)) {
+    win.webContents.send("open-pdf-path", filePath, opts);
     return;
   }
   pendingOpenPath = filePath;
@@ -61,24 +113,26 @@ function sendOpenPdfPath(filePath, opts = {}) {
 }
 
 function focusMainWindow() {
-  if (!mainWindow) return;
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show();
-  mainWindow.focus();
+  const win = getEditorWindow();
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
 }
 
-function createWindow() {
+/** `background`: started by an AI app (stdio bridge) — minimized, without taking focus. */
+function createWindow({ background = false } = {}) {
   const iconPath = fs.existsSync(path.join(__dirname, "icon.ico"))
     ? path.join(__dirname, "icon.ico")
     : path.join(__dirname, "..", "build", "icon.ico");
-  mainWindow = new BrowserWindow({
+  const win = new BrowserWindow({
     width: 1500,
     height: 980,
     minWidth: 900,
     minHeight: 600,
     title: APP_TITLE,
     icon: iconPath,
-    show: !E2E_PROFILE,
+    show: !E2E_PROFILE && !background,
     ...windowChromeOptions(),
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
@@ -88,74 +142,101 @@ function createWindow() {
       backgroundThrottling: !E2E_PROFILE,
     },
   });
-  mainWindow.setTitle(APP_TITLE);
-  applyWindowChrome(mainWindow);
+  editorWindows.add(win);
+  metaFor(win);
+  if (!background || !mainWindow || mainWindow.isDestroyed()) mainWindow = win;
+  win.on("focus", () => {
+    if (!win.isDestroyed()) mainWindow = win;
+  });
+  win.setTitle(APP_TITLE);
+  applyWindowChrome(win);
+  if (E2E_OFFSCREEN) {
+    win.setPosition(-20000, -20000);
+    win.showInactive();
+  }
+  // Minimizing a window that was never shown puts it on the taskbar without activating it.
+  if (background && !E2E_PROFILE) win.minimize();
 
-  mainWindow.loadFile(path.join(__dirname, "..", "chrome_like_offline_pdf_editor.html"));
+  win.loadFile(path.join(__dirname, "..", "chrome_like_offline_pdf_editor.html"));
 
   // Lock Chromium page zoom so Ctrl+wheel / pinch never scales the whole app chrome.
-  mainWindow.webContents.on("did-finish-load", () => {
+  win.webContents.on("did-finish-load", () => {
     try {
-      mainWindow.webContents.setZoomFactor(1);
-      mainWindow.webContents.setVisualZoomLevelLimits(1, 1);
+      win.webContents.setZoomFactor(1);
+      win.webContents.setVisualZoomLevelLimits(1, 1);
     } catch {
       /* older Electron */
     }
   });
-  mainWindow.webContents.on("before-input-event", (event, input) => {
-    if (!(input.control || input.meta)) return;
+  win.webContents.on("before-input-event", (event, input) => {
+    if (!(input.control || input.meta) || input.alt) return;
     if (input.type !== "keyDown") return;
     const k = String(input.key || "");
     if (k === "+" || k === "=" || k === "-" || k === "_" || k === "Add" || k === "Subtract") {
       event.preventDefault();
+      return;
+    }
+    if (input.shift || input.isAutoRepeat) return;
+    // Intercept here so a focused note/editor cannot swallow Chrome-like shortcuts.
+    if (k === "n" || k === "N") {
+      event.preventDefault();
+      createWindow();
+      return;
+    }
+    if (k === "t" || k === "T") {
+      event.preventDefault();
+      win.webContents.send("chrome-new-tab");
     }
   });
 
-  mainWindow.on("close", (event) => {
-    if (!rendererReady) return;
+  win.on("close", (event) => {
+    const m = metaFor(win);
+    if (!m.ready) return;
     event.preventDefault();
     // A second X / Alt+F4 while the renderer is still saving must not skip the handshake.
-    if (dirtyCloseResolver) return;
+    if (m.dirtyCloseResolver) return;
     const askId = `dirty-${Date.now()}`;
-    dirtyCloseResolver = null;
     const resultPromise = new Promise((resolve) => {
-      dirtyCloseResolver = resolve;
+      m.dirtyCloseResolver = resolve;
     });
-    mainWindow.webContents.send("confirm-close-if-dirty", askId);
+    win.webContents.send("confirm-close-if-dirty", askId);
     resultPromise.then((allow) => {
-      dirtyCloseResolver = null;
-      clearTimeout(closeTimeoutTimer);
-      if (allow) {
-        mainWindow.destroy();
-      }
+      m.dirtyCloseResolver = null;
+      clearTimeout(m.closeTimeoutTimer);
+      if (allow && !win.isDestroyed()) win.destroy();
     });
-    armCloseTimeout(4000);
+    armCloseTimeout(win, 4000);
   });
 
-  mainWindow.webContents.on("render-process-gone", (_event, details) => {
+  win.webContents.on("render-process-gone", (_event, details) => {
     logCrash("render-process-gone", details);
     if (details?.reason === "clean-exit") return;
-    rendererReady = false;
+    const m = windowMeta.get(win);
+    if (m) m.ready = false;
     setTimeout(() => {
-      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.reload();
+      if (!win.isDestroyed()) win.reload();
     }, 500);
   });
-  mainWindow.on("unresponsive", () => {
+  win.on("unresponsive", () => {
     logCrash("unresponsive", {});
   });
 
-  mainWindow.on("closed", () => {
-    mainWindow = null;
-    rendererReady = false;
+  win.on("closed", () => {
+    editorWindows.delete(win);
+    if (mainWindow === win) {
+      mainWindow = [...editorWindows].find((w) => !w.isDestroyed()) || null;
+    }
   });
+  return win;
 }
 
-let closeTimeoutTimer = null;
 /** If the renderer never answers (hung), allow close; each "saving" heartbeat extends this by 15s. */
-function armCloseTimeout(ms) {
-  clearTimeout(closeTimeoutTimer);
-  closeTimeoutTimer = setTimeout(() => {
-    if (dirtyCloseResolver) dirtyCloseResolver(true);
+function armCloseTimeout(win, ms) {
+  const m = windowMeta.get(win);
+  if (!m) return;
+  clearTimeout(m.closeTimeoutTimer);
+  m.closeTimeoutTimer = setTimeout(() => {
+    if (typeof m.dirtyCloseResolver === "function") m.dirtyCloseResolver(true);
   }, ms);
 }
 
@@ -426,6 +507,11 @@ if (!singleLock) {
   app.quit();
 } else {
   app.on("second-instance", (_event, argv) => {
+    // An AI app's bridge starting the editor: it's already running, so leave the user's window be.
+    if (argv.includes("--background")) {
+      if (!mainWindow) createWindow({ background: true });
+      return;
+    }
     const filePath = extractPdfArg(argv);
     if (filePath) sendOpenPdfPath(filePath);
     if (mainWindow) {
@@ -435,13 +521,31 @@ if (!singleLock) {
   });
 }
 
+/**
+ * The recorder's "computer audio": getDisplayMedia is answered with the primary screen plus
+ * Windows loopback audio, without a picker. The renderer drops the video track at once.
+ */
+function registerLoopbackCapture() {
+  session.defaultSession.setDisplayMediaRequestHandler(
+    (_request, callback) => {
+      desktopCapturer
+        .getSources({ types: ["screen"] })
+        .then((sources) => (sources[0] ? callback({ video: sources[0], audio: "loopback" }) : callback({})))
+        .catch(() => callback({}));
+    },
+    { useSystemPicker: false },
+  );
+}
+
 app.whenReady().then(() => {
   registerAiModels();
   registerAiHost();
+  registerLoopbackCapture();
   const fromArgv = extractPdfArg(process.argv);
   if (fromArgv && !pendingOpenPath) pendingOpenPath = fromArgv;
-  createWindow();
+  createWindow({ background: process.argv.includes("--background") && !fromArgv });
   setTimeout(() => startSyncIfWanted().catch(() => {}), 3000);
+  startAiAccess();
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -455,15 +559,25 @@ app.on("open-file", (event, filePath) => {
 });
 
 registerAiBridge();
+registerClaudeCode();
 registerWindowChrome();
 registerStudyFiles();
 registerTextFiles();
-registerFileSave(() => mainWindow);
+registerFileSave(() => getEditorWindow());
 registerSyncHost();
+registerWhisperModels();
+registerWhisperHost();
+registerWhisperGpu();
+registerTranscribeJob();
+registerTranscriptFiles(() => getEditorWindow());
+registerSharedOcrCache();
+registerVocabIndex({ getWindow: () => getEditorWindow() });
+registerExportBundle({ getWindow: () => getEditorWindow() });
+registerImportBundle({ getWindow: () => getEditorWindow() });
 // E2E runs delete into their own profile so test files never land in the real Recycle Bin.
 registerHomeFileOps({ trash: E2E_PROFILE ? trashIntoFolder(path.join(E2E_PROFILE, "e2e-trash")) : (p) => shell.trashItem(p) });
-registerNoteFiles({
-  getMainWindow: () => mainWindow,
+const noteFiles = registerNoteFiles({
+  getMainWindow: () => getEditorWindow(),
   openPdfInMain: (filePath, opts) => {
     if (!mainWindow) {
       pendingOpenPath = filePath;
@@ -480,16 +594,39 @@ registerNoteFiles({
   show: !E2E_PROFILE,
   backgroundThrottling: !E2E_PROFILE,
 });
+registerRecorderBridge({ getMainWindow: () => getEditorWindow(), getNoteWindows: () => noteFiles.windows });
 
-ipcMain.handle("renderer-ready", () => {
-  rendererReady = true;
-  if (pendingOpenPath) {
+const aiAccess = registerAiAccess({
+  getMainWindow: () => getEditorWindow(),
+  isRendererReady: () => isWindowReady(getEditorWindow()),
+  createBackgroundWindow: () => {
+    if (!mainWindow) createWindow({ background: true });
+  },
+});
+
+function startAiAccess() {
+  try {
+    aiAccess.start();
+  } catch (error) {
+    logCrash("ai-access-start", { message: error?.message || String(error) });
+  }
+}
+
+ipcMain.handle("renderer-ready", (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (win && editorWindows.has(win)) metaFor(win).ready = true;
+  if (pendingOpenPath && win?.webContents) {
     const filePath = pendingOpenPath;
     const opts = pendingOpenOpts;
     pendingOpenPath = null;
     pendingOpenOpts = {};
-    if (mainWindow?.webContents) mainWindow.webContents.send("open-pdf-path", filePath, opts);
+    win.webContents.send("open-pdf-path", filePath, opts);
   }
+  return true;
+});
+
+ipcMain.handle("new-editor-window", () => {
+  createWindow();
   return true;
 });
 
@@ -646,7 +783,7 @@ ipcMain.handle("watch-folder", (_event, rootPath) => {
         entry.changed.clear();
         entry.structural = false;
         if (!changed.length && !structural) return;
-        mainWindow?.webContents?.send("folder-changed", root, { changed, structural });
+        sendToEditorWindows("folder-changed", root, { changed, structural });
       }, 1500);
     };
     entry.watcher = fs.watch(root, { recursive: true }, (type, filename) => {
@@ -724,7 +861,7 @@ ipcMain.handle("open-external-url", async (_event, url) => {
 ipcMain.handle("write-new-file-in-folder", async (_event, { rootPath, rel, buffer } = {}) => {
   if (!rootPath || typeof rootPath !== "string" || typeof rel !== "string") throw new Error("Missing folder or path.");
   const parts = rel.split(/[\\/]/);
-  if (!/\.pdf$/i.test(rel) || parts.some((p) => !p || p === "." || p === "..")) throw new Error("Only PDFs can be saved into a folder.");
+  if (!/\.(pdf|md)$/i.test(rel) || parts.some((p) => !p || p === "." || p === "..")) throw new Error("Only PDFs and Markdown notes can be saved into a folder.");
   const base = path.resolve(rootPath);
   const abs = path.resolve(base, ...parts);
   if (!abs.toLowerCase().startsWith(`${base.toLowerCase()}${path.sep}`)) throw new Error("That path is outside the folder.");
@@ -833,18 +970,21 @@ ipcMain.handle("clear-google-oauth", async (_event, { clientId } = {}) => {
   return true;
 });
 
-ipcMain.handle("confirm-close-answer", (_event, allow) => {
+ipcMain.handle("confirm-close-answer", (event, allow) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const m = win && !win.isDestroyed() ? windowMeta.get(win) : null;
+  if (!m) return true;
   if (allow === "saving") {
-    if (typeof dirtyCloseResolver === "function") armCloseTimeout(15000);
+    if (typeof m.dirtyCloseResolver === "function") armCloseTimeout(win, 15000);
     return true;
   }
   if (allow === "asking") {
     // The user is looking at a confirm dialog; never auto-close underneath it.
-    clearTimeout(closeTimeoutTimer);
+    clearTimeout(m.closeTimeoutTimer);
     return true;
   }
-  if (typeof dirtyCloseResolver === "function") {
-    dirtyCloseResolver(Boolean(allow));
+  if (typeof m.dirtyCloseResolver === "function") {
+    m.dirtyCloseResolver(Boolean(allow));
   }
   return true;
 });

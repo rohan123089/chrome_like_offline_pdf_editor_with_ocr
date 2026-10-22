@@ -3,21 +3,54 @@
  * window, and the side pane all render through this. Obsidian rendering, images and embeds from
  * the vault, a heading outline, link following, and a re-render when the file changes on disk.
  *
- * With `editable`, the view is also the editor: .txt opens straight into a text box, .md switches
- * between the rendered note and its source. Edits autosave (atomic write with an mtime check, so a
- * change made elsewhere is a conflict to resolve, never silently overwritten). Line endings are
- * kept as the file had them.
+ * With `editable`, the view is also the editor. .txt opens straight into a text box. .md has four
+ * modes: Reading (the rendered note) and three editing levels over the same text (Live: formatted,
+ * markup shows where the caret is; Word: formatted, markup stays hidden; Source: plain Markdown).
+ * Edits autosave (atomic write with an mtime check, so a change made elsewhere is a conflict to
+ * resolve, never silently overwritten). Line endings are kept as the file had them.
  */
 
-import { enhanceObsidian, followFootnote, renderObsidianHtml, scrollToSubpath } from "./core/obsidianMarkdown.js";
+import { enhanceObsidian, followFootnote, headingKey, renderObsidianHtml, scrollToSubpath } from "./core/obsidianMarkdown.js";
 import { describeTidy, tidyMarkdown } from "./core/mdTidy.js";
 import { writeToFileHandle } from "./core/fileAccess.js";
 import { parseMarkdownMeta, splitFrontmatter } from "./home/homeModel.js";
-import { createDomFind, createTextareaFind } from "./find/noteFind.js";
+import { createCodeMirrorFind, createDomFind, createTextareaFind } from "./find/noteFind.js";
+import { registerLiveNoteView } from "./mcp/rendererInvoke.js";
+import { insertLineAfterHeading as insertLineAfterHeadingText } from "./core/recorderAnchor.js";
+import { blockSeconds, createNotePlayer, wireStamps } from "./notePlayer.js";
 
 const WATCH_MS = 2000;
 const HISTORY_MAX = 50;
 const AUTOSAVE_MS = 1000;
+const LEVEL_KEY = "noteEditor.level";
+const MD_MODE_KEY = "noteView.mdMode";
+const TXT_FONT_KEY = "noteView.txtFont";
+const OUTLINE_HIDDEN_KEY = "noteView.outlineHidden";
+
+/** The .md modes, in switch order. "edit" is the .txt text box. */
+export const MD_MODES = [
+  { mode: "preview", label: "Reading", title: "The rendered note (Ctrl+E switches to editing)" },
+  { mode: "live", label: "Live", title: "Edit the formatted note; Markdown shows where the caret is" },
+  { mode: "word", label: "Word", title: "Edit like a word processor; Markdown stays hidden" },
+  { mode: "source", label: "Source", title: "Edit the Markdown text itself" },
+];
+const isMdLevel = (m) => m === "live" || m === "word" || m === "source";
+
+function recall(key, fallback) {
+  try {
+    return localStorage.getItem(key) || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function remember(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* private mode */
+  }
+}
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -38,10 +71,30 @@ export function isPlainTextName(name) {
 }
 
 /**
- * The save-state pill and Edit/Preview + Tidy buttons in a note's header, from an `onState` state.
- * @param {{ pill: HTMLElement, editBtn?: HTMLElement | null, tidyBtn?: HTMLElement | null, aiBtn?: HTMLElement | null }} els
+ * Fills a header's mode-switch box with the Reading / Live / Word / Source buttons and wires them
+ * and the .txt font toggle to whichever view `getView` returns.
+ * @param {{ modeSwitch?: HTMLElement | null, fontBtn?: HTMLElement | null }} els
+ * @param {() => ReturnType<typeof createNoteView> | null} getView
  */
-export function showSaveState({ pill, editBtn = null, tidyBtn = null, aiBtn = null }, s) {
+export function wireNoteHeader({ modeSwitch = null, fontBtn = null }, getView) {
+  if (modeSwitch) {
+    modeSwitch.replaceChildren(
+      ...MD_MODES.map(({ mode, label, title }) => {
+        const btn = el("button", { type: "button", class: "noteModeBtn", "data-mode": mode, title, "aria-pressed": "false", text: label });
+        btn.addEventListener("click", () => getView()?.setMode(mode));
+        return btn;
+      }),
+    );
+  }
+  fontBtn?.addEventListener("click", () => getView()?.toggleTxtFont());
+}
+
+/**
+ * The save-state pill, mode switch, .txt font toggle and Tidy / AI buttons in a note's header,
+ * from an `onState` state.
+ * @param {{ pill: HTMLElement, modeSwitch?: HTMLElement | null, fontBtn?: HTMLElement | null, tidyBtn?: HTMLElement | null, aiBtn?: HTMLElement | null }} els
+ */
+export function showSaveState({ pill, modeSwitch = null, fontBtn = null, tidyBtn = null, aiBtn = null }, s) {
   let text = "";
   let state = "";
   if (s.lock) [text, state] = ["Read-only", "lock"];
@@ -54,22 +107,87 @@ export function showSaveState({ pill, editBtn = null, tidyBtn = null, aiBtn = nu
   pill.dataset.state = state;
   pill.title = s.error || s.lock || "";
   const mdWritable = s.editable && s.kind === "md" && s.canWrite;
-  if (tidyBtn) tidyBtn.hidden = !mdWritable;
+  const mdEditing = mdWritable && isMdLevel(s.mode);
+  if (tidyBtn) tidyBtn.hidden = !mdEditing;
   if (aiBtn) {
-    aiBtn.hidden = !mdWritable;
-    aiBtn.textContent = s.ai ? `Stop AI${s.ai.total > 1 ? ` (${s.ai.step}/${s.ai.total})` : ""}` : "AI paragraphs";
-    aiBtn.title = s.ai ? s.ai.message || "Stop regrouping" : "Let a local AI model decide where paragraphs start and end. Every word stays as written.";
+    aiBtn.hidden = !(mdEditing || (mdWritable && s.ai));
+    aiBtn.classList.toggle("running", Boolean(s.ai));
+    const step = aiBtn.querySelector(".noteAiStep");
+    if (step) step.textContent = s.ai?.total > 1 ? `${s.ai.step}/${s.ai.total}` : "";
+    aiBtn.setAttribute("aria-label", s.ai ? "Stop AI paragraphs" : "AI paragraphs");
+    aiBtn.title = s.ai
+      ? `${s.ai.message || "Regrouping paragraphs…"} Click to stop.`
+      : "AI paragraphs: let a local AI model decide where paragraphs start and end. Every word stays as written.";
   }
-  if (!editBtn) return;
-  editBtn.hidden = !mdWritable;
-  editBtn.textContent = s.mode === "edit" ? "Preview" : "Edit";
+  if (modeSwitch) {
+    modeSwitch.hidden = !mdWritable;
+    for (const btn of modeSwitch.querySelectorAll("[data-mode]")) btn.setAttribute("aria-pressed", String(btn.dataset.mode === s.mode));
+  }
+  if (fontBtn) {
+    fontBtn.hidden = s.kind !== "txt";
+    fontBtn.setAttribute("aria-pressed", String(s.txtFont === "mono"));
+    fontBtn.title = s.txtFont === "mono" ? "Show in a reading font" : "Show in a fixed-width font";
+  }
 }
 
-/** Headings worth listing (h1–h4) from a rendered note. */
+/** A heading's visible text: KaTeX's hidden MathML copy and footnote markers left out. */
+function headingText(h) {
+  const copy = h.cloneNode(true);
+  for (const n of copy.querySelectorAll(".katex-mathml, .obsFnRef")) n.remove();
+  return copy.textContent.replace(/\s+/g, " ").trim();
+}
+
+/** Headings worth listing (h1–h4) from a rendered note; an embedded note's headings aren't this note's. */
 export function outlineEntries(container) {
   return [...container.querySelectorAll("h1, h2, h3, h4")]
-    .map((h) => ({ level: Number(h.tagName[1]), text: h.textContent.trim(), node: h }))
+    .filter((h) => !h.closest(".obsEmbedNote"))
+    .map((h) => ({ level: Number(h.tagName[1]), text: headingText(h), node: h }))
     .filter((h) => h.text);
+}
+
+/** Flat outline entries → a tree: each heading holds the deeper headings that follow it. */
+export function outlineTree(entries) {
+  const roots = [];
+  const stack = [];
+  for (const entry of entries) {
+    const node = { ...entry, items: [] };
+    while (stack.length && stack[stack.length - 1].level >= entry.level) stack.pop();
+    (stack.length ? stack[stack.length - 1].items : roots).push(node);
+    stack.push(node);
+  }
+  return roots;
+}
+
+const OUTLINE_ICON =
+  '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>';
+const foldIcon = (d) =>
+  `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+const COLLAPSE_ALL_ICON = foldIcon("M7 4l5 5 5-5M7 20l5-5 5 5");
+const EXPAND_ALL_ICON = foldIcon("M7 9l5-5 5 5M7 15l5 5 5-5");
+
+/** Where `#Heading` or `#^block` starts in a note's text, or -1. */
+export function subpathOffset(text, subpath) {
+  const sub = String(subpath || "").trim();
+  if (!sub) return -1;
+  const lines = String(text || "").split("\n");
+  let at = 0;
+  if (sub.startsWith("^")) {
+    const re = new RegExp(`\\s\\^${sub.slice(1).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`);
+    for (const line of lines) {
+      if (re.test(line)) return at;
+      at += line.length + 1;
+    }
+    return -1;
+  }
+  const want = headingKey(sub.split("#").pop());
+  let fence = false;
+  for (const line of lines) {
+    if (/^(```|~~~)/.test(line)) fence = !fence;
+    const h = !fence && /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
+    if (h && headingKey(h[2]) === want) return at;
+    at += line.length + 1;
+  }
+  return -1;
 }
 
 function scrollRatio(node) {
@@ -100,7 +218,16 @@ export function createNoteView(opts) {
   const api = opts.api || (typeof window !== "undefined" ? window.electronAPI : null) || {};
   const status = opts.status || (() => {});
   const editable = Boolean(opts.editable);
-  const outlineEl = el("nav", { class: "noteOutline", "aria-label": "Outline" });
+  const outlineToggle = el("button", { type: "button", class: "noteOutlineBtn noteOutlineToggle" });
+  outlineToggle.innerHTML = OUTLINE_ICON;
+  const outlineFold = el("button", { type: "button", class: "noteOutlineBtn noteOutlineFold" });
+  const outlineList = el("div", { class: "noteOutlineList", role: "tree" });
+  const outlineEl = el(
+    "nav",
+    { class: "noteOutline", "aria-label": "Outline" },
+    el("div", { class: "noteOutlineHead" }, el("span", { class: "noteOutlineLabel", text: "Outline" }), outlineFold, outlineToggle),
+    outlineList,
+  );
   const tagsEl = el("div", { class: "homeNoteTags noteTags" });
   const body = el("div", { class: "homeQLNoteBody obsMd noteBody" });
   const notice = el("p", { class: "noteNotice", hidden: "" });
@@ -112,15 +239,35 @@ export function createNoteView(opts) {
   const conflictEl = el("div", { class: "noteConflict", role: "alert", hidden: "" }, conflictMsg, keepMineBtn, useDiskBtn);
   const backdrop = el("div", { class: "noteEditorBackdrop", "aria-hidden": "true", hidden: "" });
   const textarea = el("textarea", { class: "noteEditorText", spellcheck: "false", "aria-label": "Note text" });
-  const editorEl = el("div", { class: "noteEditor" }, conflictEl, el("div", { class: "noteEditorField" }, backdrop, textarea));
+  const mdToolbarHost = el("div", { class: "noteToolbarHost" });
+  const mdHost = el("div", { class: "noteCmHost" });
+  const editorEl = el(
+    "div",
+    { class: "noteEditor" },
+    conflictEl,
+    el("div", { class: "noteEditorField" }, backdrop, textarea),
+    el("div", { class: "noteMdField" }, mdToolbarHost, mdHost),
+  );
   const root = el("div", { class: "noteView" }, opts.outline === false ? null : outlineEl, scroller, editable ? editorEl : null);
   opts.host.replaceChildren(root);
 
   const domFind = createDomFind({ getRoot: () => article, getScroller: () => scroller });
   const textFind = createTextareaFind({ textarea, backdrop });
+  const cmFind = createCodeMirrorFind({ getEditor: () => mdEditor?.find || null });
 
   let current = { path: "", name: "", kind: "md", text: "", eol: "\n", mtime: 0, handle: null, lock: "", canWrite: false };
   let mode = "preview";
+  let editLevel = recall(LEVEL_KEY, "live");
+  if (!isMdLevel(editLevel)) editLevel = "live";
+  let txtFont = recall(TXT_FONT_KEY, "sans") === "mono" ? "mono" : "sans";
+  let outlineHidden = recall(OUTLINE_HIDDEN_KEY, "0") === "1";
+  /** note path → (outline section key → open) */
+  const outlineOpen = new Map();
+  let modeToken = 0;
+  let mdEditor = null;
+  let mdEditorLoading = null;
+  let editorImages = new Map();
+  let destroyed = false;
   let renderedText = null;
   let history = [];
   let urls = [];
@@ -135,11 +282,25 @@ export function createNoteView(opts) {
   let savedAt = 0;
   let aiJob = null;
   let aiProgress = null;
+  /** The reading view's player for the note's embedded recording (notePlayer.js). */
+  let player = null;
+
+  /** Stops the player; returns where it was, so a re-render of the same note can carry on. */
+  function dropPlayer() {
+    if (!player) return null;
+    const a = player.audio;
+    const was = { path: current.path, name: player.name, time: a.currentTime, rate: a.playbackRate, playing: !a.paused };
+    player.destroy();
+    player = null;
+    return was;
+  }
 
   function emitState() {
     opts.onState?.({
       kind: current.kind,
       mode,
+      level: editLevel,
+      txtFont,
       editable,
       canWrite: current.canWrite,
       inPlace: Boolean(current.path || current.handle),
@@ -153,9 +314,21 @@ export function createNoteView(opts) {
     });
   }
 
+  function applyRootClasses() {
+    root.classList.toggle("editing", mode !== "preview");
+    root.classList.toggle("mdEditing", isMdLevel(mode));
+    root.classList.toggle("txtNote", current.kind === "txt");
+    root.classList.toggle("txtMono", txtFont === "mono");
+  }
+
   function revokeUrls() {
     for (const u of urls) URL.revokeObjectURL(u);
     urls = [];
+  }
+
+  function revokeEditorImages() {
+    for (const p of editorImages.values()) p.then((u) => u && URL.revokeObjectURL(u));
+    editorImages = new Map();
   }
 
   function titleOf() {
@@ -163,20 +336,186 @@ export function createNoteView(opts) {
     return parseMarkdownMeta(current.text, current.name).title || current.name.replace(/\.(md|markdown)$/i, "");
   }
 
-  function buildOutline() {
-    const items = current.kind === "md" ? outlineEntries(body) : [];
-    outlineEl.replaceChildren(
-      ...(items.length > 1
-        ? items.map((h) =>
-            el("button", { type: "button", class: `noteOutlineItem lvl${h.level}`, title: h.text, text: h.text }),
-          )
-        : []),
-    );
-    outlineEl.hidden = items.length <= 1;
-    root.classList.toggle("noOutline", items.length <= 1);
-    [...outlineEl.children].forEach((btn, i) => {
-      btn.addEventListener("click", () => items[i].node.scrollIntoView({ block: "start", behavior: "smooth" }));
+  function syncOutlineToggle() {
+    root.classList.toggle("outlineHidden", outlineHidden);
+    outlineToggle.setAttribute("aria-expanded", String(!outlineHidden));
+    outlineToggle.title = outlineHidden ? "Show outline" : "Hide outline";
+    outlineToggle.setAttribute("aria-label", outlineToggle.title);
+  }
+
+  /** Which sections are folded open, per note, so a re-render (file changed on disk) keeps them. */
+  function openStateFor(notePath) {
+    const key = notePath || "\u0000unsaved";
+    if (!outlineOpen.has(key)) outlineOpen.set(key, new Map());
+    return outlineOpen.get(key);
+  }
+
+  function syncOutlineFold() {
+    const twists = [...outlineList.querySelectorAll(".noteOutlineTwist:not(.is-leaf)")];
+    outlineFold.hidden = !twists.length;
+    const anyOpen = twists.some((t) => t.getAttribute("aria-expanded") === "true");
+    outlineFold.dataset.action = anyOpen ? "collapse" : "expand";
+    outlineFold.innerHTML = anyOpen ? COLLAPSE_ALL_ICON : EXPAND_ALL_ICON;
+    outlineFold.title = anyOpen ? "Collapse all" : "Expand all";
+    outlineFold.setAttribute("aria-label", outlineFold.title);
+  }
+
+  function setSectionOpen(row, open) {
+    const twist = row.querySelector(".noteOutlineTwist");
+    const kids = row.nextElementSibling;
+    if (!twist || twist.classList.contains("is-leaf") || !kids?.classList.contains("noteOutlineKids")) return;
+    kids.hidden = !open;
+    twist.setAttribute("aria-expanded", String(open));
+    twist.textContent = open ? "▾" : "▸";
+    twist.setAttribute("aria-label", open ? "Collapse" : "Expand");
+    row.setAttribute("aria-expanded", String(open));
+    openStateFor(current.path).set(row.dataset.key, open);
+  }
+
+  function visibleOutlineItems() {
+    return [...outlineList.querySelectorAll(".noteOutlineItem")].filter((b) => b.offsetParent);
+  }
+
+  /** Highlight the heading nearest the top of the reading pane; if it's folded away, its open ancestor. */
+  function markCurrent() {
+    if (outlineHidden || outlineEl.hidden || mode !== "preview") return;
+    const entries = current.kind === "md" ? outlineEntries(body) : [];
+    if (!entries.length) return;
+    const y = scroller.getBoundingClientRect().top + 28;
+    let idx = 0;
+    for (let i = 0; i < entries.length; i += 1) {
+      if (entries[i].node.getBoundingClientRect().top <= y) idx = i;
+      else break;
+    }
+    let currentItem = outlineList.querySelector(`.noteOutlineItem[data-i="${idx}"]`);
+    if (currentItem && !currentItem.offsetParent) {
+      const wrap = currentItem.closest(".noteOutlineKids");
+      currentItem = wrap?.previousElementSibling?.querySelector(".noteOutlineItem") || currentItem;
+      while (currentItem && !currentItem.offsetParent) {
+        const up = currentItem.closest(".noteOutlineKids")?.previousElementSibling?.querySelector(".noteOutlineItem");
+        if (!up || up === currentItem) break;
+        currentItem = up;
+      }
+    }
+    for (const item of outlineList.querySelectorAll(".noteOutlineItem")) {
+      const on = item === currentItem;
+      item.classList.toggle("is-current", on);
+      item.parentElement?.classList.toggle("is-current", on);
+      if (on) item.setAttribute("aria-current", "true");
+      else item.removeAttribute("aria-current");
+    }
+  }
+
+  let currentRaf = 0;
+  function requestMarkCurrent() {
+    if (currentRaf) return;
+    currentRaf = requestAnimationFrame(() => {
+      currentRaf = 0;
+      markCurrent();
     });
+  }
+
+  function buildOutline() {
+    const entries = current.kind === "md" ? outlineEntries(body) : [];
+    const listed = entries.length > 1;
+    const scroll = outlineList.scrollTop;
+    const opened = openStateFor(current.path);
+    const roots = outlineTree(entries);
+    // Same idea as the PDF outline: the top of the tree starts open, deeper sections start folded.
+    const startsOpen = (depth) => depth === 0 && roots.length === 1;
+    let index = 0;
+
+    const addNodes = (parent, nodes, depth, prefix) => {
+      nodes.forEach((node, i) => {
+        const key = `${prefix}\u0001${i}:${node.level}:${node.text}`;
+        const hasKids = node.items.length > 0;
+        const row = el("div", { class: "noteOutlineRow", role: "treeitem", "aria-level": String(depth + 1), "data-key": key });
+        row.style.paddingLeft = `${depth * 12}px`;
+        const twist = el("button", { type: "button", class: "noteOutlineTwist", tabindex: "-1" });
+        const item = el("button", { type: "button", class: `noteOutlineItem lvl${node.level}`, title: node.text, "data-i": String(index), text: node.text });
+        index += 1;
+        if (!hasKids) {
+          twist.classList.add("is-leaf");
+          twist.disabled = true;
+          twist.setAttribute("aria-hidden", "true");
+        } else {
+          twist.textContent = "▸";
+          twist.setAttribute("aria-expanded", "false");
+          twist.setAttribute("aria-label", "Expand");
+          row.setAttribute("aria-expanded", "false");
+        }
+        item.addEventListener("click", () => {
+          node.node.scrollIntoView({ block: "start", behavior: "smooth" });
+          requestMarkCurrent();
+        });
+        row.append(twist, item);
+        parent.append(row);
+        if (!hasKids) return;
+        const kids = el("div", { class: "noteOutlineKids", role: "group" });
+        kids.hidden = true;
+        parent.append(kids);
+        addNodes(kids, node.items, depth + 1, key);
+        setSectionOpen(row, opened.has(key) ? opened.get(key) : startsOpen(depth));
+      });
+    };
+
+    outlineList.replaceChildren();
+    if (listed) addNodes(outlineList, roots, 0, "");
+    outlineList.scrollTop = scroll;
+    outlineEl.hidden = !listed;
+    root.classList.toggle("noOutline", !listed);
+    syncOutlineFold();
+    markCurrent();
+  }
+
+  outlineToggle.addEventListener("click", () => {
+    outlineHidden = !outlineHidden;
+    remember(OUTLINE_HIDDEN_KEY, outlineHidden ? "1" : "0");
+    syncOutlineToggle();
+  });
+  outlineFold.addEventListener("click", () => {
+    const open = outlineFold.dataset.action === "expand";
+    for (const row of outlineList.querySelectorAll(".noteOutlineRow")) setSectionOpen(row, open);
+    syncOutlineFold();
+    markCurrent();
+  });
+  outlineList.addEventListener("click", (event) => {
+    const twist = event.target.closest?.(".noteOutlineTwist");
+    if (!twist || twist.classList.contains("is-leaf")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setSectionOpen(twist.parentElement, twist.getAttribute("aria-expanded") !== "true");
+    syncOutlineFold();
+    markCurrent();
+  });
+  // Tree keys: Right opens a section (or steps into it), Left folds it (or steps out to its parent).
+  outlineList.addEventListener("keydown", (event) => {
+    const item = event.target.closest?.(".noteOutlineItem");
+    if (!item || (event.key !== "ArrowRight" && event.key !== "ArrowLeft" && event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
+    event.preventDefault();
+    const row = item.parentElement;
+    const twist = row.querySelector(".noteOutlineTwist");
+    const open = twist.getAttribute("aria-expanded") === "true";
+    const visible = visibleOutlineItems();
+    const at = visible.indexOf(item);
+    if (event.key === "ArrowDown") visible[at + 1]?.focus();
+    else if (event.key === "ArrowUp") visible[at - 1]?.focus();
+    else if (event.key === "ArrowRight") {
+      if (twist.classList.contains("is-leaf")) return;
+      if (!open) setSectionOpen(row, true);
+      else row.nextElementSibling?.querySelector(".noteOutlineItem")?.focus();
+    } else if (open) setSectionOpen(row, false);
+    else row.parentElement.closest(".noteOutlineKids")?.previousElementSibling?.querySelector(".noteOutlineItem")?.focus();
+    syncOutlineFold();
+    markCurrent();
+  });
+  scroller.addEventListener("scroll", requestMarkCurrent, { passive: true });
+
+  /** Embedded notes for `![[Note]]` / `![[#Heading]]`, shared by the reading view and the editor. */
+  async function loadNote(notePath, target) {
+    const hit = target ? await api.resolveNoteLink(notePath, target) : { path: notePath, kind: "md" };
+    if (hit?.kind !== "md") return null;
+    return api.readTextFile(hit.path);
   }
 
   async function render(text, { subpath = "", keepScroll = false } = {}) {
@@ -211,13 +550,7 @@ export function createNoteView(opts) {
             return url;
           }
         : null,
-      loadNote: notePath && api.resolveNoteLink
-        ? async (target) => {
-            const hit = target ? await api.resolveNoteLink(notePath, target) : { path: notePath, kind: "md" };
-            if (hit?.kind !== "md") return null;
-            return api.readTextFile(hit.path);
-          }
-        : null,
+      loadNote: notePath && api.resolveNoteLink ? (target) => loadNote(notePath, target) : null,
     });
     if (my !== token) return;
     buildOutline();
@@ -228,6 +561,73 @@ export function createNoteView(opts) {
       if (subpath) scrollToSubpath(body, subpath);
     }
     opts.onContentChange?.();
+  }
+
+  // ---------- the Markdown editor (loaded the first time a note is edited) ----------
+
+  const editorHooks = {
+    loadImage: (src) => {
+      const notePath = current.path;
+      if (!notePath || !api.readNoteImage) return Promise.resolve(null);
+      const key = `${notePath}\n${src}`;
+      if (!editorImages.has(key)) {
+        editorImages.set(
+          key,
+          api
+            .readNoteImage(notePath, src)
+            .then((read) => (read?.buffer ? URL.createObjectURL(new Blob([read.buffer], { type: read.mime || "image/png" })) : null))
+            .catch(() => null),
+        );
+      }
+      return editorImages.get(key);
+    },
+    loadNote: (target) => (current.path && api.resolveNoteLink ? loadNote(current.path, target) : Promise.resolve(null)),
+  };
+
+  function ensureMdEditor() {
+    if (mdEditor) return Promise.resolve(mdEditor);
+    mdEditorLoading ||= import("./editor/noteEditor.js")
+      .then(({ createNoteEditor }) => {
+        if (destroyed) throw new Error("The note was closed.");
+        mdEditor = createNoteEditor({
+          parent: mdHost,
+          text: current.text,
+          level: editLevel,
+          readOnly: !current.canWrite,
+          hooks: editorHooks,
+          onChange: (text) => onEdit(text),
+          onFollow: followFromEditor,
+        });
+        mdToolbarHost.replaceChildren(mdEditor.toolbar);
+        return mdEditor;
+      })
+      .catch((error) => {
+        mdEditorLoading = null;
+        throw error;
+      });
+    return mdEditorLoading;
+  }
+
+  /** `#Heading` / `#^block` in the note being edited: caret there, scrolled to the top. */
+  function revealInEditor(subpath) {
+    const at = subpathOffset(current.text, subpath);
+    if (at < 0) return false;
+    mdEditor.revealPos(at);
+    return true;
+  }
+
+  function followFromEditor(link, newWindow) {
+    if (link.wikilink != null) {
+      follow(link.wikilink, link.subpath || "", newWindow);
+      return;
+    }
+    const href = link.href || "";
+    if (/^(https?:|mailto:)/i.test(href)) opts.openExternal?.(href);
+    else if (href.startsWith("#")) follow("", decodeURIComponent(href.slice(1)), false);
+    else if (href) {
+      const [target, sub = ""] = href.split("#");
+      follow(decodeURIComponent(target), decodeURIComponent(sub), newWindow);
+    }
   }
 
   // ---------- loading ----------
@@ -247,22 +647,41 @@ export function createNoteView(opts) {
     conflictEl.hidden = true;
     notice.hidden = !lock;
     notice.textContent = lock;
-    textarea.value = text;
+    textarea.value = kind === "txt" ? text : "";
     textarea.readOnly = !current.canWrite;
     textarea.scrollTop = 0;
     textFind.clear();
+    cmFind.clear();
+    revokeEditorImages();
+    mdEditor?.load(kind === "md" ? text : "", !current.canWrite);
   }
 
   async function show({ subpath = "" } = {}) {
-    const wantEdit = current.kind === "txt" && current.canWrite;
-    mode = wantEdit ? "edit" : "preview";
-    root.classList.toggle("editing", mode === "edit");
-    if (mode === "edit") {
+    const my = ++modeToken;
+    let want = "preview";
+    if (current.kind === "txt" && current.canWrite) want = "edit";
+    else if (current.kind === "md" && current.canWrite && recall(MD_MODE_KEY, "preview") === "edit") want = editLevel;
+    if (isMdLevel(want)) {
+      try {
+        await ensureMdEditor();
+      } catch (error) {
+        status(`The editor couldn't load (${error?.message || error}).`);
+        want = "preview";
+      }
+      if (my !== modeToken) return;
+    }
+    mode = want;
+    applyRootClasses();
+    if (mode === "preview") {
+      await render(current.text, { subpath });
+    } else {
       renderedText = null;
+      if (isMdLevel(mode)) {
+        mdEditor.setLevel(mode);
+        if (!subpath || !revealInEditor(subpath)) mdEditor.view.scrollDOM.scrollTop = 0;
+      }
       opts.onTitle?.(titleOf(), current.path);
       opts.onContentChange?.();
-    } else {
-      await render(current.text, { subpath });
     }
     emitState();
   }
@@ -312,20 +731,52 @@ export function createNoteView(opts) {
 
   // ---------- editing ----------
 
-  function setMode(next) {
-    if (!editable || next === mode) return;
-    if (next === "edit" && current.kind === "md" && !current.canWrite) {
+  function screenRatio() {
+    if (mode === "edit") return scrollRatio(textarea);
+    if (isMdLevel(mode) && mdEditor) return mdEditor.scrollRatio();
+    return scrollRatio(scroller);
+  }
+
+  /**
+   * "preview", "edit" (.txt text box, or the last editing level for .md), or an .md level:
+   * "live", "word", "source".
+   */
+  async function setMode(next) {
+    if (!editable) return;
+    if (next === "edit" && current.kind === "md") next = editLevel;
+    if (next === mode) return;
+    if (current.kind === "txt" ? next !== "edit" && next !== "preview" : next === "edit") return;
+    if (next === "preview" && current.kind === "txt" && current.canWrite) return;
+    if (next !== "preview" && !current.canWrite) {
       status(current.lock || "This note can't be edited here.");
       return;
     }
-    if (next === "preview" && current.kind === "txt" && current.canWrite) return;
-    const ratio = scrollRatio(mode === "edit" ? textarea : scroller);
+    const my = ++modeToken;
+    const ratio = screenRatio();
+    const prev = mode;
+    if (isMdLevel(next)) {
+      editLevel = next;
+      remember(LEVEL_KEY, next);
+      try {
+        await ensureMdEditor();
+      } catch (error) {
+        status(`The editor couldn't load (${error?.message || error}).`);
+        return;
+      }
+      if (my !== modeToken) return;
+    }
     mode = next;
-    root.classList.toggle("editing", mode === "edit");
+    if (current.kind === "md") remember(MD_MODE_KEY, isMdLevel(mode) ? "edit" : "preview");
+    applyRootClasses();
     if (mode === "edit") {
       if (textarea.value !== current.text) textarea.value = current.text;
       applyScrollRatio(textarea, ratio);
       textarea.focus({ preventScroll: true });
+      opts.onContentChange?.();
+    } else if (isMdLevel(mode)) {
+      mdEditor.setLevel(mode);
+      if (!isMdLevel(prev)) mdEditor.applyScrollRatio(ratio);
+      mdEditor.focus();
       opts.onContentChange?.();
     } else if (renderedText !== current.text) {
       render(current.text, { keepScroll: true }).then(() => applyScrollRatio(scroller, ratio));
@@ -334,6 +785,18 @@ export function createNoteView(opts) {
       scroller.focus({ preventScroll: true });
       opts.onContentChange?.();
     }
+    emitState();
+  }
+
+  /** Ctrl+E: the rendered note and the last editing level. */
+  function toggleMode() {
+    return setMode(mode === "preview" ? "edit" : "preview");
+  }
+
+  function toggleTxtFont() {
+    txtFont = txtFont === "mono" ? "sans" : "mono";
+    remember(TXT_FONT_KEY, txtFont);
+    applyRootClasses();
     emitState();
   }
 
@@ -353,7 +816,7 @@ export function createNoteView(opts) {
     conflict = true;
     conflictMsg.textContent = `“${current.name}” changed on disk while you were editing it.`;
     conflictEl.hidden = false;
-    if (mode !== "edit") setMode("edit");
+    if (mode === "preview") setMode("edit");
     emitState();
   }
 
@@ -413,8 +876,8 @@ export function createNoteView(opts) {
     return res;
   }
 
-  function onEdit() {
-    current.text = textarea.value;
+  function onEdit(text) {
+    current.text = text;
     dirty = true;
     saveError = "";
     clearTimeout(saveTimer);
@@ -423,7 +886,7 @@ export function createNoteView(opts) {
   }
 
   /** Writes the cleanup the preview shows into the file, through the editor so Ctrl+Z undoes it. */
-  function tidy() {
+  async function tidy() {
     if (current.kind !== "md" || !current.canWrite) return;
     const { body } = splitFrontmatter(current.text);
     const result = tidyMarkdown(body);
@@ -432,25 +895,23 @@ export function createNoteView(opts) {
       return;
     }
     const summary = describeTidy(result.changes);
-    if (!window.confirm(`Tidy “${current.name}”?\n\n${summary}.\n\nThe preview already shows it this way; tidying writes it into the file so Obsidian shows it too. To undo: Edit, then Ctrl+Z.`)) return;
-    replaceBody(body, result.text);
-    status(`Tidied: ${summary}.`);
+    if (!window.confirm(`Tidy “${current.name}”?\n\n${summary}.\n\nThe preview already shows it this way; tidying writes it into the file so Obsidian shows it too. Ctrl+Z undoes it.`)) return;
+    if (await replaceBody(body, result.text)) status(`Tidied: ${summary}.`);
   }
 
   /** Swaps in a new note body through the editor (one Ctrl+Z step), keeping frontmatter and mode. */
-  function replaceBody(oldBody, newBody) {
+  async function replaceBody(oldBody, newBody) {
     const next = current.text.slice(0, current.text.length - oldBody.length) + newBody;
-    const back = mode;
-    setMode("edit");
-    textarea.focus({ preventScroll: true });
-    textarea.select();
-    if (!document.execCommand("insertText", false, next) || textarea.value !== next) {
-      textarea.value = next;
-      onEdit();
+    let editor;
+    try {
+      editor = await ensureMdEditor();
+    } catch (error) {
+      status(`The editor couldn't load (${error?.message || error}).`);
+      return false;
     }
-    textarea.setSelectionRange(0, 0);
-    textarea.scrollTop = 0;
-    setMode(back);
+    editor.replaceAll(next);
+    if (mode === "preview") await render(current.text, { keepScroll: true });
+    return true;
   }
 
   /** Local AI picks paragraph breaks; a second click stops it. */
@@ -484,7 +945,7 @@ export function createNoteView(opts) {
       }
       if (job.signal.aborted) return;
       const ok = window.confirm(
-        `Regroup the paragraphs in “${current.name}” with ${picked.label}?\n\nThe AI only chooses where paragraphs start and end; every word stays as written, and headings, lists and code don't move. It runs on this computer; nothing is sent online.\n\nTo undo afterwards: Edit, then Ctrl+Z.`,
+        `Regroup the paragraphs in “${current.name}” with ${picked.label}?\n\nThe AI only chooses where paragraphs start and end; every word stays as written, and headings, lists and code don't move. It runs on this computer; nothing is sent online.\n\nTo undo afterwards: switch to editing, then Ctrl+Z.`,
       );
       if (!ok) return;
       const result = await regroupParagraphs(body, {
@@ -503,9 +964,9 @@ export function createNoteView(opts) {
         status("The AI kept the paragraphs as they were.");
         return;
       }
-      replaceBody(body, result.text);
+      if (!(await replaceBody(body, result.text))) return;
       const left = result.skipped ? ` ${result.skipped} section${result.skipped === 1 ? "" : "s"} kept as they were (the model's answer wasn't usable).` : "";
-      status(`Paragraphs regrouped: ${result.before} → ${result.after}.${left} To undo: Edit, then Ctrl+Z.`);
+      status(`Paragraphs regrouped: ${result.before} → ${result.after}.${left} To undo: switch to editing, then Ctrl+Z.`);
     } catch (error) {
       if (job.signal.aborted || error?.name === "AbortError") status("Stopped. Nothing was changed.");
       else status(`AI paragraphs failed: ${error?.message || error}`);
@@ -522,12 +983,14 @@ export function createNoteView(opts) {
     if (!current.path) return;
     const read = await api.readTextFile(current.path).catch(() => null);
     if (!read) return;
-    const keep = { mode, scroll: textarea.scrollTop };
+    const keep = { mode, scroll: textarea.scrollTop, ratio: screenRatio() };
     adopt({ path: current.path, name: current.name, raw: read.text, mtime: read.mtimeMs || 0, truncated: read.truncated });
-    if (keep.mode === "edit" && current.canWrite) {
-      mode = "edit";
-      root.classList.add("editing");
-      textarea.scrollTop = keep.scroll;
+    if (keep.mode !== "preview" && current.canWrite) {
+      mode = keep.mode;
+      applyRootClasses();
+      if (mode === "edit") textarea.scrollTop = keep.scroll;
+      else mdEditor?.applyScrollRatio(keep.ratio);
+      renderedText = null;
       opts.onContentChange?.();
     } else {
       await show();
@@ -552,15 +1015,18 @@ export function createNoteView(opts) {
       const text = read.text.replace(/\r\n?/g, "\n");
       if (text === current.text) return;
       current.text = text;
+      if (current.kind === "md") mdEditor?.setText(text);
       if (mode === "edit") {
         const { selectionStart, selectionEnd, scrollTop } = textarea;
         textarea.value = text;
         textarea.setSelectionRange(Math.min(selectionStart, text.length), Math.min(selectionEnd, text.length));
         textarea.scrollTop = scrollTop;
+      }
+      if (mode === "preview") {
+        await render(text, { keepScroll: true });
+      } else {
         renderedText = null;
         opts.onContentChange?.();
-      } else {
-        await render(text, { keepScroll: true });
       }
     } catch {
       /* the file may be mid-save; next tick tries again */
@@ -581,9 +1047,14 @@ export function createNoteView(opts) {
 
   // ---------- links ----------
 
+  function revealHere(subpath) {
+    if (isMdLevel(mode) && mdEditor) return revealInEditor(subpath);
+    return scrollToSubpath(body, subpath);
+  }
+
   async function follow(target, subpath, newWindow) {
     if (!target) {
-      if (!scrollToSubpath(body, subpath)) status(`No “${subpath.replace(/^\^/, "")}” in this note.`);
+      if (!revealHere(subpath)) status(`No “${subpath.replace(/^\^/, "")}” in this note.`);
       return;
     }
     if (!current.path || !api.resolveNoteLink) {
@@ -609,16 +1080,11 @@ export function createNoteView(opts) {
       else api.openNoteWindow?.(hit.path, subpath || "");
       return;
     }
-    if (hit.path === current.path) scrollToSubpath(body, subpath);
+    if (hit.path === current.path) revealHere(subpath);
     else await open(hit.path, subpath).catch((error) => status(error?.message || String(error)));
   }
 
   function onClick(event) {
-    if (event.target.closest?.("[data-action='open-obsidian']")) {
-      event.preventDefault();
-      if (current.path) api.openInObsidian?.(current.path).catch(() => status("Couldn't open Obsidian."));
-      return;
-    }
     const link = event.target.closest?.("a");
     if (!link || !body.contains(link)) return;
     event.preventDefault();
@@ -637,12 +1103,19 @@ export function createNoteView(opts) {
       return;
     }
     if (!href) return;
+    const decode = (s) => {
+      try {
+        return decodeURIComponent(s);
+      } catch {
+        return s;
+      }
+    };
     if (href.startsWith("#")) {
-      follow("", href.slice(1), false);
+      follow("", decode(href.slice(1)), false);
       return;
     }
     const [target, sub = ""] = href.split("#");
-    follow(target, sub, newWindow);
+    follow(target, decode(sub), newWindow);
   }
 
   body.addEventListener("click", onClick);
@@ -650,18 +1123,31 @@ export function createNoteView(opts) {
     if (event.button === 1) onClick(event);
   });
   root.addEventListener("keydown", (event) => {
-    if (event.altKey && event.key === "ArrowLeft" && event.target !== textarea) {
+    if (event.altKey && event.key === "ArrowLeft" && event.target !== textarea && !event.target.closest?.(".cm-editor")) {
       event.preventDefault();
       back();
     }
   });
-  textarea.addEventListener("input", onEdit);
+  textarea.addEventListener("input", () => onEdit(textarea.value));
   textarea.addEventListener("keydown", (event) => {
     if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && !textarea.readOnly) {
       event.preventDefault();
       document.execCommand("insertText", false, "\t");
     }
   });
+  // A pasted picture goes into the vault's attachment folder (Obsidian's setting) as ![[name.png]].
+  editorEl.addEventListener(
+    "paste",
+    (event) => {
+      if (current.kind !== "md" || !current.canWrite || !current.path || !api.writeNoteAttachment) return;
+      const file = [...(event.clipboardData?.items || [])].find((it) => it.kind === "file" && it.type.startsWith("image/"))?.getAsFile();
+      if (!file) return;
+      event.preventDefault();
+      event.stopPropagation();
+      pasteImage(file).catch((error) => status(String(error?.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, "")));
+    },
+    true,
+  );
   keepMineBtn.addEventListener("click", () => save({ force: true }));
   useDiskBtn.addEventListener("click", () => useDiskVersion());
   // Coming back to the window: pick up a save made in another window without waiting for the poll.
@@ -670,8 +1156,115 @@ export function createNoteView(opts) {
   };
   document.addEventListener("visibilitychange", onWake);
   window.addEventListener("focus", onWake);
+  applyRootClasses();
+  syncOutlineToggle();
 
-  return {
+  const mdFocused = () => Boolean(isMdLevel(mode) && mdEditor?.hasFocus);
+
+  /** Replace only the part that differs, so the caret and Ctrl+Z history stay useful. */
+  function spliceText(next) {
+    const prev = current.text;
+    let start = 0;
+    while (start < prev.length && start < next.length && prev[start] === next[start]) start += 1;
+    let endPrev = prev.length;
+    let endNext = next.length;
+    while (endPrev > start && endNext > start && prev[endPrev - 1] === next[endNext - 1]) {
+      endPrev -= 1;
+      endNext -= 1;
+    }
+    if (current.kind === "md" && mdEditor) {
+      mdEditor.view.dispatch({ changes: { from: start, to: endPrev, insert: next.slice(start, endNext) }, userEvent: "input.ai" });
+    }
+    if (mode === "edit") {
+      const { selectionStart, selectionEnd, scrollTop } = textarea;
+      textarea.value = next;
+      textarea.setSelectionRange(Math.min(selectionStart, next.length), Math.min(selectionEnd, next.length));
+      textarea.scrollTop = scrollTop;
+    }
+    if (current.text !== next) onEdit(next);
+  }
+
+  /** An AI change to the note while it has unsaved edits: applied here, then saved. */
+  async function applyExternalText(text) {
+    if (!current.canWrite) throw new Error(current.lock || "This note can't be edited here.");
+    const next = String(text ?? "").replace(/\r\n?/g, "\n");
+    if (next !== current.text) spliceText(next);
+    if (mode === "preview") await render(current.text, { keepScroll: true });
+    const res = await save();
+    if (!res.ok) throw new Error(`The note couldn't be saved (${res.message || "unknown error"}).`);
+    return { ok: true, mtimeMs: current.mtime };
+  }
+
+  /** One line under the note's first heading (the recorder's link), then saved. */
+  async function insertLineAfterHeading(line) {
+    if (!current.canWrite) throw new Error(current.lock || "This note can't be edited here.");
+    const next = insertLineAfterHeadingText(current.text, line);
+    if (next === current.text) return { ok: true, already: true };
+    spliceText(next);
+    if (mode === "preview") await render(current.text, { keepScroll: true });
+    const res = await save();
+    if (!res.ok) throw new Error(`The note couldn't be saved (${res.message || "unknown error"}).`);
+    return { ok: true };
+  }
+
+  /** Text at the caret (the editor), or at the end of the note (reading view). */
+  async function insertAtCursor(text) {
+    if (!current.canWrite) {
+      status(current.lock || "This note can't be edited here.");
+      return false;
+    }
+    const add = String(text || "");
+    if (!add) return false;
+    if (current.kind === "md" && isMdLevel(mode) && mdEditor) {
+      mdEditor.view.dispatch(mdEditor.view.state.replaceSelection(add));
+      mdEditor.focus();
+      return true;
+    }
+    if (mode === "edit") {
+      textarea.focus({ preventScroll: true });
+      document.execCommand("insertText", false, add);
+      return true;
+    }
+    const base = current.text.replace(/\s+$/, "");
+    spliceText(`${base}${base ? "\n\n" : ""}${add.trim()}\n`);
+    await render(current.text, { keepScroll: true });
+    return true;
+  }
+
+  async function pngBytes(blob) {
+    if (blob.type === "image/png") return new Uint8Array(await blob.arrayBuffer());
+    const bitmap = await createImageBitmap(blob);
+    const canvas = document.createElement("canvas");
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    canvas.getContext("2d").drawImage(bitmap, 0, 0);
+    bitmap.close?.();
+    const png = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (!png) throw new Error("That picture couldn't be converted to PNG.");
+    return new Uint8Array(await png.arrayBuffer());
+  }
+
+  async function pasteImage(blob) {
+    const notePath = current.path;
+    const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
+    const saved = await api.writeNoteAttachment(notePath, `Pasted image ${stamp}`, await pngBytes(blob));
+    if (current.path !== notePath) return;
+    await insertAtCursor(saved.embed);
+    status(`Saved ${saved.name} next to your notes.`);
+  }
+
+  /** Save PNG bytes as this note's attachment and put the embed (plus optional text) at the caret. */
+  async function insertImage(bytes, stem, after = "") {
+    if (current.kind !== "md" || !current.path || !api.writeNoteAttachment) throw new Error("Open a saved .md note to add pictures to it.");
+    if (!current.canWrite) throw new Error(current.lock || "This note can't be edited here.");
+    const notePath = current.path;
+    const saved = await api.writeNoteAttachment(notePath, stem, bytes);
+    if (current.path !== notePath) throw new Error("The note changed before the picture could be added.");
+    await insertAtCursor(`${saved.embed}${after ? `\n${after}` : ""}\n`);
+    return saved;
+  }
+
+  const view = {
     open,
     openText,
     back,
@@ -679,16 +1272,21 @@ export function createNoteView(opts) {
     setMode,
     tidy,
     aiParagraphs,
-    toggleMode: () => setMode(mode === "edit" ? "preview" : "edit"),
+    toggleMode,
+    toggleTxtFont,
     reload: () => (current.path ? open(current.path, "", { push: false }) : Promise.resolve(false)),
-    focus: () => (mode === "edit" ? textarea : scroller).focus({ preventScroll: true }),
+    focus: () => {
+      if (isMdLevel(mode) && mdEditor) mdEditor.focus();
+      else (mode === "edit" ? textarea : scroller).focus({ preventScroll: true });
+    },
     /** The Find provider for what's on screen: the rendered note or the editor. */
-    findProvider: () => (mode === "edit" ? textFind : domFind),
+    findProvider: () => (mode === "edit" ? textFind : isMdLevel(mode) ? cmFind : domFind),
     /** Text selected in the note, to seed Find. */
-    selectedText: () =>
-      mode === "edit" && document.activeElement === textarea
-        ? textarea.value.slice(textarea.selectionStart, textarea.selectionEnd)
-        : String(window.getSelection?.() || ""),
+    selectedText: () => {
+      if (mode === "edit" && document.activeElement === textarea) return textarea.value.slice(textarea.selectionStart, textarea.selectionEnd);
+      if (mdFocused()) return mdEditor.selectedText();
+      return String(window.getSelection?.() || "");
+    },
     get path() {
       return current.path;
     },
@@ -697,6 +1295,10 @@ export function createNoteView(opts) {
     },
     get mode() {
       return mode;
+    },
+    /** The editing level Ctrl+E goes to for .md. */
+    get level() {
+      return editLevel;
     },
     get title() {
       return titleOf();
@@ -707,20 +1309,44 @@ export function createNoteView(opts) {
     get dirty() {
       return dirty;
     },
+    get canWrite() {
+      return current.canWrite;
+    },
+    liveText: () => current.text,
+    applyExternalText,
+    insertAtCursor,
+    insertLineAfterHeading,
+    insertImage,
     get editorFocused() {
-      return document.activeElement === textarea;
+      return document.activeElement === textarea || mdFocused();
+    },
+    /** The CodeMirror editor once it has loaded (tests). */
+    get mdEditor() {
+      return mdEditor;
     },
     destroy() {
+      destroyed = true;
+      unregisterLive();
       aiJob?.abort();
       token += 1;
+      modeToken += 1;
       stopWatch();
       document.removeEventListener("visibilitychange", onWake);
       window.removeEventListener("focus", onWake);
+      dropPlayer();
       revokeUrls();
+      revokeEditorImages();
+      if (currentRaf) cancelAnimationFrame(currentRaf);
+      currentRaf = 0;
       clearTimeout(saveTimer);
       domFind.clear();
       textFind.clear();
+      cmFind.clear();
+      mdEditor?.destroy();
+      mdEditor = null;
       opts.host.replaceChildren();
     },
   };
+  const unregisterLive = registerLiveNoteView(view);
+  return view;
 }

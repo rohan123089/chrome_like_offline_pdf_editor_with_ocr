@@ -195,6 +195,20 @@ await test("render copy strips our annotations and re-save does not duplicate", 
   assertEq(ef.lookup(PDFLib.PDFName.of("Names")).size(), 2, "single deck attachment");
 });
 
+await test("recorder transcript links ride beside the deck and are not duplicated on re-save", async ({ assertEq }) => {
+  const LINKS = { transcripts: [{ file: "Lecture - Transcript 2026-10-07 0900.md", title: "Lecture: recording", created: "2026-10-07T09:00:00.000Z" }], updated: "2026-10-07T10:00:00.000Z" };
+  const saved = await writeOpeFile({ PDFLib, fontkit, baseBytes: base, annotations: ANNOTS.slice(0, 2), docId: "d", studyDeck: DECK, links: LINKS, fonts });
+  const back = await readOpeFile({ PDFLib, bytes: saved.bytes });
+  assertEq(JSON.stringify(back.links), JSON.stringify(LINKS), "links");
+  assertEq(JSON.stringify(back.studyDeck), JSON.stringify(DECK), "deck kept");
+  const again = await writeOpeFile({ PDFLib, fontkit, baseBytes: back.baseBytes, annotations: back.annotations, docId: "d", studyDeck: back.studyDeck, links: back.links, fonts });
+  const doc = await PDFLib.PDFDocument.load(again.bytes);
+  const ef = doc.catalog.lookup(PDFLib.PDFName.of("Names")).lookup(PDFLib.PDFName.of("EmbeddedFiles"));
+  assertEq(ef.lookup(PDFLib.PDFName.of("Names")).size(), 4, "one deck + one links attachment");
+  const none = await readOpeFile({ PDFLib, bytes: written.bytes });
+  assertEq(none.links, null, "no links attachment -> null");
+});
+
 await test("rotated page: records keep view coordinates", ({ assertApprox }) => {
   const t2 = read.annotations.find((a) => a.id === "t2");
   assertApprox(t2.x, 100, 1e-6);

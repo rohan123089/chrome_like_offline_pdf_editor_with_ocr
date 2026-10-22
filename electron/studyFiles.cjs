@@ -235,12 +235,28 @@ async function readNoteImage(notePath, src) {
   return { buffer: await fs.promises.readFile(found), mime: IMAGE_MIME[ext] };
 }
 
+const MEDIA_MIME = { ".webm": "audio/webm", ".ogg": "audio/ogg", ".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav" };
+const MEDIA_MAX_BYTES = 200 * 1024 * 1024;
+
+/** A recording a note embeds (`![[x.webm]]`): audio only, from the note's own folder only. */
+async function readNoteMedia(notePath, src) {
+  if (!notePath || !/\.md$/i.test(String(notePath))) throw new Error("Audio loads for notes only.");
+  const name = String(src || "").split(/[?#]/)[0];
+  const ext = path.extname(name).toLowerCase();
+  if (!MEDIA_MIME[ext] || /[\\/]/.test(name) || name === ".." || !name.trim()) return null;
+  const file = path.join(path.dirname(path.resolve(notePath)), name);
+  const st = await fs.promises.stat(file).catch(() => null);
+  if (!st?.isFile() || st.size > MEDIA_MAX_BYTES) return null;
+  return { buffer: await fs.promises.readFile(file), mime: MEDIA_MIME[ext] };
+}
+
 function registerStudyFiles() {
   ipcMain.handle("read-note-image", (_event, { notePath, src } = {}) => readNoteImage(notePath, src));
+  ipcMain.handle("read-note-media", (_event, { notePath, src } = {}) => readNoteMedia(notePath, src));
   ipcMain.handle("study-note-read", (_event, { pdfPath } = {}) => readStudyNote(pdfPath));
   ipcMain.handle("study-note-write", (_event, { pdfPath, text, expectMtime } = {}) => writeStudyNote(pdfPath, text, expectMtime));
   ipcMain.handle("vault-info", (_event, { pdfPath } = {}) => vaultInfo(pdfPath));
   ipcMain.handle("vault-notes", (_event, { pdfPath } = {}) => vaultNotes(pdfPath));
 }
 
-module.exports = { registerStudyFiles, studyPathFor, readStudyNote, writeStudyNote, findVaultRoot, findByName, vaultInfo, vaultNotes, frontmatterType, readNoteImage };
+module.exports = { registerStudyFiles, studyPathFor, readStudyNote, writeStudyNote, findVaultRoot, findByName, vaultInfo, vaultNotes, frontmatterType, readNoteImage, readNoteMedia };

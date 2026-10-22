@@ -11,6 +11,7 @@ import {
   pickOllamaModel,
 } from "./aiEngines/ollama.js";
 import { getOnlineProvider, hasOnlineKey, makeOnlineEngine, resolveOnlineUrl } from "./aiEngines/online.js";
+import { claudeAvailability, claudeUnavailableText, makeClaudeEngine } from "./aiEngines/claude.js";
 
 export { splitSentences } from "./aiText.js";
 export {
@@ -22,7 +23,12 @@ export {
 } from "./aiEngines/basic.js";
 export { isAbortError } from "./aiPrompts.js";
 
-export const AI_ENGINES = ["auto", "ollama", "builtin", "online", "basic"];
+export const AI_ENGINES = ["auto", "ollama", "builtin", "online", "claude", "basic"];
+
+/** Engines that send the document's text off this PC (ask first). */
+export function sendsTextOnline(engine) {
+  return engine === "online" || engine === "claude";
+}
 
 export function requireConsent(consentGiven) {
   if (!consentGiven) throw new Error("AI action requires explicit consent before processing document text.");
@@ -62,6 +68,8 @@ const defaultDeps = {
   checkOllamaOffload,
   makeOnlineEngine,
   hasOnlineKey,
+  claudeAvailability,
+  makeClaudeEngine,
   isOnline: () => (typeof navigator === "undefined" ? true : navigator.onLine !== false),
   builtin: null,
 };
@@ -96,6 +104,13 @@ async function resolveOnline(config, deps) {
   return { engine: deps.makeOnlineEngine({ providerId: provider.id, model: config.aiOnlineModel, config }) };
 }
 
+async function resolveClaude(config, deps) {
+  const state = await deps.claudeAvailability().catch(() => null);
+  if (!state?.available) return { error: claudeUnavailableText(state?.reason || "unknown") };
+  if (!deps.isOnline()) return { error: "You're offline." };
+  return { engine: deps.makeClaudeEngine({ model: config.aiClaudeModel || "" }) };
+}
+
 async function resolveBuiltin(config, deps) {
   if (!deps.builtin) return { error: "The built-in model isn't available here." };
   const status = await deps.builtin.status(config);
@@ -105,12 +120,12 @@ async function resolveBuiltin(config, deps) {
 
 /**
  * Pick a language-model engine for `pref`, or return `{ engine: null, note }` for Basic.
- * Online is never chosen automatically; Auto means Ollama, then a downloaded built-in model.
+ * Online and Claude are never chosen automatically; Auto means Ollama, then a downloaded built-in model.
  */
 export async function resolveEngine(pref, config = {}, deps = defaultDeps, onProgress) {
   if (pref === "basic") return { engine: null, note: "" };
-  if (pref === "online") {
-    const r = await resolveOnline(config, deps);
+  if (pref === "online" || pref === "claude") {
+    const r = pref === "claude" ? await resolveClaude(config, deps) : await resolveOnline(config, deps);
     if (r.engine) return r;
     const fb = await resolveBuiltin(config, deps);
     return fb.engine ? { engine: fb.engine, note: `${r.error} Used the built-in model instead.` } : { engine: null, note: `${r.error} Used Quick instead.` };
@@ -142,7 +157,8 @@ const warmModels = new Set();
  * @param {string} [opts.text] scoped text (joined pages or selection)
  * @param {Array<{page:number,text:string}>} [opts.pages] scoped pages, for chunking and page citations
  * @param {string[]} [opts.relatedNotes] note titles questions may cite in `related` (others are dropped)
- * @param {"auto"|"ollama"|"builtin"|"online"|"basic"} [opts.engine] defaults to Basic
+ * @param {string} [opts.instructions] the student's own wishes for questions ("clinical vignettes", "focus on drugs")
+ * @param {"auto"|"ollama"|"builtin"|"online"|"claude"|"basic"} [opts.engine] defaults to Basic
  * @param {(delta: string|null, fullText: string) => void} [opts.onToken] live text
  * @param {(p: { phase?: string, message: string, step?: number, total?: number }) => void} [opts.onProgress]
  * @param {AbortSignal} [opts.signal]
@@ -156,6 +172,7 @@ export async function runAiAction(opts) {
     count,
     types,
     relatedNotes,
+    instructions = "",
     config = {},
     onToken,
     onProgress,
@@ -169,7 +186,8 @@ export async function runAiAction(opts) {
 
   const basic = async (note) => {
     const result = await runBasicAction({ action, text, pages, question, targetLang, order, count, types });
-    return { ...result, engine: "basic", engineLabel: describeEngine(null), note: note || "" };
+    const ignored = action === "questions" && String(instructions || "").trim() ? "Quick can't follow written instructions; pick an AI model in AI settings for that." : "";
+    return { ...result, engine: "basic", engineLabel: describeEngine(null), note: [note, ignored].filter(Boolean).join(" ") };
   };
 
   if (!text && action !== "ask") return basic("");
@@ -196,7 +214,7 @@ export async function runAiAction(opts) {
       answered = true;
       onToken?.(delta, full);
     };
-    const result = await runLlmAction({ action, engine: eng, text, pages, question, targetLang, order, count, types, relatedNotes, onToken: token, onProgress: progress, signal });
+    const result = await runLlmAction({ action, engine: eng, text, pages, question, targetLang, order, count, types, relatedNotes, instructions, onToken: token, onProgress: progress, signal });
     warmModels.add(warmKey);
     return result;
   };

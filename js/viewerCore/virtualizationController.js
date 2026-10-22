@@ -4,6 +4,8 @@
  * (2) Skip full-res while fast-scrolling; full only after settle
  * (3) Prerender ±1 outside the viewport (bufferPages)
  * (4) Center-most page paints first
+ * (5) Scroll handling runs at most once per frame, measures only the pages it is about to
+ *     order, and keeps `aheadPages` extra pages ready in the direction of travel
  */
 
 import {
@@ -12,13 +14,16 @@ import {
   isFastScrollVelocity,
 } from "./pageLayout.js";
 
-const FAST_SCROLL_PX_PER_MS = 1.25;
+// A whole page renders in one cheap step, so moderate scrolling (≈30px/frame) still gets sharp
+// pages; only real flings switch to stand-ins.
+const FAST_SCROLL_PX_PER_MS = 1.8;
 
 /**
  * @param {{
  *   viewer: HTMLElement,
  *   pagesEl: HTMLElement,
  *   bufferPages?: number,
+ *   aheadPages?: number,
  *   maxConcurrent?: number,
  *   fullSettleMs?: number,
  *   fastScrollPxPerMs?: number,
@@ -35,6 +40,7 @@ export function createVirtualizationController(opts) {
     viewer,
     pagesEl,
     bufferPages = 1,
+    aheadPages = 0,
     maxConcurrent = 3,
     fullSettleMs = 150,
     fastScrollPxPerMs = FAST_SCROLL_PX_PER_MS,
@@ -68,6 +74,9 @@ export function createVirtualizationController(opts) {
   let lastScrollTs = typeof performance !== "undefined" ? performance.now() : Date.now();
   let scrollVelocity = 0;
   let scrollingFast = false;
+  /** Last direction of travel: 1 down, -1 up, 0 not scrolled yet. */
+  let scrollDir = 0;
+  let scrollFrame = 0;
 
   function maxJobs() {
     return Math.max(1, Math.min(4, Number(maxConcurrent) || 3));
@@ -169,16 +178,19 @@ export function createVirtualizationController(opts) {
     }
   }
 
-  function collectShellMetrics() {
+  /** Rects of just these pages (a long document has hundreds of shells; measuring all is slow). */
+  function collectShellMetrics(pages) {
     /** @type {Map<number, { top: number, bottom: number }>} */
     const metrics = new Map();
     if (!pagesEl) return metrics;
-    pagesEl.querySelectorAll(".pageShell").forEach((shell) => {
-      const page = Number(shell.dataset.page);
-      if (!Number.isFinite(page)) return;
+    for (const page of pages) {
+      const shell =
+        pagesEl.querySelector(`.pageShell[data-page="${page}"]:not([data-stale])`) ||
+        pagesEl.querySelector(`.pageShell[data-page="${page}"]`);
+      if (!shell) continue;
       const r = shell.getBoundingClientRect();
       metrics.set(page, { top: r.top, bottom: r.bottom });
-    });
+    }
     return metrics;
   }
 
@@ -189,7 +201,8 @@ export function createVirtualizationController(opts) {
   }
 
   function orderedDesired(desired) {
-    return orderPagesByCenterPriority(desired, collectShellMetrics(), viewerCenterY());
+    const pages = [...desired];
+    return orderPagesByCenterPriority(pages, collectShellMetrics(pages), viewerCenterY());
   }
 
   function enqueue(kind, pageNumber) {
@@ -272,6 +285,14 @@ export function createVirtualizationController(opts) {
     if (desired.size === 0 && numPages > 0) {
       desired = expandPageBuffer([1], numPages, bufferPages);
     }
+    const ahead = Math.max(0, Number(aheadPages) || 0);
+    if (ahead && scrollDir && intersecting.size) {
+      const edge = scrollDir > 0 ? Math.max(...intersecting) : Math.min(...intersecting);
+      for (let i = 1; i <= bufferPages + ahead; i += 1) {
+        const page = edge + scrollDir * i;
+        if (page >= 1 && page <= numPages) desired.add(page);
+      }
+    }
     return desired;
   }
 
@@ -337,6 +358,7 @@ export function createVirtualizationController(opts) {
     const now = typeof performance !== "undefined" ? performance.now() : Date.now();
     const top = viewer.scrollTop;
     const dt = Math.max(1, now - lastScrollTs);
+    if (top !== lastScrollTop) scrollDir = top > lastScrollTop ? 1 : -1;
     scrollVelocity = Math.abs(top - lastScrollTop) / dt;
     lastScrollTop = top;
     lastScrollTs = now;
@@ -399,8 +421,18 @@ export function createVirtualizationController(opts) {
     pagesEl.querySelectorAll(".pageShell").forEach((shell) => observer.observe(shell));
   }
 
+  const nextFrame =
+    typeof requestAnimationFrame === "function" ? (fn) => requestAnimationFrame(fn) : (fn) => setTimeout(fn, 16);
+  const cancelFrame =
+    typeof cancelAnimationFrame === "function" ? (id) => cancelAnimationFrame(id) : (id) => clearTimeout(id);
+
+  // Several scroll events can fire per frame; the work only needs doing once per frame.
   function onScroll() {
-    onVisibilityOrScroll({ fromScroll: true });
+    if (scrollFrame) return;
+    scrollFrame = nextFrame(() => {
+      scrollFrame = 0;
+      onVisibilityOrScroll({ fromScroll: true });
+    });
   }
 
   if (viewer) {
@@ -415,6 +447,7 @@ export function createVirtualizationController(opts) {
       queue.length = 0;
       scrollingFast = false;
       scrollVelocity = 0;
+      scrollDir = 0;
       if (preservePaint) {
         for (const entry of entries.values()) {
           entry.generation += 1;
@@ -480,6 +513,8 @@ export function createVirtualizationController(opts) {
       destroyed = true;
       if (fullTimer) clearTimeout(fullTimer);
       fullTimer = 0;
+      if (scrollFrame) cancelFrame(scrollFrame);
+      scrollFrame = 0;
       if (viewer) viewer.removeEventListener("scroll", onScroll);
       if (observer) observer.disconnect();
       observer = null;

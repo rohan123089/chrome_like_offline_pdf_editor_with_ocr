@@ -67,9 +67,14 @@ async function writeTextFile(filePath, text, expectMtime) {
   return { conflict: false, mtimeMs: st.mtimeMs };
 }
 
+/** A note this session read in full (open in a note view), so it may be written. */
+function isWritableText(filePath) {
+  return isTextDocPath(filePath) && writable.has(keyOf(filePath));
+}
+
 function registerTextFiles() {
   ipcMain.handle("read-text-file", (_event, { filePath, maxBytes } = {}) => readTextFile(filePath, maxBytes));
   ipcMain.handle("write-text-file", (_event, { filePath, text, expectMtime } = {}) => writeTextFile(filePath, text, expectMtime));
 }
 
-module.exports = { registerTextFiles, readTextFile, writeTextFile, isTextDocPath, TEXT_READ_MAX_BYTES };
+module.exports = { registerTextFiles, readTextFile, writeTextFile, isTextDocPath, isWritableText, TEXT_READ_MAX_BYTES };

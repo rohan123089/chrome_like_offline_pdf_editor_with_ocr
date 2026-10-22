@@ -135,10 +135,10 @@ function copyBytes(bytes) {
  * Build the file to write: base bytes (no editor annotations) + annotations as real PDF annots.
  * @returns {Promise<{ bytes: Uint8Array, warnings: { missingGlyphs: number, skipped: string[] } }>}
  */
-export async function buildPdfFile({ baseBytes, annotations, docId, studyDeck, viewRotation = 0, flatten = false, outline = null }) {
+export async function buildPdfFile({ baseBytes, annotations, docId, studyDeck, links = null, viewRotation = 0, flatten = false, outline = null }) {
   const anns = JSON.parse(JSON.stringify(annotations || []));
   const deck = studyDeck ? JSON.parse(JSON.stringify(studyDeck)) : null;
-  const common = { annotations: anns, docId: docId || "", studyDeck: deck, viewRotation, flatten };
+  const common = { annotations: anns, docId: docId || "", studyDeck: deck, links: links ? JSON.parse(JSON.stringify(links)) : null, viewRotation, flatten };
   if (Array.isArray(outline)) common.outline = JSON.parse(JSON.stringify(outline));
   const key = baseKeyFor(baseBytes);
   return runWithBase("build", key, baseMaker(baseBytes, key, common));
@@ -181,11 +181,11 @@ export function rewritePages(baseBytes, plan) {
 
 /**
  * Read our annotations/doc id/deck out of opened bytes.
- * @returns {Promise<{ docId: string, annotations: object[], studyDeck: object|null, baseBytes: Uint8Array|null, opeCount: number }>}
+ * @returns {Promise<{ docId: string, annotations: object[], studyDeck: object|null, links: object|null, baseBytes: Uint8Array|null, opeCount: number }>}
  */
 export function openPdfFile(bytes, { viewRotation = 0 } = {}) {
   if (!hasOpeMarkers(bytes)) {
-    return Promise.resolve({ docId: "", annotations: [], studyDeck: null, baseBytes: null, opeCount: 0 });
+    return Promise.resolve({ docId: "", annotations: [], studyDeck: null, links: null, baseBytes: null, opeCount: 0 });
   }
   return run("open", () => {
     const payload = { bytes: copyBytes(bytes), viewRotation };

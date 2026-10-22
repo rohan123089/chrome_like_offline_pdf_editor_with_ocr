@@ -498,12 +498,12 @@ await test("resolveViewerMaxConcurrent stays in 2–3 range", () => {
   assert(resolveViewerSettleMs({ perfTier: "high" }) > 0, "settle ms positive");
 });
 
-await test("two-pass preview scale is cheap and full settle is ~150ms", () => {
+await test("two-pass preview scale is cheap and full settle is ~110ms", () => {
   assertApprox(computePreviewRenderScale(1), 0.22, 0.05);
   assertApprox(computePreviewRenderScale(2), 0.35, 0.05, "clamped at high zoom");
   assert(computePreviewRenderScale(0.5) >= 0.2, "floor at low zoom");
   const fullMs = resolveViewerFullSettleMs({ perfTier: "high" });
-  assert(fullMs >= 140 && fullMs <= 200, `full settle ~150ms, got ${fullMs}`);
+  assert(fullMs >= 90 && fullMs <= 200, `full settle ~110ms, got ${fullMs}`);
 });
 
 await test("shouldCenterHorizontally only allows open/fit/zoom/reset", () => {

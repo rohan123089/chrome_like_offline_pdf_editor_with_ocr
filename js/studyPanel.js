@@ -3,7 +3,7 @@
  * keeps the lecture's "- Study.md" up to date through studyStore.
  */
 
-import { isAbortError, preferredEngine, requireConsent, runAiAction } from "./core/ai.js";
+import { isAbortError, preferredEngine, requireConsent, runAiAction, sendsTextOnline } from "./core/ai.js";
 import {
   addQuestions,
   endSession,
@@ -527,6 +527,7 @@ export function createStudyPanel(deps) {
       ai.saveConsent();
     }
     requireConsent(true);
+    await deps.ensurePages?.();
     const pages = selectedPages().filter((p) => p.text);
     if (!pages.length) {
       setText("studyGenMsg", $("studyPages")?.value === "range" ? "Type pages like 3-7 first, or those pages have no text (run OCR)." : "No text on these pages. Run OCR on scanned pages first.");
@@ -534,7 +535,7 @@ export function createStudyPanel(deps) {
     }
     const cfgNow = ai.config();
     const pref = preferredEngine({ engine: cfgNow.aiEngine, config: cfgNow });
-    if (pref === "online" && !(await ai.confirmOnline(cfgNow))) {
+    if (sendsTextOnline(pref) && !(await ai.confirmOnline(cfgNow))) {
       setText("studyGenMsg", "Cancelled: nothing was sent.");
       return;
     }
@@ -556,6 +557,7 @@ export function createStudyPanel(deps) {
           order,
           count,
           types,
+          instructions: $("studyInstructions")?.value.trim() || "",
           engine: pref,
           config: cfgNow,
           relatedNotes: shortlist.map((n) => n.title),

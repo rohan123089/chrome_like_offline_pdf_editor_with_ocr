@@ -50,12 +50,28 @@ function flushWrites() {
     writeTimer = setTimeout(flushWrites, WRITE_DELAY_MS);
     return;
   }
+  writePending();
+}
+
+function writePending() {
   const keys = [...pendingWrites];
   pendingWrites.clear();
-  for (const k of keys) {
-    const value = records.get(k);
-    if (value) homePut("stats", k, value).catch(() => {});
-  }
+  return Promise.all(
+    keys.map((k) => {
+      const value = records.get(k);
+      return value ? homePut("stats", k, value).catch(() => {}) : null;
+    }),
+  );
+}
+
+/** Write everything pending right away (the app is closing). */
+export async function flushStats() {
+  clearTimeout(writeTimer);
+  writeTimer = 0;
+  await loadStats();
+  clearTimeout(writeTimer);
+  writeTimer = 0;
+  await writePending();
 }
 
 function put(key, rec) {

@@ -208,3 +208,85 @@ export function createTextareaFind({ textarea, backdrop }) {
 
   return { run, step, clear, close };
 }
+
+/**
+ * The Markdown editor (CodeMirror). `editor` is noteEditor's `find` adapter: hits are drawn as
+ * editor decorations and the caret follows the current one, so Live Preview reveals it.
+ * @param {{ getEditor: () => { text: () => string, anchor: () => number, show: Function, select: Function, onChange: Function } | null }} opts
+ */
+export function createCodeMirrorFind({ getEditor }) {
+  let hits = [];
+  let current = -1;
+  let query = "";
+  let report = null;
+  let rerunTimer = 0;
+  const wired = new WeakSet();
+
+  function search(editor, keepNear) {
+    const s = buildSearchText([editor.text()]);
+    const anchor = keepNear && hits[current] ? hits[current][0] : editor.anchor();
+    hits = findMatches(s, query)
+      .map(([a, b]) => matchBounds(s, a, b))
+      .filter(Boolean)
+      .map((b) => [b.startOffset, b.endOffset]);
+    current = hits.length ? Math.max(0, hits.findIndex(([a]) => a >= anchor)) : -1;
+  }
+
+  function wire(editor) {
+    if (wired.has(editor)) return;
+    wired.add(editor);
+    editor.onChange(() => {
+      if (!query || !report) return;
+      clearTimeout(rerunTimer);
+      rerunTimer = setTimeout(() => {
+        const ed = getEditor();
+        if (!ed || !query) return;
+        search(ed, true);
+        ed.show(hits, current, { move: false });
+        report?.({ current, total: hits.length });
+      }, 150);
+    });
+  }
+
+  function run(q, rep) {
+    report = rep;
+    query = foldQuery(q);
+    const editor = getEditor();
+    if (!query || !editor) {
+      clear();
+      rep({ current: -1, total: 0 });
+      return;
+    }
+    wire(editor);
+    search(editor, false);
+    editor.show(hits, current);
+    rep({ current, total: hits.length });
+  }
+
+  function step(dir, rep) {
+    const editor = getEditor();
+    if (!hits.length || !editor) return;
+    current = (current + dir + hits.length) % hits.length;
+    editor.show(hits, current);
+    rep({ current, total: hits.length });
+  }
+
+  function clear() {
+    clearTimeout(rerunTimer);
+    hits = [];
+    current = -1;
+    query = "";
+    getEditor()?.show([], -1);
+  }
+
+  /** The bar closed: leave the caret on the match, as Chrome does. */
+  function close() {
+    const hit = hits[current];
+    const editor = getEditor();
+    report = null;
+    editor?.show([], -1);
+    if (hit && editor) editor.select(hit[0], hit[1]);
+  }
+
+  return { run, step, clear, close };
+}

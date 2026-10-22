@@ -18,7 +18,16 @@ body{display:grid;grid-template-rows:auto 1fr}
 #noteBar button:hover{background:var(--color-neutral-300)}
 #noteBar button:disabled{opacity:.45;cursor:default}
 #noteBackBtn{padding:6px 10px}
-#noteHost{min-height:0}
+#noteBar .noteIconBtn{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:32px;height:30px;padding:0 8px}
+#noteBar .noteIconBtn[hidden]{display:none}
+#noteHost{min-height:0;overflow:hidden}
+.noteRecState{display:inline-flex;align-items:center;gap:6px;font:600 12.5px var(--font-body);font-variant-numeric:tabular-nums;padding:4px 8px;border-radius:999px;background:color-mix(in srgb,#dc2626 12%,transparent)}
+.noteRecState[hidden]{display:none}
+.noteRecDot{width:9px;height:9px;border-radius:50%;background:#dc2626;animation:noteRecPulse 1.4s ease-in-out infinite}
+.noteRecState[data-phase=paused] .noteRecDot{background:var(--muted);animation:none}
+.noteRecState[data-phase=finishing] .noteRecDot,.noteRecState[data-phase=refining] .noteRecDot,.noteRecState[data-phase=tidying] .noteRecDot,.noteRecState[data-phase=starting] .noteRecDot{background:var(--color-accent);animation:none}
+@keyframes noteRecPulse{0%,100%{opacity:1}50%{opacity:.35}}
+#noteRecBtn[data-active] {color:#dc2626}
 #noteStatus{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--color-neutral-900);color:#fff;padding:7px 14px;border-radius:999px;font-size:12.5px;box-shadow:var(--shadow-md);pointer-events:none;opacity:0;transition:opacity .2s}
 #noteStatus.show{opacity:1}
 #noteError{padding:40px;color:var(--muted);text-align:center}
@@ -43,10 +52,13 @@ body{display:grid;grid-template-rows:auto 1fr}
   <button type="button" id="noteBackBtn" title="Back (Alt+←)" aria-label="Back" disabled>&#8592;</button>
   <h1 id="noteTitle">Note</h1>
   <span id="noteSaveState" aria-live="polite"></span>
-  <button type="button" id="noteAiParaBtn" hidden>AI paragraphs</button>
-  <button type="button" id="noteTidyBtn" title="Rewrite the file the way the preview shows it: rejoined paragraphs, headings, bold labels" hidden>Tidy</button>
-  <button type="button" id="noteEditBtn" title="Switch between editing and the rendered note (Ctrl+E)" hidden>Edit</button>
-  <button type="button" id="noteObsidianBtn" title="Open this note in Obsidian">Open in Obsidian</button>
+  <button type="button" id="noteAiParaBtn" class="noteIconBtn noteAiBtn" aria-label="AI paragraphs" hidden><svg class="noteAiIdle" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M11 3l1.9 5.1L18 10l-5.1 1.9L11 17l-1.9-5.1L4 10l5.1-1.9z"/><path d="M18.5 15l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z"/></svg><svg class="noteAiStop" viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg><span class="noteAiStep"></span></button>
+  <button type="button" id="noteTidyBtn" class="noteIconBtn" title="Tidy: rewrite the file the way Reading shows it (rejoined paragraphs, headings, bold labels)" aria-label="Tidy" hidden><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20L15 9"/><path d="M13 7l4 4"/><path d="M17 3v3M15.5 4.5h3M20 9v2.5M18.75 10.25h2.5M8 4v2M7 5h2"/></svg></button>
+  <button type="button" id="noteFontBtn" class="noteFontBtn" aria-pressed="false" hidden>Mono</button>
+  <div id="noteModeSwitch" class="noteModeSwitch" role="group" aria-label="View (Ctrl+E switches between reading and editing)" hidden></div>
+  <span id="noteRecState" class="noteRecState" role="status" hidden><span class="noteRecDot" aria-hidden="true"></span><span id="noteRecTime">0:00</span></span>
+  <button type="button" id="noteRecBtn" class="noteIconBtn" title="Record &amp; transcribe, linked to this note (Ctrl+Shift+R)" aria-label="Record" hidden><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span id="noteRecLabel"></span></button>
+  <button type="button" id="noteObsidianBtn" class="noteIconBtn" title="Open this note in Obsidian" aria-label="Open in Obsidian"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l6.5 6-1.5 11.5L12 22l-5-2.5L5.5 8z"/><path d="M12 2l-1.5 9 1.5 11M10.5 11l7 -3M10.5 11L5.5 8"/></svg></button>
 </header>
 <main id="noteHost"></main>
 <div id="findBar" class="findBar" role="search" aria-label="Find in note" hidden>

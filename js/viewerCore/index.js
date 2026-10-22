@@ -45,6 +45,7 @@ export {
   centerViewerHorizontally,
   centerViewerOnOpen,
   getVisiblePage,
+  shellsInView,
 } from "./navigation.js";
 export { planOpenRecenter, planHorizontalRecenter } from "./openPolicy.js";
 export {

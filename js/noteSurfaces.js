@@ -3,10 +3,13 @@
  * - the note document (#noteDoc): a .md or .txt opened like a file, covering the viewer, and
  *   editable there; closing it shows whatever was underneath (a PDF or Home) exactly as it was.
  * - the side pane (#sidePane): a note next to the PDF, resizable, editable the same way.
+ * - split view (#splitNoteHost): a note (or a PDF) on the right, so any two open types sit
+ *   side by side. The split pane itself is owned by splitView.js.
  * Both save before they close; if that fails, closing needs a yes.
  */
 
-import { createNoteView, showSaveState } from "./noteView.js";
+import { createNoteView, showSaveState, wireNoteHeader } from "./noteView.js";
+import { canUseBundles, exportNoteBundle } from "./home/bundleActions.js";
 
 const SIDE_WIDTH_KEY = "pdfEditor.sidePaneWidth";
 const SIDE_MIN = 300;
@@ -69,9 +72,12 @@ export function wireSidePaneResizer(pane, handle, storageKey) {
  *   onOpenPdf: (pdfPath: string, page: number) => void,
  *   onSideOpen?: () => void,
  *   onDocContentChange?: () => void,   // the note document's visible content or mode changed
- *   onDocClosed?: () => void,
+ *   onDocShown?: (info: { path: string, name: string, handle: object|null, navigated: boolean }) => void,
+ *   onDocClosed?: (info: { dismissed: boolean }) => void,   // dismissed: its X / Esc, not another document replacing it
  *   onSideContentChange?: () => void,
  *   onSideClosed?: () => void,
+ *   onSplitContentChange?: () => void,  // the note in split view changed
+ *   onRetidy?: (view: object) => void,   // Re-tidy on a recorder transcript note
  * }} deps
  */
 export function createNoteSurfaces({
@@ -81,21 +87,31 @@ export function createNoteSurfaces({
   onOpenPdf,
   onSideOpen = () => {},
   onDocContentChange = () => {},
+  onDocShown = () => {},
   onDocClosed = () => {},
   onSideContentChange = () => {},
   onSideClosed = () => {},
+  onSplitContentChange = () => {},
+  onRetidy = null,
 }) {
   const canPop = Boolean(api.openNoteWindow);
   const canObsidian = Boolean(api.openInObsidian);
   let docView = null;
   let sideView = null;
+  let splitNoteView = null;
   let viewerScroll = { top: 0, left: 0 };
 
   const openExternal = (url) => (api.openExternalUrl ? api.openExternalUrl(url) : window.open(url, "_blank", "noopener"));
   const isMdPath = (p) => /\.(md|markdown)$/i.test(String(p || ""));
   const isNotePath = (p) => /\.(md|markdown|txt)$/i.test(String(p || ""));
+  const isTranscript = (view) => isMdPath(view?.path) && /^---\n[\s\S]{0,400}?^type:\s*transcript\s*$/m.test(String(view.liveText?.() || "").slice(0, 600));
 
-  function makeView(host, ids, outline, onContentChange) {
+  function syncRetidy(view, ids) {
+    const btn = $(ids.retidy);
+    if (btn) btn.hidden = !onRetidy || !view?.canWrite || !isTranscript(view);
+  }
+
+  function makeView(host, ids, outline, onContentChange, onPath = () => {}) {
     let view = null;
     view = createNoteView({
       host,
@@ -103,15 +119,18 @@ export function createNoteSurfaces({
       outline,
       editable: true,
       onState: (s) => {
-        showSaveState({ pill: $(ids.state), editBtn: $(ids.edit), tidyBtn: $(ids.tidy), aiBtn: $(ids.ai) }, s);
+        showSaveState({ pill: $(ids.state), modeSwitch: $(ids.modes), fontBtn: $(ids.font), tidyBtn: $(ids.tidy), aiBtn: $(ids.ai) }, s);
         $(ids.region).setAttribute("aria-label", `${s.kind === "txt" ? "Text file" : "Markdown note"}${ids.labelSuffix || ""}`);
+        syncRetidy(view, ids);
       },
       onContentChange,
       onTitle: (title) => {
         $(ids.title).textContent = title;
         if (ids.back) $(ids.back).disabled = !view?.canGoBack;
         $(ids.pop).hidden = !canPop || !isNotePath(view?.path);
-        $(ids.obsidian).hidden = !canObsidian || !isMdPath(view?.path);
+        syncRetidy(view, ids);
+        syncObsidianMenu();
+        onPath(view);
       },
       onOpenPdf,
       onOpenInNewWindow: canPop ? (notePath, subpath) => api.openNoteWindow(notePath, subpath) : null,
@@ -123,6 +142,36 @@ export function createNoteSurfaces({
 
   function popOut(view) {
     if (view?.path && canPop) api.openNoteWindow(view.path, "");
+  }
+
+  /** File › Open note in Obsidian: the note document if one is open, else the side note. */
+  function obsidianTarget() {
+    if (docView && isDocOpen() && isMdPath(docView.path)) return docView;
+    if (sideView && isSideOpen() && isMdPath(sideView.path)) return sideView;
+    if (splitNoteView && isSplitOpen() && isMdPath(splitNoteView.path)) return splitNoteView;
+    return null;
+  }
+
+  function syncObsidianMenu() {
+    const row = $("noteObsidianMenuBtn");
+    if (!row) return;
+    const target = canObsidian ? obsidianTarget() : null;
+    row.hidden = !target;
+    row.title = target ? `Open “${target.title}” in Obsidian` : "";
+    const bundleRow = $("noteBundleMenuBtn");
+    if (!bundleRow) return;
+    const note = canUseBundles() ? obsidianTarget() : null;
+    bundleRow.hidden = !note;
+    bundleRow.title = note ? `A zip with “${note.title}”, the notes and PDFs it links, and a page that opens in any browser` : "";
+  }
+
+  async function exportWithLinks(view) {
+    if (!view?.path || !(await flush(view))) return;
+    try {
+      await exportNoteBundle(view.path, { status });
+    } catch (error) {
+      status(`Couldn't export ${view.title}: ${error?.message || error}`);
+    }
   }
 
   function openInObsidian(view) {
@@ -143,11 +192,12 @@ export function createNoteSurfaces({
     title: "noteDocTitle",
     back: "noteDocBackBtn",
     pop: "noteDocPopBtn",
-    obsidian: "noteDocObsidianBtn",
     state: "noteDocSaveState",
-    edit: "noteDocEditBtn",
+    modes: "noteDocModeSwitch",
+    font: "noteDocFontBtn",
     tidy: "noteDocTidyBtn",
     ai: "noteDocAiParaBtn",
+    retidy: "noteDocRetidyBtn",
     region: "noteDoc",
   };
 
@@ -162,39 +212,72 @@ export function createNoteSurfaces({
     }
     $("noteDoc").hidden = false;
     document.body.classList.add("note-doc-open");
+    syncObsidianMenu();
   }
 
-  const docViewFor = () => (docView ||= makeView($("noteDocBody"), DOC_IDS, true, () => onDocContentChange()));
+  /** What the note document last reported as shown; a different path after that is in-note navigation. */
+  let docShownPath = null;
+  let docHandle = null;
+  let docOpening = false;
+
+  function docShown(navigated) {
+    if (!docView) return;
+    docShownPath = docView.path;
+    const name = docView.path ? String(docView.path).split(/[\\/]/).pop() : docView.title;
+    onDocShown({ path: docView.path, name, handle: docHandle, navigated });
+  }
+
+  const docViewFor = () =>
+    (docView ||= makeView($("noteDocBody"), DOC_IDS, true, () => onDocContentChange(), (view) => {
+      if (view && view === docView && !docOpening && isDocOpen() && view.path !== docShownPath) docShown(true);
+    }));
 
   async function openDoc(notePath, subpath = "") {
-    if (!(await docViewFor().open(notePath, subpath))) return;
+    docOpening = true;
+    try {
+      if (!(await docViewFor().open(notePath, subpath))) return;
+    } finally {
+      docOpening = false;
+    }
+    docHandle = null;
     showDoc();
+    docShown(false);
     docView.focus();
   }
 
   /** `handle`: a writable FileSystemFileHandle (browser), so edits save back to the file. */
   async function openDocText(text, name, { handle = null } = {}) {
-    if (!(await docViewFor().openText(text, name, { handle }))) return;
+    docOpening = true;
+    try {
+      if (!(await docViewFor().openText(text, name, { handle }))) return;
+    } finally {
+      docOpening = false;
+    }
+    docHandle = handle;
     showDoc();
+    docShown(false);
     docView.focus();
   }
 
-  /** Resolves false if it stayed open (unsaved edits the user chose to keep). */
-  async function closeDoc() {
+  /** Resolves false if it stayed open (unsaved edits the user chose to keep). `dismiss`: the user closed it. */
+  async function closeDoc({ dismiss = false } = {}) {
     if (!isDocOpen()) return true;
     const view = docView;
     if (!(await flush(view))) return false;
     if (docView !== view || !isDocOpen()) return true;
     view?.destroy();
     docView = null;
+    docShownPath = null;
+    docHandle = null;
     $("noteDoc").hidden = true;
     document.body.classList.remove("note-doc-open");
+    syncObsidianMenu();
     const viewer = $("viewer");
     requestAnimationFrame(() => {
       viewer.scrollTop = viewerScroll.top;
       viewer.scrollLeft = viewerScroll.left;
     });
-    onDocClosed();
+    onDocClosed({ dismissed: dismiss });
     return true;
   }
 
@@ -203,11 +286,12 @@ export function createNoteSurfaces({
   const SIDE_IDS = {
     title: "sidePaneTitle",
     pop: "sidePanePopBtn",
-    obsidian: "sidePaneObsidianBtn",
     state: "sidePaneSaveState",
-    edit: "sidePaneEditBtn",
+    modes: "sidePaneModeSwitch",
+    font: "sidePaneFontBtn",
     tidy: "sidePaneTidyBtn",
     ai: "sidePaneAiParaBtn",
+    retidy: "sidePaneRetidyBtn",
     region: "sidePane",
     labelSuffix: " beside the PDF",
   };
@@ -217,11 +301,12 @@ export function createNoteSurfaces({
   }
 
   async function openSide(notePath, subpath = "") {
+    if ((await onSideOpen()) === false) return;
     sideView ||= makeView($("sidePaneBody"), SIDE_IDS, false, () => onSideContentChange());
     if (!(await sideView.open(notePath, subpath)) && isSideOpen()) return;
-    onSideOpen();
     $("sidePane").hidden = false;
     document.body.classList.add("side-open");
+    syncObsidianMenu();
   }
 
   /** Resolves false if it stayed open (unsaved edits the user chose to keep). */
@@ -234,25 +319,85 @@ export function createNoteSurfaces({
     sideView = null;
     $("sidePane").hidden = true;
     if ($("splitPane")?.hidden !== false) document.body.classList.remove("side-open");
+    syncObsidianMenu();
     onSideClosed();
+    return true;
+  }
+
+  // ---------- note in split view ----------
+
+  const SPLIT_IDS = {
+    title: "splitNoteTitle",
+    pop: "splitNotePopBtn",
+    state: "splitNoteSaveState",
+    modes: "splitNoteModeSwitch",
+    font: "splitNoteFontBtn",
+    tidy: "splitNoteTidyBtn",
+    ai: "splitNoteAiParaBtn",
+    region: "splitPane",
+    labelSuffix: " in split view",
+  };
+
+  function isSplitOpen() {
+    return Boolean($("splitNoteHost") && !$("splitNoteHost").hidden && $("splitPane") && !$("splitPane").hidden);
+  }
+
+  const splitHost = () => $("splitNoteHost");
+
+  async function openSplit(notePath, subpath = "") {
+    const host = splitHost();
+    if (!host) return false;
+    splitNoteView ||= makeView(host, SPLIT_IDS, true, () => onSplitContentChange());
+    if (!(await splitNoteView.open(notePath, subpath))) return isSplitOpen();
+    host.hidden = false;
+    syncObsidianMenu();
+    return true;
+  }
+
+  async function openSplitText(text, name, { handle = null } = {}) {
+    const host = splitHost();
+    if (!host) return false;
+    splitNoteView ||= makeView(host, SPLIT_IDS, true, () => onSplitContentChange());
+    if (!(await splitNoteView.openText(text, name, { handle }))) return isSplitOpen();
+    host.hidden = false;
+    syncObsidianMenu();
+    return true;
+  }
+
+  /** Resolves false if it stayed open (unsaved edits the user chose to keep). */
+  async function closeSplit() {
+    if (!splitNoteView) {
+      const host = splitHost();
+      if (host) host.hidden = true;
+      return true;
+    }
+    const view = splitNoteView;
+    if (!(await flush(view))) return false;
+    if (splitNoteView !== view) return true;
+    view?.destroy();
+    splitNoteView = null;
+    const host = splitHost();
+    if (host) host.hidden = true;
+    syncObsidianMenu();
     return true;
   }
 
   // ---------- whichever note has focus (Ctrl+S, Ctrl+E, Ctrl+F) ----------
 
-  const viewOf = (which) => (which === "side" ? sideView : which === "doc" ? docView : null);
+  const viewOf = (which) => (which === "side" ? sideView : which === "split" ? splitNoteView : which === "doc" ? docView : null);
 
-  /** "side" / "doc" when keyboard focus is inside that note, else null. */
+  /** "side" / "doc" / "split" when keyboard focus is inside that note, else null. */
   function focusedNote() {
     const active = document.activeElement;
     if (isSideOpen() && sideView && $("sidePane").contains(active)) return "side";
+    if (isSplitOpen() && splitNoteView && $("splitPane").contains(active)) return "split";
     if (isDocOpen() && docView && $("noteDoc").contains(active)) return "doc";
     return null;
   }
 
   /** Every open note with unsaved edits saved; the first failure comes back with its title. */
   async function saveAll() {
-    for (const view of [docView, sideView]) {
+    for (const view of [docView, sideView, splitNoteView]) {
       if (!view?.dirty) continue;
       const res = await view.save();
       if (!res.ok) return { ...res, title: view.title };
@@ -263,26 +408,28 @@ export function createNoteSurfaces({
   // ---------- wiring ----------
 
   $("noteDocBackBtn").addEventListener("click", () => docView?.back());
-  $("noteDocCloseBtn").addEventListener("click", () => closeDoc());
-  $("noteDocEditBtn").addEventListener("click", () => docView?.toggleMode());
+  $("noteDocCloseBtn").addEventListener("click", () => closeDoc({ dismiss: true }));
+  wireNoteHeader({ modeSwitch: $("noteDocModeSwitch"), fontBtn: $("noteDocFontBtn") }, () => docView);
   $("noteDocTidyBtn").addEventListener("click", () => docView?.tidy());
   $("noteDocAiParaBtn").addEventListener("click", () => docView?.aiParagraphs());
   $("noteDocPopBtn").addEventListener("click", () => popOut(docView));
-  $("noteDocObsidianBtn").addEventListener("click", () => openInObsidian(docView));
+  $("noteDocRetidyBtn")?.addEventListener("click", () => docView && onRetidy?.(docView));
+  $("sidePaneRetidyBtn")?.addEventListener("click", () => sideView && onRetidy?.(sideView));
+  $("noteObsidianMenuBtn")?.addEventListener("click", () => openInObsidian(obsidianTarget()));
+  $("noteBundleMenuBtn")?.addEventListener("click", () => exportWithLinks(obsidianTarget()));
   $("noteDoc").addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !event.defaultPrevented) {
       event.preventDefault();
       // First Esc leaves the text box (so a stray Esc doesn't close the file mid-edit).
       if (docView?.editorFocused) $("noteDoc").focus({ preventScroll: true });
-      else closeDoc();
+      else closeDoc({ dismiss: true });
     }
   });
   $("sidePaneCloseBtn").addEventListener("click", () => closeSide());
-  $("sidePaneEditBtn").addEventListener("click", () => sideView?.toggleMode());
+  wireNoteHeader({ modeSwitch: $("sidePaneModeSwitch"), fontBtn: $("sidePaneFontBtn") }, () => sideView);
   $("sidePaneTidyBtn").addEventListener("click", () => sideView?.tidy());
   $("sidePaneAiParaBtn").addEventListener("click", () => sideView?.aiParagraphs());
   $("sidePanePopBtn").addEventListener("click", () => popOut(sideView));
-  $("sidePaneObsidianBtn").addEventListener("click", () => openInObsidian(sideView));
   $("sidePane").addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !event.defaultPrevented && event.target.id !== "sidePaneResizer") {
       event.preventDefault();
@@ -291,6 +438,10 @@ export function createNoteSurfaces({
     }
   });
   wireSidePaneResizer($("sidePane"), $("sidePaneResizer"), SIDE_WIDTH_KEY);
+  if ($("splitNoteModeSwitch")) wireNoteHeader({ modeSwitch: $("splitNoteModeSwitch"), fontBtn: $("splitNoteFontBtn") }, () => splitNoteView);
+  $("splitNoteTidyBtn")?.addEventListener("click", () => splitNoteView?.tidy());
+  $("splitNoteAiParaBtn")?.addEventListener("click", () => splitNoteView?.aiParagraphs());
+  $("splitNotePopBtn")?.addEventListener("click", () => popOut(splitNoteView));
 
   return {
     openDoc,
@@ -300,15 +451,21 @@ export function createNoteSurfaces({
     openSide,
     closeSide,
     isSideOpen,
+    openSplit,
+    openSplitText,
+    closeSplit,
+    isSplitOpen,
     focusedNote,
     saveAll,
-    /** Ctrl+S on a note ("doc" or "side"). */
+    /** The note view behind "doc", "side", or "split" (tests). */
+    view: viewOf,
+    /** Ctrl+S on a note ("doc", "side", or "split"). */
     save: (which) => viewOf(which)?.save({ manual: true }) || Promise.resolve({ ok: true }),
     toggleEdit: (which) => viewOf(which)?.toggleMode(),
     findProvider: (which) => viewOf(which)?.findProvider() || null,
     selectedText: (which) => viewOf(which)?.selectedText() || "",
     get anyDirty() {
-      return Boolean(docView?.dirty || sideView?.dirty);
+      return Boolean(docView?.dirty || sideView?.dirty || splitNoteView?.dirty);
     },
     /** Ctrl+S on the note document. */
     saveDoc: () => (docView ? docView.save({ manual: true }) : Promise.resolve({ ok: true })),

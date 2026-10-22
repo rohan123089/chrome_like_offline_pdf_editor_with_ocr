@@ -175,6 +175,8 @@ const WIRED_BUTTON_IDS = [
   "aiBtn",
   "accountBtn",
   "libraryBtn",
+  "newTabBtn",
+  "newWindowBtn",
   "boardToolbarBtn",
   "newBoardBtn",
   "sidebarToggle",
@@ -298,6 +300,8 @@ await test("inventory: editor HTML reachable", async () => {
   assert(html.includes('id="driveTab"'));
   assert(html.includes('id="recentTab"'));
   assert(html.includes('id="recentSidebarList"'));
+  assert(html.includes('id="newTabBtn"'));
+  assert(html.includes('id="newWindowBtn"'));
 });
 
 await test("inventory: app.js wires required buttons", async () => {

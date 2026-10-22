@@ -1,18 +1,31 @@
 /**
- * LRU cache for rendered PDF tiles (RGBA buffers / ImageBitmap-ready payloads).
+ * LRU cache for rendered PDF tiles and whole pages (RGBA buffers or ImageBitmaps), bounded by
+ * entry count and by pixel bytes. Evicted ImageBitmaps are closed.
  */
 
 /**
- * @typedef {{ key: string, width: number, height: number, data: ArrayBuffer|Uint8ClampedArray, page?: number, gen?: number }} TileEntry
+ * @typedef {{ key: string, width: number, height: number, data?: ArrayBuffer|Uint8ClampedArray, bitmap?: ImageBitmap, page?: number, gen?: number }} TileEntry
  */
 
+const entryBytes = (e) => Math.max(0, (Number(e?.width) || 0) * (Number(e?.height) || 0) * 4);
+
+function release(entry) {
+  try {
+    entry?.bitmap?.close?.();
+  } catch {
+    /* already closed */
+  }
+}
+
 /**
- * @param {{ maxEntries?: number }} [opts]
+ * @param {{ maxEntries?: number, maxBytes?: number }} [opts]
  */
 export function createTileCache(opts = {}) {
   const maxEntries = Math.max(1, Number(opts.maxEntries) || 192);
+  const maxBytes = Math.max(1, Number(opts.maxBytes) || Infinity);
   /** @type {Map<string, TileEntry>} */
   const map = new Map();
+  let bytes = 0;
 
   function touch(key) {
     const entry = map.get(key);
@@ -22,11 +35,21 @@ export function createTileCache(opts = {}) {
     return entry;
   }
 
+  function drop(key) {
+    const entry = map.get(key);
+    if (!entry) return false;
+    map.delete(key);
+    bytes -= entryBytes(entry);
+    release(entry);
+    return true;
+  }
+
   function evictIfNeeded() {
-    while (map.size > maxEntries) {
+    // The newest entry always stays, even if it alone is over budget.
+    while (map.size > 1 && (map.size > maxEntries || bytes > maxBytes)) {
       const oldest = map.keys().next().value;
       if (oldest == null) break;
-      map.delete(oldest);
+      drop(oldest);
     }
   }
 
@@ -36,6 +59,9 @@ export function createTileCache(opts = {}) {
     },
     get size() {
       return map.size;
+    },
+    get bytes() {
+      return bytes;
     },
     has(key) {
       return map.has(String(key));
@@ -49,16 +75,25 @@ export function createTileCache(opts = {}) {
      */
     set(key, value) {
       const k = String(key);
-      if (map.has(k)) map.delete(k);
-      map.set(k, { ...value, key: k });
+      const prior = map.get(k);
+      if (prior) {
+        map.delete(k);
+        bytes -= entryBytes(prior);
+        if (prior.bitmap && prior.bitmap !== value?.bitmap) release(prior);
+      }
+      const entry = { ...value, key: k };
+      map.set(k, entry);
+      bytes += entryBytes(entry);
       evictIfNeeded();
       return map.get(k);
     },
     delete(key) {
-      return map.delete(String(key));
+      return drop(String(key));
     },
     clear() {
+      for (const entry of map.values()) release(entry);
       map.clear();
+      bytes = 0;
     },
     /** Drop entries whose key does not match the current zoom/dpr quanta. */
     clearExceptScale(zoom, dpr) {
@@ -66,11 +101,7 @@ export function createTileCache(opts = {}) {
       const d = String(dpr);
       for (const key of [...map.keys()]) {
         const parts = key.split(":");
-        if (parts.length < 5) {
-          map.delete(key);
-          continue;
-        }
-        if (parts[3] !== z || parts[4] !== d) map.delete(key);
+        if (parts.length < 5 || parts[3] !== z || parts[4] !== d) drop(key);
       }
     },
     /**
@@ -83,22 +114,18 @@ export function createTileCache(opts = {}) {
       const keep = Math.max(1, Number(keepRungs) || 3);
       for (const key of [...map.keys()]) {
         const parts = key.split(":");
-        if (parts.length < 5) {
-          map.delete(key);
-          continue;
-        }
-        if (parts[4] !== d) {
-          map.delete(key);
+        if (parts.length < 5 || parts[4] !== d) {
+          drop(key);
           continue;
         }
         const kz = Number(parts[3]);
         if (!Number.isFinite(kz) || !Number.isFinite(z)) {
-          map.delete(key);
+          drop(key);
           continue;
         }
         const ratio = kz > z ? kz / z : z / kz;
         // √2 ^ keep ≈ how far we retain
-        if (ratio > Math.pow(Math.SQRT2, keep) + 0.01) map.delete(key);
+        if (ratio > Math.pow(Math.SQRT2, keep) + 0.01) drop(key);
       }
     },
     /**

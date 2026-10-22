@@ -39,12 +39,14 @@ function buildInputs() {
   return [...new Set([...pkg.build.files.map((glob) => glob.split("/")[0]), ...extra])].map((p) => path.join(ROOT, p));
 }
 
-/** vendor/syncthing is git-ignored, so fetch it (pinned, checksum-verified) before packaging. */
+/** vendor/ is git-ignored, so fetch its pinned, checksum-verified binaries before packaging. */
 function ensureVendor() {
-  const result = spawnSync(process.execPath, [path.join(__dirname, "fetch-syncthing.cjs")], { cwd: ROOT, stdio: "inherit" });
-  if (result.status !== 0) {
-    console.error("Couldn't fetch Syncthing; the build would ship without sync.");
-    process.exit(1);
+  for (const [script, what] of [["fetch-syncthing.cjs", "Syncthing; the build would ship without sync"], ["sync-whisper.cjs", "whisper.cpp; the build would ship without the recorder"]]) {
+    const result = spawnSync(process.execPath, [path.join(__dirname, script)], { cwd: ROOT, stdio: "inherit" });
+    if (result.status !== 0) {
+      console.error(`Couldn't fetch ${what}.`);
+      process.exit(1);
+    }
   }
 }
 

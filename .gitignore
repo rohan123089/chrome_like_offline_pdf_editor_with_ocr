@@ -3,6 +3,7 @@ dist/
 www/
 vendor/
 *.log
+tests/.perf-bench-*.json
 .DS_Store
 Thumbs.db
 .env

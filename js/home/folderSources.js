@@ -46,6 +46,13 @@ function readRoots() {
 
 function writeRoots(list) {
   localStorage.setItem(ROOTS_KEY, JSON.stringify(list));
+  shareRootsWithAiAccess(list);
+}
+
+/** AI Access (main process) may use the pinned folders; it can't read this window's storage. */
+export function shareRootsWithAiAccess(list = readRoots()) {
+  const paths = list.filter((r) => r.kind === "electron" && r.path).map((r) => r.path);
+  electron()?.mcpSetHomeRoots?.(paths)?.catch?.(() => {});
 }
 
 /** @returns {{ id: string, name: string, kind: "electron"|"handle", path?: string, addedAt: string }[]} */
@@ -88,6 +95,17 @@ function normalizeWinPath(p) {
   return String(p || "").replace(/[\\/]+$/, "").replace(/\//g, "\\").toLowerCase();
 }
 
+/** Pin a desktop folder by path (desktop app only); returns the existing root when it's already pinned. */
+export function addRootPath(folderPath) {
+  const roots = readRoots();
+  const existing = roots.find((r) => r.kind === "electron" && normalizeWinPath(r.path) === normalizeWinPath(folderPath));
+  if (existing) return existing;
+  const name = folderPath.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || folderPath;
+  const root = { id: makeId(), name, kind: "electron", path: folderPath, addedAt: new Date().toISOString() };
+  writeRoots([...roots, root]);
+  return root;
+}
+
 /**
  * Ask for a folder and pin it. Returns the (possibly already pinned) root,
  * or null when the picker was cancelled.
@@ -97,12 +115,7 @@ export async function addRoot() {
   if (hasElectronFolders()) {
     const picked = await electron().pickFolder();
     if (!picked) return null;
-    const existing = roots.find((r) => r.kind === "electron" && normalizeWinPath(r.path) === normalizeWinPath(picked));
-    if (existing) return existing;
-    const name = picked.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || picked;
-    const root = { id: makeId(), name, kind: "electron", path: picked, addedAt: new Date().toISOString() };
-    writeRoots([...roots, root]);
-    return root;
+    return addRootPath(picked);
   }
   if (typeof window.showDirectoryPicker !== "function") {
     throw new Error("This browser can't open folders. Use the desktop app or Chrome/Edge.");
@@ -349,13 +362,13 @@ export class FileExistsError extends Error {
 }
 
 /**
- * Save a PDF downloaded from Drive into its place in a pinned folder. Never
+ * Save a new PDF (downloaded from Drive) or Markdown note into a pinned folder. Never
  * overwrites: an existing file throws FileExistsError. Missing subfolders are
  * created. Browser folders need write permission (asked once).
  */
 export async function writeNewRootFile(root, rel, bytes) {
-  if (!/\.pdf$/i.test(rel) || rel.split("/").some((p) => !p || p === "." || p === "..")) {
-    throw new Error("Only PDFs can be saved into a folder.");
+  if (!/\.(pdf|md)$/i.test(rel) || rel.split("/").some((p) => !p || p === "." || p === "..")) {
+    throw new Error("Only PDFs and Markdown notes can be saved into a folder.");
   }
   if (root.kind === "electron") {
     if (!electron()?.writeNewFileInFolder) throw new Error("Update the desktop app to download into folders.");

@@ -4,6 +4,11 @@
  * Annotations remain on the HTML overlay in CSS-pt page space; this backend only
  * paints raster tiles beneath `.overlay`. Default app path stays pdf.js until
  * featureFlags.pdfiumViewer (and Electron wiring) turn this on.
+ *
+ * A page whose pixels fit `wholePageMaxPixels` is one render; bigger ones (high zoom) are
+ * tiles. Either way a page appears in one step: fresh pixels stay hidden over whatever was
+ * there (preview, old-zoom tiles) until every visible part has landed, or `revealTimeoutMs`
+ * passes.
  */
 
 import { createViewerHost } from "../host.js";
@@ -16,6 +21,8 @@ import {
 import {
   TILE_SIZE,
   tilesForVisiblePage,
+  wholePageRequest,
+  pageDevicePixels,
   quantizeScale,
   deviceScale,
   normalizeRotation,
@@ -34,6 +41,9 @@ const DEFAULT_WORKER_URL = new URL("./pdfium/pdfiumWorker.js", import.meta.url);
  *   dpr?: () => number,
  *   tileSize?: number,
  *   cacheEntries?: number,
+ *   cacheBytes?: number,
+ *   wholePageMaxPixels?: number,
+ *   revealTimeoutMs?: number,
  * }} [opts]
  * @returns {import("../backend.js").ViewerBackend & {
  *   renderVisibleTiles: (opts?: object) => Promise<void>,
@@ -51,6 +61,9 @@ export function createPdfiumWasmBackend(opts = {}) {
       : () => (typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1);
   const tileSize = Math.max(64, Number(opts.tileSize) || TILE_SIZE);
   const wasmUrl = opts.wasmUrl || DEFAULT_WASM_URL;
+  const wholePageMaxPixels = opts.wholePageMaxPixels != null ? Math.max(0, Number(opts.wholePageMaxPixels) || 0) : 8_000_000;
+  const revealTimeoutMs = Math.max(0, Number(opts.revealTimeoutMs ?? 250));
+  const wantBitmap = typeof createImageBitmap === "function";
 
   /** @type {Worker|null} */
   let worker = null;
@@ -66,7 +79,25 @@ export function createPdfiumWasmBackend(opts = {}) {
   let destroyed = false;
   let ready = false;
 
-  const cache = createTileCache({ maxEntries: opts.cacheEntries || 384 });
+  const cache = createTileCache({ maxEntries: opts.cacheEntries || 384, maxBytes: opts.cacheBytes || 256 * 1024 * 1024 });
+  /** Bumped when the document's pages change, so renders of the old pages are never kept. */
+  let docSerial = 0;
+
+  function keepRendered(req, result, gen) {
+    if (!(result?.data || result?.bitmap) || result.fromCache) return;
+    if (req._doc !== docSerial || req.rotation !== paintedRotation) {
+      result.bitmap?.close?.();
+      return;
+    }
+    cache.set(req.key, {
+      width: result.width,
+      height: result.height,
+      data: result.data,
+      bitmap: result.bitmap,
+      page: req.page,
+      gen,
+    });
+  }
 
   const scheduler = createTileScheduler({
     // Queue depth >1 overlaps decode/blit with the next RPC while one tile renders.
@@ -74,17 +105,11 @@ export function createPdfiumWasmBackend(opts = {}) {
     renderTile: (req, gen) => renderTileViaWorker(req, gen),
     onTile: (req, result, gen) => {
       if (gen !== scheduler.getGeneration()) return;
-      if (result?.data && !result.fromCache) {
-        cache.set(req.key, {
-          width: result.width,
-          height: result.height,
-          data: result.data,
-          page: req.page,
-          gen,
-        });
-      }
       blitTileToShell(req, result);
+      keepRendered(req, result, gen);
     },
+    // Scrolled past before it landed: the render is still good next time this page shows.
+    onStale: (req, result, gen) => keepRendered(req, result, gen),
   });
 
   function assertAlive() {
@@ -178,6 +203,7 @@ export function createPdfiumWasmBackend(opts = {}) {
       width: p.width,
       height: p.height,
     }));
+    docSerial += 1;
     cache.clear();
     neededByPage.clear();
     scheduler.bumpGeneration("open");
@@ -192,6 +218,7 @@ export function createPdfiumWasmBackend(opts = {}) {
     assertAlive();
     scheduler.cancelPending();
     scheduler.bumpGeneration("reopen");
+    docSerial += 1;
     cache.clear();
     neededByPage.clear();
     if (worker && ready) {
@@ -211,6 +238,7 @@ export function createPdfiumWasmBackend(opts = {}) {
         : data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
     const result = await rpc("open", { data: bytes, password: args.password }, [bytes]);
     baseSizes = (result?.pages || []).map((p) => ({ page: p.page, width: p.width, height: p.height }));
+    docSerial += 1;
     cache.clear();
     scheduler.bumpGeneration("reopen");
   }
@@ -223,6 +251,7 @@ export function createPdfiumWasmBackend(opts = {}) {
 
   async function close() {
     scheduler.cancelPending();
+    docSerial += 1;
     cache.clear();
     neededByPage.clear();
     clearAllTileLayers();
@@ -328,12 +357,14 @@ export function createPdfiumWasmBackend(opts = {}) {
       }
     }
     shell.querySelector(".pagePlaceholder")?.remove();
-    // Remove legacy full-page pdf.js canvas if present so tiles show through
-    shell.querySelector("canvas.pdfCanvas")?.remove();
+    // A full-page preview canvas (sidebar thumb / low-res pass) stays underneath until the
+    // page's own pixels are complete; the tile layer paints above it.
     return layer;
   }
 
   function clearAllTileLayers() {
+    for (const id of revealTimers.values()) clearTimeout(id);
+    revealTimers.clear();
     const root = host.pagesEl || (typeof document !== "undefined" ? document : null);
     if (!root?.querySelectorAll) return;
     for (const layer of root.querySelectorAll(".pdfTileLayer")) {
@@ -341,8 +372,14 @@ export function createPdfiumWasmBackend(opts = {}) {
     }
   }
 
-  /** @type {Map<number, { zoom: number, keys: Set<string> }>} */
+  /**
+   * What each page needs on screen at the current zoom: `keys` (visible tiles plus a margin)
+   * and `visibleKeys` (the tiles actually in view, which decide when the page is complete).
+   * @type {Map<number, { zoom: number, keys: Set<string>, visibleKeys: Set<string>, whole: boolean }>}
+   */
   const neededByPage = new Map();
+  /** page → pending fallback reveal. @type {Map<number, ReturnType<typeof setTimeout>>} */
+  const revealTimers = new Map();
 
   function sameZoom(a, b) {
     return Math.abs(Number(a) - Number(b)) < 1e-6;
@@ -411,16 +448,69 @@ export function createPdfiumWasmBackend(opts = {}) {
     for (const canvas of [...stale]) canvas.remove();
   }
 
+  function freshKeysIn(layer) {
+    const present = new Set();
+    for (const el of layer.querySelectorAll("canvas[data-tile-key]")) {
+      if (el.dataset.stale !== "1") present.add(el.getAttribute("data-tile-key"));
+    }
+    return present;
+  }
+
+  /** Show every held-back canvas of a page at once; tidy stand-ins if the page is complete. */
+  function revealPage(page, complete) {
+    const pending = revealTimers.get(page);
+    if (pending) clearTimeout(pending);
+    revealTimers.delete(page);
+    const shell = host.getShell?.(page);
+    const layer = shell?.querySelector?.(".pdfTileLayer");
+    if (!layer) return;
+    let shown = 0;
+    for (const canvas of layer.querySelectorAll("canvas[data-tile-key]")) {
+      if (canvas.style.visibility !== "hidden" || canvas.dataset.stale === "1") continue;
+      canvas.style.visibility = "";
+      shown += 1;
+    }
+    if (complete) {
+      maybeClearStaleTiles(page, layer);
+      // A whole-page bitmap covers everything; the blurry stand-in underneath can go.
+      if (neededByPage.get(page)?.whole) shell.querySelector("canvas.pdfCanvas")?.remove();
+    }
+    if (!shown && !complete) return;
+    shell.dataset.renderQuality = "full";
+    emitPaint({ reason: "pageRevealed", page, complete: Boolean(complete) });
+  }
+
+  /** After pixels land: reveal the page if every visible part is here, else wait a little. */
+  function settlePage(page, layer) {
+    const need = neededByPage.get(page);
+    const present = freshKeysIn(layer);
+    const complete = !need || [...need.visibleKeys].every((key) => present.has(key));
+    if (complete) {
+      revealPage(page, true);
+      return;
+    }
+    if (!revealTimers.has(page)) {
+      revealTimers.set(
+        page,
+        setTimeout(() => {
+          revealTimers.delete(page);
+          revealPage(page, false);
+        }, revealTimeoutMs),
+      );
+    }
+  }
+
   /**
    * @param {object} req
    * @param {object} result
    */
   function blitTileToShell(req, result) {
-    if (!result?.data) return;
+    if (!result?.data && !result?.bitmap) return;
     const shell = host.getShell?.(req.page);
     if (!shell) return;
     const layer = ensureTileLayer(shell);
     const key = req.key;
+    const zoomKey = String(quantizeScale(req.zoom ?? transform.scale));
     let canvas = null;
     for (const el of layer.querySelectorAll("canvas[data-tile-key]")) {
       if (el.getAttribute("data-tile-key") === key) {
@@ -428,12 +518,17 @@ export function createPdfiumWasmBackend(opts = {}) {
         break;
       }
     }
+    // Same key, same document, already sharp: these exact pixels are on screen.
+    if (canvas && canvas.dataset.stale !== "1" && canvas.dataset.doc === String(docSerial) && canvas.dataset.zoom === zoomKey) {
+      settlePage(req.page, layer);
+      return;
+    }
+    const isNew = !canvas;
     if (!canvas) {
       canvas = document.createElement("canvas");
       canvas.setAttribute("data-tile-key", key);
       canvas.style.position = "absolute";
       canvas.style.pointerEvents = "none";
-      layer.append(canvas);
     }
     const dpr = req.dpr || 1;
     const left = req.cssLeft || 0;
@@ -442,7 +537,8 @@ export function createPdfiumWasmBackend(opts = {}) {
     const height = req.cssHeight || result.height / dpr;
     canvas.width = result.width;
     canvas.height = result.height;
-    canvas.dataset.zoom = String(quantizeScale(req.zoom ?? transform.scale));
+    canvas.dataset.zoom = zoomKey;
+    canvas.dataset.doc = String(docSerial);
     canvas.dataset.baseLeft = String(left);
     canvas.dataset.baseTop = String(top);
     canvas.dataset.baseWidth = String(width);
@@ -451,12 +547,20 @@ export function createPdfiumWasmBackend(opts = {}) {
     canvas.style.opacity = "1";
     canvas.style.zIndex = "1";
     delete canvas.dataset.stale;
+    // Held back until the rest of the page is here (see settlePage).
+    if (isNew || canvas.style.visibility === "hidden") canvas.style.visibility = "hidden";
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    const clamped = new Uint8ClampedArray(result.data);
-    ctx.putImageData(new ImageData(clamped, result.width, result.height), 0, 0);
-    maybeClearStaleTiles(req.page, layer);
-    shell.dataset.renderQuality = "full";
+    try {
+      if (result.bitmap) ctx.drawImage(result.bitmap, 0, 0);
+      else ctx.putImageData(new ImageData(new Uint8ClampedArray(result.data), result.width, result.height), 0, 0);
+    } catch {
+      // The cache closed this bitmap (evicted) before it was drawn; the next pass re-renders it.
+      cache.delete(key);
+      return;
+    }
+    if (isNew) layer.append(canvas);
+    settlePage(req.page, layer);
   }
 
   /**
@@ -467,7 +571,7 @@ export function createPdfiumWasmBackend(opts = {}) {
     // Exact key only: a tile at another zoom with the same tileX/tileY covers a
     // different page region and must never stand in for this one.
     const cached = cache.get(req.key);
-    if (cached?.data) {
+    if (cached?.data || cached?.bitmap) {
       return {
         ...cached,
         page: req.page,
@@ -494,11 +598,29 @@ export function createPdfiumWasmBackend(opts = {}) {
       pageWidthPts: req.pageWidthPts,
       pageHeightPts: req.pageHeightPts,
       rotation: req.rotation || 0,
+      wantBitmap,
       gen,
     });
   }
 
   let paintedRotation = 0;
+
+  /**
+   * The whole page at `scale` device px per point, straight from the worker (no tile cache,
+   * no DOM). For low-res previews the caller keeps.
+   * @returns {Promise<{ width: number, height: number, bitmap?: ImageBitmap, data?: ArrayBuffer } | null>}
+   */
+  async function renderPageImage({ page, scale }) {
+    assertAlive();
+    if (!findBase(page)) return null;
+    const serial = docSerial;
+    const result = await rpc("renderPage", { page, scale, rotation: normalizeRotation(getRotation()), wantBitmap });
+    if (serial !== docSerial) {
+      result?.bitmap?.close?.();
+      return null;
+    }
+    return result;
+  }
 
   /**
    * Visible-tile paint entry (also used as paint API).
@@ -543,11 +665,13 @@ export function createPdfiumWasmBackend(opts = {}) {
           })()
         : null);
 
+    const explicit = Array.isArray(req.pages) && req.pages.length > 0;
     const requests = [];
     for (const page of pages) {
       const base = getBasePageSize(page);
       if (!base) continue;
       const shell = host.getShell?.(page);
+      const whole = pageDevicePixels(base.width, base.height, zoom, dpr) <= wholePageMaxPixels;
       let visibleCss = null;
       if (shell && viewerRect && shell.getBoundingClientRect) {
         const sr = shell.getBoundingClientRect();
@@ -557,31 +681,36 @@ export function createPdfiumWasmBackend(opts = {}) {
         const bottom = Math.min(sr.height, viewerRect.bottom - sr.top);
         if (right > left && bottom > top) {
           visibleCss = { left, top, right, bottom };
-        } else {
-          continue; // page not intersecting viewport
+        } else if (!(whole && explicit)) {
+          // Off-screen: tiles wait until it scrolls in; a page the caller asked for by name
+          // (the next one down) is rendered whole ahead of time.
+          continue;
         }
       }
-      const tiles = tilesForVisiblePage({
-        page,
-        pageWidthPts: base.width,
-        pageHeightPts: base.height,
-        zoom,
-        dpr,
-        visibleCss,
-        tileSize,
-        padTiles: 1,
-      });
+      let tiles;
+      let visibleKeys;
+      if (whole) {
+        tiles = [wholePageRequest({ page, pageWidthPts: base.width, pageHeightPts: base.height, zoom, dpr })];
+        visibleKeys = new Set([tiles[0].key]);
+      } else {
+        const tileOpts = { page, pageWidthPts: base.width, pageHeightPts: base.height, zoom, dpr, visibleCss, tileSize };
+        tiles = tilesForVisiblePage({ ...tileOpts, padTiles: 1 });
+        visibleKeys = new Set(tilesForVisiblePage({ ...tileOpts, padTiles: 0 }).map((t) => t.key));
+      }
       if (!tiles.length) continue;
       neededByPage.set(page, {
         zoom: quantizeScale(zoom),
         keys: new Set(tiles.map((t) => t.key)),
+        visibleKeys,
+        whole,
       });
       const existingLayer = shell?.querySelector?.(".pdfTileLayer");
       if (existingLayer) retileLayerForZoom(existingLayer, zoom);
       for (const t of tiles) {
         t.rotation = rotation;
+        t._doc = docSerial;
         const hit = cache.get(t.key);
-        if (hit?.data) {
+        if (hit?.data || hit?.bitmap) {
           blitTileToShell(t, hit);
           continue;
         }
@@ -634,7 +763,10 @@ export function createPdfiumWasmBackend(opts = {}) {
     if (destroyed) return;
     paintListeners.clear();
     scheduler.destroy();
+    docSerial += 1;
     cache.clear();
+    for (const id of revealTimers.values()) clearTimeout(id);
+    revealTimers.clear();
     // rpc() refuses once destroyed, so ask the worker to free the document first (bounded wait).
     if (worker) {
       try {
@@ -677,6 +809,9 @@ export function createPdfiumWasmBackend(opts = {}) {
     destroy,
     renderVisibleTiles,
     paintVisible,
+    renderPageImage,
+    /** Page renders queued or running (background work should wait its turn). */
+    isBusy: () => scheduler.pendingCount + scheduler.activeCount > 0,
     getBasePageSizes,
     getWorker: () => worker,
     // expose math helpers for tests / Electron wiring

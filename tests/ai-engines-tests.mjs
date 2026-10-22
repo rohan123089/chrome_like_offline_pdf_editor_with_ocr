@@ -346,6 +346,22 @@ await test("run: engine error prefers a downloaded built-in model", async () => 
   assert.equal(res.text, "- built-in summary");
 });
 
+await test("run: the student's instructions reach the questions prompt", async () => {
+  const pages = [{ page: 1, text: "Osmosis moves water across a semipermeable membrane. Diffusion moves solutes down a gradient." }];
+  const reply = JSON.stringify({ questions: [{ type: "short", prompt: "What is osmosis?", answer: "Water movement", choices: [], sourcePage: 1, sourceText: "Osmosis moves water" }] });
+  const fake = fakeEngine({ reply });
+  await runAiAction({ action: "questions", engine: "auto", pages, count: 1, instructions: "Clinical vignettes, \"Step 1\" style", deps: deps({ engine: fake.engine }) });
+  assert.ok(fake.calls[0].system.includes("Clinical vignettes, 'Step 1' style"), fake.calls[0].system);
+  const plain = fakeEngine({ reply });
+  await runAiAction({ action: "questions", engine: "auto", pages, count: 1, deps: deps({ engine: plain.engine }) });
+  assert.ok(!/student's instructions/.test(plain.calls[0].system), "no instructions line when none given");
+});
+
+await test("run: Quick says it can't follow written instructions", async () => {
+  const res = await runAiAction({ action: "questions", engine: "basic", text: "Mitosis produces two identical daughter cells. Meiosis produces gametes.", count: 2, instructions: "make them hard" });
+  assert.ok(/can't follow written instructions/.test(res.note || ""), res.note);
+});
+
 await test("run: a questions reply with nothing usable falls back to Quick, not raw text", async () => {
   const fake = fakeEngine({ reply: "<html>oops</html>" });
   const res = await runAiAction({ action: "questions", engine: "auto", pages: makePages(2, 8), order: 1, count: 3, deps: deps({ engine: fake.engine }) });

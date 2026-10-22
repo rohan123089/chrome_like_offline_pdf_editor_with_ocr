@@ -3,8 +3,9 @@
  * Ctrl+F and the note editor against the real Electron app:
  *   PDF: Ctrl+F finds text on two pages, draws boxes on the page, Enter moves to the next hit.
  *   .txt: opens editable, autosaves with its CRLF line endings, Ctrl+F marks hits in the editor.
- *   .md: renders, Ctrl+F highlights the rendered text, Ctrl+E edits, Ctrl+S saves, and an
- *        outside change while editing is a conflict (never overwritten).
+ *   .md: renders, Ctrl+F highlights the rendered text, Ctrl+E edits in Live (CodeMirror), Word
+ *        hides the Markdown and Source shows it without changing the text, the Bold button and
+ *        Ctrl+Z work, Ctrl+S saves, and an outside change while editing is a conflict.
  *   Side pane: Ctrl+F / Ctrl+E / autosave inside it, and closing it saves pending edits.
  *   Pop-out window: Ctrl+F / Ctrl+E / Ctrl+S; with the same file open in the main window, a save
  *        in one quietly reloads the other, edits in both are a conflict, and closing saves first.
@@ -120,6 +121,16 @@ const KEY = `
     await frames(3);
   };
   const enter = (shiftKey = false) => document.getElementById("findInput").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey, bubbles: true, cancelable: true }));
+  const until = async (fn, ms = 8000) => { const end = Date.now() + ms; while (!fn() && Date.now() < end) await new Promise((r) => setTimeout(r, 20)); return fn(); };
+  const noteViewOf = (which) => (window.__noteWindow ? window.__noteWindow.view : window.__pdfEditorDebug.noteView(which));
+  const cmText = (which) => noteViewOf(which)?.mdEditor?.getText() ?? null;
+  const cmAppend = (which, text) => {
+    const v = noteViewOf(which).mdEditor.view;
+    v.focus();
+    const end = v.state.doc.length;
+    v.dispatch({ changes: { from: end, insert: text }, selection: { anchor: end + text.length }, userEvent: "input.type" });
+  };
+  const pressed = (id) => document.querySelector("#" + id + " [aria-pressed='true']")?.dataset.mode || "";
 `;
 
 /** Where "cortisol" on page 1 is, as fractions of the page (x from the left, baseline from the top). */
@@ -231,10 +242,27 @@ async function main() {
     const txt = await waitEval(cdp, `(() => {
       const ta = document.querySelector("#noteDocBody .noteEditorText");
       if (document.getElementById("noteDoc").hidden || !ta) return null;
-      return { value: ta.value, editing: document.querySelector("#noteDocBody .noteView").classList.contains("editing"), title: document.getElementById("noteDocTitle").textContent, editBtnHidden: document.getElementById("noteDocEditBtn").hidden };
+      const view = document.querySelector("#noteDocBody .noteView");
+      return {
+        value: ta.value, editing: view.classList.contains("editing"), title: document.getElementById("noteDocTitle").textContent,
+        switchHidden: document.getElementById("noteDocModeSwitch").hidden, fontBtn: !document.getElementById("noteDocFontBtn").hidden,
+        font: getComputedStyle(ta).fontFamily,
+      };
     })()`, "the .txt open in the editor", 20000);
-    check(txt.editing && txt.value === "first line\nsecond line mentions cortisol\nthird line cortisol\n" && txt.title === "plain.txt" && txt.editBtnHidden,
+    check(txt.editing && txt.value === "first line\nsecond line mentions cortisol\nthird line cortisol\n" && txt.title === "plain.txt" && txt.switchHidden,
       "a .txt opens straight into the editor", JSON.stringify(txt));
+    const txtFont = await cdp.evaluate(`(async () => {
+      ${KEY}
+      const ta = document.querySelector("#noteDocBody .noteEditorText");
+      document.getElementById("noteDocFontBtn").click();
+      await frames(2);
+      const mono = getComputedStyle(ta).fontFamily;
+      document.getElementById("noteDocFontBtn").click();
+      await frames(2);
+      return { mono, back: getComputedStyle(ta).fontFamily, saved: localStorage.getItem("noteView.txtFont") };
+    })()`);
+    check(txt.fontBtn && !/mono|consolas/i.test(txt.font) && /mono|consolas/i.test(txtFont.mono) && txtFont.back === txt.font && txtFont.saved === "sans",
+      "a .txt reads in a proportional font, with a Mono toggle", JSON.stringify({ txt, txtFont }));
     const txtFind = await cdp.evaluate(`(async () => {
       ${KEY}
       const ta = document.querySelector("#noteDocBody .noteEditorText");
@@ -271,36 +299,69 @@ async function main() {
       const hl = CSS.highlights.get("find-hit");
       const across = await (async () => { await typeFind("adrenal gland"); return document.getElementById("findCount").textContent; })();
       await typeFind("cortisol");
-      return { count, ranges: hl ? hl.size : -1, across, editBtn: document.getElementById("noteDocEditBtn").textContent };
+      return {
+        count, ranges: hl ? hl.size : -1, across, modes: [...document.querySelectorAll("#noteDocModeSwitch [data-mode]")].map((b) => b.textContent).join("|"), pressed: pressed("noteDocModeSwitch"),
+        readingIcons: !document.getElementById("noteDocTidyBtn").hidden || !document.getElementById("noteDocAiParaBtn").hidden,
+        obsidianRow: document.getElementById("noteObsidianMenuBtn")?.hidden === false,
+      };
     })()`);
     check(mdFind.count === "1/2" && mdFind.ranges === 2, "Ctrl+F highlights hits in the rendered note", JSON.stringify(mdFind));
     check(mdFind.across === "1/1", "a phrase matches across bold text", JSON.stringify(mdFind));
+    check(mdFind.modes === "Reading|Live|Word|Source" && mdFind.pressed === "preview", "a .md opens in Reading, with the Reading / Live / Word / Source switch", JSON.stringify(mdFind));
+    check(!mdFind.readingIcons && mdFind.obsidianRow, "Reading hides Tidy / AI paragraphs; File › Open note in Obsidian is offered", JSON.stringify(mdFind));
     const mdEdit = await cdp.evaluate(`(async () => {
       ${KEY}
       key("e", { ctrlKey: true });
-      await frames(4);
+      await until(() => document.querySelector("#noteDocBody .noteView.mdEditing .cm-content"));
+      await until(() => document.querySelectorAll("#noteDocBody .cm-find-hit").length === 2, 3000);
       const editing = document.querySelector("#noteDocBody .noteView").classList.contains("editing");
-      const findMarks = document.querySelectorAll("#noteDocBody .noteEditorBackdrop mark").length;
+      const findMarks = document.querySelectorAll("#noteDocBody .cm-find-hit").length;
+      const level = document.querySelector("#noteDocBody .cm-editor")?.dataset.level;
+      const iconBtns = ["noteDocTidyBtn", "noteDocAiParaBtn"].map((id) => document.getElementById(id));
+      const editIcons = iconBtns.every((b) => !b.hidden && b.querySelector("svg") && b.offsetWidth > 0 && b.offsetWidth < 48);
       document.getElementById("findCloseBtn").click();
-      const ta = document.querySelector("#noteDocBody .noteEditorText");
-      ta.focus();
-      ta.setSelectionRange(ta.value.length, ta.value.length);
-      document.execCommand("insertText", false, "\\nSaved with Ctrl+S.\\n");
+      cmAppend("doc", "\\nSaved with Ctrl+S.\\n");
       key("s", { ctrlKey: true });
       for (let i = 0; i < 100 && document.getElementById("noteDocSaveState").textContent !== "Saved"; i += 1) await frames(1);
-      return { editing, findMarks, btn: document.getElementById("noteDocEditBtn").textContent, state: document.getElementById("noteDocSaveState").textContent };
+      return { editing, findMarks, level, editIcons, pressed: pressed("noteDocModeSwitch"), focused: document.querySelector("#noteDocBody .cm-editor").contains(document.activeElement), state: document.getElementById("noteDocSaveState").textContent };
     })()`);
-    check(mdEdit.editing && mdEdit.btn === "Preview" && mdEdit.findMarks === 2, "Ctrl+E switches the note to editing, and Find follows", JSON.stringify(mdEdit));
+    check(mdEdit.editing && mdEdit.level === "live" && mdEdit.pressed === "live" && mdEdit.findMarks === 2,
+      "Ctrl+E switches the note to Live editing, and Find follows", JSON.stringify(mdEdit));
+    check(mdEdit.editIcons, "editing shows Tidy / AI paragraphs as icon buttons", JSON.stringify(mdEdit));
     check(fs.readFileSync(mdPath, "utf8").endsWith("Cortisol again.\n\nSaved with Ctrl+S.\n") && mdEdit.state === "Saved", "Ctrl+S saves the note", JSON.stringify(mdEdit));
+    const savedMd = fs.readFileSync(mdPath, "utf8");
+    const levels = await cdp.evaluate(`(async () => {
+      ${KEY}
+      const content = () => document.querySelector("#noteDocBody .cm-content").textContent;
+      const click = async (mode) => { document.querySelector("#noteDocModeSwitch [data-mode='" + mode + "']").click(); await frames(3); };
+      noteViewOf("doc").mdEditor.view.dispatch({ selection: { anchor: 0 } });
+      await click("word");
+      const word = { level: document.querySelector("#noteDocBody .cm-editor").dataset.level, stars: content().includes("**"), adrenal: content().includes("adrenal") };
+      await click("source");
+      const source = { level: document.querySelector("#noteDocBody .cm-editor").dataset.level, stars: content().includes("**adrenal**") };
+      const ed = noteViewOf("doc").mdEditor;
+      const at = ed.getText().indexOf("gland");
+      ed.view.dispatch({ selection: { anchor: at, head: at + 5 } });
+      ed.view.focus();
+      document.querySelector("#noteDocBody .noteTool-bold").click();
+      const bolded = ed.getText().includes("**gland**");
+      ed.view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "z", code: "KeyZ", keyCode: 90, ctrlKey: true, bubbles: true, cancelable: true }));
+      const undone = !ed.getText().includes("**gland**");
+      await click("live");
+      return { word, source, bolded, undone, text: ed.getText(), remembered: localStorage.getItem("noteEditor.level") };
+    })()`);
+    check(levels.word.level === "word" && !levels.word.stars && levels.word.adrenal && levels.source.level === "source" && levels.source.stars,
+      "Word hides the Markdown, Source shows it", JSON.stringify(levels));
+    check(levels.bolded && levels.undone && levels.text === savedMd.replace(/\r\n/g, "\n") && levels.remembered === "live",
+      "the Bold button writes **…**, Ctrl+Z takes it back, and switching levels never changes the text", JSON.stringify(levels));
 
     await sleep(300);
     fs.writeFileSync(mdPath, "# Lecture\n\nChanged in Obsidian.\n");
     const later = new Date(Date.now() + 3000);
     fs.utimesSync(mdPath, later, later);
     await cdp.evaluate(`(() => {
-      const ta = document.querySelector("#noteDocBody .noteEditorText");
-      ta.focus();
-      document.execCommand("insertText", false, "my edit");
+      ${KEY}
+      cmAppend("doc", "my edit");
     })()`);
     const conflict = await waitEval(cdp, `(() => {
       const el = document.querySelector("#noteDocBody .noteConflict");
@@ -325,9 +386,9 @@ async function main() {
     await cdp.evaluate(`window.__pdfEditorDebug.openSideNote(${JSON.stringify(sidePath)})`);
     const side = await waitEval(cdp, `(() => {
       const h1 = document.querySelector("#sidePaneBody .noteBody h1");
-      return !document.getElementById("sidePane").hidden && h1 ? { h1: h1.textContent, editBtn: !document.getElementById("sidePaneEditBtn").hidden } : null;
+      return !document.getElementById("sidePane").hidden && h1 ? { h1: h1.textContent, modes: !document.getElementById("sidePaneModeSwitch").hidden } : null;
     })()`, "the side pane note", 15000);
-    check(side.h1 === "Side" && side.editBtn, "the side pane shows the note with an Edit button", JSON.stringify(side));
+    check(side.h1 === "Side" && side.modes, "the side pane shows the note with the mode switch", JSON.stringify(side));
     const sideFind = await cdp.evaluate(`(async () => {
       ${KEY}
       document.querySelector("#sidePaneBody .noteScroll").focus();
@@ -350,21 +411,23 @@ async function main() {
       ${KEY}
       document.querySelector("#sidePaneBody .noteScroll").focus();
       key("e", { ctrlKey: true });
-      await frames(4);
-      const ta = document.querySelector("#sidePaneBody .noteEditorText");
-      const out = { editing: document.querySelector("#sidePaneBody .noteView").classList.contains("editing"), focused: document.activeElement === ta, btn: document.getElementById("sidePaneEditBtn").textContent };
-      ta.setSelectionRange(ta.value.length, ta.value.length);
-      document.execCommand("insertText", false, "Typed in the side pane.\\n");
+      await until(() => document.querySelector("#sidePaneBody .noteView.mdEditing .cm-content"));
+      await frames(2);
+      const out = {
+        editing: document.querySelector("#sidePaneBody .noteView").classList.contains("editing"),
+        focused: Boolean(document.querySelector("#sidePaneBody .cm-editor")?.contains(document.activeElement)),
+        pressed: pressed("sidePaneModeSwitch"),
+      };
+      cmAppend("side", "Typed in the side pane.\\n");
       return out;
     })()`);
     await waitEval(cdp, `document.getElementById("sidePaneSaveState").textContent === "Saved"`, "side pane autosave", 8000).catch(() => null);
     const sideDisk = fs.readFileSync(sidePath, "utf8");
-    check(sideEdit.editing && sideEdit.focused && sideEdit.btn === "Preview" && sideDisk.endsWith("Typed in the side pane.\n"),
+    check(sideEdit.editing && sideEdit.focused && sideEdit.pressed === "live" && sideDisk.endsWith("Typed in the side pane.\n"),
       "Ctrl+E edits the side note and it autosaves", JSON.stringify({ sideEdit, sideDisk }));
     const sideClose = await cdp.evaluate(`(async () => {
-      const ta = document.querySelector("#sidePaneBody .noteEditorText");
-      ta.focus();
-      document.execCommand("insertText", false, "Saved on close.\\n");
+      ${KEY}
+      cmAppend("side", "Saved on close.\\n");
       const pending = document.getElementById("sidePaneSaveState").textContent;
       document.getElementById("sidePaneCloseBtn").click();
       for (let i = 0; i < 250 && !document.getElementById("sidePane").hidden; i += 1) await new Promise((r) => setTimeout(r, 20));
@@ -376,59 +439,45 @@ async function main() {
     // ---------- pop-out window, with the same file also open in the main window ----------
     await cdp.evaluate(`window.electronAPI.openNoteWindow(${JSON.stringify(sidePath)}, "")`);
     pop = await connect(await pageTarget(20000, /note\.html/));
+    // The side pane was left editing, so the next note opens in Live too.
     const popShown = await waitEval(pop, `(() => {
-      const h1 = document.querySelector(".noteBody h1");
-      return h1 ? { h1: h1.textContent, editBtn: !document.getElementById("noteEditBtn").hidden, visible: document.visibilityState } : null;
+      const content = document.querySelector(".noteView.mdEditing .cm-content");
+      return content?.textContent.includes("Side") ? { pressed: document.querySelector("#noteModeSwitch [aria-pressed='true']")?.dataset.mode, toolbar: Boolean(document.querySelector(".noteToolbar .noteTool-bold")) } : null;
     })()`, "the pop-out note", 20000);
-    check(popShown.h1 === "Side" && popShown.editBtn, "the pop-out window shows the note with an Edit button", JSON.stringify(popShown));
+    check(popShown.pressed === "live" && popShown.toolbar, "the pop-out window opens the note in the last mode used (Live), with the toolbar", JSON.stringify(popShown));
     const popFind = await pop.evaluate(`(async () => {
       ${KEY}
       key("f", { ctrlKey: true });
       await typeFind("cortisol");
-      const hl = CSS.highlights.get("find-hit");
-      const out = { open: !document.getElementById("findBar").hidden, count: document.getElementById("findCount").textContent, ranges: hl ? hl.size : -1 };
+      const out = { open: !document.getElementById("findBar").hidden, count: document.getElementById("findCount").textContent, marks: document.querySelectorAll(".cm-find-hit").length };
       document.getElementById("findInput").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
       return out;
     })()`);
-    check(popFind.open && popFind.count === "1/1" && popFind.ranges === 1, "Ctrl+F works in the pop-out window", JSON.stringify(popFind));
+    check(popFind.open && popFind.count === "1/1" && popFind.marks === 1, "Ctrl+F works in the pop-out window's editor", JSON.stringify(popFind));
 
     await openInRunningApp(sidePath, profile);
-    await waitEval(cdp, `document.querySelector("#noteDocBody .noteBody")?.textContent.includes("Saved on close.")`, "the same note in the main window", 20000);
+    await waitEval(cdp, `document.querySelector("#noteDocBody .cm-content")?.textContent.includes("Saved on close.")`, "the same note in the main window", 20000);
     const popSave = await pop.evaluate(`(async () => {
       ${KEY}
-      key("e", { ctrlKey: true });
-      await frames(4);
-      const ta = document.querySelector(".noteEditorText");
-      ta.focus();
-      ta.setSelectionRange(ta.value.length, ta.value.length);
-      document.execCommand("insertText", false, "From the pop-out.\\n");
+      cmAppend("pop", "From the pop-out.\\n");
       key("s", { ctrlKey: true });
       for (let i = 0; i < 150 && document.getElementById("noteSaveState").textContent !== "Saved"; i += 1) await new Promise((r) => setTimeout(r, 20));
       return { editing: document.querySelector(".noteView").classList.contains("editing"), state: document.getElementById("noteSaveState").textContent };
     })()`);
     check(popSave.editing && popSave.state === "Saved" && fs.readFileSync(sidePath, "utf8").endsWith("From the pop-out.\n"),
       "Ctrl+E and Ctrl+S in the pop-out window save the note", JSON.stringify(popSave));
-    const reloaded = await waitEval(cdp, `document.querySelector("#noteDocBody .noteBody")?.textContent.includes("From the pop-out.")`, "the main window reload", 8000).catch(() => false);
+    const reloaded = await waitEval(cdp, `(() => { ${KEY} return cmText("doc")?.includes("From the pop-out.") && document.getElementById("noteDocSaveState").textContent !== "Unsaved"; })()`, "the main window reload", 8000).catch(() => false);
     check(Boolean(reloaded), "the main window, with no edits of its own, quietly reloads after the pop-out saves");
 
     // Both edit: the main window types (autosave pending), the pop-out saves first with Ctrl+S,
     // so the main window's save must stop at a conflict.
-    await cdp.evaluate(`(async () => {
+    await cdp.evaluate(`(() => {
       ${KEY}
-      document.querySelector("#noteDocBody .noteScroll").focus();
-      key("e", { ctrlKey: true });
-      await frames(2);
-      const ta = document.querySelector("#noteDocBody .noteEditorText");
-      ta.focus();
-      ta.setSelectionRange(ta.value.length, ta.value.length);
-      document.execCommand("insertText", false, "MAIN-EDIT\\n");
+      cmAppend("doc", "MAIN-EDIT\\n");
     })()`);
     const popSave2 = await pop.evaluate(`(async () => {
       ${KEY}
-      const ta = document.querySelector(".noteEditorText");
-      ta.focus();
-      ta.setSelectionRange(ta.value.length, ta.value.length);
-      document.execCommand("insertText", false, "POP-EDIT\\n");
+      cmAppend("pop", "POP-EDIT\\n");
       key("s", { ctrlKey: true });
       for (let i = 0; i < 150 && document.getElementById("noteSaveState").textContent !== "Saved"; i += 1) await new Promise((r) => setTimeout(r, 20));
       return document.getElementById("noteSaveState").textContent;
@@ -441,19 +490,18 @@ async function main() {
     check(popSave2 === "Saved" && mainConflict.state === "Changed on disk" && bothDisk.includes("POP-EDIT") && !bothDisk.includes("MAIN-EDIT"),
       "edits in both windows: the second save is a conflict, not an overwrite", JSON.stringify({ popSave2, mainConflict, bothDisk }));
     const useDisk = await cdp.evaluate(`(async () => {
+      ${KEY}
       [...document.querySelectorAll("#noteDocBody .noteConflict button")].find((b) => !b.classList.contains("primary")).click();
       for (let i = 0; i < 100 && !document.querySelector("#noteDocBody .noteConflict").hidden; i += 1) await new Promise((r) => setTimeout(r, 20));
-      return { hidden: document.querySelector("#noteDocBody .noteConflict").hidden, text: document.querySelector("#noteDocBody .noteEditorText").value, state: document.getElementById("noteDocSaveState").textContent };
+      return { hidden: document.querySelector("#noteDocBody .noteConflict").hidden, text: cmText("doc"), state: document.getElementById("noteDocSaveState").textContent };
     })()`);
     check(useDisk.hidden && useDisk.text.includes("POP-EDIT") && !useDisk.text.includes("MAIN-EDIT") && fs.readFileSync(sidePath, "utf8") === bothDisk,
       "“Use the version on disk” takes the other window's save", JSON.stringify(useDisk));
 
     // Closing the pop-out with an unsaved edit (before autosave) saves it first.
     await pop.evaluate(`(() => {
-      const ta = document.querySelector(".noteEditorText");
-      ta.focus();
-      ta.setSelectionRange(ta.value.length, ta.value.length);
-      document.execCommand("insertText", false, "Typed just before closing.\\n");
+      ${KEY}
+      cmAppend("pop", "Typed just before closing.\\n");
       setTimeout(() => window.close(), 0);
       return true;
     })()`);

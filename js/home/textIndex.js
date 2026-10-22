@@ -201,7 +201,7 @@ async function pump() {
   }
 }
 
-async function indexJob(key, { root, file, kind }) {
+async function indexJob(key, { root, file, kind }, { urgent = false } = {}) {
   let data;
   try {
     data = kind === "pdf" ? await cfg.readPdf(root, file) : await cfg.readText(root, file, MD_MAX_BYTES);
@@ -218,7 +218,7 @@ async function indexJob(key, { root, file, kind }) {
   let pageCount = 0;
   let failed = false;
   try {
-    if (kind === "pdf") ({ pages, pageCount } = await extractPdfPages(data));
+    if (kind === "pdf") ({ pages, pageCount } = await extractPdfPages(data, { urgent }));
     else {
       pages = String(data || "").split(/\r?\n/);
       pageCount = pages.length;
@@ -239,7 +239,8 @@ function pageText(items) {
   return out.replace(/[ \t]+/g, " ").trim();
 }
 
-async function extractPdfPages(bytes) {
+/** `urgent`: the user is waiting on this file, so don't pause for the app being busy. */
+async function extractPdfPages(bytes, { urgent = false } = {}) {
   const pdfjs = globalThis.pdfjsLib;
   if (!pdfjs) throw new Error("pdf.js not loaded");
   const doc = await pdfjs.getDocument({ data: bytes, isEvalSupported: false }).promise;
@@ -259,7 +260,7 @@ async function extractPdfPages(bytes) {
       chars += text.length;
       pages.push(text);
       if (p % 8 === 0) await idle();
-      while (cfg.isBusy() && !paused) await sleep(BUSY_RETRY_MS);
+      while (!urgent && cfg.isBusy() && !paused) await sleep(BUSY_RETRY_MS);
     }
     return { pages, pageCount: doc.numPages };
   } finally {
@@ -326,6 +327,24 @@ async function storeDoc(key, info) {
   let ocr = {};
   if (prev && prev.size === info.size && prev.pageCount === info.pageCount) ocr = (await readRecord(key))?.ocr || {};
   return writeDoc(key, info, { pages: info.pages, ocr });
+}
+
+/**
+ * Page texts of a PDF in a pinned folder, with OCR text for pages that had none. Uses the index
+ * when it's current, otherwise extracts the file now. `[{ page, text }]`.
+ */
+export async function documentPages(root, file) {
+  await loadTextIndex();
+  const key = keyOf(root.id, file.rel);
+  let meta = metas.get(key);
+  if (!meta || !isCurrent(meta, file)) {
+    queue.delete(key);
+    await indexJob(key, { root, file, kind: "pdf" }, { urgent: true });
+    meta = metas.get(key);
+  }
+  const record = meta && !meta.failed ? await readRecord(key) : null;
+  if (!record) throw new Error(`Couldn't read the text of “${file.name}”.`);
+  return record.pages.map((t, i) => ({ page: i + 1, text: String(t || "").trim() || String(record.ocr?.[i + 1] || "").trim() }));
 }
 
 /**

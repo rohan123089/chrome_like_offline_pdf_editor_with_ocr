@@ -408,12 +408,6 @@ export function createQuickLook(opts) {
   }
 
   body.addEventListener("click", (event) => {
-    const action = event.target.closest?.("[data-action='open-obsidian']");
-    if (action && session) {
-      event.preventDefault();
-      opts.openFile(session.root, session.file);
-      return;
-    }
     const link = event.target.closest?.("a");
     if (!link || !session) return;
     event.preventDefault();

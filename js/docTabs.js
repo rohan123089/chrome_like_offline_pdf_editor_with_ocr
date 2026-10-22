@@ -4,6 +4,8 @@
  * across restarts) and the page and zoom to come back to.
  * A document with no file (cache, conversion, URL) keeps its bytes, annotations included.
  * Switching saves the current file first (openPdfFromArrayBuffer flushes), then opens the other.
+ * Markdown / text notes get tabs too (`kind: "note"`). A note shows over the loaded PDF without
+ * unloading it, so "loaded PDF" (activeId) and "shown note" (noteId) are tracked separately.
  */
 
 const STORE_KEY = "pdfEditor.tabs";
@@ -36,6 +38,7 @@ let nextId = 1;
 function makeTab(info) {
   return {
     id: `t${nextId++}`,
+    kind: info.kind === "note" ? "note" : "pdf",
     key: info.key || tabKey(info),
     name: info.name || "Document",
     sourcePath: info.sourcePath || "",
@@ -44,8 +47,13 @@ function makeTab(info) {
     handle: null,
     bytes: null,
     view: null,
+    /** The pages in view when it was left (`captureView`), shown at once when it comes back. */
+    snapshot: null,
   };
 }
+
+/** Snapshots are a few MB each; only the most recently left tabs keep theirs. */
+const SNAPSHOT_TABS = 3;
 
 /**
  * @param {{
@@ -60,6 +68,11 @@ function makeTab(info) {
  *   onChange?: () => void,
  *   confirm?: (message: string) => boolean,
  *   storage?: Storage,
+ *   captureView?: () => object | null,
+ *   prefetch?: (tab) => void,
+ *   openNote?: (tab) => Promise<{ opened: boolean }>,
+ *   closeNote?: () => Promise<boolean>,
+ *   isCovered?: () => boolean,
  * }} deps
  */
 export function createDocTabs(deps) {
@@ -67,20 +80,30 @@ export function createDocTabs(deps) {
   const confirmFn = deps.confirm || ((m) => window.confirm(m));
   const storage = deps.storage || globalThis.localStorage;
   const onChange = deps.onChange || (() => {});
+  const captureView = deps.captureView || (() => null);
   let tabs = [];
   let activeId = null;
+  /** A note is on screen (over the loaded PDF, or Home); noteId is its tab, null if it has none. */
+  let noteOpen = false;
+  let noteId = null;
   let pendingId = null;
+  let pendingNoteId = null;
   let busy = false;
+  let snapshotSeq = 0;
+  let hoverTimer = 0;
 
   const byId = (id) => tabs.find((t) => t.id === id) || null;
   const active = () => byId(activeId);
+  /** The tab whose document is on screen. */
+  const shownId = () => (noteOpen ? noteId : current() ? activeId : null);
+  const shown = () => byId(shownId());
 
   function persist() {
     try {
       const saved = tabs
         .filter((t) => t.sourcePath || t.fileHandleKey)
-        .map(({ key, name, sourcePath, fileHandleKey }) => ({ key, name, sourcePath, fileHandleKey }));
-      storage?.setItem(STORE_KEY, JSON.stringify({ tabs: saved, activeKey: active()?.key || "" }));
+        .map(({ kind, key, name, sourcePath, fileHandleKey }) => ({ kind, key, name, sourcePath, fileHandleKey }));
+      storage?.setItem(STORE_KEY, JSON.stringify({ tabs: saved, activeKey: shown()?.key || "" }));
     } catch {
       /* private mode / quota */
     }
@@ -97,7 +120,8 @@ export function createDocTabs(deps) {
 
   function render() {
     const cur = current();
-    const showBar = tabs.length >= 2 || (tabs.length === 1 && !cur);
+    const onScreen = deps.isCovered?.() ? null : shownId();
+    const showBar = tabs.length >= 2 || (tabs.length === 1 && !onScreen);
     bar.hidden = !showBar;
     if (!showBar) {
       bar.replaceChildren();
@@ -106,7 +130,7 @@ export function createDocTabs(deps) {
     }
     const frag = document.createDocumentFragment();
     for (const tab of tabs) {
-      const isActive = tab.id === activeId && Boolean(cur);
+      const isActive = tab.id === onScreen;
       const el = document.createElement("div");
       el.className = `docTab${isActive ? " active" : ""}`;
       el.dataset.tabId = tab.id;
@@ -120,7 +144,7 @@ export function createDocTabs(deps) {
       const dot = document.createElement("span");
       dot.className = "docTabDot";
       dot.title = "Unsaved changes";
-      dot.hidden = !(isActive && cur?.dirty);
+      dot.hidden = !(tab.id === activeId && cur?.dirty);
       const close = document.createElement("span");
       close.className = "docTabClose";
       close.dataset.tabClose = tab.id;
@@ -145,6 +169,16 @@ export function createDocTabs(deps) {
     const tab = active()?.key === key ? active() : tabs.find((t) => t.key === key);
     if (!tab) return;
     tab.view = { page: cur.page, zoom: cur.zoom, fitMode: cur.fitMode };
+    try {
+      tab.snapshot = captureView() || null;
+    } catch {
+      tab.snapshot = null;
+    }
+    if (tab.snapshot) {
+      tab.snapshot.seq = ++snapshotSeq;
+      const kept = tabs.filter((t) => t.snapshot).sort((a, b) => b.snapshot.seq - a.snapshot.seq);
+      for (const old of kept.slice(SNAPSHOT_TABS)) old.snapshot = null;
+    }
     if (!cur.hasFile) {
       try {
         tab.bytes = await snapshotBytes();
@@ -180,9 +214,72 @@ export function createDocTabs(deps) {
     render();
   }
 
+  /**
+   * A note came on screen: focus its tab, or add one after the shown tab. `navigated`: a link or
+   * Back inside the shown note, so its tab follows instead of a new tab opening.
+   */
+  function noteShown(info, { navigated = false } = {}) {
+    const key = tabKey(info);
+    noteOpen = true;
+    if (!key) {
+      noteId = null;
+      render();
+      return;
+    }
+    let tab = pendingNoteId ? byId(pendingNoteId) : null;
+    if (tab && tab.key !== key) tab = null;
+    tab ||= tabs.find((t) => t.key === key) || null;
+    if (!tab && navigated && byId(noteId)?.kind === "note") tab = byId(noteId);
+    if (!tab) {
+      tab = makeTab({ ...info, kind: "note", key });
+      const at = tabs.indexOf(shown() || active());
+      tabs.splice(at >= 0 ? at + 1 : tabs.length, 0, tab);
+    }
+    Object.assign(tab, {
+      key,
+      name: info.name || tab.name,
+      sourcePath: info.sourcePath || "",
+      docId: info.docId || "",
+      handle: info.handle || null,
+    });
+    noteId = tab.id;
+    persist();
+    render();
+  }
+
+  /** The note went off screen. `dismissed`: the user closed it (its X / Esc), so its tab goes too. */
+  function noteHidden({ dismissed = false } = {}) {
+    const tab = byId(noteId);
+    noteOpen = false;
+    noteId = null;
+    if (dismissed && tab) remove(tab);
+    render();
+  }
+
+  async function activateNote(tab) {
+    if (noteOpen && tab.id === noteId) return true;
+    if (busy || !deps.openNote) return false;
+    busy = true;
+    pendingNoteId = tab.id;
+    try {
+      const res = await deps.openNote(tab);
+      if (res?.opened) return true;
+      status(`Couldn't open ${tab.name}.`);
+      return false;
+    } catch (error) {
+      status(`Couldn't open ${tab.name}: ${error?.message || error}`);
+      return false;
+    } finally {
+      pendingNoteId = null;
+      busy = false;
+      render();
+    }
+  }
+
   async function activate(id) {
     const tab = byId(id);
     if (!tab) return false;
+    if (tab.kind === "note") return activateNote(tab);
     if (tab.id === activeId && current()) {
       showActive();
       return true;
@@ -212,12 +309,23 @@ export function createDocTabs(deps) {
   function remove(tab) {
     tabs = tabs.filter((t) => t !== tab);
     if (activeId === tab.id) activeId = null;
+    if (noteId === tab.id) noteId = null;
     persist();
   }
 
-  async function close(id = activeId) {
+  async function close(id = shownId()) {
     const tab = byId(id);
     if (!tab || busy) return false;
+    if (tab.kind === "note") {
+      const isShown = noteOpen && tab.id === noteId;
+      const index = tabs.indexOf(tab);
+      const next = isShown ? neighbourAfterClose(tabs, index) : null;
+      if (isShown && !(await deps.closeNote?.())) return false;
+      remove(tab);
+      if (isShown && next) await activate(next.id);
+      render();
+      return true;
+    }
     const isActive = tab.id === activeId && Boolean(current());
     if (isActive) {
       const cur = current();
@@ -234,7 +342,13 @@ export function createDocTabs(deps) {
     const next = isActive ? neighbourAfterClose(tabs, index) : null;
     remove(tab);
     if (isActive) {
-      if (next) {
+      // The note on screen stays; only the PDF under it goes.
+      if (noteOpen) {
+        await closeDocument();
+      } else if (next?.kind === "note") {
+        await closeDocument();
+        await activate(next.id);
+      } else if (next) {
         const ok = await activate(next.id);
         if (!ok && current()) await closeDocument();
       } else {
@@ -247,14 +361,14 @@ export function createDocTabs(deps) {
 
   function cycle(step) {
     if (tabs.length < 2) return;
-    const at = Math.max(0, tabs.indexOf(active()));
+    const at = Math.max(0, tabs.indexOf(shown() || active()));
     const next = tabs[(at + step + tabs.length) % tabs.length];
     if (next) activate(next.id);
   }
 
-  /** The active document's unsaved state changed: only its dot is touched, no redraw. */
+  /** The loaded PDF's unsaved state changed: only its dot is touched, no redraw. */
   function setDirty(dirty) {
-    const dot = bar.querySelector(".docTab.active .docTabDot");
+    const dot = activeId && current() ? bar.querySelector(`.docTab[data-tab-id="${activeId}"] .docTabDot`) : null;
     if (dot) dot.hidden = !dirty;
   }
 
@@ -322,6 +436,15 @@ export function createDocTabs(deps) {
     const el = event.target.closest(".docTab");
     if (el) activate(el.dataset.tabId);
   });
+  // A pointer resting on another tab: start reading its file, so the click opens it sooner.
+  bar.addEventListener("pointerover", (event) => {
+    const el = event.target.closest?.(".docTab");
+    const tab = el && byId(el.dataset.tabId);
+    clearTimeout(hoverTimer);
+    if (!tab || tab.kind === "note" || !deps.prefetch || (tab.id === activeId && current())) return;
+    hoverTimer = setTimeout(() => deps.prefetch(tab), 120);
+  });
+  bar.addEventListener("pointerleave", () => clearTimeout(hoverTimer));
   bar.addEventListener("auxclick", (event) => {
     const el = event.target.closest(".docTab");
     if (event.button === 1 && el) {
@@ -342,6 +465,8 @@ export function createDocTabs(deps) {
   return {
     noteLeaving,
     noteOpened,
+    noteShown,
+    noteHidden,
     activate,
     close,
     cycle,
@@ -351,15 +476,20 @@ export function createDocTabs(deps) {
     pathsMoved,
     pathsDeleted,
     refresh: render,
-    list: () => tabs.map((t) => ({ ...t, active: t.id === activeId && Boolean(current()) })),
+    list: () => tabs.map((t) => ({ ...t, active: t.id === shownId() })),
     get(id) {
       return byId(id);
     },
     get count() {
       return tabs.length;
     },
+    /** The loaded PDF's tab (it may be under a note). */
     get activeId() {
       return current() ? activeId : null;
+    },
+    /** The tab on screen: the shown note's, else the loaded PDF's. */
+    get shownId() {
+      return shownId();
     },
   };
 }

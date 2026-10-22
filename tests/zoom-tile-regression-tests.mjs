@@ -166,7 +166,8 @@ async function drain(be, maxTicks = 4000) {
   throw new Error("scheduler did not drain");
 }
 
-async function makeBackend() {
+/** Tile mode by default (the 612×792 test page is far under the whole-page budget). */
+async function makeBackend(opts = {}) {
   FakeWorker.hold = false;
   const pagesEl = new FakeEl("div");
   const shell = new FakeEl("div");
@@ -177,6 +178,8 @@ async function makeBackend() {
     host: { pagesEl, viewerEl: { scrollLeft: 0, scrollTop: 0 }, getShell: (p) => (p === 1 ? shell : null) },
     dpr: () => 1,
     workerUrl: "fake://worker",
+    wholePageMaxPixels: 0,
+    ...opts,
   });
   await be.open({ data: new Uint8Array(8) });
   return { be, shell, worker: FakeWorker.last };
@@ -318,6 +321,87 @@ await test("cache hits blit tiles at their own zoom geometry", async ({ assert, 
     assertEq(c.dataset.zoom, "1", "only zoom-1 tiles after returning");
   }
   assert(shell.querySelectorAll("canvas[data-stale='1']").length === 0);
+  await be.destroy();
+});
+
+// ─── Page shown in one step ──────────────────────────────────────────────────
+
+const hidden = (c) => c.style.visibility === "hidden";
+
+await test("a page under the pixel budget renders as one whole-page bitmap", async ({ assert, assertEq }) => {
+  const { be, shell, worker } = await makeBackend({ wholePageMaxPixels: 8_000_000 });
+  const preview = new FakeEl("canvas");
+  preview.className = "pdfCanvas";
+  shell.append(preview);
+  be.setViewTransform({ scale: 1 });
+  await be.renderVisibleTiles({ zoom: 1, dpr: 1 });
+  await drain(be);
+  assertEq(worker.renders.length, 1, "one render for the whole page");
+  assertEq(worker.renders[0].width, 612);
+  assertEq(worker.renders[0].height, 792);
+  const canvases = tileCanvases(shell);
+  assertEq(canvases.length, 1, "one canvas");
+  assert(!hidden(canvases[0]), "shown");
+  assert(!preview.parent, "low-res stand-in removed once the sharp page is up");
+  assertEq(shell.dataset.renderQuality, "full");
+  await be.destroy();
+});
+
+await test("tiles stay hidden until every visible tile has landed, then show together", async ({ assert }) => {
+  const { be, shell, worker } = await makeBackend({ revealTimeoutMs: 10_000 });
+  FakeWorker.hold = true;
+  be.setViewTransform({ scale: 1 });
+  await be.renderVisibleTiles({ zoom: 1, dpr: 1 });
+  for (let i = 0; i < 10; i += 1) await tick();
+  setTimeout(worker.held.shift(), 0);
+  for (let i = 0; i < 10; i += 1) await tick();
+  const early = tileCanvases(shell);
+  assert(early.length >= 1, "first tile drawn");
+  assert(early.every(hidden), "nothing shown while the page is incomplete");
+
+  FakeWorker.hold = false;
+  worker.release();
+  await drain(be);
+  const all = tileCanvases(shell);
+  assert(all.length > 1, "all tiles drawn");
+  assert(!all.some(hidden), "whole page shown together");
+  await be.destroy();
+});
+
+await test("an incomplete page is shown anyway after the reveal timeout", async ({ assert }) => {
+  const { be, shell, worker } = await makeBackend({ revealTimeoutMs: 300 });
+  FakeWorker.hold = true;
+  be.setViewTransform({ scale: 1 });
+  await be.renderVisibleTiles({ zoom: 1, dpr: 1 });
+  for (let i = 0; i < 10; i += 1) await tick();
+  setTimeout(worker.held.shift(), 0);
+  for (let i = 0; i < 10; i += 1) await tick();
+  assert(tileCanvases(shell).every(hidden), "held back at first");
+  await new Promise((r) => setTimeout(r, 400));
+  assert(tileCanvases(shell).some((c) => !hidden(c)), "shown after the timeout");
+  FakeWorker.hold = false;
+  worker.release();
+  await drain(be);
+  await be.destroy();
+});
+
+await test("renders that land after the view moved on are cached, not thrown away", async ({ assert, assertEq }) => {
+  const { be, worker } = await makeBackend({ wholePageMaxPixels: 8_000_000 });
+  FakeWorker.hold = true;
+  be.setViewTransform({ scale: 1 });
+  await be.renderVisibleTiles({ zoom: 1, dpr: 1 });
+  for (let i = 0; i < 10; i += 1) await tick();
+  const key = worker.renders[0].key;
+  be.setViewTransform({ scrollY: 500 });
+  FakeWorker.hold = false;
+  worker.release();
+  for (let i = 0; i < 20; i += 1) await tick();
+  assert(be._cache.get(key), "stale-generation render kept in the cache");
+
+  const before = worker.renders.length;
+  await be.renderVisibleTiles({ zoom: 1, dpr: 1 });
+  await drain(be);
+  assertEq(worker.renders.length, before, "served from cache, no second render");
   await be.destroy();
 });
 

@@ -33,6 +33,14 @@ function isHomeRoot(p) {
   return typeof p === "string" && Boolean(p) && roots.has(rootKey(p));
 }
 
+/** `p` is a pinned folder or somewhere inside one. */
+function insideHomeRoot(p) {
+  if (typeof p !== "string" || !p || !path.isAbsolute(p)) return false;
+  const key = rootKey(p);
+  for (const r of roots) if (key === r || key.startsWith(`${r}${path.sep}`)) return true;
+  return false;
+}
+
 /** Absolute path of `rel` inside `rootPath`; `rel` "" is the folder itself. Throws when it would leave it. */
 function resolveInside(rootPath, rel) {
   if (typeof rootPath !== "string" || !rootPath || typeof rel !== "string") throw new Error("Missing folder or path.");
@@ -328,6 +336,7 @@ module.exports = {
   registerHomeFileOps,
   registerHomeRoot,
   isHomeRoot,
+  insideHomeRoot,
   resolveInside,
   numberedName,
   moveEntries,

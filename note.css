@@ -46,23 +46,80 @@ body.dark .obsMd .obsTag{color:var(--color-accent-300);background:color-mix(in s
 .obsMd .obsEmbed{display:block;border-left:3px solid var(--color-divider);padding:4px 0 4px 12px;margin:.4em 0}
 .obsMd .obsEmbedNote>:last-child{margin-bottom:0}
 .obsMd .obsPdfThumb{display:block;max-width:100%;border:1px solid var(--color-divider);border-radius:6px}
-.obsMd .obsMermaid{border:1px solid var(--color-divider);border-radius:10px;margin:0 0 .9em;overflow:hidden}
-.obsMd .obsMermaidHead{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 10px;font-size:12.5px;color:var(--muted)}
-.obsMd .obsMermaid pre{margin:0;border-radius:0}
+/* mermaidView.js: diagrams */
+.obsMd .obsMermaid{position:relative;margin:.4em 0 1em;border-radius:12px}
+.obsMd .obsMermaid pre.obsMermaidSrc{margin:0}
+.obsMd .obsMermaid.mmdReady pre.obsMermaidSrc{margin-top:6px}
+.obsMd .mmdStage{position:relative;overflow:hidden;border-radius:12px;background:color-mix(in srgb,var(--color-text) 4%,transparent);touch-action:none;user-select:none}
+.obsMd .mmdStage.mmdZoomed{cursor:grab;box-shadow:inset 0 0 0 1px var(--color-divider)}
+.obsMd .mmdStage.mmdDragging{cursor:grabbing}
+.obsMd .mmdCanvas{position:absolute;left:0;top:0;transform-origin:0 0}
+.obsMd .mmdCanvas svg{display:block;max-width:none}
+.obsMd .mmdBar{position:absolute;top:8px;right:8px;display:flex;align-items:center;gap:2px;padding:3px;border-radius:999px;background:color-mix(in srgb,var(--color-text) 8%,var(--color-neutral-100));border:1px solid var(--color-divider);box-shadow:var(--shadow-md);opacity:0;transition:opacity .15s;font:12px var(--font-body)}
+.obsMd .obsMermaid:hover>.mmdBar,.obsMd .obsMermaid:focus-within>.mmdBar,.obsMd .mmdStage.mmdZoomed+.mmdBar{opacity:1}
+.obsMd .mmdBtn{all:unset;cursor:pointer;padding:3px 9px;border-radius:999px;color:var(--color-text);font:600 12px var(--font-body);white-space:nowrap}
+.obsMd .mmdBtn:hover{background:color-mix(in srgb,var(--color-text) 12%,transparent)}
+.obsMd .mmdBtn:focus-visible{outline:2px solid var(--color-accent-500)}
+.obsMd .mmdBtn[aria-pressed="true"]{background:var(--color-accent-100);color:var(--color-accent-700)}
+body.dark .obsMd .mmdBtn[aria-pressed="true"]{background:var(--color-accent-800);color:var(--color-accent-200)}
+.obsMd .mmdZoom{min-width:40px;text-align:center;color:var(--muted);font-variant-numeric:tabular-nums}
+.obsMd .mmdError .mmdErrorBox{border:1px solid color-mix(in srgb,var(--danger) 45%,transparent);background:color-mix(in srgb,var(--danger) 8%,transparent);border-radius:10px 10px 0 0;padding:8px 12px}
+.obsMd .mmdError pre.obsMermaidSrc{border-radius:0 0 10px 10px}
+.obsMd .mmdErrorHead{font-weight:600;color:var(--danger);font-size:13px}
+body.dark .obsMd .mmdErrorHead{color:#f2a19a}
+.obsMd pre.mmdErrorMsg{margin:4px 0 0;padding:0;background:none;white-space:pre-wrap;font-size:12px;color:var(--color-text)}
+.mmdOverlay{position:fixed;inset:0;z-index:10000;display:flex;flex-direction:column;background:var(--color-neutral-100);color:var(--color-text);outline:none}
+.mmdOverlay .mmdBarFull{position:static;opacity:1;box-shadow:none;border-radius:0;padding:8px 12px;gap:4px;border-bottom:1px solid var(--color-divider)}
+.mmdOverlay .mmdTitle{flex:1;min-width:0;font:400 16px var(--font-heading);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mmdOverlay .mmdStageFull{flex:1;border-radius:0;background:transparent;cursor:grab}
+.mmdOverlay .mmdClose{margin-left:6px;background:var(--color-surface)}
+.noteCmHost .cm-rendered-mermaid{display:block;padding:2px 0}
 .obsMd .obsFlash{animation:obsFlash 1.6s ease-out}
 @keyframes obsFlash{0%,40%{background:color-mix(in srgb,var(--color-accent-300) 45%,transparent)}100%{background:transparent}}
 
-/* noteView.js: outline column + scrolling article */
-.noteView{display:grid;grid-template-columns:minmax(150px,220px) minmax(0,1fr);height:100%;min-height:0;background:var(--color-neutral-100)}
+/* noteView.js: outline column + scrolling article.
+   Item buttons must stay real flex items (no all:unset / -webkit-box): those collapse
+   height to 0, paint overlapping text, and leave the list with nothing to scroll. */
+.noteView{display:grid;grid-template-columns:minmax(196px,260px) minmax(0,1fr);grid-template-rows:minmax(0,1fr);height:100%;min-height:0;overflow:hidden;background:var(--color-neutral-100)}
+.noteView.outlineHidden{grid-template-columns:38px minmax(0,1fr)}
 .noteView.noOutline{grid-template-columns:minmax(0,1fr)}
-.noteOutline{overflow:auto;padding:22px 8px 22px 14px;border-right:1px solid var(--color-divider);display:flex;flex-direction:column;gap:1px}
+.noteOutline{display:flex;flex-direction:column;min-height:0;min-width:0;height:100%;overflow:hidden;border-right:1px solid var(--color-divider)}
 .noteOutline[hidden]{display:none}
-.noteOutlineItem{all:unset;box-sizing:border-box;display:block;width:100%;cursor:pointer;font:13px/1.35 var(--font-body);color:var(--color-text);padding:4px 8px;border-radius:7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.noteOutlineHead{flex:none;display:flex;align-items:center;gap:2px;padding:12px 6px 6px 14px}
+.noteOutlineLabel{flex:1;min-width:0;font:700 11px/1 var(--font-body);letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.noteOutlineBtn{box-sizing:border-box;flex:none;display:grid;place-items:center;width:26px;height:26px;margin:0;padding:0;border:0;border-radius:7px;background:transparent;color:var(--muted);cursor:pointer}
+.noteOutlineBtn[hidden]{display:none}
+.noteOutlineBtn:hover,.noteOutlineBtn:focus-visible{background:var(--color-neutral-200);color:var(--color-text)}
+.noteOutlineList{
+  display:block;flex:1 1 auto;min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;
+  padding:0 8px 22px 6px;scrollbar-width:thin;
+  scrollbar-color:color-mix(in srgb,var(--color-neutral-700) 45%,transparent) transparent
+}
+.noteOutlineList::-webkit-scrollbar{width:8px}
+.noteOutlineList::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--color-neutral-700) 40%,transparent);border-radius:999px;border:2px solid transparent;background-clip:padding-box}
+.noteOutlineRow{display:flex;align-items:flex-start;gap:2px;margin:0 0 2px;flex:none;min-width:0;overflow:hidden;border-radius:8px}
+.noteOutlineTwist{
+  flex:0 0 18px;width:18px;height:28px;margin:0;padding:0;border:0;background:transparent;
+  color:var(--muted);cursor:pointer;line-height:28px;font-size:11px;text-align:center
+}
+.noteOutlineTwist.is-leaf{visibility:hidden;cursor:default}
+.noteOutlineKids{display:block;min-width:0}
+.noteOutlineKids[hidden]{display:none!important}
+.noteOutlineItem{
+  box-sizing:border-box;flex:1 1 auto;min-width:0;width:auto;margin:0;padding:6px 8px;border:0;border-radius:8px;
+  background:transparent;color:var(--color-text);font:13px/1.35 var(--font-body);text-align:left;cursor:pointer;
+  overflow-wrap:anywhere;white-space:normal
+}
 .noteOutlineItem:hover,.noteOutlineItem:focus-visible{background:var(--color-neutral-200)}
+.noteOutlineRow.is-current .noteOutlineItem,.noteOutlineItem.is-current{background:var(--color-accent-100)}
+body.dark .noteOutlineRow.is-current .noteOutlineItem,body.dark .noteOutlineItem.is-current{background:color-mix(in srgb,var(--color-accent-500) 22%,transparent)}
 .noteOutlineItem.lvl1{font-weight:700}
-.noteOutlineItem.lvl3{padding-left:20px;color:var(--muted)}
-.noteOutlineItem.lvl4{padding-left:32px;color:var(--muted);font-size:12.5px}
-.noteScroll{overflow:auto;min-height:0;outline:none}
+.noteOutlineItem.lvl3,.noteOutlineItem.lvl4{color:var(--muted)}
+.noteOutlineItem.lvl4{font-size:12.5px}
+.noteView.outlineHidden .noteOutlineHead{padding:12px 6px 6px}
+.noteView.outlineHidden :is(.noteOutlineLabel,.noteOutlineFold,.noteOutlineList){display:none}
+.noteScroll{overflow:auto;min-height:0;min-width:0;outline:none}
+.noteBody :is(h1,h2,h3,h4){scroll-margin-top:12px}
 .noteArticle{max-width:760px;margin:0 auto;padding:28px 40px 64px;font-size:15px;line-height:1.65;box-sizing:border-box}
 .noteTags{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 14px}
 .noteTags[hidden]{display:none}
@@ -96,8 +153,144 @@ body.dark .noteEditorText[readonly]{color:var(--muted)}
 .noteEditorBackdrop mark.current{background:#f6a03c}
 body.dark .noteEditorBackdrop mark{background:#7a6520}
 body.dark .noteEditorBackdrop mark.current{background:#b5631c}
+
+/* .txt: a reading font and a comfortable column; "Mono" (noteView txtFont) switches back to fixed width */
+.noteView.txtNote:not(.txtMono) .noteEditorText,.noteView.txtNote:not(.txtMono) .noteEditorBackdrop{
+  font:16px/1.7 var(--font-body);padding-left:max(24px,calc((100% - 68ch) / 2));padding-right:max(24px,calc((100% - 68ch) / 2))
+}
+.noteView.txtNote:not(.txtMono) .noteBody .notePlain{font:16px/1.7 var(--font-body);max-width:68ch;margin:0 auto}
+.noteView.txtNote.txtMono .noteEditorText,.noteView.txtNote.txtMono .noteEditorBackdrop{
+  padding-left:max(24px,calc((100% - 82ch) / 2));padding-right:max(24px,calc((100% - 82ch) / 2))
+}
+:is(#noteBar,#noteDoc,.sidePane) .noteFontBtn[aria-pressed="true"]{font-family:ui-monospace,Consolas,monospace}
+
+/* Reading | Live | Word | Source (noteView wireNoteHeader) */
+.noteModeSwitch{display:inline-flex;flex:none;padding:2px;gap:1px;border-radius:999px;background:var(--color-neutral-200);border:1px solid var(--color-divider)}
+.noteModeSwitch[hidden]{display:none}
+:is(#noteBar,#noteDoc,.sidePane) .noteModeSwitch .noteModeBtn{
+  border:0;border-radius:999px;padding:4px 10px;margin:0;font:600 12px/1.2 var(--font-body);
+  background:transparent;color:var(--muted);cursor:pointer;white-space:nowrap;text-decoration:none
+}
+:is(#noteBar,#noteDoc,.sidePane) .noteModeSwitch .noteModeBtn:hover{color:var(--color-text);background:color-mix(in srgb,var(--color-text) 6%,transparent)}
+:is(#noteBar,#noteDoc,.sidePane) .noteModeSwitch .noteModeBtn[aria-pressed="true"]{background:var(--color-neutral-100);color:var(--color-text);box-shadow:0 1px 2px rgb(0 0 0 / .12)}
+body.dark :is(#noteBar,#noteDoc,.sidePane) .noteModeSwitch .noteModeBtn[aria-pressed="true"]{background:color-mix(in srgb,var(--color-text) 16%,transparent)}
+
+/* Tidy / AI paragraphs / Pop out icons in a note header */
+.noteIconBtn{cursor:pointer}
+.noteIconBtn[hidden]{display:none}
+.noteAiBtn .noteAiStop,.noteAiBtn.running .noteAiIdle{display:none}
+.noteAiBtn.running .noteAiStop{display:block}
+:is(#noteBar,#noteDoc,.sidePane) .noteAiBtn.running{width:auto;min-width:34px;gap:4px;padding:0 9px;color:var(--color-accent-700);background:color-mix(in srgb,var(--color-accent-700) 12%,transparent)}
+.noteAiStep{font:600 11.5px var(--font-body);font-variant-numeric:tabular-nums}
+.noteAiStep:empty{display:none}
+
+/* The Markdown editor (js/editor/noteEditor.js): CodeMirror at the Reading view's measure */
+.noteMdField{display:none;flex:1;min-height:0;flex-direction:column}
+.noteView.mdEditing .noteEditorField{display:none}
+.noteView.mdEditing .noteMdField{display:flex}
+.noteToolbarHost{flex:none;border-bottom:1px solid var(--color-divider)}
+.noteToolbar{display:flex;flex-wrap:wrap;align-items:center;gap:2px;padding:4px max(12px,calc((100% - 760px) / 2 + 28px))}
+.noteToolbar.readOnly{display:none}
+.noteToolbar .noteToolBtn{
+  all:unset;box-sizing:border-box;min-width:28px;height:28px;padding:0 7px;border-radius:7px;
+  font:600 13px/28px var(--font-body);text-align:center;color:var(--color-text);cursor:pointer;white-space:nowrap
+}
+.noteToolbar .noteToolBtn:hover{background:var(--color-neutral-200)}
+.noteToolbar .noteToolBtn:focus-visible{outline:2px solid var(--color-accent-500);outline-offset:-2px}
+.noteToolbar .noteTool-italic{font-style:italic;font-family:Georgia,serif}
+.noteToolbar .noteTool-strike{text-decoration:line-through}
+.noteToolbar .noteTool-highlight{background:color-mix(in srgb,#fde58a 70%,transparent)}
+.noteToolbar .noteTool-wikilink,.noteToolbar .noteTool-code{font-family:ui-monospace,Consolas,monospace;font-size:12px}
+.noteToolbar .noteToolHeading{height:28px;padding:0 8px;margin:0 2px;border-radius:7px;font:12.5px var(--font-body);border:1px solid var(--color-divider);background:transparent;color:var(--color-text)}
+.noteToolSep{width:1px;height:18px;background:var(--color-divider);margin:0 5px}
+
+.noteCmHost{position:relative;flex:1;min-height:0}
+.noteCmHost .cm-editor{height:100%;background:var(--color-neutral-100);color:var(--color-text)}
+.noteCmHost .cm-editor.cm-focused{outline:none}
+.noteCmHost .cm-editor .cm-scroller{overflow:auto;font:15px/1.65 var(--font-body);scrollbar-gutter:stable}
+.noteCmHost .cm-editor .cm-content{max-width:760px;width:100%;margin:0 auto;padding:28px 40px 64px;box-sizing:border-box;caret-color:var(--color-text)}
+.noteCmHost .cm-editor .cm-line{padding:0}
+.noteCmHost .cm-editor .cm-cursor{border-left:2px solid var(--color-text)}
+.noteCmHost .cm-editor .cm-selectionLayer .cm-selectionBackground{background:color-mix(in srgb,var(--color-accent-300) 35%,transparent)}
+.noteCmHost .cm-editor.cm-focused .cm-selectionLayer .cm-selectionBackground{background:color-mix(in srgb,var(--color-accent-400) 40%,transparent)}
+.noteCmHost .cm-editor[data-level="source"] .cm-scroller{font:14px/1.65 ui-monospace,Consolas,"Cascadia Mono",monospace}
+.noteCmHost .cm-editor .cm-find-hit{background:#fde58a;border-radius:2px}
+.noteCmHost .cm-editor .cm-find-current{background:#f6a03c}
+body.dark .noteCmHost .cm-editor .cm-find-hit{background:#7a6520}
+body.dark .noteCmHost .cm-editor .cm-find-current{background:#b5631c}
+
+/* syntax: the same in every level; the hidden markup in Live/Word is simply not drawn */
+.noteCmHost .cmt-heading{font-weight:600}
+.noteCmHost .cmt-strong{font-weight:700}
+.noteCmHost .cmt-em{font-style:italic}
+.noteCmHost .cmt-strike{text-decoration:line-through}
+.noteCmHost .cmt-code{font-family:ui-monospace,Consolas,monospace;font-size:.9em;background:var(--color-neutral-200);border-radius:4px;padding:1px 3px}
+.noteCmHost .cmt-link{color:var(--color-accent-700)}
+body.dark .noteCmHost .cmt-link{color:var(--color-accent-400)}
+.noteCmHost .cmt-mark{color:var(--muted)}
+.noteCmHost .cmt-quote{color:var(--muted)}
+.noteCmHost .cmt-comment{color:var(--muted);opacity:.8}
+.noteCmHost .cmt-hl{background:#fde58a;border-radius:3px}
+body.dark .noteCmHost .cmt-hl{background:#7a6520}
+.noteCmHost .cmt-tag{color:var(--color-accent-700);background:var(--color-accent-100);border-radius:3px}
+body.dark .noteCmHost .cmt-tag{color:var(--color-accent-300);background:color-mix(in srgb,var(--color-accent-500) 20%,transparent)}
+.noteCmHost .cmt-math{color:#8255b8}
+body.dark .noteCmHost .cmt-math{color:#b597e0}
+.noteCmHost .cmt-footnote{color:var(--color-accent-700)}
+.noteCmHost .cmt-frontmatter{color:var(--muted)}
+
+/* Live / Word: lines styled like the Reading view */
+.noteCmHost .cm-editor:not([data-level="source"]) .cm-line.cm-heading{font-family:var(--font-heading);font-weight:400;line-height:1.25;padding:.55em 0 .2em}
+.noteCmHost .cm-editor:not([data-level="source"]) .cm-line.cm-heading .cmt-heading{font-weight:400}
+.noteCmHost .cm-editor:not([data-level="source"]) .cm-line.cm-h1{font-size:28px}
+.noteCmHost .cm-editor:not([data-level="source"]) .cm-line.cm-h2{font-size:22px}
+.noteCmHost .cm-editor:not([data-level="source"]) .cm-line.cm-h3{font-size:18px}
+.noteCmHost .cm-editor:not([data-level="source"]) .cm-line.cm-h4,
+.noteCmHost .cm-editor:not([data-level="source"]) .cm-line.cm-h5,
+.noteCmHost .cm-editor:not([data-level="source"]) .cm-line.cm-h6{font-size:16px}
+.noteCmHost .cm-editor[data-level="source"] .cm-line.cm-heading{color:var(--color-text)}
+.noteCmHost .cm-editor .cm-line.cm-codeblock{font:13.5px/1.6 ui-monospace,Consolas,monospace;background:var(--color-neutral-200);padding:0 14px}
+.noteCmHost .cm-editor .cm-line.cm-codeblock .cmt-code{background:none;padding:0;font-size:inherit}
+.noteCmHost .cm-editor:not([data-level="source"]) .cm-line.cm-quote{border-left:3px solid var(--color-accent-300);padding-left:14px;color:var(--muted)}
+.noteCmHost .cm-editor .cm-line.cm-callout{--callout:#4a7ab8;border-left:3px solid var(--callout);background:color-mix(in srgb,var(--callout) 9%,transparent);padding:0 12px;color:var(--color-text)}
+.noteCmHost .cm-editor .cm-line.cm-callout .cmt-quote{color:inherit}
+.noteCmHost .cm-editor .cm-line.cm-callout-title{font-weight:600;color:var(--callout);padding-top:4px}
+.noteCmHost .cm-editor .cm-line.cm-callout[data-callout-group="abstract"]{--callout:#2f9a9a}
+.noteCmHost .cm-editor .cm-line.cm-callout[data-callout-group="tip"]{--callout:#2f9a7a}
+.noteCmHost .cm-editor .cm-line.cm-callout[data-callout-group="success"]{--callout:#3f9a4a}
+.noteCmHost .cm-editor .cm-line.cm-callout[data-callout-group="question"]{--callout:#c2951c}
+.noteCmHost .cm-editor .cm-line.cm-callout[data-callout-group="warning"]{--callout:#d6772a}
+.noteCmHost .cm-editor .cm-line.cm-callout[data-callout-group="danger"]{--callout:#c2413a}
+.noteCmHost .cm-editor .cm-line.cm-callout[data-callout-group="example"]{--callout:#8255b8}
+.noteCmHost .cm-editor .cm-line.cm-callout[data-callout-group="quote"]{--callout:#8a8a8a}
+.noteCmHost .cm-callout-kind{font-weight:600;color:var(--callout)}
+.noteCmHost .cm-editor:not([data-level="source"]) .cm-line.cm-task-done{color:var(--muted);text-decoration:line-through}
+.noteCmHost .cm-editor .cm-line.cm-table-src,.noteCmHost .cm-editor .cm-line.cm-frontmatter{font:13px/1.6 ui-monospace,Consolas,monospace}
+.noteCmHost .cm-editor .cm-line.cm-frontmatter{color:var(--muted);background:var(--color-neutral-200);padding:0 12px}
+.noteCmHost .cm-bullet{display:inline-block;min-width:1em;color:var(--muted);font-weight:700}
+.noteCmHost .cm-task-box{margin:0 6px 0 0;vertical-align:-2px;cursor:pointer;accent-color:var(--color-accent-600)}
+.noteCmHost .cm-hr{display:inline-block;width:100%;height:0;border-top:1px solid var(--color-divider);vertical-align:middle}
+.noteCmHost .cm-fence-label{font:11px ui-monospace,Consolas,monospace;color:var(--muted)}
+.noteCmHost .cm-link-text,.noteCmHost .cm-url,.noteCmHost .cm-wikilink{color:var(--color-accent-700);text-decoration:underline;text-underline-offset:2px}
+body.dark .noteCmHost .cm-link-text,body.dark .noteCmHost .cm-url,body.dark .noteCmHost .cm-wikilink{color:var(--color-accent-400)}
+.noteCmHost .cm-wikilink{text-decoration-style:dotted}
+.noteCmHost .cm-fnref{font-size:.78em;vertical-align:super;line-height:0}
+.noteCmHost .cm-blockid{color:var(--muted);font-size:.85em}
+.noteCmHost .cm-rendered{cursor:text;white-space:normal}
+.noteCmHost div.cm-rendered{padding:4px 0}
+.noteCmHost div.cm-rendered>:last-child{margin-bottom:0}
+.noteCmHost .cm-rendered:hover{outline:1px dashed var(--color-divider);outline-offset:2px;border-radius:4px}
+.noteCmHost .cm-properties{border:1px solid var(--color-divider);border-radius:10px;padding:8px 12px;font-size:13px;line-height:1.5;background:color-mix(in srgb,var(--color-neutral-200) 55%,transparent);cursor:text}
+.noteCmHost .cm-properties-head{font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--muted);margin-bottom:4px}
+.noteCmHost .cm-properties-row{display:grid;grid-template-columns:minmax(80px,150px) minmax(0,1fr);gap:10px;padding:2px 0}
+.noteCmHost .cm-properties-key{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.noteCmHost .cm-properties-value{display:flex;flex-wrap:wrap;gap:4px;overflow-wrap:anywhere}
+.noteCmHost .cm-properties-value .homeNoteTag,.noteCmHost .cm-properties-chip{font-size:11.5px;line-height:1.6;padding:0 7px;border-radius:999px;background:var(--color-accent-2-100);color:var(--color-accent-2-600);border:1px solid var(--color-accent-2-300)}
+.noteCmHost .cm-properties-chip{background:var(--color-neutral-200);color:var(--color-text);border-color:var(--color-divider)}
+.noteCmHost .cm-properties-empty{color:var(--muted);font-style:italic}
 @media (max-width:700px){
-  .noteView{grid-template-columns:minmax(0,1fr)}
+  .noteCmHost .cm-editor .cm-content{padding:20px 18px 48px}
+  .noteView,.noteView.outlineHidden{grid-template-columns:minmax(0,1fr)}
   .noteOutline{display:none}
   .noteArticle{padding:20px 18px 48px}
 }

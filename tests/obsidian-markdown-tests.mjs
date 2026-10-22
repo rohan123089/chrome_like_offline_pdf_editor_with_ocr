@@ -145,7 +145,7 @@ await test("render: heading/block links, embeds, images, mermaid, checklists", a
   assert.match(out, /<img class="obsEmbedImg" data-local-src="img\/a b.png" alt="local">/);
   assert.match(out, /<img src="https:\/\/x.test\/a.png" alt="web">/);
   assert.match(out, /<input (checked="" )?disabled="" type="checkbox"> todo/);
-  assert.match(out, /<div class="obsMermaid">[\s\S]*data-action="open-obsidian"[\s\S]*graph LR; A--&gt;B/);
+  assert.match(out, /<div class="obsMermaid"><pre class="obsMermaidSrc"><code>graph LR; A--&gt;B/);
   assert.match(out, /<code class="language-js">const a = &#39;\[\[not a link\]\]&#39;;/);
 });
 

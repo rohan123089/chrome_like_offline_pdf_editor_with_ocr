@@ -37,6 +37,7 @@ export const icons = {
   board: `<svg ${SVG_ATTRS}><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9 4.5v15M3.5 10h5.5"/></svg>`,
   play: `<svg ${SVG_ATTRS}><path d="M8 5.5v13l10.5-6.5z"/></svg>`,
   plus: `<svg ${SVG_ATTRS}><path d="M12 5v14M5 12h14"/></svg>`,
+  sparkle: `<svg ${SVG_ATTRS}><path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z"/><path d="M18.5 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/></svg>`,
   up: `<svg ${SVG_ATTRS}><path d="M15 18l-6-6 6-6"/></svg>`,
   chevDown: `<svg ${SVG_ATTRS}><path d="M7 10l5 5 5-5"/></svg>`,
   more: `<svg ${SVG_ATTRS}><circle cx="6" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="18" cy="12" r="1.3"/></svg>`,
@@ -54,6 +55,7 @@ export const icons = {
   palette: `<svg ${SVG_ATTRS}><path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.2 0 1.8-.8 1.8-1.7 0-1.3-1.1-1.6-1.1-2.7 0-.9.7-1.6 1.6-1.6h2.1a4.1 4.1 0 0 0 4.1-4.1C20.5 6.8 16.7 3.5 12 3.5z"/><circle cx="7.8" cy="11" r="1"/><circle cx="10.5" cy="7.4" r="1"/><circle cx="15" cy="7.6" r="1"/></svg>`,
   link: `<svg ${SVG_ATTRS}><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>`,
   trash: `<svg ${SVG_ATTRS}><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/></svg>`,
+  bundle: `<svg ${SVG_ATTRS}><path d="M3.5 7.5L12 3l8.5 4.5v9L12 21l-8.5-4.5z"/><path d="M3.5 7.5L12 12l8.5-4.5M12 12v9"/></svg>`,
   scan: `<svg ${SVG_ATTRS}><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M8 10h8M8 14h5"/></svg>`,
 };
 
@@ -247,14 +249,14 @@ export function showMenu(anchor, items) {
  *   whyNot: (rootId: string, rel: string) => string, start?: { rootId: string, rel: string } }} opts
  *   `whyNot` returns a reason when a folder can't be picked ("" when it can).
  */
-export function showFolderPicker({ title, groups, whyNot, start = null }) {
+export function showFolderPicker({ title, groups, whyNot, start = null, actionLabel = "Move here" }) {
   return new Promise((resolve) => {
     const returnFocus = document.activeElement;
     const rows = [];
     let active = -1;
     const input = el("input", { type: "search", class: "homeQOInput", placeholder: "Filter folders", "aria-label": "Filter folders", autocomplete: "off", spellcheck: "false" });
     const list = el("div", { class: "homeQOList homeMoveList", role: "listbox", "aria-label": "Folders" });
-    const moveBtn = el("button", { type: "button", class: "homeMoveGo", text: "Move here" });
+    const moveBtn = el("button", { type: "button", class: "homeMoveGo", text: actionLabel });
     const cancelBtn = el("button", { type: "button", class: "homeMoveCancel", text: "Cancel" });
     const panel = el(
       "div",
@@ -262,7 +264,7 @@ export function showFolderPicker({ title, groups, whyNot, start = null }) {
       el("div", { class: "homeMoveTitle", text: title }),
       el("div", { class: "homeQOInputWrap" }, iconSpan("search", "homeQOSearchIco"), input),
       list,
-      el("div", { class: "homeMoveFoot" }, el("span", { class: "homeQOHint", text: "↑/↓ pick · Enter move · Esc cancel" }), cancelBtn, moveBtn),
+      el("div", { class: "homeMoveFoot" }, el("span", { class: "homeQOHint", text: `↑/↓ pick · Enter ${actionLabel === "Move here" ? "move" : "choose"} · Esc cancel` }), cancelBtn, moveBtn),
     );
     const overlay = el("div", { class: "homeQO" }, panel);
 

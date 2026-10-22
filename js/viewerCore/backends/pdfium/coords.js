@@ -187,6 +187,51 @@ export function tilesForVisiblePage(opts) {
 }
 
 /**
+ * Cache key for a whole-page bitmap. Zoom and dpr sit where tile keys keep them, so
+ * scale pruning treats both alike; it never collides with a tile key.
+ */
+export function wholePageKey(page, zoom, dpr) {
+  return `${Number(page)}:page:page:${quantizeScale(zoom)}:${quantizeScale(dpr)}:page`;
+}
+
+/**
+ * One render request covering the whole page (same shape as a tile from tilesForVisiblePage).
+ * @param {{ page: number, pageWidthPts: number, pageHeightPts: number, zoom: number, dpr: number }} opts
+ */
+export function wholePageRequest(opts) {
+  const page = Number(opts.page);
+  const zoom = Number(opts.zoom);
+  const dpr = Number(opts.dpr) > 0 ? Number(opts.dpr) : 1;
+  const device = pageDeviceSize(opts.pageWidthPts, opts.pageHeightPts, zoom, dpr);
+  return {
+    page,
+    tileX: 0,
+    tileY: 0,
+    key: wholePageKey(page, zoom, dpr),
+    whole: true,
+    originX: 0,
+    originY: 0,
+    width: device.width,
+    height: device.height,
+    cssLeft: 0,
+    cssTop: 0,
+    cssWidth: device.width / dpr,
+    cssHeight: device.height / dpr,
+    zoom,
+    dpr,
+    scale: deviceScale(zoom, dpr),
+    pageWidthPts: Number(opts.pageWidthPts),
+    pageHeightPts: Number(opts.pageHeightPts),
+  };
+}
+
+/** Device pixel area of a page at zoom×dpr (decides whole page vs tiles). */
+export function pageDevicePixels(pageWidthPts, pageHeightPts, zoom, dpr) {
+  const d = pageDeviceSize(pageWidthPts, pageHeightPts, zoom, dpr);
+  return d.width * d.height;
+}
+
+/**
  * FS_MATRIX mapping page space → tile bitmap device space for
  * FPDF_RenderPageBitmapWithMatrix.
  *

@@ -1,7 +1,7 @@
 /**
  * Single Pdfium WASM worker — ALL Pdfium calls serialize here (one async lane).
  *
- * Loads local `libs/pdfium/pdfium.wasm` (no CDN). Renders tiles via
+ * Loads local `libs/pdfium/pdfium.wasm` (no CDN). Renders tiles and whole pages via
  * FPDF_RenderPageBitmapWithMatrix.
  *
  * Byte order: FPDF_REVERSE_BYTE_ORDER (0x10) so BGRA → RGBA for ImageData.
@@ -9,10 +9,12 @@
  */
 
 import { init } from "../../../../libs/pdfium/pdfium.js";
-import { tileRenderMatrix, tileClipRect, TILE_SIZE } from "./coords.js";
+import { tileRenderMatrix, tileClipRect, normalizeRotation, TILE_SIZE } from "./coords.js";
 
 const FPDF_REVERSE_BYTE_ORDER = 0x10;
 const FPDF_ANNOT = 0x01;
+/** Loaded FPDF_PAGE handles kept open: a page's tiles and its preview reuse one parse. */
+const PAGE_CACHE_SIZE = 6;
 
 /** @type {import('@embedpdf/pdfium').WrappedPdfiumModule | null} */
 let pdfium = null;
@@ -21,6 +23,10 @@ let fileLen = 0;
 let docPtr = 0;
 /** @type {{ page: number, width: number, height: number }[]} */
 let pageSizes = [];
+/** pageIndex → FPDF_PAGE, least recently used first. @type {Map<number, number>} */
+const loadedPages = new Map();
+
+const canMakeBitmaps = typeof createImageBitmap === "function" && typeof ImageData === "function";
 
 /** Serialize every message so Pdfium is never re-entered. */
 let chain = Promise.resolve();
@@ -36,6 +42,7 @@ self.onmessage = (ev) => {
     .then((result) => {
       const transfer = [];
       if (result && result.data instanceof ArrayBuffer) transfer.push(result.data);
+      if (result && typeof ImageBitmap !== "undefined" && result.bitmap instanceof ImageBitmap) transfer.push(result.bitmap);
       self.postMessage({ id, ok: true, result }, transfer);
     })
     .catch((err) => {
@@ -66,6 +73,8 @@ async function handle(msg) {
       return { pages: pageSizes.slice() };
     case "renderTile":
       return renderTile(msg);
+    case "renderPage":
+      return renderPage(msg);
     case "destroy":
       await closeDoc();
       pdfium = null;
@@ -146,8 +155,21 @@ async function openDoc(data, password) {
   return { pageCount: pageSizes.length, pages: pageSizes.slice() };
 }
 
+function closeLoadedPages() {
+  const api = pdfium;
+  for (const pagePtr of loadedPages.values()) {
+    try {
+      api?.FPDF_ClosePage(pagePtr);
+    } catch {
+      /* ignore */
+    }
+  }
+  loadedPages.clear();
+}
+
 async function closeDoc() {
   const api = pdfium;
+  closeLoadedPages();
   if (api && docPtr) {
     try {
       api.FPDF_CloseDocument(docPtr);
@@ -167,6 +189,25 @@ async function closeDoc() {
   filePtr = 0;
   fileLen = 0;
   return { closed: true };
+}
+
+/** A loaded page handle, kept open for the next tiles of the same page. */
+function pageHandle(api, pageIndex) {
+  const hit = loadedPages.get(pageIndex);
+  if (hit) {
+    loadedPages.delete(pageIndex);
+    loadedPages.set(pageIndex, hit);
+    return hit;
+  }
+  const pagePtr = api.FPDF_LoadPage(docPtr, pageIndex);
+  if (!pagePtr) throw new Error(`FPDF_LoadPage failed for ${pageIndex + 1}`);
+  loadedPages.set(pageIndex, pagePtr);
+  while (loadedPages.size > PAGE_CACHE_SIZE) {
+    const [oldIndex, oldPtr] = loadedPages.entries().next().value;
+    loadedPages.delete(oldIndex);
+    api.FPDF_ClosePage(oldPtr);
+  }
+  return pagePtr;
 }
 
 /**
@@ -194,28 +235,17 @@ function allocFloats(api, floats) {
 }
 
 /**
- * @param {any} msg
+ * Paint one rectangle of a page (a tile, or the whole page from origin 0,0) into tight RGBA.
+ * @returns {Uint8Array}
  */
-async function renderTile(msg) {
+function renderRegion({ page, width, height, originX, originY, scale, rotation, pageWidthPts, pageHeightPts }) {
   const api = assertPdfium();
   if (!docPtr) throw new Error("No document open");
-
-  const page = Number(msg.page);
   const pageIndex = page - 1;
   if (pageIndex < 0 || pageIndex >= pageSizes.length) {
     throw new Error(`Invalid page ${page}`);
   }
-
-  const pageWidthPts = Number(msg.pageWidthPts);
-  const pageHeightPts = Number(msg.pageHeightPts);
-  const scale = Number(msg.scale);
-  const originX = Number(msg.originX) || 0;
-  const originY = Number(msg.originY) || 0;
-  const width = Math.max(1, Math.floor(Number(msg.width) || TILE_SIZE));
-  const height = Math.max(1, Math.floor(Number(msg.height) || TILE_SIZE));
-
-  const pagePtr = api.FPDF_LoadPage(docPtr, pageIndex);
-  if (!pagePtr) throw new Error(`FPDF_LoadPage failed for ${page}`);
+  const pagePtr = pageHandle(api, pageIndex);
 
   let bitmapPtr = 0;
   let matrixPtr = 0;
@@ -236,13 +266,12 @@ async function renderTile(msg) {
       scale,
       originX,
       originY,
-      rotation: Number(msg.rotation) || 0,
+      rotation,
     });
     const clip = tileClipRect(width, height);
 
     matrixPtr = allocFloats(api, [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f]);
     clipPtr = allocFloats(api, [clip.left, clip.top, clip.right, clip.bottom]);
-
 
     api.FPDF_RenderPageBitmapWithMatrix(
       bitmapPtr,
@@ -260,40 +289,89 @@ async function renderTile(msg) {
 
     // Copy out of WASM heap (must slice — view becomes invalid after Destroy).
     // Stride may exceed width*4; pack tightly for ImageData.
-    let rgba;
     if (stride === width * 4) {
-      rgba = new Uint8Array(
+      return new Uint8Array(
         api.pdfium.HEAPU8.buffer,
         api.pdfium.HEAPU8.byteOffset + bufferPtr,
         bufferSize,
       ).slice();
-    } else {
-      rgba = new Uint8Array(bufferSize);
-      for (let y = 0; y < height; y += 1) {
-        const src = bufferPtr + y * stride;
-        rgba.set(
-          api.pdfium.HEAPU8.subarray(src, src + width * 4),
-          y * width * 4,
-        );
-      }
     }
-
-    return {
-      page,
-      tileX: Number(msg.tileX),
-      tileY: Number(msg.tileY),
-      key: msg.key,
-      width,
-      height,
-      originX,
-      originY,
-      data: rgba.buffer,
-      gen: msg.gen,
-    };
+    const rgba = new Uint8Array(bufferSize);
+    for (let y = 0; y < height; y += 1) {
+      const src = bufferPtr + y * stride;
+      rgba.set(api.pdfium.HEAPU8.subarray(src, src + width * 4), y * width * 4);
+    }
+    return rgba;
   } finally {
     if (matrixPtr) api.pdfium.wasmExports.free(matrixPtr);
     if (clipPtr) api.pdfium.wasmExports.free(clipPtr);
     if (bitmapPtr) api.FPDFBitmap_Destroy(bitmapPtr);
-    api.FPDF_ClosePage(pagePtr);
   }
+}
+
+/**
+ * Pixels as an ImageBitmap when asked and possible (the main thread draws it without copying),
+ * else as a transferable RGBA buffer.
+ */
+async function packPixels(rgba, width, height, wantBitmap) {
+  if (wantBitmap && canMakeBitmaps) {
+    try {
+      const bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray(rgba.buffer), width, height));
+      return { bitmap };
+    } catch {
+      /* fall back to raw pixels */
+    }
+  }
+  return { data: rgba.buffer };
+}
+
+/**
+ * @param {any} msg
+ */
+async function renderTile(msg) {
+  const page = Number(msg.page);
+  const width = Math.max(1, Math.floor(Number(msg.width) || TILE_SIZE));
+  const height = Math.max(1, Math.floor(Number(msg.height) || TILE_SIZE));
+  const originX = Number(msg.originX) || 0;
+  const originY = Number(msg.originY) || 0;
+  const rgba = renderRegion({
+    page,
+    width,
+    height,
+    originX,
+    originY,
+    scale: Number(msg.scale),
+    rotation: Number(msg.rotation) || 0,
+    pageWidthPts: Number(msg.pageWidthPts),
+    pageHeightPts: Number(msg.pageHeightPts),
+  });
+  return {
+    page,
+    tileX: Number(msg.tileX),
+    tileY: Number(msg.tileY),
+    key: msg.key,
+    width,
+    height,
+    originX,
+    originY,
+    gen: msg.gen,
+    ...(await packPixels(rgba, width, height, msg.wantBitmap)),
+  };
+}
+
+/**
+ * The whole page in one render at `scale` device px per point (view rotation applied).
+ * @param {any} msg
+ */
+async function renderPage(msg) {
+  const page = Number(msg.page);
+  const entry = pageSizes[page - 1];
+  if (!entry) throw new Error(`Invalid page ${page}`);
+  const rotation = normalizeRotation(msg.rotation);
+  const scale = Number(msg.scale) || 1;
+  const sideways = rotation === 90 || rotation === 270;
+  const width = Math.max(1, Math.ceil((sideways ? entry.height : entry.width) * scale));
+  const height = Math.max(1, Math.ceil((sideways ? entry.width : entry.height) * scale));
+  const rgba = renderRegion({ page, width, height, originX: 0, originY: 0, scale, rotation });
+  return { page, key: msg.key, width, height, gen: msg.gen, ...(await packPixels(rgba, width, height, msg.wantBitmap)) };
 }

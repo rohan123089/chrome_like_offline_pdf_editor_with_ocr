@@ -21,6 +21,8 @@ const MAX_TRANSLATE_PARTS = 6;
 /** Headroom for the ~4 chars/token estimate: dense medical/technical text runs closer to 3.5. */
 const BUDGET_SAFETY = 0.85;
 const INSTRUCTION_TOKENS = 350;
+/** Characters kept from the student's own instructions for questions. */
+export const MAX_INSTRUCTIONS = 600;
 
 const LANGUAGE_NAMES = {
   es: "Spanish",
@@ -227,9 +229,9 @@ export const PROMPTS = {
    * @param {number} count items in this reply
    * @param {1|2|3} order
    * @param {string[]} [relatedNotes]
-   * @param {{ mix?: { mcq?: number, flashcard?: number, short?: number, truefalse?: number }, avoid?: string[] }} [opts]
+   * @param {{ mix?: { mcq?: number, flashcard?: number, short?: number, truefalse?: number }, avoid?: string[], instructions?: string }} [opts]
    */
-  questions: (count, order, relatedNotes = [], { mix = null, avoid = [] } = {}) => {
+  questions: (count, order, relatedNotes = [], { mix = null, avoid = [], instructions = "" } = {}) => {
     const orderText =
       order === 1
         ? "1st-order questions: recall and definitions (what is, define, name, list)."
@@ -245,8 +247,12 @@ export const PROMPTS = {
         ]
       : [];
     const avoidList = avoid.slice(-30).map((p) => `- ${p.length > 110 ? `${p.slice(0, 109)}…` : p}`);
+    const wish = normalizeWhitespace(instructions).slice(0, MAX_INSTRUCTIONS).replace(/"/g, "'");
     return [
       `Write exactly ${count} study items from the document excerpts: ${splitText}. They must be ${orderText}`,
+      ...(wish
+        ? [`The student's instructions for these questions: "${wish}". Follow them closely (topic, style, wording, difficulty), but keep the item types and count above, and every item must still be answerable from the excerpts.`]
+        : []),
       "Types:",
       '- "mcq": a question with exactly 4 choices. "answer" is copied exactly from the correct choice. The 3 wrong choices are plausible (the same kind of thing as the answer, from the same topic) but clearly wrong according to the excerpts.',
       '- "flashcard": "prompt" is the front (a term or cue) and "answer" is the back (the definition or explanation, one or two sentences). "choices" is [].',
@@ -588,13 +594,13 @@ export function questionBatchSize(contextTokens, extraTokens = 0) {
  * Questions in batches of up to 4, each with its own exact type split and a list of what was
  * already asked. Stops when `count` is reached, or after 2 batches in a row add nothing.
  */
-async function questions({ engine, pages, order, count, types, relatedNotes, onProgress, signal }) {
+async function questions({ engine, pages, order, count, types, relatedNotes, instructions = "", onProgress, signal }) {
   const qOrder = clampInt(order, 1, 3, 1);
   const qCount = clampInt(count, 1, MAX_QUESTIONS, 5);
   const mix = QUESTION_MIXES.includes(types) ? types : "short";
   const remaining = typePlan(qCount, mix);
   const notes = (Array.isArray(relatedNotes) ? relatedNotes : []).map((t) => normalizeWhitespace(t)).filter(Boolean).slice(0, 20);
-  const notesTokens = estimateTokens(notes.join("\n"));
+  const notesTokens = estimateTokens(notes.join("\n")) + estimateTokens(String(instructions || "").slice(0, MAX_INSTRUCTIONS));
   const size = questionBatchSize(engine.contextTokens, notesTokens + 300);
   const collected = [];
   const asked = [];
@@ -622,7 +628,7 @@ async function questions({ engine, pages, order, count, types, relatedNotes, onP
     let raw;
     try {
       raw = await engine.chat({
-        system: PROMPTS.questions(want, qOrder, notes, { mix: split, avoid: asked }),
+        system: PROMPTS.questions(want, qOrder, notes, { mix: split, avoid: asked, instructions }),
         user: `Document excerpts:\n${excerpts}`,
         signal,
         json: true,
@@ -673,8 +679,8 @@ async function questions({ engine, pages, order, count, types, relatedNotes, onP
  * @param {{ id: string, label: string, model?: string, contextTokens: number,
  *   chat: (req: { system: string, user: string, onToken?: Function, signal?: AbortSignal, json?: boolean, schema?: object }) => Promise<string> }} args.engine
  */
-export async function runLlmAction({ action, engine, text, pages, question, targetLang, order, count, types, relatedNotes, onToken, onProgress, signal }) {
-  const ctx = { engine, text, pages, question, targetLang, order, count, types, relatedNotes, onToken, onProgress, signal };
+export async function runLlmAction({ action, engine, text, pages, question, targetLang, order, count, types, relatedNotes, instructions, onToken, onProgress, signal }) {
+  const ctx = { engine, text, pages, question, targetLang, order, count, types, relatedNotes, instructions, onToken, onProgress, signal };
   if (action === "summarize") return summarize(ctx);
   if (action === "explain") return explain(ctx);
   if (action === "translate") return translate(ctx);

@@ -187,6 +187,38 @@ export async function renderPageIntoShell(opts) {
   return { cancelled: !isCurrent(), quality };
 }
 
+const TEXT_CONTENT_CACHE_PAGES = 48;
+/** pdfDoc → (page → getTextContent promise), most recent last. Scrolling back skips the worker trip. */
+const textContentByDoc = new WeakMap();
+const docTokens = new WeakMap();
+let nextDocToken = 1;
+
+function docToken(pdfDoc) {
+  if (!pdfDoc) return "0";
+  if (!docTokens.has(pdfDoc)) docTokens.set(pdfDoc, String(nextDocToken++));
+  return docTokens.get(pdfDoc);
+}
+
+function pageTextContent(pdfDoc, pdfPage, pageNumber) {
+  if (!pdfDoc) return pdfPage.getTextContent();
+  let pages = textContentByDoc.get(pdfDoc);
+  if (!pages) {
+    pages = new Map();
+    textContentByDoc.set(pdfDoc, pages);
+  }
+  let pending = pages.get(pageNumber);
+  if (pending) {
+    pages.delete(pageNumber);
+    pages.set(pageNumber, pending);
+    return pending;
+  }
+  pending = pdfPage.getTextContent();
+  pages.set(pageNumber, pending);
+  pending.catch(() => pages.delete(pageNumber));
+  while (pages.size > TEXT_CONTENT_CACHE_PAGES) pages.delete(pages.keys().next().value);
+  return pending;
+}
+
 /**
  * Selectable text spans over a page (highlight, underline, Change Text and copy use them).
  * Pass `page` + `viewportCss` from a render in progress, or `pdfDoc` + `scale` + `rotation`
@@ -196,14 +228,19 @@ export async function renderPageIntoShell(opts) {
 export async function fillTextLayer({ pdfDoc, page = null, shell, scale, rotation, viewportCss = null, pageNumber, buildTextSpan, isCurrent = () => true }) {
   const textLayer = shell?.querySelector(".textLayer");
   if (!textLayer || !buildTextSpan) return true;
+  // Already built for this document, page, zoom and rotation (a page re-mounting on scroll-back).
+  const builtFor = pdfDoc && !viewportCss ? `${docToken(pdfDoc)}|${pageNumber}|${scale}|${rotation}` : "";
+  if (builtFor && textLayer.dataset.builtFor === builtFor && textLayer.childElementCount > 0) return true;
   const pdfPage = page || (await pdfDoc.getPage(pageNumber));
   if (!isCurrent()) return false;
   const vp = viewportCss || pdfPage.getViewport({ scale, rotation: effectiveRotation(pdfPage, rotation) });
-  const textContent = await pdfPage.getTextContent();
+  const textContent = await pageTextContent(pdfDoc, pdfPage, pageNumber);
   if (!isCurrent()) return false;
   const frag = document.createDocumentFragment();
   for (const item of textContent.items) frag.append(buildTextSpan(item, vp, textContent.styles));
   textLayer.replaceChildren(frag);
   textLayer.dataset.page = String(pageNumber);
+  if (builtFor) textLayer.dataset.builtFor = builtFor;
+  else delete textLayer.dataset.builtFor;
   return true;
 }

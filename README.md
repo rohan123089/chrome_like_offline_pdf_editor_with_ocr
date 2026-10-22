@@ -137,21 +137,53 @@ Open, drop, or use **More → Convert → HTML → PDF** with `.html` / `.htm` f
 | **Ollama** | This computer | Best private answers. Install from [ollama.com](https://ollama.com/download) and `ollama pull llama3.2`. The desktop app starts Ollama hidden when needed. |
 | **Built-in model** (Smart ≈500 MB, Smarter ≈1 GB) | This device | One-time download, then offline. Uses the graphics card through WebGPU when available, otherwise the processor. Desktop keeps models in `%APPDATA%\Offline PDF Editor\ai-models` and runs them in a separate hidden process, so running out of memory can't close the editor. Needs roughly 1.5 GB (Smart) or 2.5 GB (Smarter) of free RAM. |
 | **Online AI** | Google Gemini, OpenAI, Anthropic, OpenRouter, or a custom OpenAI-compatible URL | Bring your own key. Sends document text to that company. It asks once per document, and free Gemini keys let Google use your text, so don't use it for patient or private documents. |
+| **Claude (Claude Code)** | Anthropic, through your Claude account | Desktop only. Hidden until Claude Desktop is connected through **AI Access** (AI Access on, and a Claude Desktop connection that has signed in at least once and hasn't expired) and [Claude Code](https://docs.anthropic.com/en/docs/claude-code) is installed to run it. If that connection goes away, AI Tools switches back to Auto and says why. No API key: the app runs `claude -p` hidden, with its tools and MCP servers turned off, in an empty temp folder, and streams the answer back. Pick Sonnet, Opus or Haiku in AI settings (**Test** checks it works). Sends document text to Anthropic and asks once per document, like Online AI. Used by AI Tools, Study and lecture notes. |
 | **Quick** | This device | Instant, no download. Summaries pick key sentences with TextRank; Ask ranks passages with BM25. |
 
-Change the engine any time from **Using: … · Change** or **AI settings** in the panel. **Auto** tries Ollama, then a downloaded built-in model, then Quick, and never uses Online AI unless you pick it. On desktop, online keys are encrypted with the OS keychain (`safeStorage`) and requests go through the main process.
+Change the engine any time from **Using: … · Change** or **AI settings** in the panel. **Auto** tries Ollama, then a downloaded built-in model, then Quick, and never uses Online AI or Claude unless you pick them. If Claude Code is missing or you're offline, a Claude request falls back to the built-in model, then Quick, and says so. On desktop, online keys are encrypted with the OS keychain (`safeStorage`) and requests go through the main process.
 
 **Ollama on a PC from a tablet:** AI settings → Ollama → *Use Ollama running on another computer* has the setup steps (`OLLAMA_HOST=0.0.0.0`, a private-network firewall rule) and the warning that Ollama has no password.
+
+## AI Access (connect Claude, ChatGPT, Cursor, Codex)
+
+Desktop only. **Tools → AI Access** (or the sparkle button on Home) lets an AI app use the editor: read the open PDF and its pages, search, highlight and comment by quoting the text, read and edit `.md` notes, make `[[file.pdf#page=N]]` links, and copy a figure from a PDF page into a note (saved where Obsidian puts attachments, embedded as `![[name.png]]` with a link back to the page).
+
+- **Connect an AI** creates a connection (Client ID + secret) and shows the steps for that app. Each connection has permission switches (read, write notes, annotate, pictures), optional folder limits and an expiry (never / 7 / 30 days). The secret can be shown again, copied, regenerated (the old one stops at once) or revoked. **Test connection** says in plain words what's wrong, such as an old secret.
+- **What it can reach:** the folders pinned on Home, folders added in AI Access, and the Obsidian vaults around them, subfolders included. PDFs already open in a tab are also readable. **What AIs can reach** in AI Access lists each folder's top-level folders with a tick to skip any of them for every AI, plus **Skip a deeper folder…**; each connection also has its own **Skip folders…** list. Skipped folders are refused on read, write, search and file lookups.
+- **Tools for notes:** `md_find_files` (by name, ranked like Ctrl+P), `md_search` (words), `md_grep` (exact text or regex, with context lines), `md_outline` (headings, block ids, frontmatter keys), `md_read` (one note or up to 20), `md_edit` / `md_append` / `md_replace_section` (pass the `mtimeMs` from a read as `expectMtime` so a note changed in between isn't overwritten). Paths can be full or relative to an allowed folder. `pdf_list_images` checks one page, a range, or the whole PDF and finds drawn diagrams as well as photos; `pdf_image_to_note` with `mode: "extract"` saves the PNG and returns the embed without changing the note. Searches cover up to 50,000 files and say `truncated` when they stop early; note text is cached until a file changes.
+- **Errors** start with a code the AI can act on: `[not_found]`, `[not_allowed]`, `[stale]`, `[ambiguous]`, `[no_match]`, `[too_large]`, `[invalid]`, `[no_folders]`, `[paused]`, `[permission]`, `[editor]`, `[internal]`.
+- **Safety:** the server only listens on `127.0.0.1` and refuses requests from web pages. Before an AI changes a note, the old version is copied to `%APPDATA%\Offline PDF Editor\mcp-backups`, so nothing is lost. Changes show a toast with **Undo**, and AI highlights go through the normal undo and carry the AI's name as the author. If a note is open with unsaved edits, the change goes through the editor. The dot next to Save shows recent AI activity, and its menu pauses all access.
+- **If the editor is closed:** apps that start a command (Claude Desktop, Codex, ChatGPT's tunnel) open it minimized without taking focus. URL-based apps (Cursor, Claude Code) need it running.
+
+| App | How |
+| --- | --- |
+| Claude Desktop | **Install in Claude Desktop** opens a `.mcpb` extension with the Client ID filled in. Paste the secret, which is already on the clipboard. |
+| Cursor | **Add to Cursor** (deep link), or paste the JSON into `~/.cursor/mcp.json`. |
+| Claude Code | `claude mcp add --transport http pdf-editor http://127.0.0.1:47821/mcp --header "Authorization: Bearer <secret>"` |
+| Codex | Paste the `[mcp_servers.pdf_editor]` block into `~/.codex/config.toml`. |
+| ChatGPT | OpenAI's Secure MCP Tunnel: run the shown `tunnel-client` commands, then add a Tunnel connector in ChatGPT. |
+| Anything else | Streamable HTTP at `http://127.0.0.1:47821/mcp` with `Authorization: Bearer <secret>`. Stdio clients can run `mcp/stdio-bridge.cjs` with `ELECTRON_RUN_AS_NODE=1` and the app's exe, with `OPE_CLIENT_ID` / `OPE_SECRET` set. |
+
+Code: `electron/mcpServer.cjs` (server, settings), `electron/mcpTools.cjs` (tools), `electron/mcpFiles.cjs` (notes, backups, attachments), `electron/mcpConnections.cjs` (keys), `mcp/stdio-bridge.cjs`, `js/mcp/` (editor side and the settings page). Tests: `node tests/ai-access-tests.mjs`. The Claude engine is `electron/claudeCodeHost.cjs` and `js/core/aiEngines/claude.js`; `node tests/claude-engine-tests.mjs` runs it against a fake CLI.
 
 ## Study mode
 
 **More → Study** (or the Study toolbar tool, pinnable under *More tools → Customize*) opens a panel to the right of the PDF.
 
-- **Generate:** pick pages (whole lecture, this page, a range, or pages not covered yet), question order (1st recall, 2nd explain, 3rd apply) and how many. It uses the engine chosen in AI Tools. **Study these** in AI Tools sends questions made there into the panel too.
+- **Generate:** pick pages (whole lecture, this page, a range, or pages not covered yet), question order (1st recall, 2nd explain, 3rd apply) and how many, and optionally type your own instructions ("clinical vignettes, focus on mechanisms"). It uses the engine chosen in AI Tools. **Study these** in AI Tools sends questions made there into the panel too.
 - **Practice:** Due / Missed / New / All. Multiple-choice and true/false are marked when you tap an answer (keys A–D, T/F). Short answers: **Space** shows the answer, then **1** Missed or **2** Got it; **Enter** goes to the next card. The **p. 4** chip jumps to the page and marks the quote. Missed cards come back the same day; right answers move up a Leitner box (1, 3, 7, 21 days) until mastered.
 - **Progress file:** everything saves to `<lecture> - Study.md` next to the PDF: an Obsidian note with properties (`type: study-log`, course tags), a progress callout, a Weak spots callout, every question with its answer, a `[[lecture.pdf#page=N]]` source link, and a dated session log. Edits and deletions you make in Obsidian are kept; the app merges instead of overwriting. Browser mode writes next to the PDF when it came from a pinned Home folder; otherwise it keeps the file in browser storage and offers **Download .md**.
 - **Vault links:** when the PDF is inside an Obsidian vault (a folder with `.obsidian`), the study file links the course hub (`README.md` with `type: class-readme`), notes in the lecture's folder, and a **See:** note per question, picked from your topic, class and practice notes. The app never edits those notes. **See:** chips open a read-only preview in the panel (callouts, math, embeds and links work) with **Open in Obsidian**.
 - Home shows **Study 5/12** (mastered / total) on PDFs that have a study file.
+
+### Questions from several files
+
+**Make questions** writes one question set from any mix of PDFs and notes in your pinned Home folders. Open it from Home (**+ New → Make questions from files…**, right-click one or more selected files, or right-click a folder for everything in it) or from the Study panel (**Several files…**, with the open PDF already picked).
+
+- **Files:** search by name, filter PDFs / Notes, or **Add a folder…** (up to 40 files). Cloud-only files and existing `- Study.md` / `- Questions.md` files are left out. PDFs use their text layer or saved OCR; scanned PDFs without OCR are skipped with a note.
+- **Questions:** how many, order, type, and how answers appear: hidden in a collapsed callout under each question, shown under each, or an answer key at the end.
+- **Your instructions:** up to 600 characters in your own words, plus one-tap ideas (Step 1 vignettes, mechanisms, drugs, compare and contrast, harder, skip trivia). Quick (offline) can't follow them; any AI model can.
+- **Output:** `<title> - Questions.md` (default title "First file + N more") in the folder you choose. It has properties (`type: question-set`, sources, instructions, engine), a Sources list with the pages used, and each question with its answer and a quote linked to its file and page (`[[lecture.pdf#page=N]]`) or note heading. It never overwrites; a second run saves as `… 2.md`. Text goes online only after the same once-per-file-set confirmation as AI Tools.
 
 ## Packaging note
 

@@ -31,6 +31,7 @@ import {
   rootTagId,
   rootForTagId,
   addRoot,
+  addRootPath,
   removeRoot,
   scanRoot,
   loadCachedScan,
@@ -58,6 +59,7 @@ import {
   moveRootEntries,
   deleteRootEntries,
   rootEntryInfo,
+  writeNewRootFile,
 } from "./folderSources.js";
 import { buildVaultIndex, resolveInIndex } from "../core/vaultLinks.js";
 import { studyFileName } from "../core/studyDeck.js";
@@ -67,9 +69,12 @@ import { reconcileChildren, keyed, carryThumbnail } from "./reconcile.js";
 import { createQuickLook } from "./quickLook.js";
 import { createQuickOpen } from "./quickOpen.js";
 import { loadStats, getStats, onStatsChange, noteFingerprint, localFingerprints, allStats, updateStats, movedRel, renameStatsKeys, dropStatsKeys } from "./fileStats.js";
-import { configureTextIndex, syncRootText, searchText, scannedDocs, ocrDocuments, onTextIndexChange, textIndexProgress, renameTextKeys, dropTextKeys } from "./textIndex.js";
+import { configureTextIndex, syncRootText, searchText, scannedDocs, ocrDocuments, onTextIndexChange, textIndexProgress, renameTextKeys, dropTextKeys, documentPages } from "./textIndex.js";
+import { createQuestionMaker } from "./questionMaker.js";
+import { notePages } from "../core/questionSet.js";
 import { ocrAvailable } from "../ocr.js";
 import { readSourceTag } from "../core/driveSourceTag.js";
+import { canUseBundles, exportNoteBundle, importNoteBundle } from "./bundleActions.js";
 
 const UI_KEY = "chromeLikePdf.home.ui";
 const STYLES_KEY = "chromeLikePdf.home.folderStyles";
@@ -913,6 +918,101 @@ export function initHome(hooks) {
     searchText: quickTextItems,
   });
 
+  /* ---------- questions from several files ---------- */
+
+  const asPick = (root, f) => ({ rootId: root.id, rootName: root.name, rel: f.rel, name: f.name, size: f.size, mtime: f.mtime, cloud: Boolean(f.cloud) });
+
+  /** Every file, or every file under `rel`, of one pinned folder as the question maker lists them. */
+  function pickableFiles(root, rel = "") {
+    const files = allFilesOf(root);
+    const prefix = rel ? `${rel}/` : "";
+    return files.filter((f) => !prefix || f.rel.startsWith(prefix)).map((f) => asPick(root, f));
+  }
+
+  async function saveNewNote(root, rel, text) {
+    const bytes = new TextEncoder().encode(text);
+    const dot = rel.lastIndexOf(".");
+    for (let n = 1; n < 100; n += 1) {
+      const tryRel = n === 1 ? rel : `${rel.slice(0, dot)} ${n}${rel.slice(dot)}`;
+      try {
+        await writeNewRootFile(root, tryRel, bytes);
+        ensureTree(root, { force: true }).catch(() => {});
+        return { rel: tryRel, name: model.baseName(tryRel) };
+      } catch (error) {
+        if (error?.name !== "FileExistsError") throw error;
+      }
+    }
+    throw new Error("Couldn't find a free file name for the questions.");
+  }
+
+  const questionMaker = createQuestionMaker({
+    listFiles: () => listRoots().flatMap((r) => pickableFiles(r)),
+    folderFiles: (rootId, rel) => {
+      const root = getRoot(rootId);
+      return root ? pickableFiles(root, rel) : [];
+    },
+    pickFolder: async ({ title, start, actionLabel }) => {
+      const roots = listRoots();
+      for (const r of roots) if (!trees.get(r.id)?.base) await ensureTree(r).catch(() => {});
+      return showFolderPicker({
+        title,
+        start,
+        actionLabel,
+        groups: roots.map((r) => ({ rootId: r.id, name: r.name, dirs: folderList(r) })),
+        whyNot: () => "",
+      });
+    },
+    readSource: async (item) => {
+      const root = getRoot(item.rootId);
+      if (!root) throw new Error("its folder is no longer pinned");
+      const file = findFile(trees.get(root.id), item.rel) || { name: item.name, rel: item.rel, size: item.size, mtime: item.mtime };
+      if (model.isPdfName(item.name)) return documentPages(root, file);
+      return notePages((await readRootText(root, item.rel)).text);
+    },
+    saveFile: async (rootId, rel, text) => {
+      const root = getRoot(rootId);
+      if (!root) throw new Error("That folder is no longer pinned on Home.");
+      return saveNewNote(root, rel, text);
+    },
+    openResult: async (rootId, rel) => {
+      const root = getRoot(rootId);
+      if (!root) return;
+      await ensureTree(root, { force: true }).catch(() => {});
+      const file = findFile(trees.get(root.id), rel) || { name: model.baseName(rel), rel, size: 0 };
+      openLocal(root, file);
+    },
+    showInFolder: canShowInFolder() ? (rootId, rel) => {
+      const root = getRoot(rootId);
+      if (root) showInFolder(root, rel);
+    } : null,
+    rootName: (rootId) => getRoot(rootId)?.name || "",
+    ai: hooks.ai,
+    runTask: hooks.runTask,
+    status: hooks.status,
+  });
+
+  /** Open "Make questions" with these files (Home file entries or { rootId, rel }) already picked. */
+  async function openQuestionMaker(files = []) {
+    if (!hooks.ai || !hooks.runTask) {
+      hooks.status("Making questions needs the AI tools, which aren't available here.");
+      return;
+    }
+    const roots = listRoots();
+    await Promise.all(roots.map((r) => loadCache(r).catch(() => null)));
+    for (const r of roots) ensureTree(r).catch(() => {});
+    const items = files
+      .map((f) => {
+        const root = getRoot(f.rootId);
+        if (!root) return null;
+        const file = findFile(trees.get(root.id), f.rel);
+        if (file) return asPick(root, file);
+        if (f.name || f.rel) return asPick(root, { rel: f.rel, name: f.name || model.baseName(f.rel) });
+        return null;
+      })
+      .filter(Boolean);
+    questionMaker.open(items);
+  }
+
   /* ---------- text inside files ---------- */
 
   configureTextIndex({
@@ -1319,6 +1419,54 @@ export function initHome(hooks) {
       if (entry?.tree) hooks.status(`Added “${root.name}” — ${model.countLabel(entry.tree.pdfCount, entry.tree.mdCount)} found.`);
     } catch (error) {
       hooks.handleError(error, "Could not add that folder.");
+    }
+  }
+
+  async function exportBundle(root, file) {
+    try {
+      await exportNoteBundle(absPathFor(root, file.rel), { status: hooks.status });
+    } catch (error) {
+      hooks.handleError(error, `Could not export ${file.name} with its linked files.`);
+    }
+  }
+
+  /** The pinned folder an absolute path is in (and the path inside it), so imports into a pinned folder don't pin it twice. */
+  function rootContaining(absPath) {
+    const norm = (p) => String(p || "").replace(/[\\/]+$/, "").replace(/\//g, "\\").toLowerCase();
+    const target = norm(absPath);
+    for (const root of listRoots()) {
+      if (root.kind !== "electron" || !root.path) continue;
+      const base = norm(root.path);
+      if (target === base) return { root, rel: "" };
+      if (target.startsWith(`${base}\\`)) return { root, rel: absPath.replace(/[\\/]+$/, "").slice(root.path.replace(/[\\/]+$/, "").length + 1).split(/[\\/]/).join("/") };
+    }
+    return null;
+  }
+
+  async function importBundle(source) {
+    try {
+      const res = await importNoteBundle(source, { status: hooks.status });
+      if (!res) return;
+      const hit = rootContaining(res.destParent);
+      const root = hit?.root || addRootPath(res.destParent);
+      const folderRel = hit?.rel ? `${hit.rel}/${res.folderName}` : res.folderName;
+      startWatching(root);
+      ui.place = `root:${root.id}`;
+      ui.locations[root.id] = folderRel;
+      clearSelection();
+      saveUi();
+      render({ slide: true });
+      await ensureTree(root, { force: true, interactive: true });
+      navigate(folderRel);
+      hooks.status(
+        res.already
+          ? `“${res.folderName}” was already imported with the same files, so nothing changed.`
+          : `Imported “${res.folderName}” (${res.fileCount} files) into ${res.destParent}.`,
+      );
+      const note = findFile(trees.get(root.id), `${folderRel}/${res.rootNote}`);
+      if (note) openLocal(root, note);
+    } catch (error) {
+      hooks.handleError(error, "Could not import that bundle.");
     }
   }
 
@@ -3020,6 +3168,7 @@ export function initHome(hooks) {
       showMenu(point, [
         { label: "Open folder", icon: "folder", onClick: () => navigate(rel) },
         { label: "Set color or emoji…", icon: "palette", onClick: () => pickStyle(point, root, rel) },
+        { label: "Make questions from this folder…", icon: "sparkle", title: "Questions and answers from every PDF and note in it, saved as one .md", onClick: () => openQuestionMaker(pickableFiles(root, rel)) },
         batchOcrMenuItem(root, rel),
         canShowInFolder() && onDisk ? { label: "Show in Explorer", icon: "folder", onClick: () => showInFolder(root, rel) } : null,
         ...(onDisk ? fileOpMenuItems(root, [{ rel, isDir: true }]) : []),
@@ -3040,6 +3189,7 @@ export function initHome(hooks) {
       return;
     }
     const targets = opTargets(root, file.rel);
+    const questionTargets = targets.filter((t) => !t.isDir && (model.isPdfName(t.rel) || model.isNoteName(t.rel)));
     showMenu(point, [
       !isNote || canViewInApp(root) ? { label: "Open", icon: "doc", hint: "Enter", onClick: () => openLocal(root, file) } : null,
       isNote && obsidianFor(root, file)
@@ -3047,6 +3197,17 @@ export function initHome(hooks) {
         : null,
       { label: "Quick Look", icon: "eye", hint: "Space", onClick: () => openQuickLook(root, file, card) },
       isNote ? null : { label: "Add to board", icon: "boardAdd", hint: "Ctrl+Enter", onClick: () => addToBoard(root, file) },
+      questionTargets.length
+        ? {
+            label: questionTargets.length > 1 ? `Make questions from ${questionTargets.length} files…` : "Make questions…",
+            icon: "sparkle",
+            title: "Questions and answers from these files, with your own instructions, saved as one .md",
+            onClick: () => openQuestionMaker(questionTargets.map((t) => ({ rootId: root.id, rel: t.rel }))),
+          }
+        : null,
+      root.kind === "electron" && canUseBundles() && /\.md$/i.test(file.name)
+        ? { label: "Export with linked files…", icon: "bundle", title: "A zip with this note, the notes and PDFs it links, and a page that opens in any browser", onClick: () => exportBundle(root, file) }
+        : null,
       root.kind === "electron" ? { divider: true } : null,
       canShowInFolder() ? { label: "Show in Explorer", icon: "folder", onClick: () => showInFolder(root, file.rel) } : null,
       root.kind === "electron"
@@ -3112,6 +3273,10 @@ export function initHome(hooks) {
       { label: "Open a file…", icon: "doc", onClick: () => hooks.openFilePicker() },
       canPickFolders() ? { label: "Add a folder to Home…", icon: "folder", onClick: () => addFolder() } : null,
       { label: "New board", icon: "board", onClick: () => hooks.newBoard() },
+      hooks.ai ? { label: "Make questions from files…", icon: "sparkle", onClick: () => openQuestionMaker([]) } : null,
+      canUseBundles() ? { divider: true } : null,
+      canUseBundles() ? { label: "Import a note bundle (zip)…", icon: "bundle", onClick: () => importBundle("zip") } : null,
+      canUseBundles() ? { label: "Import an extracted bundle folder…", icon: "bundle", onClick: () => importBundle("folder") } : null,
     ].filter(Boolean));
   });
   rootEl.addEventListener("click", (event) => {
@@ -3203,6 +3368,12 @@ export function initHome(hooks) {
     },
     render,
     renderPlaces,
+    openQuestionMaker,
+    /** The pinned folder (and subfolder) being browsed, or null on Recent / Drive / Boards. */
+    currentFolder() {
+      const root = currentRoot();
+      return root ? { root, rel: currentLocation(root) || "" } : null;
+    },
     rescanCurrent() {
       const root = currentRoot();
       if (root) return ensureTree(root, { force: true, interactive: true });

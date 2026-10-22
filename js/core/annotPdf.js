@@ -7,7 +7,8 @@
  * the attachment ope-study.json.
  *
  * Coordinates: editor records live in "view space" — page points at scale 1 with the page's
- * effective rotation applied (pdf.js viewport convention, y down). Appearances are drawn in
+ * effective rotation applied (pdf.js viewport convention, y down). Linked notes (recorder
+ * transcripts) ride along as the attachment ope-links.json. Appearances are drawn in
  * box-local, view-aligned units and placed with a form /Matrix, so text stays upright on
  * rotated pages and matches the screen.
  *
@@ -22,8 +23,10 @@ export { TEXT_PAD, CHANGETEXT_PAD, LINE_HEIGHT, wrapLines };
 export const OPE_NM_PREFIX = "ope:";
 export const STUDY_ATTACHMENT = "ope-study.json";
 export const DOC_ID_KEY = "OPEDocId";
+export const LINKS_ATTACHMENT = "ope-links.json";
+const OUR_ATTACHMENTS = new Set([STUDY_ATTACHMENT, LINKS_ATTACHMENT]);
 
-const MARKERS = ["OPEData", DOC_ID_KEY, STUDY_ATTACHMENT].map((s) => Uint8Array.from(s, (c) => c.charCodeAt(0)));
+const MARKERS = ["OPEData", DOC_ID_KEY, STUDY_ATTACHMENT, LINKS_ATTACHMENT].map((s) => Uint8Array.from(s, (c) => c.charCodeAt(0)));
 
 function toU8(bytes) {
   if (bytes instanceof Uint8Array) return bytes;
@@ -277,7 +280,7 @@ function fontKey(ann) {
  * @returns {Promise<{ bytes: Uint8Array, warnings: { missingGlyphs: number, skipped: string[] } }>}
  */
 export async function writeOpeFile(opts) {
-  const { PDFLib, fontkit, baseBytes, annotations = [], docId = "", studyDeck = null, viewRotation = 0, fonts = {}, flatten = false, fast = false, outline = null } = opts;
+  const { PDFLib, fontkit, baseBytes, annotations = [], docId = "", studyDeck = null, links = null, viewRotation = 0, fonts = {}, flatten = false, fast = false, outline = null } = opts;
   const { PDFDocument, PDFName, PDFString, PDFHexString, PDFArray } = PDFLib;
   const doc = await PDFDocument.load(toU8(baseBytes), { updateMetadata: false, ...loadSpeed(fast) });
   if (fontkit) doc.registerFontkit(fontkit);
@@ -376,6 +379,7 @@ export async function writeOpeFile(opts) {
     });
     dict.set(PDFName.of("NM"), PDFString.of(`${OPE_NM_PREFIX}${ann.id}`));
     dict.set(PDFName.of("M"), pdfDate);
+    if (ann.author) dict.set(PDFName.of("T"), PDFHexString.fromText(String(ann.author)));
     return dict;
   }
 
@@ -646,6 +650,15 @@ export async function writeOpeFile(opts) {
     });
   }
 
+  if (links?.transcripts?.length) {
+    await doc.attach(new TextEncoder().encode(JSON.stringify(links)), LINKS_ATTACHMENT, {
+      mimeType: "application/json",
+      description: "Offline PDF Editor linked notes",
+      creationDate: now,
+      modificationDate: now,
+    });
+  }
+
   void PDFArray;
   const bytes = await doc.save({ useObjectStreams: false, addDefaultPage: false, ...saveSpeed(fast) });
   return { bytes, warnings };
@@ -706,7 +719,7 @@ function transformRecord(rec, fromGeom, toGeom) {
 export async function readOpeFile({ PDFLib, bytes, viewRotation = 0, fast = false }) {
   const { PDFDocument, PDFName, PDFArray, PDFDict, PDFRef } = PDFLib;
   // unreadableIds: ours by /NM but without usable data, so left on the page as plain annotations.
-  const result = { docId: "", annotations: [], studyDeck: null, baseBytes: null, opeCount: 0, unreadableIds: [] };
+  const result = { docId: "", annotations: [], studyDeck: null, links: null, baseBytes: null, opeCount: 0, unreadableIds: [] };
   const u8 = toU8(bytes);
   if (!hasOpeMarkers(u8)) return result;
   const doc = await PDFDocument.load(u8, { updateMetadata: false, ...loadSpeed(fast) });
@@ -823,7 +836,7 @@ export async function readOpeFile({ PDFLib, bytes, viewRotation = 0, fast = fals
       const nameObj = efNames.lookup(i);
       const specRaw = efNames.get(i + 1);
       const name = decodeTextObj(PDFLib, nameObj);
-      if (name !== STUDY_ATTACHMENT) {
+      if (!OUR_ATTACHMENTS.has(name)) {
         kept.push(efNames.get(i), specRaw);
         continue;
       }
@@ -835,9 +848,10 @@ export async function readOpeFile({ PDFLib, bytes, viewRotation = 0, fast = fals
         const stream = efDict.lookup(N("F"));
         const data = PDFLib.decodePDFRawStream(stream).decode();
         const parsed = JSON.parse(new TextDecoder().decode(data));
-        if (!result.studyDeck || (parsed?.updated || "") >= (result.studyDeck?.updated || "")) result.studyDeck = parsed;
+        const key = name === STUDY_ATTACHMENT ? "studyDeck" : "links";
+        if (!result[key] || (parsed?.updated || "") >= (result[key]?.updated || "")) result[key] = parsed;
       } catch {
-        /* unreadable deck: drop it */
+        /* unreadable attachment: drop it */
       }
     }
     ef.set(N("Names"), ctx.obj(kept));

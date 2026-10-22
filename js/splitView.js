@@ -1,11 +1,12 @@
 /**
- * Split view: a second document beside the one being edited, read-only. It can show another
- * open tab, a file picked just for comparing, or the current document itself (as saved, with
- * its annotations). Pages render lazily as they scroll into view and are dropped when they
- * scroll far away. Scrolling can be synced with the main viewer by page and position on page.
+ * Split view: a second document beside the one being edited. It can show another open tab, a
+ * file picked just for comparing, or the current PDF itself (as saved, with its annotations).
+ * PDFs render lazily as they scroll into view. Markdown and text notes open in an editor in
+ * this pane, so any two open types can sit side by side.
  */
 
 import { wireSidePaneResizer } from "./noteSurfaces.js";
+import { isNoteSplitSource } from "./splitSources.js";
 
 const WIDTH_KEY = "pdfEditor.splitPaneWidth";
 const PICK_VALUE = "__file__";
@@ -39,26 +40,34 @@ export function scrollTopFor(pages, { page, fy }) {
  * @param {{
  *   $: (id: string) => HTMLElement,
  *   pdfjs: any,
- *   listSources: () => Array<{ id: string, name: string, active: boolean }>,
- *   loadSource: (id: string) => Promise<{ name: string, bytes: ArrayBuffer|Uint8Array }>,
- *   pickFile: () => Promise<null | { name: string, bytes: ArrayBuffer|Uint8Array }>,
+ *   listSources: () => Array<{ id: string, name: string, active: boolean, note?: boolean }>,
+ *   loadSource: (id: string) => Promise<{ name: string, kind?: string, path?: string, text?: string, handle?: object, bytes?: ArrayBuffer|Uint8Array }>,
+ *   pickFile: () => Promise<null | { name: string, kind?: string, path?: string, text?: string, handle?: object, bytes?: ArrayBuffer|Uint8Array }>,
  *   getMainAnchor: () => null | { page: number, fy: number },
  *   scrollMainTo: (anchor: { page: number, fy: number }) => void,
  *   renderMainPage: (page: number, widthPx: number) => Promise<HTMLCanvasElement>,
- *   onOpen?: () => void,
+ *   openNote?: (src: object) => Promise<boolean>,
+ *   closeNote?: () => Promise<boolean>,
+ *   noteEditorFocused?: () => boolean,
+ *   onOpen?: () => Promise<boolean>|boolean|void,
  *   status: (message: string) => void,
  * }} deps
  */
 export function createSplitView(deps) {
   const { $, pdfjs, listSources, loadSource, pickFile, getMainAnchor, scrollMainTo, renderMainPage, status } = deps;
   const onOpen = deps.onOpen || (() => {});
+  const openNote = deps.openNote || (async () => false);
+  const closeNote = deps.closeNote || (async () => true);
+  const noteEditorFocused = deps.noteEditorFocused || (() => false);
   const pane = $("splitPane");
   const body = $("splitBody");
+  const noteHost = $("splitNoteHost");
   const select = $("splitSource");
   const syncBox = $("splitSync");
   const diffPanel = $("splitDiff");
 
   let doc = null;
+  let kind = "pdf";
   let sourceId = "";
   let picked = null;
   let pages = [];
@@ -99,6 +108,26 @@ export function createSplitView(deps) {
     return (sources.find((s) => !s.active) || sources.find((s) => s.active) || {}).id || "";
   }
 
+  function setKind(next) {
+    kind = next === "note" ? "note" : "pdf";
+    pane.classList.toggle("splitKindNote", kind === "note");
+    body.hidden = kind === "note";
+    if (noteHost) noteHost.hidden = kind !== "note";
+    const pdfOnly = kind !== "pdf";
+    if (syncBox?.closest) {
+      const wrap = syncBox.closest(".splitSync") || syncBox.parentElement;
+      if (wrap) wrap.hidden = pdfOnly;
+    }
+    const diffBtn = $("splitDiffBtn");
+    if (diffBtn) diffBtn.hidden = pdfOnly;
+    const saveEl = $("splitNoteSaveState");
+    if (saveEl) saveEl.hidden = kind !== "note";
+    for (const id of ["splitNoteModeSwitch", "splitNoteFontBtn", "splitNoteTidyBtn", "splitNoteAiParaBtn", "splitNotePopBtn", "splitNoteTitle"]) {
+      const el = $(id);
+      if (el && kind !== "note") el.hidden = true;
+    }
+  }
+
   function teardownDoc() {
     io.disconnect();
     for (const p of pages) p.task?.cancel?.();
@@ -136,13 +165,27 @@ export function createSplitView(deps) {
         picked = file;
         id = PICKED_VALUE;
       }
-      const keep = id === sourceId ? anchorAt(geometry(), body.scrollTop) : null;
+      const keep = kind === "pdf" && id === sourceId ? anchorAt(geometry(), body.scrollTop) : null;
+      src = id === PICKED_VALUE ? picked : await loadSource(id);
+      if (gen !== loadGen) return;
+      if (isNoteSplitSource(src)) {
+        teardownDoc();
+        closeDiff();
+        setKind("note");
+        sourceId = id;
+        fillSelect(id);
+        if (!(await openNote(src))) throw new Error("the note couldn't be opened");
+        return;
+      }
+      if (!(await closeNote())) {
+        fillSelect(sourceId);
+        return;
+      }
       // Drop the old pages before "Loading…" replaces them: the scroll that causes would
       // otherwise sync the main viewer to a detached, zero-height layout.
       teardownDoc();
+      setKind("pdf");
       showMessage("Loading…");
-      src = id === PICKED_VALUE ? picked : await loadSource(id);
-      if (gen !== loadGen) return;
       if (!src?.bytes) throw new Error("No document to show.");
       const data = src.bytes instanceof ArrayBuffer ? new Uint8Array(src.bytes.slice(0)) : new Uint8Array(src.bytes);
       const next = await pdfjs.getDocument({ data }).promise;
@@ -159,6 +202,7 @@ export function createSplitView(deps) {
       if (target) setSplitScroll(target);
     } catch (error) {
       if (gen !== loadGen) return;
+      setKind("pdf");
       showMessage(`Couldn't show ${src?.name || "this document"}: ${error?.message || error}`);
       fillSelect(sourceId);
     }
@@ -284,7 +328,7 @@ export function createSplitView(deps) {
 
   /** The main viewer scrolled: follow it. */
   function onMainScroll() {
-    if (!isOpen() || !doc || !syncOn() || performance.now() < ignoreMainUntil || mainRaf) return;
+    if (!isOpen() || kind !== "pdf" || !doc || !syncOn() || performance.now() < ignoreMainUntil || mainRaf) return;
     mainRaf = requestAnimationFrame(() => {
       mainRaf = 0;
       const a = getMainAnchor();
@@ -295,7 +339,7 @@ export function createSplitView(deps) {
   body.addEventListener(
     "scroll",
     () => {
-      if (!doc || !syncOn() || performance.now() < ignoreSplitUntil || splitRaf) return;
+      if (kind !== "pdf" || !doc || !syncOn() || performance.now() < ignoreSplitUntil || splitRaf) return;
       splitRaf = requestAnimationFrame(() => {
         splitRaf = 0;
         const a = anchorAt(geometry(), body.scrollTop);
@@ -308,10 +352,11 @@ export function createSplitView(deps) {
   );
 
   async function diffVisiblePages() {
-    if (!doc) return status("Choose a document for the split view first.");
+    if (kind !== "pdf" || !doc) return status("Choose a PDF for the split view first.");
     const mainAnchor = getMainAnchor();
     const splitAnchor = anchorAt(geometry(), body.scrollTop);
-    if (!mainAnchor || !splitAnchor) return;
+    if (!mainAnchor) return status("Show a PDF on the left to compare its pages.");
+    if (!splitAnchor) return;
     const mainPage = mainAnchor.page;
     const otherPage = Math.min(doc.numPages, splitAnchor.page);
     status(`Comparing page ${mainPage} with page ${otherPage}…`);
@@ -348,34 +393,42 @@ export function createSplitView(deps) {
 
   async function open(id = "") {
     const wasOpen = isOpen();
-    onOpen();
+    if ((await onOpen()) === false) return false;
     pane.hidden = false;
     document.body.classList.add("side-open");
     if (!wasOpen) ro.observe(body);
     const want = id || (wasOpen && sourceId) || defaultSource();
     fillSelect(want);
     if (!want) {
-      showMessage("Open another PDF to compare, or choose “Open a file…” above.");
-      return;
+      setKind("pdf");
+      showMessage("Open another document to show beside this one, or choose “Open a file…” above.");
+      return true;
     }
-    if (want !== sourceId || !doc || id) await load(want);
+    if (want !== sourceId || !(doc || kind === "note") || id) await load(want);
+    return true;
   }
 
-  function close() {
-    if (!isOpen()) return;
+  async function close() {
+    if (!isOpen()) return true;
+    if (!(await closeNote())) return false;
     loadGen += 1;
     closeDiff();
     ro.disconnect();
     teardownDoc();
     sourceId = "";
+    kind = "pdf";
+    pane.classList.remove("splitKindNote");
+    body.hidden = false;
+    if (noteHost) noteHost.hidden = true;
     body.replaceChildren();
     pane.hidden = true;
     if ($("sidePane")?.hidden !== false) document.body.classList.remove("side-open");
+    return true;
   }
 
   function toggle() {
-    if (isOpen()) close();
-    else open();
+    if (isOpen()) return close();
+    return open();
   }
 
   /** Tabs changed: keep the list current; the shown document stays until another is chosen. */
@@ -393,9 +446,11 @@ export function createSplitView(deps) {
   });
   $("splitDiffBtn").addEventListener("click", diffVisiblePages);
   $("splitDiffCloseBtn").addEventListener("click", closeDiff);
-  $("splitCloseBtn").addEventListener("click", close);
+  $("splitCloseBtn").addEventListener("click", () => {
+    void close();
+  });
   syncBox.addEventListener("change", () => {
-    if (syncOn() && doc) {
+    if (syncOn() && kind === "pdf" && doc) {
       const a = getMainAnchor();
       if (a) setSplitScroll(a);
     }
@@ -404,7 +459,8 @@ export function createSplitView(deps) {
     if (event.key === "Escape" && !event.defaultPrevented && event.target.id !== "splitPaneResizer" && event.target !== select) {
       event.preventDefault();
       if (!diffPanel.hidden) closeDiff();
-      else close();
+      else if (kind === "note" && noteEditorFocused()) pane.focus({ preventScroll: true });
+      else void close();
     }
   });
   wireSidePaneResizer(pane, $("splitPaneResizer"), WIDTH_KEY);
@@ -418,6 +474,9 @@ export function createSplitView(deps) {
     sourcesChanged,
     get sourceId() {
       return sourceId;
+    },
+    get kind() {
+      return kind;
     },
     get pageCount() {
       return doc?.numPages || 0;

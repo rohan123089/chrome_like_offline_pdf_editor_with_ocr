@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { createNodeHarness } from "./node-harness.mjs";
 import { pagesToMarkdown, snipFileName, textNoteName } from "../js/snip.js";
-import { baseName } from "../js/noteView.js";
+import { baseName, outlineTree } from "../js/noteView.js";
 
 const requireCjs = createRequire(import.meta.url);
 const nf = requireCjs("../electron/noteFiles.cjs");
@@ -152,6 +152,19 @@ try {
     assertEq(nf.safeBesideName(snip), snip, "snip names pass the main-process check");
     assertEq(baseName("C:\\Vault\\Topics\\Cortisol.md"), "Cortisol.md");
     assertEq(baseName("/v/a/b.md"), "b.md");
+  });
+
+  await test("outlineTree nests each heading under the shallower one before it", () => {
+    const h = (level, text) => ({ level, text });
+    const tree = outlineTree([h(1, "Title"), h(2, "Step 1"), h(3, "Part A"), h(4, "Detail"), h(3, "Part B"), h(2, "Step 2"), h(4, "Skips a level"), h(1, "Appendix")]);
+    const shape = (nodes) => nodes.map((n) => (n.items.length ? `${n.text}(${shape(n.items)})` : n.text)).join(",");
+    assertEq(shape(tree), "Title(Step 1(Part A(Detail),Part B),Step 2(Skips a level)),Appendix");
+    assertEq(shape(outlineTree([h(3, "Deep first"), h(2, "Then shallower"), h(3, "Child")])), "Deep first,Then shallower(Child)");
+    assertEq(outlineTree([]).length, 0);
+    const dups = outlineTree([h(1, "Title"), h(2, "The chain"), h(3, "Recall"), h(2, "The chain"), h(3, "Recall")]);
+    assertEq(shape(dups), "Title(The chain(Recall),The chain(Recall))");
+    assertEq(dups[0].items[0].text, dups[0].items[1].text);
+    assert(dups[0].items[0] !== dups[0].items[1], "same-title siblings stay separate nodes");
   });
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });

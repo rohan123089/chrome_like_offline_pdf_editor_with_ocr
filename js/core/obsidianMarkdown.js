@@ -132,6 +132,7 @@ export function extractSection(markdown, subpath) {
 // ---------- rendering ----------
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
+const AUDIO_EXT = /\.(webm|ogg|m4a|mp3|wav)$/i;
 
 function escapeHtml(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -302,6 +303,9 @@ function obsidianExtensions() {
           const width = /^\d+(x\d+)?$/.test(token.alias) ? ` data-width="${escapeHtml(token.alias.split("x")[0])}"` : "";
           return `<img class="obsEmbedImg" data-local-src="${target}" alt="${escapeHtml(/^\d/.test(token.alias) ? token.target : token.alias || token.target)}"${width}>`;
         }
+        if (token.embed && AUDIO_EXT.test(token.target)) {
+          return `<span class="obsEmbedAudio" data-audio="${target}">${escapeHtml(token.alias || token.target)}</span>`;
+        }
         if (token.embed) {
           const pdf = /\.pdf$/i.test(token.target);
           return `<span class="obsEmbed${pdf ? " obsEmbedPdf" : ""}" data-embed="${target}" data-subpath="${sub}">${escapeHtml(token.alias || token.target || token.subpath)}</span>`;
@@ -399,7 +403,8 @@ function loadKit() {
         },
         code({ text, lang }) {
           if (String(lang || "").trim().toLowerCase() !== "mermaid") return false;
-          return `<div class="obsMermaid"><div class="obsMermaidHead"><span>Mermaid diagram</span><button type="button" class="btn-secondary obsOpenObsidian" data-action="open-obsidian">Open in Obsidian</button></div><pre><code>${escapeHtml(text)}</code></pre></div>\n`;
+          if (ctx) ctx.mermaid = true;
+          return `<div class="obsMermaid"><pre class="obsMermaidSrc"><code>${escapeHtml(text)}</code></pre></div>\n`;
         },
       },
     });
@@ -415,7 +420,7 @@ function loadKit() {
  */
 export async function renderObsidianHtml(markdown, { breaks = false } = {}) {
   const { marked, purify } = await loadKit();
-  ctx = { math: false, footnoteDefs: new Map(), footnoteOrder: [] };
+  ctx = { math: false, mermaid: false, footnoteDefs: new Map(), footnoteOrder: [] };
   let html;
   let state;
   try {
@@ -431,7 +436,7 @@ export async function renderObsidianHtml(markdown, { breaks = false } = {}) {
     html += `<section class="obsFootnotes"><ol>${items}</ol></section>`;
   }
   const clean = purify.isSupported ? purify.sanitize(html, { FORBID_TAGS: ["style", "form"], FORBID_ATTR: ["style"] }) : html;
-  return { html: clean, hasMath: state.math };
+  return { html: clean, hasMath: state.math, hasMermaid: state.mermaid };
 }
 
 let katexPromise = null;
@@ -462,6 +467,7 @@ function loadKatex() {
  *   loadImage?: (path: string) => Promise<string|null>,       // → object URL
  *   loadNote?: (target: string) => Promise<{ text: string }|null>,
  *   renderPdfPage?: (target: string, page: number) => Promise<HTMLElement|null>,
+ *   mountAudio?: (node: HTMLElement, target: string) => Promise<void>, // `![[x.webm]]` placeholder
  *   depth?: number,
  * }} [opts]
  */
@@ -484,6 +490,13 @@ export async function enhanceObsidian(container, opts = {}) {
         .catch(() => {}),
     );
   }
+  if (container.querySelector(".obsMermaid")) {
+    jobs.push(
+      import("./mermaidView.js")
+        .then(({ renderMermaidIn }) => renderMermaidIn(container))
+        .catch(() => {}),
+    );
+  }
   for (const img of container.querySelectorAll("img[data-local-src]")) {
     if (img.dataset.width) img.width = Number(img.dataset.width);
     jobs.push(
@@ -494,6 +507,11 @@ export async function enhanceObsidian(container, opts = {}) {
         })
         .catch(() => {}),
     );
+  }
+  if (opts.mountAudio) {
+    for (const node of container.querySelectorAll(".obsEmbedAudio[data-audio]")) {
+      jobs.push(Promise.resolve(opts.mountAudio(node, node.dataset.audio)).catch(() => {}));
+    }
   }
   for (const node of container.querySelectorAll(".obsEmbed[data-embed]")) {
     const target = node.dataset.embed;
@@ -549,7 +567,8 @@ export function scrollToSubpath(container, subpath) {
     node = [...container.querySelectorAll("[data-block]")].find((n) => n.dataset.block === id)?.closest("p, li, blockquote, div, td") || null;
   } else {
     const key = headingKey(sub.split("#").pop());
-    node = [...container.querySelectorAll("[data-heading]")].find((n) => n.dataset.heading === key) || null;
+    const hits = [...container.querySelectorAll("[data-heading]")].filter((n) => n.dataset.heading === key);
+    node = hits.find((n) => !n.closest(".obsEmbedNote")) || hits[0] || null;
   }
   if (!node) return false;
   node.scrollIntoView({ block: "start", behavior: "auto" });

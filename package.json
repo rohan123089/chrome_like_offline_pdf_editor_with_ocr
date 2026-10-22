@@ -12,13 +12,16 @@
     "build:app": "node scripts/ensure-build.cjs",
     "prepare:www": "node scripts/prepare-www.cjs",
     "test": "node tests/run-all.cjs",
-    "test:e2e": "node tests/electron-autosave-e2e.cjs && node tests/electron-find-notes-e2e.cjs && node tests/electron-home-file-ops-e2e.cjs",
+    "test:e2e": "node tests/electron-autosave-e2e.cjs && node tests/electron-find-notes-e2e.cjs && node tests/electron-home-file-ops-e2e.cjs && node tests/electron-ai-access-e2e.cjs",
     "test:node": "node -e \"process.env.PDF_EDITOR_SKIP_BROWSER_TESTS='1';require('./tests/run-all.cjs')\"",
     "test:pdfium": "node tests/pdfium-tile-math-tests.mjs",
     "test:list": "echo Open http://127.0.0.1:8765/tests/ after starting a static server",
     "sync:pdfium": "node -e \"const fs=require('fs');const p='libs/pdfium';fs.mkdirSync(p,{recursive:true});fs.copyFileSync('node_modules/@embedpdf/pdfium/dist/pdfium.wasm',p+'/pdfium.wasm');fs.copyFileSync('node_modules/@embedpdf/pdfium/dist/index.browser.js',p+'/pdfium.js');console.log('synced libs/pdfium');\"",
     "sync:transformers": "node scripts/sync-transformers.cjs",
+    "sync:whisper": "node scripts/sync-whisper.cjs",
     "sync:katex": "node scripts/sync-katex.cjs",
+    "sync:codemirror": "node scripts/sync-codemirror.cjs",
+    "sync:mermaid": "node scripts/sync-mermaid.cjs",
     "sync:markdown": "node -e \"const fs=require('fs');for(const [s,d] of [['node_modules/marked/lib/marked.esm.js','libs/marked.esm.js'],['node_modules/dompurify/dist/purify.es.mjs','libs/purify.es.js']])fs.writeFileSync(d,fs.readFileSync(s,'utf8').replace(/\\n\\/\\/# sourceMappingURL=.*\\s*$/,'\\n'));console.log('synced libs/marked + libs/purify');\""
   },
   "keywords": [],
@@ -41,12 +44,20 @@
       "libs/**/*",
       "icons/**/*",
       "electron/**/*",
+      "mcp/**/*",
       "package.json"
+    ],
+    "asarUnpack": [
+      "mcp/**"
     ],
     "extraResources": [
       {
         "from": "vendor/syncthing",
         "to": "syncthing"
+      },
+      {
+        "from": "vendor/whisper",
+        "to": "whisper"
       }
     ],
     "asar": true,
@@ -64,7 +75,10 @@
           "icon": "build/icon.ico"
         },
         {
-          "ext": ["md", "markdown"],
+          "ext": [
+            "md",
+            "markdown"
+          ],
           "name": "Markdown note",
           "description": "Markdown note",
           "role": "Editor",
@@ -91,16 +105,27 @@
   },
   "type": "commonjs",
   "devDependencies": {
+    "@codemirror/commands": "^6.11.1",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.43.14",
     "@huggingface/transformers": "^4.3.0",
+    "@lezer/highlight": "^1.2.5",
+    "@lezer/markdown": "^1.8.0",
     "@pdf-lib/fontkit": "^1.1.1",
     "dompurify": "^3.4.16",
     "electron": "^42.0.0",
     "electron-builder": "^26.8.1",
+    "esbuild": "^0.28.2",
     "katex": "^0.18.9",
-    "marked": "^18.0.14"
+    "marked": "^18.0.14",
+    "mermaid": "^12.2.0"
   },
   "dependencies": {
     "@embedpdf/pdfium": "^2.15.0",
-    "@pdfsmaller/pdf-encrypt": "^1.0.2"
+    "@modelcontextprotocol/sdk": "^1.32.1",
+    "@pdfsmaller/pdf-encrypt": "^1.0.2",
+    "ts-ebml": "^3.0.2",
+    "zod": "^4.6.5"
   }
 }

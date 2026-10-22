@@ -389,11 +389,11 @@ export function resolveViewerMaxConcurrent(profile = {}) {
   return 3;
 }
 
-/** Debounce before full-resolution upgrade after scroll settles (~150ms). */
+/** Debounce before full-resolution upgrade after scroll settles (~110ms on desktop). */
 export function resolveViewerFullSettleMs(profile = {}) {
-  if (profile.perfTier === "low" || profile.isPhoneLike) return 180;
-  if (profile.perfTier === "medium" || profile.isTabletLike) return 160;
-  return 150;
+  if (profile.perfTier === "low" || profile.isPhoneLike) return 170;
+  if (profile.perfTier === "medium" || profile.isTabletLike) return 140;
+  return 110;
 }
 
 /** @deprecated use resolveViewerFullSettleMs — kept for older call sites */

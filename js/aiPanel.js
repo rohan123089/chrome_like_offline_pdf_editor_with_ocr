@@ -1,5 +1,6 @@
 import { getRuntimeConfig, setRuntimeConfig } from "./core/runtimeConfig.js";
-import { isAbortError, legacyAiMigration, preferredEngine, requireConsent, runAiAction } from "./core/ai.js";
+import { isAbortError, legacyAiMigration, preferredEngine, requireConsent, runAiAction, sendsTextOnline } from "./core/ai.js";
+import { claudeAvailability, claudeUnavailableText, makeClaudeEngine } from "./core/aiEngines/claude.js";
 import {
   DEFAULT_OLLAMA_URL,
   detectOllama,
@@ -59,6 +60,9 @@ export function createAiPanel(deps) {
       const provider = getOnlineProvider(c.aiOnlineProvider || (c.aiApiUrl ? "custom" : "gemini"));
       return { engine, text: `Online AI: ${provider.label}`, online: true, company: provider.company };
     }
+    if (engine === "claude") {
+      return { engine, text: `Claude${c.aiClaudeModel ? ` · ${c.aiClaudeModel}` : ""} (Claude Code)`, online: true, company: "Anthropic" };
+    }
     if (engine === "ollama") {
       const model = c.aiOllamaModel || ollamaInfo?.model || "";
       return { engine, text: `Ollama (on this computer)${model ? ` · ${model}` : ""}` };
@@ -94,6 +98,7 @@ export function createAiPanel(deps) {
   function renderSettingsVisibility(engine) {
     show("aiOllamaFields", engine === "auto" || engine === "ollama");
     show("aiBuiltinFields", Boolean(builtin) && (engine === "auto" || engine === "builtin"));
+    show("aiClaudeFields", engine === "claude");
     const onlineFields = $("aiOnlineFields");
     if (onlineFields && onlineFields.parentElement?.id === "aiSettingsOnlineSlot") {
       onlineFields.hidden = engine !== "online";
@@ -341,6 +346,46 @@ export function createAiPanel(deps) {
     }
   }
 
+  // ---------- Claude (Claude Code) ----------
+
+  async function renderClaude({ refresh = false } = {}) {
+    const select = $("aiClaudeModelSelect");
+    if (select) select.value = cfg().aiClaudeModel || "";
+    const state = await claudeAvailability({ refresh });
+    const opt = $("aiEngineSelect")?.querySelector('option[value="claude"]');
+    if (opt) {
+      opt.hidden = !state.available;
+      opt.disabled = !state.available;
+    }
+    show("aiChoiceClaude", state.available);
+    if (!state.available && cfg().aiEngine === "claude" && state.reason !== "unknown") {
+      save({ aiEngine: "auto" });
+      renderUsing();
+      setText("aiEngineMsg", `${claudeUnavailableText(state.reason)} AI Tools is back on Auto; connect Claude Desktop in AI Access to use Claude again.`);
+    }
+    setText(
+      "aiClaudeStatus",
+      state.available
+        ? `Claude Desktop is connected and Claude Code ${state.version || ""} is installed. If answers fail, open a terminal, run claude, and sign in.`.replace(/\s+/g, " ")
+        : claudeUnavailableText(state.reason),
+    );
+    return state;
+  }
+
+  async function testClaude() {
+    const btn = $("aiClaudeTestBtn");
+    if (btn) btn.disabled = true;
+    setText("aiClaudeStatus", "Asking Claude…");
+    try {
+      const reply = await makeClaudeEngine({ model: cfg().aiClaudeModel || "" }).chat({ system: "Answer in one word.", user: "Reply with the single word OK." });
+      setText("aiClaudeStatus", `Claude answered: ${String(reply).trim().slice(0, 60)}`);
+    } catch (e) {
+      setText("aiClaudeStatus", e?.message || String(e));
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   // ---------- Setup screen ----------
 
   async function showSetup({ fromChange = false } = {}) {
@@ -360,12 +405,14 @@ export function createAiPanel(deps) {
     show("aiOnlineFields", false);
     await renderOnline();
 
-    const [info, profile] = await Promise.all([
+    const [info, profile, claude] = await Promise.all([
       refreshOllama({ quiet: true }).catch(() => null),
       loadDeviceProfile(),
+      renderClaude().catch(() => ({ available: false })),
     ]);
     const ollamaAvailable = Boolean(info?.installed || info?.reachable);
     show("aiChoiceOllama", ollamaAvailable);
+    show("aiChoiceClaude", Boolean(claude?.available));
     if (info?.reachable && !info.models.length) {
       const rec = info.recommended;
       setText(
@@ -448,6 +495,8 @@ export function createAiPanel(deps) {
       }
     } else if (value === "ollama") {
       save({ aiEngine: "ollama", aiSetupDone: true, aiConsent: true });
+    } else if (value === "claude") {
+      save({ aiEngine: "claude", aiSetupDone: true, aiConsent: true });
     } else {
       save({ aiEngine: "basic", aiSetupDone: true, aiConsent: true });
     }
@@ -461,6 +510,7 @@ export function createAiPanel(deps) {
     renderUsing();
     renderOnline().catch(() => {});
     renderBuiltin().catch(() => {});
+    renderClaude().catch(() => {});
     if (!ollamaInfo) refreshOllama({ quiet: true }).then(renderUsing).catch(() => {});
     else renderOllama();
   }
@@ -487,11 +537,20 @@ export function createAiPanel(deps) {
     return line;
   }
 
-  async function confirmOnlineSend(c) {
+  /** `what` names the text being sent; `docKey` remembers the answer (default: the open document). */
+  async function confirmOnlineSend(c, { what = "this document's text", docKey = "" } = {}) {
+    const doc = docKey || getDocumentKey() || "untitled";
+    if (preferredEngine({ engine: c.aiEngine, config: c }) === "claude") {
+      const key = `claude:${doc}`;
+      if (confirmedOnlineDocs.has(key)) return true;
+      const ok = window.confirm(`Send ${what} to Anthropic through your Claude account (Claude Code)?`);
+      if (ok) confirmedOnlineDocs.add(key);
+      return ok;
+    }
     const provider = getOnlineProvider(c.aiOnlineProvider || (c.aiApiUrl ? "custom" : "gemini"));
-    const key = `${provider.id}:${getDocumentKey() || "untitled"}`;
+    const key = `${provider.id}:${doc}`;
     if (confirmedOnlineDocs.has(key)) return true;
-    const ok = window.confirm(`Send this document's text to ${provider.company}?${provider.freeTierWarning ? `\n\n${provider.freeTierWarning}` : ""}`);
+    const ok = window.confirm(`Send ${what} to ${provider.company}?${provider.freeTierWarning ? `\n\n${provider.freeTierWarning}` : ""}`);
     if (ok) confirmedOnlineDocs.add(key);
     return ok;
   }
@@ -523,7 +582,7 @@ export function createAiPanel(deps) {
       return;
     }
     const pref = preferredEngine({ engine: c.aiEngine, config: c });
-    if (pref === "online" && !(await confirmOnlineSend(c))) {
+    if (sendsTextOnline(pref) && !(await confirmOnlineSend(c))) {
       setText("aiEngineMsg", "Cancelled: nothing was sent.");
       return;
     }
@@ -606,7 +665,13 @@ export function createAiPanel(deps) {
       save({ aiEngine: engine, ...(engine === "online" ? { aiOnlineAllowed: true } : {}) });
       renderUsing();
       if (engine === "builtin") renderBuiltin();
+      if (engine === "claude") renderClaude({ refresh: true });
     });
+    $("aiClaudeModelSelect")?.addEventListener("change", (e) => {
+      save({ aiClaudeModel: e.target.value });
+      renderUsing();
+    });
+    $("aiClaudeTestBtn")?.addEventListener("click", testClaude);
 
     $("aiOllamaRefreshBtn")?.addEventListener("click", () => refreshOllama().then(renderUsing));
     $("aiOllamaModelSelect")?.addEventListener("change", (e) => {
@@ -661,6 +726,7 @@ export function createAiPanel(deps) {
   }
 
   wire();
+  renderClaude().catch(() => {});
 
   return {
     open(selection) {
