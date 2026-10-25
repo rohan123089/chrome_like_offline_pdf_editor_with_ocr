@@ -30,6 +30,8 @@ const NODE_SUITES = [
   { name: "ai-engines", file: "tests/ai-engines-tests.mjs" },
   { name: "study-deck", file: "tests/study-deck-tests.mjs" },
   { name: "question-set", file: "tests/question-set-tests.mjs" },
+  { name: "md-quiz", file: "tests/md-quiz-tests.mjs" },
+  { name: "quiz-sources", file: "tests/quiz-sources-tests.mjs" },
   { name: "vault-links", file: "tests/vault-links-tests.mjs" },
   { name: "obsidian-markdown", file: "tests/obsidian-markdown-tests.mjs" },
   { name: "md-tidy", file: "tests/md-tidy-tests.mjs" },

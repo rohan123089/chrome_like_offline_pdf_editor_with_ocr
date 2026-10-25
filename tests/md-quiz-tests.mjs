@@ -1,0 +1,379 @@
+/**
+ * Unit checks for the practice-note parser (js/core/mdQuiz.js): the real "Set 3" practice-question
+ * note and a Study Journey stop, plus the other layouts it has to tolerate.
+ * Run: node tests/md-quiz-tests.mjs
+ */
+
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describeParse, findRefs, hashKey, parseKeyPairs, parseQuizNote, resolveTitleList, splitExplanation, splitTitleList } from "../js/core/mdQuiz.js";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const fixture = (name) => fs.readFileSync(path.join(here, "fixtures", "quiz", name), "utf8");
+
+let passed = 0;
+let failed = 0;
+const pending = [];
+function test(name, fn) {
+  pending.push(async () => {
+    try {
+      await fn();
+      passed += 1;
+      console.log(`  ok  ${name}`);
+    } catch (error) {
+      failed += 1;
+      console.log(`  FAIL ${name}\n       ${error?.stack || error}`);
+    }
+  });
+}
+
+const KEY = "BADCEDACBE".split("");
+
+// ---------- Set 3 (practice set with key, breakdown, look back) ----------
+
+for (const [label, text] of [
+  ["plain-line sections (as pasted)", fixture("set3-practice.md")],
+  [
+    "markdown heading sections",
+    fixture("set3-practice.md")
+      .replace(/^Questions$/m, "## Questions")
+      .replace(/^Answers and breakdown$/m, "## Answers and breakdown")
+      .replace(/^Look back \(/m, "## Look back (")
+      .replace(/^Seen in$/m, "## Seen in")
+      .replace(/^Related concepts$/m, "## Related concepts"),
+  ],
+]) {
+  test(`Set 3 (${label}): ten questions with five lettered choices`, () => {
+    const r = parseQuizNote(text, { path: "Exam 6/Set 3.md" });
+    assert.equal(r.kind, "practice");
+    assert.equal(r.questions.length, 10);
+    assert.equal(r.order, 3);
+    assert.match(r.title, /Set 3 Tolerance and Autoimmune Causes/);
+    for (const q of r.questions) {
+      assert.equal(q.type, "mcq", q.label);
+      assert.equal(q.choices.length, 5, q.label);
+    }
+    assert.match(r.questions[0].prompt, /^Two immature IgM-positive B cells/);
+    assert.match(r.questions[9].choices[4], /^It is primarily T cell mediated/);
+    assert.deepEqual(r.warnings, []);
+  });
+
+  test(`Set 3 (${label}): the answer key line gives every correct letter`, () => {
+    const r = parseQuizNote(text, { path: "Exam 6/Set 3.md" });
+    assert.deepEqual(r.questions.map((q) => q.correct), KEY);
+    assert.match(r.questions[0].answer, /^Clone 1 becomes anergic/);
+    assert.match(r.questions[3].answer, /^TGF-β is a potent suppressor/);
+  });
+
+  test(`Set 3 (${label}): explanations keep stem, answer, distractor reasons and source flag`, () => {
+    const r = parseQuizNote(text, { path: "Exam 6/Set 3.md" });
+    const q1 = r.questions[0];
+    assert.match(q1.parts.stem, /central B cell checkpoint/);
+    assert.match(q1.parts.answer, /soluble antigen causes clonal anergy/);
+    assert.deepEqual(Object.keys(q1.parts.distractors), ["A", "C", "D", "E"]);
+    assert.equal(q1.parts.distractors.A, "reversed.");
+    assert.match(q1.parts.distractors.C, /the thymus is for T cells/);
+    assert.match(q1.parts.sourceFlag, /gives no reason/);
+    const q3 = r.questions[2];
+    assert.equal(q3.parts.background, "none.");
+    const q10 = r.questions[9];
+    assert.deepEqual(Object.keys(q10.parts.distractors), ["A", "B", "C", "D"]);
+    assert.match(q10.parts.distractors.B, /wrong alleles/);
+    assert.match(q10.parts.distractors.C, /wrong alleles/);
+  });
+
+  test(`Set 3 (${label}): look back prompts and reference titles per question`, () => {
+    const r = parseQuizNote(text, { path: "Exam 6/Set 3.md" });
+    const q1 = r.questions[0];
+    assert.deepEqual(q1.lookBack.map((p) => p.key), ["a", "b", "c"]);
+    assert.equal(q1.lookBack[0].text, "Which B cell stage is tested in the marrow?");
+    assert.deepEqual(q1.refs.map((x) => x.target), ["B Cell Tolerance — Anergy Versus Deletion"]);
+    // Titles that contain commas stay whole; two titles stay two.
+    assert.deepEqual(r.questions[3].refs.map((x) => x.target), ["Regulatory Cells — Tregs, Bregs, IL-10 and TGF-β"]);
+    assert.deepEqual(r.questions[2].refs.map((x) => x.target), [
+      "Why Tolerance Exists — Two Layers and the Role of Signal 2",
+      "T Cell Tolerance — Thymic Deletion and Peripheral Anergy",
+    ]);
+    // Without a vault to ask, a title with a comma but no dash can't be told from two titles;
+    // the raw text is kept so the app can resolve it against real note names.
+    assert.equal(r.questions[9].titleRaw, "Celiac Disease, Lost Regulation and Sex Bias");
+    assert.ok(r.questions[9].refs[0].plain);
+  });
+
+  test(`Set 3 (${label}): related concepts are kept as links`, () => {
+    const r = parseQuizNote(text, { path: "Exam 6/Set 3.md" });
+    assert.deepEqual(r.related.map((x) => x.target), [
+      "Exam 6 Study Journey",
+      "Exam 6 Index",
+      "Tolerance — Central, Peripheral, Regulatory Cells",
+      "Autoimmunity — How Self-Tolerance Fails",
+    ]);
+  });
+}
+
+test("Set 3: a resolver that knows the vault titles beats the heuristic", () => {
+  const known = new Set(["Celiac Disease, Lost Regulation and Sex Bias", "Tolerance — Central, Peripheral, Regulatory Cells"]);
+  const r = parseQuizNote(fixture("set3-practice.md"), { path: "x.md", isKnownTitle: (t) => known.has(t) });
+  assert.deepEqual(r.questions[9].refs.map((x) => x.target), ["Celiac Disease, Lost Regulation and Sex Bias"]);
+});
+
+test("Set 3: ids are stable across edits elsewhere in the note and differ per source", () => {
+  const a = parseQuizNote(fixture("set3-practice.md"), { path: "a.md" });
+  const b = parseQuizNote(fixture("set3-practice.md").replace("Self-authored,", "Hand written,"), { path: "a.md" });
+  const c = parseQuizNote(fixture("set3-practice.md"), { path: "c.md" });
+  assert.deepEqual(a.questions.map((q) => q.key), b.questions.map((q) => q.key));
+  assert.notEqual(a.questions[0].key, c.questions[0].key);
+  assert.equal(new Set(a.questions.map((q) => q.key)).size, 10);
+});
+
+// ---------- Study Journey ----------
+
+test("Journey: only the recall prompts come out, with their matching answers", () => {
+  const r = parseQuizNote(fixture("journey-stop1.md"), { path: "Journey/STOP 1.md" });
+  assert.equal(r.kind, "journey");
+  assert.equal(r.questions.length, 2);
+  const [s9, s10] = r.questions;
+  assert.equal(s9.label, "Step 9");
+  assert.match(s9.prompt, /^SBT target exons, what lysis means/);
+  assert.match(s9.answer, /^Exon 2 for class II and exons 2 and 3 for class I/);
+  assert.equal(s9.type, "short");
+  assert.match(s9.group.part, /^Part D/);
+  assert.match(s9.group.stop, /^STOP 1/);
+  assert.equal(s9.stepTitle, "Step 9. Tests before the graft, in order");
+  assert.equal(s10.label, "Step 10");
+  assert.match(s10.answer, /^Cyclosporine blocks transcription of IL-2/);
+  assert.deepEqual(r.warnings, []);
+  assert.ok(r.questions.every((q) => !/Rejection is a normal immune response/.test(q.prompt + q.answer)));
+});
+
+test("Journey: wikilinks on a Step line become that question's references; Lookup titles are related", () => {
+  const text = fixture("journey-stop1.md").replace(
+    "Step 9. Tests before the graft, in order",
+    "Step 9. Tests before the graft, in order → [[Transplant Immunology#Tests before the graft|Pre-graft tests]]",
+  );
+  const r = parseQuizNote(text);
+  assert.equal(r.questions[0].refs.length, 1);
+  assert.equal(r.questions[0].refs[0].target, "Transplant Immunology");
+  assert.equal(r.questions[0].refs[0].subpath, "Tests before the graft");
+  assert.ok(r.related.some((x) => /Confusion Killers/.test(x.target)));
+});
+
+test("Journey: a prompt with no matching answer is still kept, with a warning", () => {
+  const text = fixture("journey-stop1.md").replace(/^Step 10: Cyclosporine[^\n]*\n?/m, "");
+  const r = parseQuizNote(text);
+  assert.equal(r.questions.length, 2);
+  assert.equal(r.questions[1].answer, "");
+  assert.equal(r.warnings.length, 1);
+});
+
+test("Journey: several stops in one note keep their STOP and Part", () => {
+  const two = `# Study Journey
+
+STOP 1 — L57 — Transplantation
+Part A. First
+Step 1. One
+Part A recall: say these with the page closed
+Step 1: What is one?
+Answers
+Step 1: The first thing.
+
+STOP 2 — L58 — Tumors
+Part A. First
+Step 1. Uno
+Part A recall: say these with the page closed
+Step 1: What is uno?
+Answers
+Step 1: The Spanish first thing.
+`;
+  const r = parseQuizNote(two);
+  assert.equal(r.questions.length, 2);
+  assert.match(r.questions[0].group.stop, /STOP 1/);
+  assert.match(r.questions[1].group.stop, /STOP 2/);
+  assert.equal(r.questions[0].answer, "The first thing.");
+  assert.equal(r.questions[1].answer, "The Spanish first thing.");
+});
+
+// ---------- other layouts ----------
+
+test("Q:/A: pairs with an explanation", () => {
+  const r = parseQuizNote(`# Cardio
+
+**Q:** What does the SA node set?
+**A:** The heart rate.
+Explanation: It is the pacemaker, see [[Conduction System#SA node]].
+
+**Q:** Name the vessel that supplies the SA node most often.
+**A:** The right coronary artery.
+`);
+  assert.equal(r.kind, "practice");
+  assert.equal(r.questions.length, 2);
+  assert.equal(r.questions[0].type, "short");
+  assert.equal(r.questions[0].answer, "The heart rate.");
+  assert.match(r.questions[0].explanation, /pacemaker/);
+  assert.equal(r.questions[0].refs[0].target, "Conduction System");
+  assert.equal(r.questions[0].refs[0].subpath, "SA node");
+});
+
+test("lettered choices with an inline answer, a)/b) style", () => {
+  const r = parseQuizNote(`1. Which drug blocks CD28 engagement?
+a) Cyclosporine
+b) Belatacept
+c) Azathioprine
+Answer: b
+Explanation: Belatacept blocks CD80/86.
+
+2) True or false: MLR takes about 5 days.
+- True
+- False
+Answer: True
+`);
+  assert.equal(r.questions.length, 2);
+  assert.equal(r.questions[0].type, "mcq");
+  assert.equal(r.questions[0].correct, "B");
+  assert.equal(r.questions[0].answer, "Belatacept");
+  assert.match(r.questions[0].explanation, /CD80\/86/);
+  assert.equal(r.questions[1].type, "truefalse");
+  assert.equal(r.questions[1].correct, "A");
+});
+
+test("answer key at the end as a list or table", () => {
+  const list = parseQuizNote(`1. First question?
+A. Yes
+B. No
+
+2. Second question?
+A. Left
+B. Right
+
+## Answer Key
+1. B
+2) a – because it is left
+`);
+  assert.deepEqual(list.questions.map((q) => q.correct), ["B", "A"]);
+  const table = parseQuizNote(`1. First question?
+A. Yes
+B. No
+
+Answer key
+| # | Ans |
+|---|-----|
+| 1 | A |
+`);
+  assert.equal(table.questions[0].correct, "A");
+});
+
+test("callouts: question with a folded answer callout", () => {
+  const r = parseQuizNote(`> [!question] Which cells make IL-10?
+> A. Tregs
+> B. Neutrophils
+>
+> [!success]- Answer
+> A. Tregs and Bregs make it.
+`);
+  assert.equal(r.questions.length, 1);
+  assert.equal(r.questions[0].type, "mcq");
+  assert.equal(r.questions[0].correct, "A");
+  assert.equal(r.questions[0].prompt, "Which cells make IL-10?");
+});
+
+test("flashcards: Front::Back and ? blocks", () => {
+  const r = parseQuizNote(`#flashcards
+
+Target of cyclosporine::Blocks transcription of IL-2
+Daclizumab target::The IL-2 receptor subunit CD25
+
+What marks Tregs?
+?
+CD4, CD25 and FoxP3
+`);
+  assert.equal(r.kind, "cards");
+  assert.equal(r.questions.length, 3);
+  assert.equal(r.questions[0].type, "flashcard");
+  assert.equal(r.questions[0].prompt, "Target of cyclosporine");
+  assert.equal(r.questions[2].answer, "CD4, CD25 and FoxP3");
+});
+
+test("a note with no questions reports none instead of throwing", () => {
+  const r = parseQuizNote("# Just prose\n\nNothing to quiz here.\n\nSome more text.");
+  assert.equal(r.kind, "none");
+  assert.equal(r.questions.length, 0);
+  assert.equal(describeParse(r), "No questions found");
+  assert.doesNotThrow(() => parseQuizNote(""));
+  assert.doesNotThrow(() => parseQuizNote(null));
+});
+
+test("multiple choice with no key stays visible as a short answer with a warning", () => {
+  const r = parseQuizNote(`1. Pick one?
+A. This
+B. That
+`);
+  assert.equal(r.questions.length, 1);
+  assert.equal(r.questions[0].type, "short");
+  assert.match(r.questions[0].prompt, /- A\. This/);
+  assert.equal(r.warnings.length, 1);
+});
+
+test("frontmatter and code fences are ignored", () => {
+  const r = parseQuizNote(`---
+type: practice-questions
+title: Mixed set
+---
+\`\`\`
+1. Not a question
+\`\`\`
+1. Real one?
+A. Yes
+B. No
+Answer: A
+`);
+  assert.equal(r.title, "Mixed set");
+  assert.equal(r.questions.length, 1);
+  assert.equal(r.questions[0].prompt, "Real one?");
+});
+
+// ---------- helpers ----------
+
+test("parseKeyPairs reads common key spellings", () => {
+  assert.deepEqual([...parseKeyPairs("1 B · 2 A · 10 E")], [[1, "B"], [2, "A"], [10, "E"]]);
+  assert.deepEqual([...parseKeyPairs("1-B, 2-a; 3. c")], [[1, "B"], [2, "A"], [3, "C"]]);
+  assert.equal(parseKeyPairs("Answers are great").size, 0);
+});
+
+test("splitExplanation and splitTitleList", () => {
+  const p = splitExplanation("Stem: s. Answer: a. Distractors: A: x. B and C: y. Source flag: f.");
+  assert.equal(p.stem, "s.");
+  assert.equal(p.distractors.B, "y.");
+  assert.equal(p.distractors.C, "y.");
+  assert.equal(p.sourceFlag, "f.");
+  assert.deepEqual(splitTitleList("Alpha, Beta"), ["Alpha", "Beta"]);
+  assert.deepEqual(splitTitleList("A — B, C, D — E"), ["A — B, C", "D — E"]);
+  assert.deepEqual(splitTitleList("X, Y", (t) => t === "X, Y"), ["X, Y"]);
+});
+
+test("resolveTitleList finds comma-containing note names with an async lookup", async () => {
+  const names = new Set(["Regulatory Cells — Tregs, Bregs, IL-10 and TGF-β", "Exam 6 Index"]);
+  const out = await resolveTitleList("Exam 6 Index, Regulatory Cells — Tregs, Bregs, IL-10 and TGF-β, Missing Note", async (t) => names.has(t));
+  assert.deepEqual(out, [
+    { title: "Exam 6 Index", found: true },
+    { title: "Regulatory Cells — Tregs, Bregs, IL-10 and TGF-β", found: true },
+    { title: "Missing Note", found: false },
+  ]);
+});
+
+test("findRefs: wikilinks, embeds, markdown links, pdf pages, urls", () => {
+  const refs = findRefs("See [[A#h|alias]], ![[img.png]], [x](Notes/B.md#sec), [[Lecture.pdf#page=7]] and https://example.com/a.");
+  assert.deepEqual(refs.map((r) => r.kind), ["wiki", "wiki", "md", "wiki", "url"]);
+  assert.equal(refs[0].label, "alias");
+  assert.equal(refs[1].embed, true);
+  assert.equal(refs[2].target, "Notes/B.md");
+  assert.equal(refs[3].page, 7);
+  assert.equal(refs[4].target, "https://example.com/a");
+  assert.equal(hashKey("a"), hashKey("a"));
+  assert.notEqual(hashKey("a"), hashKey("b"));
+});
+
+for (const run of pending) await run();
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

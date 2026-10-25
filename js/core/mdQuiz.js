@@ -1,0 +1,727 @@
+import { splitFrontmatter, parseFrontmatter } from "../home/homeModel.js";
+
+/**
+ * Reads practice questions out of an ordinary Markdown note so Study can quiz on them without
+ * copying them anywhere. Pure (no DOM, no file access); the note is never modified.
+ *
+ * Understood layouts (mixable in one note):
+ * - Numbered or "Q1:" stems with lettered choices (`* A. text`, `a) text`, `(a) text`), answers from an
+ *   `Answer key: 1 B · 2 A` line, a key list/table, an "Answers and breakdown" section, or inline.
+ * - `**Q:** / **A:**` pairs, `### heading` questions, `> [!question]` + `> [!success]- Answer` callouts.
+ * - Flashcards: `Front::Back` lines, and `Question` / `?` / `Answer` blocks.
+ * - Study Journey notes: only the `Part X recall` prompts (`Step 9: ...?`) with answers from the `Answers` block.
+ * - A "Look back" section (`Q1: (a) ... (b) ... → Note Title, Other Note`): recall prompts and the notes to open.
+ */
+
+const LETTERS = "ABCDEFGH";
+
+// ---------- small helpers ----------
+
+function oneLine(text) {
+  return String(text ?? "").replace(/\s+/g, " ").trim();
+}
+
+function norm(text) {
+  return oneLine(text).normalize("NFKC").toLowerCase();
+}
+
+/** Short stable hash (FNV-1a, base 36): ids that survive edits elsewhere in the note. */
+export function hashKey(text) {
+  let h = 0x811c9dc5;
+  const s = String(text ?? "");
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(36);
+}
+
+function stripMd(text) {
+  return String(text || "")
+    .replace(/^\s*[-*+]\s+/, "")
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/\*\*|__/g, "")
+    .replace(/^\s+|\s+$/g, "");
+}
+
+// ---------- links ----------
+
+/**
+ * Wikilinks, embeds, markdown links and bare URLs in a piece of text.
+ * @returns {Array<{ kind: "wiki"|"md"|"url", target: string, subpath: string, label: string, page?: number, embed?: boolean }>}
+ */
+export function findRefs(text) {
+  const out = [];
+  const src = String(text || "");
+  const re = /(!?)\[\[([^\]\n]+?)\]\]|\[([^\]\n]*)\]\(([^)\s]+)\)|(https?:\/\/[^\s)<>\]]+)/g;
+  let m;
+  while ((m = re.exec(src))) {
+    if (m[2] != null) {
+      const inner = m[2].replace(/\\\|/g, "|");
+      const bar = inner.indexOf("|");
+      const main = bar >= 0 ? inner.slice(0, bar) : inner;
+      const alias = bar >= 0 ? inner.slice(bar + 1).trim() : "";
+      const hash = main.indexOf("#");
+      const target = (hash >= 0 ? main.slice(0, hash) : main).trim();
+      const subpath = hash >= 0 ? main.slice(hash + 1).trim() : "";
+      if (!target && !subpath) continue;
+      out.push(refOf({ kind: "wiki", target, subpath, label: alias || target || subpath, embed: m[1] === "!" }));
+    } else if (m[4] != null) {
+      let target = m[4];
+      if (/^[a-z][a-z0-9+.-]*:/i.test(target)) {
+        out.push({ kind: "url", target, subpath: "", label: m[3] || target });
+        continue;
+      }
+      const [pathPart, sub = ""] = target.split("#");
+      try {
+        target = decodeURIComponent(pathPart);
+      } catch {
+        target = pathPart;
+      }
+      out.push(refOf({ kind: "md", target, subpath: sub, label: m[3] || target.replace(/^.*\//, "").replace(/\.md$/i, "") }));
+    } else if (m[5]) {
+      const url = m[5].replace(/[.,;:]+$/, "");
+      out.push({ kind: "url", target: url, subpath: "", label: url });
+    }
+  }
+  return out;
+}
+
+function refOf(ref) {
+  const page = /(?:^|&)page=(\d+)/.exec(ref.subpath || "");
+  return page ? { ...ref, page: Number(page[1]) } : ref;
+}
+
+/**
+ * "Title One, Title — With, Commas, Other Title" → titles. Real titles contain commas, so the
+ * longest run of comma pieces that `isKnown` accepts wins; without a vault to ask, a piece that has
+ * no " — " continues the previous title when that one has one.
+ */
+export function splitTitleList(raw, isKnown = null) {
+  const pieces = String(raw || "")
+    .split(/,\s+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const out = [];
+  let i = 0;
+  while (i < pieces.length) {
+    let took = 0;
+    if (isKnown) {
+      for (let j = pieces.length; j > i; j--) {
+        if (isKnown(pieces.slice(i, j).join(", "))) {
+          out.push(pieces.slice(i, j).join(", "));
+          took = j - i;
+          break;
+        }
+      }
+    }
+    if (took) {
+      i += took;
+      continue;
+    }
+    const piece = pieces[i];
+    const prev = out[out.length - 1];
+    if (!isKnown && prev !== undefined && /\s[—–]\s/.test(prev) && !/\s[—–]\s/.test(piece)) out[out.length - 1] = `${prev}, ${piece}`;
+    else out.push(piece);
+    i += 1;
+  }
+  return out.map((t) => t.replace(/[.;]+$/, "").trim()).filter(Boolean);
+}
+
+/**
+ * Same as splitTitleList, but `exists` is asynchronous (a vault lookup), so titles that contain
+ * commas are found by trying the longest run of pieces first.
+ */
+export async function resolveTitleList(raw, exists) {
+  const pieces = String(raw || "")
+    .split(/,\s+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const out = [];
+  let i = 0;
+  while (i < pieces.length) {
+    let took = 0;
+    for (let j = Math.min(pieces.length, i + 8); j > i; j--) {
+      const title = pieces.slice(i, j).join(", ").replace(/[.;]+$/, "");
+      if (await exists(title)) {
+        out.push({ title, found: true });
+        took = j - i;
+        break;
+      }
+    }
+    if (!took) {
+      out.push({ title: pieces[i].replace(/[.;]+$/, ""), found: false });
+      took = 1;
+    }
+    i += took;
+  }
+  return out;
+}
+
+// ---------- line model ----------
+
+const SECTION_NAMES = [
+  { kind: "questions", re: /^(?:practice\s+)?questions?(?:\s+set)?$|^problems$|^quiz$|^self[- ]?test$|^test yourself$/i },
+  { kind: "answers", re: /^(?:answers?(?:\s+(?:and|&)\s+(?:breakdown|explanations?|rationales?|reasoning|discussion))?|explanations?|rationales?|breakdown|solutions?|answer\s+explanations?)$/i },
+  { kind: "lookback", re: /^(?:look\s?back|references?|resources|further\s+reading|see\s+also|review\s+notes?|go\s+back\s+to)$/i },
+  { kind: "meta", re: /^(?:seen\s+in|broader\s+topic|related(?:\s+concepts?|\s+notes?)?|tags?|sources?|links?)$/i },
+];
+const KEY_RE = /^answer\s*key\b\s*(?:\(.*\))?\s*:?\s*(.*)$/i;
+const STOP_RE = /^STOP\s+(\d+)\b\s*(?:[—–:-]\s*)?(.*)$/i;
+const PART_RE = /^Part\s+([A-Z0-9]+)\s*[.:—–-]\s*(.+)$/i;
+const RECALL_RE = /^Part\s+([A-Z0-9]+)\s+recall\b/i;
+const STEP_OUTLINE_RE = /^Step\s+(\d+)\s*\.\s+(.+)$/i;
+const BULLET_RE = /^\s*[-*+]\s+/;
+const CHOICE_RE = /^\s*(?:[-*+]\s+)?(?:\*\*)?(?:\(([A-Ha-h])\)|([A-Ha-h])[.):])(?:\*\*)?\s+(\S.*)$/;
+const QSTART_RE = /^\s*(?:[-*+]\s+)?(?:\*\*)?(?:(?:Q(?:uestion)?\s*)?(\d{1,3})|Q(?:uestion)?)(?:\*\*)?\s*[.):]\s*(?:\*\*)?\s*(\S.*)$/i;
+const INLINE_ANSWER_RE = /^\s*(?:[-*+]\s+)?(?:\*\*)?(?:Answer|Ans|Correct(?:\s+answer)?)(?:\*\*)?\s*[:\-–—]\s*(?:\*\*)?\s*(.*)$/i;
+/** Bold or bare "A:" as the answer half of a Q:/A: pair (bare only when no lettered choices follow). */
+const SHORT_ANSWER_RE = /^\s*(?:[-*+]\s+)?(?:\*\*A(?:\.|:)\*\*|\*\*A\*\*\s*[:.]|A:)\s*(?:\*\*)?\s*(\S.*)$/;
+const EXPLAIN_RE = /^\s*(?:[-*+]\s+)?(?:\*\*)?(?:Explanation|Rationale|Why|Reason|Reasoning)(?:\*\*)?\s*[:\-–—]\s*(?:\*\*)?\s*(.*)$/i;
+
+function toLines(body) {
+  const lines = [];
+  let fence = null;
+  String(body || "")
+    .split("\n")
+    .forEach((raw, idx) => {
+      const f = /^\s*(```|~~~)/.exec(raw);
+      if (f) {
+        if (!fence) fence = f[1];
+        else if (raw.trim().startsWith(fence)) fence = null;
+        return;
+      }
+      if (fence) return;
+      let text = raw.replace(/\s+$/, "");
+      let callout = null;
+      if (/^\s*>/.test(text)) {
+        const stripped = text.replace(/^(?:\s*>)+\s?/, "");
+        const head = /^\[!([A-Za-z-]+)\]([+-]?)\s*(.*)$/.exec(stripped);
+        if (head) callout = { type: head[1].toLowerCase(), fold: head[2], title: head[3].trim() };
+        text = head ? head[3].trim() : stripped;
+      }
+      lines.push({ text, idx, callout });
+    });
+  return lines;
+}
+
+function headerOf(line) {
+  const t = line.text.trim();
+  if (!t || line.callout) return null;
+  const heading = /^#{1,6}\s+(.*?)\s*#*$/.exec(t);
+  const bold = /^\*\*([^*]+?)\*\*\s*:?$/.exec(t);
+  const label = stripMd(heading ? heading[1] : bold ? bold[1] : t).replace(/\s*\(.*\)\s*:?$/, "").replace(/:$/, "").trim();
+  const loose = Boolean(heading || bold);
+  const stop = STOP_RE.exec(label);
+  if (stop && label.length < 140) return { kind: "stop", num: stop[1], title: label };
+  if (RECALL_RE.test(label)) return { kind: "recall", part: RECALL_RE.exec(label)[1].toUpperCase(), title: label };
+  const part = PART_RE.exec(label);
+  if (part && label.length < 140 && !/\?\s*$/.test(label)) return { kind: "part", part: part[1].toUpperCase(), title: label };
+  const key = KEY_RE.exec(stripMd(t));
+  if (key && t.length < 400) return { kind: "key", inline: key[1] || "", title: "Answer key" };
+  if (label.length > 90) return null;
+  for (const { kind, re } of SECTION_NAMES) {
+    if (re.test(label) && (loose || t.length < 120)) return { kind, title: label };
+  }
+  return null;
+}
+
+// ---------- keys, answers, look back ----------
+
+/** "1 B · 2 A · 3 D", "1-B, 2-A", "1. b" … → Map(number → letter). */
+export function parseKeyPairs(text) {
+  const map = new Map();
+  const re = /(?:^|[\s·,;|(])(?:Q\s*)?(\d{1,3})\s*[.):\-–—=|]?\s*\|?\s*\(?([A-Ha-h])\)?(?=$|[\s·,;|).:])/g;
+  let m;
+  const src = String(text || "").replace(/\*\*/g, "");
+  while ((m = re.exec(src))) {
+    const n = Number(m[1]);
+    if (!map.has(n)) map.set(n, m[2].toUpperCase());
+  }
+  return map;
+}
+
+const PART_LABELS = /(?:^|\s)(Stem|Answer|Distractors?|Background|Source flag|Source|Explanation|Rationale|Why|Note)\s*:\s+/g;
+
+/** Splits "Stem: … Answer: … Distractors: A: … C: … Source flag: …" into labelled parts. */
+export function splitExplanation(text) {
+  const src = oneLine(text);
+  const parts = { lead: "", stem: "", answer: "", distractors: {}, background: "", sourceFlag: "", other: "" };
+  const hits = [...src.matchAll(PART_LABELS)];
+  if (!hits.length) {
+    parts.lead = src;
+    return parts;
+  }
+  parts.lead = src.slice(0, hits[0].index).trim();
+  hits.forEach((h, i) => {
+    const label = h[1].toLowerCase();
+    const start = h.index + h[0].length;
+    const end = i + 1 < hits.length ? hits[i + 1].index : src.length;
+    const body = src.slice(start, end).trim();
+    if (label === "stem") parts.stem = body;
+    else if (label === "answer") parts.answer = body;
+    else if (label.startsWith("distractor")) parts.distractors = splitDistractors(body);
+    else if (label === "background") parts.background = body;
+    else if (label === "source flag" || label === "source") parts.sourceFlag = body;
+    else parts.other = [parts.other, body].filter(Boolean).join(" ");
+  });
+  return parts;
+}
+
+function splitDistractors(text) {
+  const out = {};
+  const re = /(?:^|(?<=[.;!?)"”']\s))([A-H])(?:\s*(?:,|and|&)\s*([A-H]))?\s*:\s+/g;
+  const hits = [...String(text || "").matchAll(re)];
+  hits.forEach((h, i) => {
+    const start = h.index + h[0].length;
+    const end = i + 1 < hits.length ? hits[i + 1].index : text.length;
+    const body = text.slice(start, end).trim();
+    for (const letter of [h[1], h[2]].filter(Boolean)) out[letter] = body;
+  });
+  return out;
+}
+
+function leadLetter(text) {
+  const m = /^\s*\(?([A-Ha-h])\)?(?:\s*[.):\-–—]\s*|\s*$)/.exec(String(text || ""));
+  return m ? { letter: m[1].toUpperCase(), rest: String(text).slice(m[0].length) } : { letter: null, rest: String(text || "") };
+}
+
+/** Entries of a numbered section ("1. …", "Q2: …", "Step 9: …"): [{ n, label, text }]. */
+function numberedEntries(lines, { allowStep = false } = {}) {
+  const entries = [];
+  const re = allowStep
+    ? /^\s*(?:[-*+]\s+)?(?:\*\*)?(?:(Step|Q|Question)\s*)?(\d{1,3})(?:\*\*)?\s*[.:)]\s*(?:\*\*)?\s*(.*)$/i
+    : /^\s*(?:[-*+]\s+)?(?:\*\*)?(?:(Q|Question)\s*)?(\d{1,3})(?:\*\*)?\s*[.:)]\s*(?:\*\*)?\s*(.*)$/i;
+  let cur = null;
+  for (const line of lines) {
+    const m = re.exec(line.text);
+    if (m) {
+      cur = { n: Number(m[2]), label: m[1] ? `${m[1][0].toUpperCase()}${m[1].slice(1).toLowerCase()} ${m[2]}` : m[2], text: m[3], line: line.idx };
+      entries.push(cur);
+    } else if (cur && line.text.trim() && !headerOf(line)) {
+      cur.text += ` ${line.text.trim()}`;
+    } else if (!line.text.trim() && cur && /\S/.test(cur.text)) {
+      cur = null;
+    }
+  }
+  return entries;
+}
+
+function parseLookBack(lines) {
+  const out = new Map();
+  for (const e of numberedEntries(lines)) {
+    const arrow = /\s*(?:→|->|=>|➜|➔)\s*/.exec(e.text);
+    const left = arrow ? e.text.slice(0, arrow.index) : e.text;
+    const right = arrow ? e.text.slice(arrow.index + arrow[0].length) : "";
+    const split = left.split(/\s*\(([a-z])\)\s+/);
+    const prompts = [];
+    if (split.length > 1) {
+      for (let i = 1; i + 1 < split.length; i += 2) prompts.push({ key: split[i], text: oneLine(split[i + 1]) });
+    } else if (oneLine(left)) prompts.push({ key: "a", text: oneLine(left) });
+    out.set(e.n, { prompts, refsRaw: oneLine(right), refs: findRefs(e.text) });
+  }
+  return out;
+}
+
+// ---------- question blocks ----------
+
+function newBlock(label, n, stem, line, group) {
+  return { n, label, stem: stem ? [stem] : [], choices: [], answerLines: [], explainLines: [], inlineLetter: null, line, group, mode: "stem", raw: [] };
+}
+
+function pushAnswerText(block, text) {
+  const t = text.trim();
+  if (!t) return;
+  const { letter, rest } = leadLetter(t);
+  if (letter && block.choices.length && !block.inlineLetter) {
+    block.inlineLetter = letter;
+    if (oneLine(rest)) block.answerLines.push(rest);
+  } else block.answerLines.push(t);
+}
+
+function collectBlocks(lines, group) {
+  const blocks = [];
+  let cur = null;
+  const startBlock = (label, n, stem, line) => {
+    cur = newBlock(label, n, stem, line, group);
+    blocks.push(cur);
+  };
+  const shortAnswer = (t, at) => {
+    const m = SHORT_ANSWER_RE.exec(t);
+    if (!m) return null;
+    if (/^\s*(?:[-*+]\s+)?\*\*/.test(t)) return m;
+    const next = lines.slice(at + 1).find((l) => l.text.trim());
+    const nextChoice = next && CHOICE_RE.exec(next.text);
+    return cur && !cur.choices.length && nextChoice && (nextChoice[1] || nextChoice[2]).toUpperCase() === "B" ? null : m;
+  };
+  for (let li = 0; li < lines.length; li++) {
+    const line = lines[li];
+    const t = line.text;
+    const trimmed = t.trim();
+    const co = line.callout;
+    if (co && /^(question|quiz|faq|q)$/.test(co.type)) {
+      startBlock(`Q${blocks.length + 1}`, blocks.length + 1, co.title, line.idx);
+      continue;
+    }
+    if (co && /^(success|answer|check|tip|done)$/.test(co.type) && cur) {
+      cur.mode = "answer";
+      if (co.title && !/^(answer|show answer|reveal|solution|click to reveal)s?$/i.test(co.title)) pushAnswerText(cur, co.title);
+      continue;
+    }
+    const heading = /^#{1,6}\s+(.*?)\s*#*$/.exec(trimmed);
+    if (heading) {
+      const h = stripMd(heading[1]);
+      const qs = QSTART_RE.exec(h);
+      if (qs) {
+        startBlock(qs[1] ? `Q${qs[1]}` : `Q${blocks.length + 1}`, qs[1] ? Number(qs[1]) : blocks.length + 1, qs[2], line.idx);
+        continue;
+      }
+      const bare = /^(?:question|q)\s*(\d{1,3})\b\s*[.:)-]?\s*(.*)$/i.exec(h);
+      if (bare) {
+        startBlock(`Q${bare[1]}`, Number(bare[1]), bare[2], line.idx);
+        continue;
+      }
+      if (cur) cur = null;
+      continue;
+    }
+    const qs = QSTART_RE.exec(t);
+    if (qs && !CHOICE_RE.test(t)) {
+      startBlock(qs[1] ? `Q${qs[1]}` : `Q${blocks.length + 1}`, qs[1] ? Number(qs[1]) : blocks.length + 1, qs[2], line.idx);
+      continue;
+    }
+    if (!cur) continue;
+    cur.raw.push(t);
+    if (!trimmed) {
+      if (cur.mode === "stem" && cur.stem.length && cur.choices.length) cur.mode = "afterChoices";
+      continue;
+    }
+    const choice = CHOICE_RE.exec(t);
+    const ans = INLINE_ANSWER_RE.exec(t) || shortAnswer(t, li);
+    const exp = EXPLAIN_RE.exec(t);
+    if (ans && cur.mode !== "explain") {
+      cur.mode = "answer";
+      pushAnswerText(cur, ans[1]);
+    } else if (exp) {
+      cur.mode = "explain";
+      if (exp[1]) cur.explainLines.push(exp[1]);
+    } else if (cur.mode === "answer") {
+      if (!cur.answerLines.length && !cur.inlineLetter) pushAnswerText(cur, trimmed);
+      else cur.answerLines.push(trimmed);
+    }
+    else if (cur.mode === "explain") cur.explainLines.push(trimmed);
+    else if (choice && (cur.choices.length || (choice[1] || choice[2]).toUpperCase() === "A")) {
+      cur.mode = "choices";
+      cur.choices.push({ letter: (choice[1] || choice[2]).toUpperCase(), text: choice[3].trim() });
+    } else if (cur.mode === "choices" && !choice && /^\s{2,}\S/.test(t) && cur.choices.length) {
+      cur.choices[cur.choices.length - 1].text += ` ${trimmed}`;
+    } else if (cur.mode === "stem" || cur.mode === "afterChoices") {
+      if (/^[-*+]\s+(True|False)\s*$/i.test(trimmed)) cur.choices.push({ letter: /true/i.test(trimmed) ? "A" : "B", text: /true/i.test(trimmed) ? "True" : "False", tf: true });
+      else cur.stem.push(trimmed);
+    } else cur.explainLines.push(trimmed);
+  }
+  return blocks;
+}
+
+/** `Front::Back` lines and `Question` / `?` / `Answer` blocks. */
+function collectCards(lines, group) {
+  const cards = [];
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].text.trim();
+    const m = /^(?:[-*+]\s+)?(?!.*(?:https?|ftp):\/\/)(.+?)\s*::\s*(.+)$/.exec(t);
+    if (m && !QSTART_RE.test(t)) {
+      cards.push({ prompt: stripMd(m[1]), answer: oneLine(m[2]), line: lines[i].idx, group });
+      continue;
+    }
+    const front = /^(?:\*\*)?Front(?:\*\*)?\s*[:\-]\s*(?:\*\*)?\s*(.+)$/i.exec(t);
+    if (front) {
+      const back = lines.slice(i + 1, i + 4).map((l) => /^(?:\*\*)?Back(?:\*\*)?\s*[:\-]\s*(?:\*\*)?\s*(.+)$/i.exec(l.text.trim())).find(Boolean);
+      if (back) cards.push({ prompt: oneLine(front[1]), answer: oneLine(back[1]), line: lines[i].idx, group });
+      continue;
+    }
+    if (t === "?" && i > 0) {
+      const q = [];
+      for (let k = i - 1; k >= 0 && lines[k].text.trim(); k--) q.unshift(lines[k].text.trim());
+      const a = [];
+      for (let k = i + 1; k < lines.length && lines[k].text.trim(); k++) a.push(lines[k].text.trim());
+      if (q.length && a.length) cards.push({ prompt: oneLine(q.join(" ")), answer: oneLine(a.join(" ")), line: lines[i].idx, group });
+    }
+  }
+  return cards;
+}
+
+// ---------- the parser ----------
+
+/**
+ * @param {string} text note text (frontmatter allowed)
+ * @param {{ path?: string, name?: string, isKnownTitle?: (title: string) => boolean }} [opts]
+ * @returns {{
+ *   kind: "practice"|"journey"|"cards"|"none", title: string, order: number|null, preamble: string,
+ *   questions: object[], related: object[], warnings: string[]
+ * }}
+ */
+export function parseQuizNote(text, { path = "", name = "", isKnownTitle = null } = {}) {
+  const { fm, body } = splitFrontmatter(text);
+  const meta = parseFrontmatter(fm);
+  const lines = toLines(body);
+  const warnings = [];
+  const sourceKey = path || name;
+
+  // ----- sections -----
+  const sections = [];
+  let cur = { kind: "front", title: "", lines: [], group: { stop: "", part: "" } };
+  sections.push(cur);
+  const group = { stop: "", part: "" };
+  let sawJourney = false;
+  for (const line of lines) {
+    const h = headerOf(line);
+    if (h) {
+      if (h.kind === "stop") {
+        group.stop = h.title;
+        group.part = "";
+        sawJourney = true;
+      } else if (h.kind === "part") group.part = h.title;
+      else if (h.kind === "recall") {
+        sawJourney = true;
+        group.part = group.part && group.part.toUpperCase().startsWith(`PART ${h.part}`) ? group.part : `Part ${h.part}`;
+      }
+      cur = { kind: h.kind, title: h.title, part: h.part || "", lines: [], group: { ...group } };
+      sections.push(cur);
+      if (h.kind === "key" && h.inline) cur.lines.push({ text: h.inline, idx: line.idx, callout: null });
+      continue;
+    }
+    cur.lines.push(line);
+  }
+
+  const title =
+    (typeof meta.title === "string" && meta.title) ||
+    stripMd(((lines.find((l) => /^#\s+/.test(l.text.trim())) || lines.find((l) => l.text.trim()) || { text: "" }).text.trim()).replace(/^#\s+/, "")) ||
+    name.replace(/\.md$/i, "");
+  const orderMatch = /\((\d)(?:st|nd|rd|th)[-\s]order\)/i.exec(title) || /\b(\d)(?:st|nd|rd|th)[-\s]order\b/i.exec(sections[0].lines.map((l) => l.text).join(" "));
+  const order = orderMatch ? Math.min(3, Math.max(1, Number(orderMatch[1]))) : null;
+  const preamble = sections[0].lines
+    .map((l) => l.text.trim())
+    .filter(Boolean)
+    .slice(1)
+    .join(" ");
+
+  const ofKind = (k) => sections.filter((s) => s.kind === k);
+  const questions = [];
+
+  // ----- journey recall prompts -----
+  const outline = new Map();
+  for (const s of sections) {
+    for (const l of [{ text: s.title }, ...s.lines]) {
+      const m = STEP_OUTLINE_RE.exec(l.text.trim());
+      if (m) outline.set(Number(m[1]), { title: oneLine(m[2]), refs: findRefs(l.text) });
+    }
+  }
+  const answerSections = ofKind("answers");
+  const journeyAnswers = [];
+  if (sawJourney) {
+    for (const s of answerSections) {
+      for (const e of numberedEntries(s.lines, { allowStep: true })) journeyAnswers.push({ ...e, group: s.group });
+    }
+  }
+
+  const recalls = sections.filter((s) => s.kind === "recall");
+  let journeyCount = 0;
+  for (const s of recalls) {
+    const entries = [];
+    let curEntry = null;
+    for (const line of s.lines) {
+      const t = line.text.trim();
+      if (!t) {
+        curEntry = null;
+        continue;
+      }
+      const m = /^(?:[-*+]\s+)?(?:\*\*)?(?:(Step|Q|Question)\s*)?(\d{1,3})(?:\*\*)?\s*[:.)]\s*(?:\*\*)?\s*(.+)$/i.exec(t);
+      if (m && /[:)]/.test(t.slice(0, t.indexOf(m[3])))) {
+        curEntry = { n: Number(m[2]), label: m[1] ? `${m[1][0].toUpperCase()}${m[1].slice(1).toLowerCase()} ${m[2]}` : `Q${m[2]}`, text: m[3], line: line.idx };
+        entries.push(curEntry);
+      } else if (curEntry && !STEP_OUTLINE_RE.test(t)) curEntry.text += ` ${t}`;
+      else if (/\?\s*$/.test(t) && !curEntry) {
+        curEntry = { n: entries.length + 1, label: `Q${entries.length + 1}`, text: t.replace(BULLET_RE, ""), line: line.idx };
+        entries.push(curEntry);
+      }
+    }
+    for (const e of entries) {
+      const pick =
+        journeyAnswers.find((a) => a.n === e.n && a.group.part === s.group.part && a.group.stop === s.group.stop) ||
+        journeyAnswers.find((a) => a.n === e.n && a.group.stop === s.group.stop) ||
+        journeyAnswers.find((a) => a.n === e.n);
+      const step = outline.get(e.n);
+      journeyCount += 1;
+      questions.push({
+        kind: "recall",
+        type: "short",
+        n: e.n,
+        label: e.label,
+        prompt: oneLine(e.text),
+        choices: [],
+        correct: null,
+        answer: pick ? oneLine(pick.text) : "",
+        explanation: "",
+        parts: null,
+        lookBack: [],
+        refs: step?.refs || [],
+        stepTitle: step ? `Step ${e.n}. ${step.title}` : "",
+        group: { ...s.group },
+        line: e.line,
+      });
+      if (!pick) warnings.push(`${e.label}: no answer found in an Answers block.`);
+    }
+  }
+
+  // ----- practice-set style questions -----
+  const qSections = ofKind("questions");
+  let region = qSections.length ? qSections.flatMap((s) => s.lines) : sections.filter((s) => s.kind === "front" || (!sawJourney && s.kind === "part")).flatMap((s) => s.lines);
+  if (qSections.length === 0 && sections[0].lines.length) region = sections[0].lines.slice();
+  const blocks = collectBlocks(region, { stop: "", part: "" });
+
+  const keyMap = new Map();
+  for (const s of ofKind("key")) {
+    const pairs = parseKeyPairs(s.lines.map((l) => l.text).join(" · "));
+    for (const [n, letter] of pairs) if (!keyMap.has(n)) keyMap.set(n, letter);
+  }
+  // A key written as a normal list/table inside an "Answers" section ("1. B", "| 1 | B |").
+  const answerEntries = new Map();
+  if (!sawJourney) {
+    for (const s of answerSections) {
+      for (const e of numberedEntries(s.lines)) if (!answerEntries.has(e.n)) answerEntries.set(e.n, e);
+    }
+  }
+  const lookBack = new Map();
+  for (const s of ofKind("lookback")) for (const [n, v] of parseLookBack(s.lines)) lookBack.set(n, v);
+
+  const seenKeys = new Set();
+  for (const b of blocks) {
+    let stem = oneLine(b.stem.join(" "));
+    if (!stem) continue;
+    const entry = answerEntries.get(b.n);
+    const { letter: entryLetter, rest } = entry ? leadLetter(entry.text) : { letter: null, rest: "" };
+    const parts = entry ? splitExplanation(rest) : null;
+    const inlineText = oneLine(b.answerLines.join(" "));
+    const explainText = oneLine(b.explainLines.join(" "));
+    let correct = keyMap.get(b.n) || entryLetter || b.inlineLetter || null;
+    const choices = b.choices.map((c) => ({ ...c }));
+    const isTF = choices.length === 2 && choices.every((c) => c.tf || /^(true|false)$/i.test(c.text));
+    let type = "short";
+    if (isTF) {
+      type = "truefalse";
+      if (!correct && /^(t(rue)?|f(alse)?)\b/i.test(inlineText)) correct = /^t/i.test(inlineText) ? "A" : "B";
+    } else if (choices.length >= 2 && correct && LETTERS.includes(correct) && choices.some((c) => c.letter === correct)) type = "mcq";
+    if (type === "short" && choices.length >= 2) {
+      stem = `${stem}\n\n${choices.map((c) => `- ${c.letter}. ${c.text}`).join("\n")}`;
+      if (!correct) warnings.push(`${b.label}: no answer key found for this multiple-choice question.`);
+    }
+    const kc = correct && keyMap.get(b.n) && entryLetter && keyMap.get(b.n) !== entryLetter;
+    if (kc) warnings.push(`${b.label}: answer key says ${keyMap.get(b.n)} but the breakdown starts with ${entryLetter}.`);
+    const choiceTexts = type === "mcq" || type === "truefalse" ? choices.map((c) => c.text) : [];
+    const picked = choices.find((c) => c.letter === correct);
+    let answer = inlineText || (parts?.answer ? parts.answer : "");
+    if (type === "mcq" && picked) answer = picked.text;
+    if (type === "truefalse" && picked) answer = picked.text;
+    if (!answer && parts?.lead) answer = parts.lead;
+    const lb = lookBack.get(b.n);
+    const refs = [...findRefs(`${b.stem.join(" ")} ${inlineText} ${explainText} ${entry ? entry.text : ""}`), ...(lb ? lb.refs : [])];
+    const titleRaw = lb && lb.refsRaw && !lb.refs.length ? lb.refsRaw : "";
+    const titleRefs = titleRaw ? splitTitleList(titleRaw, isKnownTitle).map((t) => ({ kind: "wiki", target: t, subpath: "", label: t, plain: true })) : [];
+    const explanation = explainText || (entry ? oneLine(rest) : "");
+    const key = hashKey(`${sourceKey}|${norm(stem)}|${choiceTexts.map(norm).join("|")}`);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    questions.push({
+      kind: "practice",
+      type,
+      n: b.n,
+      label: b.label,
+      prompt: stem,
+      choices: choiceTexts,
+      correct: type === "mcq" || type === "truefalse" ? correct : null,
+      answer,
+      explanation,
+      parts: parts && (parts.stem || parts.answer || Object.keys(parts.distractors).length || parts.background || parts.sourceFlag) ? parts : null,
+      lookBack: lb ? lb.prompts : [],
+      refs: dedupeRefs([...refs, ...titleRefs]),
+      titleRaw,
+      stepTitle: "",
+      group: { stop: "", part: "" },
+      line: b.line,
+    });
+  }
+
+  // ----- flashcards -----
+  const cardRegion = [...region, ...(qSections.length ? [] : sections.filter((s) => !["key", "answers", "lookback", "meta", "recall"].includes(s.kind)).flatMap((s) => s.lines))];
+  const seenCardLines = new Set();
+  for (const c of collectCards(cardRegion, { stop: "", part: "" })) {
+    if (seenCardLines.has(c.line)) continue;
+    seenCardLines.add(c.line);
+    const key = hashKey(`${sourceKey}|${norm(c.prompt)}|card`);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    questions.push({
+      kind: "cards",
+      type: "flashcard",
+      n: questions.length + 1,
+      label: "Card",
+      prompt: c.prompt,
+      choices: [],
+      correct: null,
+      answer: c.answer,
+      explanation: "",
+      parts: null,
+      lookBack: [],
+      refs: findRefs(`${c.prompt} ${c.answer}`),
+      stepTitle: "",
+      group: c.group,
+      line: c.line,
+    });
+  }
+
+  // ----- finish -----
+  const related = [];
+  for (const s of ofKind("meta")) {
+    if (!/related|links?/i.test(s.title)) continue;
+    const joined = s.lines.map((l) => l.text.trim()).filter(Boolean).join(", ");
+    const found = findRefs(joined);
+    if (found.length) related.push(...found);
+    else for (const t of splitTitleList(joined.replace(BULLET_RE, ""), isKnownTitle)) related.push({ kind: "wiki", target: t, subpath: "", label: t, plain: true });
+  }
+  if (sawJourney) {
+    const lookup = /Lookup\s*:\s*([^\n]+)/i.exec(body);
+    if (lookup) {
+      const tail = lookup[1].split(/\s+·\s+/);
+      for (const part of tail) for (const t of splitTitleList(part, isKnownTitle)) related.push({ kind: "wiki", target: t.replace(/\.$/, ""), subpath: "", label: t.replace(/\.$/, ""), plain: true });
+    }
+  }
+
+  questions.forEach((q, i) => {
+    q.key = hashKey(`${sourceKey}|${norm(q.prompt)}|${q.choices.map(norm).join("|")}`);
+    q.index = i;
+    q.order = order;
+  });
+
+  let kind = "none";
+  if (questions.length) kind = sawJourney && journeyCount ? "journey" : questions.some((q) => q.kind === "practice") ? "practice" : "cards";
+  return { kind, title: oneLine(title), order, preamble: oneLine(preamble).slice(0, 1200), questions, related: dedupeRefs(related), warnings };
+}
+
+function dedupeRefs(refs) {
+  const seen = new Set();
+  const out = [];
+  for (const r of refs) {
+    const k = `${r.kind}|${String(r.target).toLowerCase()}|${r.subpath}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(r);
+  }
+  return out;
+}
+
+/** One-line description for pickers: "10 questions", "2 recall cards", "No questions found". */
+export function describeParse(result) {
+  const n = result?.questions?.length || 0;
+  if (!n) return "No questions found";
+  const word = result.kind === "journey" ? "recall card" : result.kind === "cards" ? "flashcard" : "question";
+  return `${n} ${word}${n === 1 ? "" : "s"}`;
+}
