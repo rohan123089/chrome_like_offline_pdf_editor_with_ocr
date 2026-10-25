@@ -390,7 +390,12 @@ function loadKit() {
           return `<h${depth} data-heading="${escapeHtml(headingKey(text))}">${this.parser.parseInline(tokens)}</h${depth}>\n`;
         },
         image({ href, title, text }) {
-          const t = title ? ` title="${escapeHtml(title)}"` : "";
+          let t = title ? ` title="${escapeHtml(title)}"` : "";
+          const sized = /^(.*?)\|(\d+)(?:x\d+)?$/.exec(text || "");
+          if (sized) {
+            text = sized[1];
+            t += ` data-width="${sized[2]}"`;
+          }
           if (/^(https?:|data:image\/)/i.test(href || "")) return `<img src="${escapeHtml(href)}" alt="${escapeHtml(text)}"${t}>`;
           if (!href || /^[a-z][\w+.-]*:/i.test(href)) return `<span class="qlImgMissing">${escapeHtml(text || "image")}</span>`;
           let local = href;

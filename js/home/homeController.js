@@ -945,6 +945,69 @@ export function initHome(hooks) {
     throw new Error("Couldn't find a free file name for the questions.");
   }
 
+  /** Asks for a name in a small dialog (window.prompt is unavailable in the desktop app). */
+  function askNoteName(folderLabel) {
+    return new Promise((resolve) => {
+      const shade = document.createElement("div");
+      shade.style.cssText = "position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center";
+      const box = document.createElement("form");
+      box.style.cssText = "background:var(--color-surface,#fff);color:inherit;border-radius:12px;padding:18px;width:min(380px,90vw);box-shadow:0 10px 40px rgba(0,0,0,.3);display:grid;gap:10px";
+      const title = document.createElement("div");
+      title.textContent = `New note in ${folderLabel}`;
+      title.style.fontWeight = "600";
+      const input = document.createElement("input");
+      input.type = "text";
+      input.value = "Untitled";
+      input.style.cssText = "padding:8px;border:1px solid var(--color-divider,#ccc);border-radius:8px;font:inherit;background:transparent;color:inherit";
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;gap:8px;justify-content:flex-end";
+      const cancel = Object.assign(document.createElement("button"), { type: "button", textContent: "Cancel" });
+      const ok = Object.assign(document.createElement("button"), { type: "submit", textContent: "Create" });
+      row.append(cancel, ok);
+      box.append(title, input, row);
+      shade.append(box);
+      const done = (value) => {
+        shade.remove();
+        resolve(value);
+      };
+      cancel.addEventListener("click", () => done(null));
+      shade.addEventListener("mousedown", (event) => event.target === shade && done(null));
+      box.addEventListener("keydown", (event) => event.key === "Escape" && done(null));
+      box.addEventListener("submit", (event) => {
+        event.preventDefault();
+        done(input.value);
+      });
+      document.body.append(shade);
+      input.focus();
+      input.select();
+    });
+  }
+
+  /** Creates an empty .md note in the folder being browsed and opens it. */
+  async function newNote() {
+    const root = currentRoot();
+    if (!root) {
+      hooks.status("Open one of your folders on Home first, then create the note there.");
+      return;
+    }
+    const folder = currentLocation(root) || "";
+    const raw = await askNoteName(folder ? `${root.name}/${folder}` : root.name);
+    if (raw == null) return;
+    const stem = raw.trim().replace(/\.md$/i, "").replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim();
+    if (!stem) {
+      hooks.status("Give the note a name.");
+      return;
+    }
+    try {
+      const made = await saveNewNote(root, `${folder ? `${folder}/` : ""}${stem}.md`, "");
+      await ensureTree(root, { force: true }).catch(() => {});
+      const file = findFile(trees.get(root.id), made.rel) || { name: made.name, rel: made.rel, size: 0 };
+      openLocal(root, file);
+    } catch (error) {
+      hooks.handleError(error, "Couldn't create the note.");
+    }
+  }
+
   const questionMaker = createQuestionMaker({
     listFiles: () => listRoots().flatMap((r) => pickableFiles(r)),
     folderFiles: (rootId, rel) => {
@@ -3355,6 +3418,7 @@ export function initHome(hooks) {
       { label: "Open a file…", icon: "doc", onClick: () => hooks.openFilePicker() },
       canPickFolders() ? { label: "Add a folder to Home…", icon: "folder", onClick: () => addFolder() } : null,
       { label: "New board", icon: "board", onClick: () => hooks.newBoard() },
+      { label: "New note (.md)", icon: "doc", onClick: () => newNote() },
       hooks.ai ? { label: "Make questions from files…", icon: "sparkle", onClick: () => openQuestionMaker([]) } : null,
       hooks.studyNotes ? { label: "Study from notes…", icon: "sparkle", title: "Quiz yourself on practice questions that are already in your notes", onClick: () => hooks.studyNotes([]) } : null,
       canUseBundles() ? { divider: true } : null,
@@ -3453,6 +3517,7 @@ export function initHome(hooks) {
     renderPlaces,
     openQuestionMaker,
     quizFiles,
+    newNote,
     /** The pinned folder (and subfolder) being browsed, or null on Recent / Drive / Boards. */
     currentFolder() {
       const root = currentRoot();

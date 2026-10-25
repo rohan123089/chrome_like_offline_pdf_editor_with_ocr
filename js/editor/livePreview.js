@@ -136,6 +136,208 @@ class SubpathSepWidget extends WidgetType {
   }
 }
 
+/* ---------- pictures: click to select, drag to move, drag the corner or scroll to resize, double-click to zoom ---------- */
+
+let selectedImageSource = "";
+
+/** The source with its width set: `![[a.png|300]]`, or `![alt|300](a.png)` for a Markdown image. */
+function withImageWidth(source, width) {
+  const w = Math.max(24, Math.round(width));
+  const embed = /^!\[\[([^\]\n]+)\]\]$/.exec(source);
+  if (embed) {
+    const { target, subpath } = splitLinkInner(embed[1]);
+    return `![[${target}${subpath ? `#${subpath}` : ""}|${w}]]`;
+  }
+  const md = /^!\[(.*?)(?:\|\d+(?:x\d+)?)?\]\((.*)\)$/s.exec(source);
+  return md ? `![${md[1]}|${w}](${md[2]})` : source;
+}
+
+function openZoom(src) {
+  const shade = document.createElement("div");
+  shade.style.cssText = "position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.82);overflow:hidden;cursor:grab;touch-action:none";
+  const img = document.createElement("img");
+  img.src = src;
+  img.draggable = false;
+  img.style.cssText = "position:absolute;left:50%;top:50%;max-width:92vw;max-height:92vh;transform-origin:center;user-select:none";
+  shade.append(img);
+  let scale = 1;
+  let x = 0;
+  let y = 0;
+  const apply = () => {
+    img.style.transform = `translate(calc(-50% + ${x}px), calc(-50% + ${y}px)) scale(${scale})`;
+  };
+  apply();
+  const close = () => {
+    shade.remove();
+    document.removeEventListener("keydown", onKey, true);
+  };
+  const onKey = (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      close();
+    }
+  };
+  document.addEventListener("keydown", onKey, true);
+  shade.addEventListener(
+    "wheel",
+    (event) => {
+      event.preventDefault();
+      const next = Math.min(12, Math.max(0.2, scale * Math.exp(-event.deltaY * 0.0015)));
+      const cx = event.clientX - innerWidth / 2 - x;
+      const cy = event.clientY - innerHeight / 2 - y;
+      x -= cx * (next / scale - 1);
+      y -= cy * (next / scale - 1);
+      scale = next;
+      apply();
+    },
+    { passive: false },
+  );
+  let drag = null;
+  shade.addEventListener("pointerdown", (event) => {
+    if (event.target !== img) return close();
+    drag = { px: event.clientX, py: event.clientY, x, y };
+    shade.setPointerCapture(event.pointerId);
+    shade.style.cursor = "grabbing";
+  });
+  shade.addEventListener("pointermove", (event) => {
+    if (!drag) return;
+    x = drag.x + event.clientX - drag.px;
+    y = drag.y + event.clientY - drag.py;
+    apply();
+  });
+  const end = () => {
+    drag = null;
+    shade.style.cursor = "grab";
+  };
+  shade.addEventListener("pointerup", end);
+  shade.addEventListener("pointercancel", end);
+  shade.addEventListener("dblclick", () => {
+    scale = 1;
+    x = 0;
+    y = 0;
+    apply();
+  });
+  document.body.append(shade);
+}
+
+function wireImage(el, source, view) {
+  const img = el.querySelector("img");
+  if (!img) return;
+  el.classList.add("cm-img");
+  const range = () => {
+    const from = view.posAtDOM(el);
+    return view.state.doc.sliceString(from, from + source.length) === source ? { from, to: from + source.length } : null;
+  };
+  const handle = document.createElement("span");
+  handle.className = "cm-img-handle";
+  handle.title = "Drag to resize";
+  el.append(handle);
+  const select = (on) => {
+    el.classList.toggle("cm-img-selected", on);
+    if (on) selectedImageSource = source;
+    else if (selectedImageSource === source) selectedImageSource = "";
+  };
+  if (selectedImageSource === source) select(true);
+  const setWidth = (w) => {
+    const at = range();
+    if (!at) return;
+    const next = withImageWidth(source, w);
+    if (next === source) return;
+    selectedImageSource = next;
+    view.dispatch({ changes: { from: at.from, to: at.to, insert: next }, userEvent: "input.resize" });
+  };
+  const outside = (event) => {
+    if (el.contains(event.target)) return;
+    select(false);
+    document.removeEventListener("mousedown", outside, true);
+  };
+  const stop = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  // Dragging the corner resizes; the width is written into the note when released.
+  handle.addEventListener("mousedown", (event) => {
+    if (event.button !== 0) return;
+    stop(event);
+    const startX = event.clientX;
+    const startW = img.getBoundingClientRect().width;
+    const move = (e) => {
+      img.style.width = `${Math.max(24, startW + e.clientX - startX)}px`;
+      img.style.maxWidth = "none";
+    };
+    const up = (e) => {
+      document.removeEventListener("mousemove", move, true);
+      document.removeEventListener("mouseup", up, true);
+      if (e.clientX !== startX) setWidth(startW + e.clientX - startX);
+    };
+    document.addEventListener("mousemove", move, true);
+    document.addEventListener("mouseup", up, true);
+  });
+  // Clicking selects; dragging the picture moves it to another line of the note.
+  img.addEventListener("mousedown", (event) => {
+    if (event.button !== 0) return;
+    stop(event);
+    select(true);
+    document.addEventListener("mousedown", outside, true);
+    const sx = event.clientX;
+    const sy = event.clientY;
+    let ghost = null;
+    const move = (e) => {
+      if (!ghost && Math.hypot(e.clientX - sx, e.clientY - sy) < 6) return;
+      if (!ghost) {
+        ghost = img.cloneNode();
+        ghost.style.cssText = `position:fixed;z-index:9999;pointer-events:none;opacity:.6;width:${Math.min(img.width, 220)}px;height:auto;max-width:none`;
+        document.body.append(ghost);
+        img.style.opacity = ".35";
+      }
+      ghost.style.left = `${e.clientX + 8}px`;
+      ghost.style.top = `${e.clientY + 8}px`;
+    };
+    const up = (e) => {
+      document.removeEventListener("mousemove", move, true);
+      document.removeEventListener("mouseup", up, true);
+      img.style.opacity = "";
+      if (!ghost) return;
+      ghost.remove();
+      const at = range();
+      const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
+      if (!at || pos == null) return;
+      const doc = view.state.doc;
+      const line = doc.lineAt(pos);
+      if (line.from <= at.from && at.to <= line.to) return;
+      const rect = view.coordsAtPos(line.from);
+      const below = rect ? e.clientY > (rect.top + rect.bottom) / 2 && line.length > 0 : false;
+      const own = doc.lineAt(at.from);
+      const remove = own.from === at.from && own.to === at.to ? { from: own.from, to: Math.min(doc.length, own.to + 1) } : { from: at.from, to: at.to };
+      const insertAt = below ? line.to : line.from;
+      const text = below ? `\n${source}` : `${source}\n`;
+      const changes = [{ from: remove.from, to: remove.to }, { from: insertAt, insert: text }];
+      view.dispatch({ changes, userEvent: "move.drop" });
+    };
+    document.addEventListener("mousemove", move, true);
+    document.addEventListener("mouseup", up, true);
+  });
+  img.addEventListener("dblclick", (event) => {
+    stop(event);
+    if (img.src) openZoom(img.src);
+  });
+  // Scrolling over the selected picture grows or shrinks it.
+  let wheelTimer = 0;
+  el.addEventListener(
+    "wheel",
+    (event) => {
+      if (!el.classList.contains("cm-img-selected")) return;
+      event.preventDefault();
+      const next = Math.max(24, img.getBoundingClientRect().width * Math.exp(-event.deltaY * 0.0015));
+      img.style.width = `${next}px`;
+      img.style.maxWidth = "none";
+      clearTimeout(wheelTimer);
+      wheelTimer = setTimeout(() => setWidth(next), 250);
+    },
+    { passive: false },
+  );
+}
+
 /** Rendered Obsidian Markdown (tables, images, embeds, math) drawn in place of its source. */
 class RenderedWidget extends WidgetType {
   constructor(source, kind, hooks, block) {
@@ -174,6 +376,7 @@ class RenderedWidget extends WidgetType {
         el.innerHTML = html;
         if (!this.block && el.firstElementChild?.tagName === "P") el.replaceChildren(...el.firstElementChild.childNodes);
         await enhanceObsidian(el, { loadImage: this.hooks.loadImage || null, loadNote: this.hooks.loadNote || null });
+        if (this.kind === "image") wireImage(el, this.source, view);
         view.requestMeasure();
       })
       .catch(() => {});
