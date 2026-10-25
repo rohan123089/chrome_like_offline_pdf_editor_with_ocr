@@ -184,6 +184,7 @@ import {
   listRoots,
   matchSourcePath,
   openVaultNoteInObsidian,
+  readNoteImage,
   readRootFile,
   readRootText,
   rootTagId,
@@ -381,17 +382,26 @@ const noteSurfaces = createNoteSurfaces({
     findBar.closeIf("pdf");
     if (findBar.owner === "note") findBar.swap(noteSurfaces.docFindProvider());
   },
-  onDocShown: (info) => docTabs.noteShown(noteTabInfo(info), { navigated: info.navigated }),
+  onDocShown: (info) => {
+    docTabs.noteShown(noteTabInfo(info), { navigated: info.navigated });
+    notifyQuizScreen();
+  },
   onDocClosed: ({ dismissed } = {}) => {
     findBar.closeIf("note");
     docTabs.noteHidden({ dismissed });
+    notifyQuizScreen();
   },
   onSideContentChange: () => {
     if (findBar.owner === "side") findBar.swap(noteSurfaces.findProvider("side"));
+    notifyQuizScreen();
   },
-  onSideClosed: () => findBar.closeIf("side"),
+  onSideClosed: () => {
+    findBar.closeIf("side");
+    notifyQuizScreen();
+  },
   onSplitContentChange: () => {
     if (findBar.owner === "split") findBar.swap(noteSurfaces.findProvider("split"));
+    notifyQuizScreen();
   },
   onRetidy: window.electronAPI?.whisperStatus ? (view) => recorderPanel?.retidy(view) : null,
 });
@@ -6445,6 +6455,11 @@ function initHomeBrowser() {
       confirmOnline: (c, opts) => aiPanel.confirmOnlineSend(c, opts),
       openSettings: () => aiPanel.open(""),
     },
+    /** Home's "Study this note / folder / Study from notes…": opens Study on those notes (the picker when none). */
+    studyNotes: async (sources) => {
+      await studyPanel.openQuiz(sources);
+      if (!sources.length) studyPanel.changeSources();
+    },
     beforeFileOps: beforeHomeFileOps,
     fileMoved: onHomeFileMoved,
     fileDeleted: onHomeFileDeleted,
@@ -10473,8 +10488,143 @@ const studyStore = createStudyStore({
   },
 });
 
+// ---------- Study: questions from notes ----------
+
+/** A note's place for Study: a pinned-folder file, or an absolute path outside any pinned folder. */
+function quizEntryOfPath(path) {
+  const hit = path ? matchSourcePath(path) : null;
+  return hit ? { rootId: hit.root.id, rel: hit.rel } : path ? { path } : null;
+}
+
+function quizAbsPath(entry) {
+  if (!entry) return "";
+  if (entry.path) return entry.path;
+  const root = entry.rootId ? getRoot(entry.rootId) : null;
+  return root ? absPathFor(root, entry.rel) : "";
+}
+
+/** The notes on screen (focused one first), each with its live text, plus the open PDF when no note covers it. */
+function quizScreenItems() {
+  const order = ["doc", "side", "split"];
+  const focused = activeNote();
+  if (focused) order.splice(order.indexOf(focused), 1), order.unshift(focused);
+  const label = { doc: "Note", side: "Side pane", split: "Split view" };
+  const items = [];
+  for (const which of order) {
+    const open = which === "doc" ? noteSurfaces.isDocOpen() : which === "side" ? noteSurfaces.isSideOpen() : noteSurfaces.isSplitOpen();
+    const view = open ? noteSurfaces.view(which) : null;
+    if (!view) continue;
+    const path = view.path || "";
+    const name = path ? path.replace(/^.*[\\/]/, "") : view.title || "Untitled note";
+    items.push({ kind: "note", which, path, name, text: view.liveText?.() ?? "", entry: quizEntryOfPath(path), label: `${label[which]}: ${name.replace(/\.md$/i, "")}` });
+  }
+  if (state.pdfDoc && !isBoardMode() && !noteSurfaces.isDocOpen()) {
+    items.push({ kind: "pdf", which: "pdf", path: state.pdfSourcePath || "", name: state.pdfName || "PDF", entry: null, label: `PDF: ${state.pdfName || "document"}` });
+  }
+  return items;
+}
+
+const quizEnv = {
+  async readNote(entry) {
+    if (entry?.rootId) {
+      const root = getRoot(entry.rootId);
+      if (!root) throw new Error("That folder is no longer pinned on Home.");
+      const read = await readRootText(root, entry.rel);
+      return { text: read.text, name: entry.rel.replace(/^.*\//, ""), entry };
+    }
+    if (entry?.path && window.electronAPI?.readTextFile) {
+      const read = await window.electronAPI.readTextFile(entry.path, 2 * 1024 * 1024);
+      return { text: read.text, name: entry.path.replace(/^.*[\\/]/, ""), entry };
+    }
+    throw new Error("This note can't be read here.");
+  },
+  async listNotes() {
+    return (await homeBrowser?.quizFiles?.listNotes()) || [];
+  },
+  async folderNotes(entry) {
+    return (await homeBrowser?.quizFiles?.folderNotes(entry)) || [];
+  },
+  pickFolder: () => homeBrowser?.quizFiles?.pickFolder() || Promise.resolve(null),
+  /** A note by its name, like an Obsidian [[link]]. */
+  async findNote(title, from = null) {
+    const hit = await homeBrowser?.quizFiles?.findByTitle(title, from?.rootId ? from : null).catch(() => null);
+    if (hit) return hit;
+    const fromAbs = quizAbsPath(from);
+    if (window.electronAPI?.resolveNoteLink && fromAbs) {
+      const found = await window.electronAPI.resolveNoteLink(fromAbs, title).catch(() => null);
+      if (found?.kind === "md") return quizEntryOfPath(found.path);
+    }
+    return null;
+  },
+  /** Cheap and synchronous: what kind of thing is on screen. */
+  screenKind() {
+    const first = quizScreenItems()[0];
+    return first ? first.kind : "none";
+  },
+  async screen() {
+    const first = quizScreenItems()[0];
+    if (!first) return { kind: "none" };
+    if (first.kind === "pdf") {
+      await ensurePageText().catch(() => {});
+      const text = [...state.pageTextCache].sort((x, y) => x.page - y.page).map((p) => aiPageEntry(p).text).join("\n");
+      return { kind: "pdf", name: first.name, text };
+    }
+    return { kind: "note", name: first.name, text: first.text, entry: first.entry };
+  },
+  screenOptions: () => quizScreenItems().map((i) => ({ label: i.label, name: i.name, entry: i.entry, kind: i.kind })),
+  async linkedNotes() {
+    const all = (await homeBrowser?.quizFiles?.listNotes()) || [];
+    const hit = state.homeSource ? { rootId: state.homeSource.rootId, rel: state.homeSource.rel } : null;
+    if (!hit) return [];
+    const dir = hit.rel.includes("/") ? hit.rel.slice(0, hit.rel.lastIndexOf("/") + 1) : "";
+    const base = (state.pdfName || "").replace(/\.pdf$/i, "").toLowerCase();
+    return all.filter((n) => n.rootId === hit.rootId && (n.rel.startsWith(dir) || (base && n.name.toLowerCase().includes(base))));
+  },
+  async loadImage(entry, src) {
+    const root = entry?.rootId ? getRoot(entry.rootId) : null;
+    if (root) return readNoteImage(root, entry.rel, src);
+    const abs = quizAbsPath(entry);
+    if (!abs || !window.electronAPI?.readNoteImage) return null;
+    const read = await window.electronAPI.readNoteImage(abs, src);
+    return read?.buffer ? new Blob([read.buffer], { type: read.mime || "image/png" }) : null;
+  },
+  async openPdf(target, page, from) {
+    const fromAbs = quizAbsPath(from);
+    if (window.electronAPI?.resolveNoteLink && fromAbs) {
+      const hit = await window.electronAPI.resolveNoteLink(fromAbs, target).catch(() => null);
+      if (hit?.kind === "pdf") return openPdfPathAt(hit.path, page);
+    }
+    if (state.pdfName && target.replace(/^.*[\\/]/, "").toLowerCase() === state.pdfName.toLowerCase() && page) return scrollToPage(page, true);
+    return status(`Couldn't find “${target}” in your pinned folders. Open it from Home.`);
+  },
+  openExternal: (url) => openExternalUrl(url),
+  openInObsidian: window.electronAPI?.openInObsidian
+    ? (entry) => {
+        const abs = quizAbsPath(entry);
+        return abs ? window.electronAPI.openInObsidian(abs) : null;
+      }
+    : null,
+  openSide: window.electronAPI?.readTextFile
+    ? (entry) => {
+        const abs = quizAbsPath(entry);
+        return abs ? noteSurfaces.openSide(abs) : null;
+      }
+    : null,
+  status: (message) => status(message),
+};
+
+/** The note or PDF on screen changed: Study sources that follow the screen read it again. */
+function notifyQuizScreen() {
+  try {
+    studyPanel.screenChanged();
+  } catch {
+    /* Study isn't set up yet */
+  }
+}
+
 const studyPanel = createStudyPanel({
   $,
+  quizEnv,
   store: studyStore,
   getDocId: () => state.docId || "",
   getEmbeddedDeck: () => state.embeddedStudyDeck,
@@ -10553,6 +10703,19 @@ $("studyBtn").onclick = studyAction(() => {
   return studyPanel.open();
 }, "Couldn't open Study.");
 $("studyToolBtn").onclick = studyAction(() => studyPanel.toggle(), "Couldn't open Study.");
+// Study on a note: the note header's Study button quizzes whatever the note holds, with or without a PDF.
+for (const [id, which] of [["noteDocStudyBtn", "doc"], ["sidePaneStudyBtn", "side"]]) {
+  $(id)?.addEventListener(
+    "click",
+    studyAction(async () => {
+      const view = noteSurfaces.view(which);
+      const entry = view?.path ? quizEntryOfPath(view.path) : null;
+      const name = view?.path ? view.path.replace(/^.*[\\/]/, "").replace(/\.md$/i, "") : view?.title || "This note";
+      // A note in a pinned folder is pinned by name; anything else follows the screen.
+      await studyPanel.openQuiz(entry?.rootId ? { kind: "note", entry, label: name } : { kind: "current" });
+    }, "Couldn't open Study for this note."),
+  );
+}
 
 /** The single PDF the recorder links its transcript to (none on Home or a board). */
 function recorderDoc() {
@@ -12098,6 +12261,8 @@ window.__pdfEditorDebug = Object.freeze({
   },
   studyQuestions: () => (studyStore.deck?.questions || []).map((q) => ({ id: q.id, type: q.type, prompt: q.prompt })),
   openSideNote: (notePath) => noteSurfaces.openSide(notePath),
+  openNoteText: (text, name) => noteSurfaces.openDocText(text, name),
+  studyQuizState: () => studyPanel.quizState(),
   noteView: (which) => noteSurfaces.view(which),
   showHome: () => showDriveLibraryView({ refresh: false }),
   /** Desktop only: open a PDF by path the way a double-click does (used by the perf bench). */

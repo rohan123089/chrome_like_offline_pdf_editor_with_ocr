@@ -66,3 +66,12 @@ Board mode is one camera over infinite paper — **not** nested column scrollers
 1. Cold: New Board → 2 PDFs → zoom out → pan → draw beside → reload → layout + ink + camera restored
 2. v1 column session (`widthFrac`) migrates once to free objects on load
 
+## Study from notes
+1. Open a practice-question note, press **Study** in its header: the Study panel opens (no PDF needed), **Questions from** shows *Current screen*, and the quiz fills the panel with a references column on the left.
+2. Answer a multiple-choice question wrong: the explanation, **Why not X** and the Look back prompts appear; the first linked note opens on the left; a `[[link]]` inside it opens as a new tab; **This note** scrolls to the question.
+3. Space / 1 / 2 / Enter / A-E / T-F work; Esc closes Study; the `.md` file on disk is unchanged afterwards.
+4. **Change…**: pick two notes and a folder; counts show per note; **Save set**, reopen, **Use set**. Toggle a chip off, remove another.
+5. **Current screen** follows when you switch notes or close the note; **Pin** locks it to one note.
+6. A Study Journey note gives only its recall prompts (e.g. Step 9 / Step 10), each with its answer, grouped by Part.
+7. With a PDF open and a deck made, deck questions and note questions mix; deck answers still save to `<lecture> - Study.md`.
+8. On Home (no PDF): right-click a note → **Study this note**; right-click a folder → **Study questions in this folder**; **+ New → Study from notes…**.

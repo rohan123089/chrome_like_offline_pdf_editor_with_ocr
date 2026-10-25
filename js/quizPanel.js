@@ -1,0 +1,706 @@
+/**
+ * Study's quiz view: practice questions that already live in your Markdown notes (practice sets,
+ * Study Journey recall prompts, flashcards), mixed with the lecture deck if you like. Questions are
+ * read from the notes every time; nothing is copied into them or written back. The notes that explain
+ * the current question open in a column to the left of the quiz.
+ */
+
+import { orderLabel, statusOf } from "./core/studyDeck.js";
+import { enhanceObsidian, renderObsidianHtml } from "./core/obsidianMarkdown.js";
+import {
+  collect,
+  contextKey,
+  defaultSelection,
+  gradeNoteQuestion,
+  loadProgress,
+  loadSelection,
+  makeSource,
+  pickFrom,
+  saveQuestionProgress,
+  saveSelection,
+  statsOf,
+  toggleSource,
+  withSource,
+  withoutSource,
+} from "./core/quizSources.js";
+import { createReferenceViewer } from "./referenceViewer.js";
+import { createSourcePicker } from "./quizSourcePicker.js";
+
+const LETTERS = "ABCDEFGH";
+const TYPE_LABEL = { short: "Short answer", mcq: "Multiple choice", truefalse: "True / false", flashcard: "Flashcard" };
+
+/**
+ * @param {{
+ *   $: (id: string) => HTMLElement|null,
+ *   storage?: Storage,
+ *   status: (msg: string) => void,
+ *   env: object,          // note access: readNote, findNote, folderNotes, listNotes, pickFolder, screen, screenOptions, …
+ *   deck: { questions: () => object[], grade: (id: string, correct: boolean) => void, jumpToSource?: (q: object) => void },
+ *   getContext: () => { pdfKey: string, hasPdf: boolean, screenKind: string },
+ *   onActiveChange?: (active: boolean) => void,
+ * }} deps
+ */
+export function createQuizPanel(deps) {
+  const { $, status, env } = deps;
+  const storage = deps.storage ?? globalThis.localStorage;
+  let sources = [];
+  let ctx = "none";
+  let pool = [];
+  let reports = [];
+  let mode = "new";
+  let current = null;
+  let revealed = false;
+  let graded = false;
+  let pickedLetter = "";
+  let round = { seen: new Set(), answered: 0, right: 0, wrong: 0 };
+  let listFilter = "all";
+  let srcFilter = "all";
+  let groupFilter = "all";
+  let active = false;
+  let isOpen = false;
+  let token = 0;
+  let screenTimer = 0;
+  let screenSig = "";
+  let progress = {};
+
+  const show = (id, visible) => {
+    const el = $(id);
+    if (el) el.hidden = !visible;
+  };
+  const setText = (id, text) => {
+    const el = $(id);
+    if (el) el.textContent = text;
+  };
+
+  const refs = createReferenceViewer({
+    tabsEl: $("quizRefsTabs"),
+    bodyEl: $("quizRefsBody"),
+    titleEl: $("quizRefsTitle"),
+    subEl: $("quizRefsSub"),
+    obsidianBtn: $("quizRefsObsidianBtn"),
+    sideBtn: $("quizRefsSideBtn"),
+    env,
+  });
+
+  const picker = createSourcePicker({ $, storage, env, status, apply: (list) => setSources(list) });
+
+  async function setRich(el, text) {
+    if (!el) return;
+    const src = String(text || "");
+    if (!/[$*_=`[\]#<>|\\]/.test(src)) {
+      el.textContent = src;
+      return;
+    }
+    const { html } = await renderObsidianHtml(src);
+    el.innerHTML = html;
+    await enhanceObsidian(el, {});
+  }
+
+  // ---------- sources ----------
+
+  const screenSignature = () => (env.screenOptions?.() || []).map((o) => o.label).join("|");
+
+  const hasNoteSource = () => sources.some((s) => s.enabled && s.kind !== "deck");
+
+  async function init() {
+    srcFilter = "all";
+    groupFilter = "all";
+    const c = deps.getContext();
+    ctx = contextKey({ pdfKey: c.hasPdf ? c.pdfKey || "pdf" : "" });
+    sources = loadSelection(storage, ctx) || defaultSelection({ hasPdf: c.hasPdf, screenKind: c.screenKind });
+    // A remembered selection that only had the deck is wrong once there is no PDF.
+    if (!c.hasPdf) sources = sources.filter((s) => s.kind !== "deck");
+    if (!c.hasPdf && !sources.length) sources = defaultSelection({ hasPdf: false, screenKind: c.screenKind });
+    await refresh();
+  }
+
+  function persist() {
+    saveSelection(storage, ctx, sources);
+  }
+
+  async function setSources(list) {
+    sources = list;
+    srcFilter = "all";
+    groupFilter = "all";
+    persist();
+    await refresh();
+  }
+
+  async function refresh() {
+    const my = (token += 1);
+    screenSig = screenSignature();
+    progress = loadProgress(storage);
+    setText("quizSourcesTotal", sources.length ? "Reading…" : "");
+    let result;
+    try {
+      result = await collect({ sources, env, deckQuestions: () => deps.deck.questions(), progress });
+    } catch (error) {
+      result = { pool: [], reports: sources.map((source) => ({ source, count: 0, warnings: [], notes: [], error: error?.message || String(error) })) };
+    }
+    if (my !== token) return;
+    pool = result.pool;
+    reports = result.reports;
+    const c = deps.getContext();
+    const nowActive = sources.some((s) => s.enabled && s.kind !== "deck") || (!c.hasPdf && isOpen);
+    const changed = nowActive !== active;
+    active = nowActive;
+    if (current && !pool.some((q) => q.uid === current.uid)) current = null;
+    const st = statsOf(filtered());
+    mode = st.due ? "due" : st.new ? "new" : st.missed ? "missed" : "all";
+    round = { seen: new Set(), answered: 0, right: 0, wrong: 0 };
+    current = null;
+    if (changed) deps.onActiveChange?.(active);
+    render();
+  }
+
+  /** The app calls this when the document on screen changes; "follow" sources re-read it. */
+  function screenChanged() {
+    if (!isOpen || !sources.some((s) => s.enabled && s.kind === "current" && s.follow !== false)) return;
+    clearTimeout(screenTimer);
+    screenTimer = setTimeout(() => {
+      // Typing in the note doesn't change what is on screen; opening, closing or switching does.
+      if (screenSignature() === screenSig) return;
+      refresh().catch(() => {});
+    }, 200);
+  }
+
+  function pinCurrent(id) {
+    const src = sources.find((s) => s.id === id);
+    if (!src) return;
+    if (src.follow === false) {
+      setSources(sources.map((s) => (s.id === id ? { ...s, follow: true } : s)));
+      return;
+    }
+    Promise.resolve(env.screen?.()).then((screen) => {
+    if (screen?.kind === "note" && screen.entry) {
+      const pinned = makeSource({ kind: "note", entry: screen.entry, label: screen.name?.replace(/\.md$/i, "") || "" });
+      setSources(withSource(withoutSource(sources, id), pinned));
+    } else {
+      setSources(sources.map((s) => (s.id === id ? { ...s, follow: false } : s)));
+      status("This note isn't in a pinned folder, so it can only follow the screen.");
+    }
+    });
+  }
+
+  // ---------- filtering ----------
+
+  function filtered() {
+    return pool.filter((q) => (srcFilter === "all" || (q.noteName || "Lecture deck") === srcFilter) && (groupFilter === "all" || (q.group?.part || "") === groupFilter));
+  }
+
+  // ---------- rendering ----------
+
+  function renderSources() {
+    const chips = $("quizChips");
+    if (!chips) return;
+    chips.replaceChildren();
+    for (const source of sources) {
+      const report = reports.find((r) => r.source.id === source.id);
+      const chip = document.createElement("span");
+      chip.className = `quizChip${source.enabled ? "" : " off"}${report?.error ? " problem" : ""}`;
+      chip.setAttribute("role", "listitem");
+      chip.title = report?.error || [source.label, ...(report?.warnings || [])].join("\n");
+      const name = document.createElement("button");
+      name.type = "button";
+      name.className = "quizChipName";
+      name.dataset.act = "toggle";
+      name.dataset.id = source.id;
+      name.title = source.enabled ? `${chip.title}\nClick to leave this out for now` : "Click to include again";
+      let label = source.label;
+      if (source.kind === "current") label = `Current screen${report?.note ? `: ${report.note.replace(/\.md$/i, "")}` : ""}`;
+      if (source.kind === "folder") label = `${source.label} (folder)`;
+      if (source.kind === "deck") label = "Lecture deck";
+      name.textContent = label;
+      chip.append(name);
+      const count = document.createElement("span");
+      count.className = "quizChipCount";
+      count.textContent = report?.error ? "!" : String(report?.count ?? "");
+      chip.append(count);
+      if (source.kind === "current") {
+        const f = document.createElement("button");
+        f.type = "button";
+        f.className = "quizFollow";
+        f.dataset.act = "pin";
+        f.dataset.id = source.id;
+        f.textContent = source.follow === false ? "Follow" : "Pin";
+        f.title = source.follow === false ? "Quiz whatever is on screen" : "Keep quizzing this note even when you switch";
+        chip.append(f);
+      }
+      const x = document.createElement("button");
+      x.type = "button";
+      x.className = "quizChipX";
+      x.dataset.act = "remove";
+      x.dataset.id = source.id;
+      x.setAttribute("aria-label", `Remove ${label}`);
+      x.textContent = "×";
+      chip.append(x);
+      chips.append(chip);
+    }
+    const msgs = [];
+    for (const r of reports) {
+      if (!r.source.enabled) continue;
+      if (r.error) msgs.push(`${r.source.kind === "current" ? "Current screen" : r.source.label}: ${r.error}`);
+    }
+    const warn = reports.flatMap((r) => r.warnings).filter(Boolean);
+    if (!msgs.length && warn.length) msgs.push(`${warn.length} question${warn.length === 1 ? "" : "s"} need a look: ${warn[0]}${warn.length > 1 ? ` (+${warn.length - 1} more)` : ""}`);
+    const msg = $("quizSourcesMsg");
+    if (msg) {
+      msg.hidden = !msgs.length;
+      msg.textContent = msgs.join(" · ");
+    }
+    setText("quizSourcesTotal", sources.length ? `${pool.length} question${pool.length === 1 ? "" : "s"}` : "");
+  }
+
+  function renderHeader() {
+    const list = filtered();
+    const s = statsOf(list);
+    const names = [...new Set(pool.filter((q) => q.from === "note").map((q) => q.sourceTitle))];
+    setText("studyTitle", names.length === 1 ? names[0] : "Study");
+    setText("studySub", names.length > 1 ? `${names.length} notes${pool.some((q) => q.from === "deck") ? " + lecture deck" : ""}` : "Questions from your notes");
+    setText("studyStats", `Due today ${s.due} · Mastered ${s.mastered} · Learning ${s.learning} · Missed ${s.missed} · New ${s.new}`);
+    const bar = $("studyProgress");
+    if (bar) {
+      for (const seg of bar.querySelectorAll("[data-seg]")) {
+        const n = s[seg.dataset.seg] || 0;
+        seg.style.flexGrow = String(n);
+        seg.hidden = !n;
+        seg.title = `${seg.dataset.seg}: ${n}`;
+      }
+      bar.classList.toggle("empty", !s.total);
+    }
+    for (const chip of document.querySelectorAll("#quizModes [data-qmode]")) {
+      const m = chip.dataset.qmode;
+      const n = m === "due" ? s.due : m === "missed" ? s.missed : m === "new" ? s.new : s.total;
+      chip.classList.toggle("active", m === mode);
+      chip.setAttribute("aria-selected", m === mode ? "true" : "false");
+      const c = chip.querySelector(".studyCount");
+      if (c) c.textContent = String(n);
+    }
+  }
+
+  function renderFilters() {
+    const names = [...new Set(pool.map((q) => q.noteName || "Lecture deck"))];
+    const srcSel = $("quizFilterSource");
+    const groups = [...new Set(pool.filter((q) => srcFilter === "all" || (q.noteName || "Lecture deck") === srcFilter).map((q) => q.group?.part).filter(Boolean))];
+    show("quizFilters", names.length > 1 || groups.length > 1);
+    if (srcSel) {
+      srcSel.replaceChildren(new Option(`All notes (${pool.length})`, "all"));
+      for (const n of names) srcSel.append(new Option(`${n.replace(/\.md$/i, "")} (${pool.filter((q) => (q.noteName || "Lecture deck") === n).length})`, n));
+      srcSel.value = names.includes(srcFilter) ? srcFilter : "all";
+    }
+    show("quizFilterGroupWrap", groups.length > 1);
+    const gSel = $("quizFilterGroup");
+    if (gSel) {
+      gSel.replaceChildren(new Option("Whole note", "all"));
+      for (const g of groups) gSel.append(new Option(g, g));
+      gSel.value = groups.includes(groupFilter) ? groupFilter : "all";
+    }
+  }
+
+  function emptyMessage() {
+    if (!sources.length) return "Choose where Study should pull questions from. Open a note and use Change… → Current screen, or pick notes from your folders.";
+    if (!pool.length) {
+      const bad = reports.find((r) => r.source.enabled && r.error);
+      return bad ? "No questions yet. See the note above." : "Everything is switched off. Turn a source back on above.";
+    }
+    return { due: "Nothing is due right now.", missed: "No missed questions. Nice.", new: "No new questions left in this selection.", all: "No questions in this selection." }[mode];
+  }
+
+  function render() {
+    renderSources();
+    show("quizView", active);
+    show("studyRefs", active);
+    if (!active) return;
+    renderHeader();
+    renderFilters();
+    if (!current) pick();
+    renderCard();
+    renderList();
+  }
+
+  function pick() {
+    current = pickFrom(filtered(), mode, { exclude: round.seen });
+    revealed = false;
+    graded = false;
+    pickedLetter = "";
+  }
+
+  function metaLine(q) {
+    const bits = [q.label];
+    if (q.order && (q.hasOrder || q.from === "deck")) bits.push(orderLabel(q.order));
+    bits.push(TYPE_LABEL[q.type] || "Question");
+    if (q.group?.part) bits.push(q.group.part.replace(/\..*$/, ""));
+    return bits.filter(Boolean).join(" · ");
+  }
+
+  function renderCard() {
+    const q = current;
+    const done = !q && round.answered;
+    show("quizCard", Boolean(q));
+    show("quizSummary", Boolean(done));
+    show("quizEmpty", !q && !done);
+    if (!q) {
+      refs.clear();
+      refs.lock("Pick a question to see its notes here.");
+      if (done) setText("quizSummaryText", `${round.answered} answered, ${round.right} right${statsOf(filtered()).due ? `; ${statsOf(filtered()).due} coming back today` : ""}.`);
+      else setText("quizEmpty", emptyMessage());
+      return;
+    }
+    setText("quizBadge", q.from === "deck" ? "Lecture deck" : q.sourceTitle);
+    setText("quizTag", metaLine(q));
+    const step = $("quizStep");
+    if (step) {
+      step.hidden = !(q.stepTitle || q.group?.stop);
+      step.textContent = [q.group?.stop, q.stepTitle].filter(Boolean).join("  ›  ");
+    }
+    setRich($("quizPrompt"), q.prompt);
+    const box = $("quizChoices");
+    box.replaceChildren();
+    box.classList.remove("answered");
+    box.hidden = !q.choices.length;
+    q.choices.forEach((c, i) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "studyChoice";
+      b.dataset.letter = LETTERS[i];
+      const key = document.createElement("kbd");
+      key.textContent = q.type === "truefalse" ? (i === 0 ? "T" : "F") : LETTERS[i];
+      const label = document.createElement("span");
+      label.textContent = c;
+      b.append(key, label);
+      box.append(b);
+    });
+    for (const id of ["quizResult", "quizAnswerBox", "quizExplain", "quizLook"]) show(id, false);
+    refs.setRefs(q.refs || [], { source: q.from === "note" && (q.noteEntry || q.noteText) ? { entry: q.noteEntry, name: q.noteName, text: q.noteEntry ? undefined : q.noteText, anchor: q.prompt.split("\n")[0] } : null });
+    refs.lock();
+    applyReveal();
+  }
+
+  function applyReveal() {
+    const q = current;
+    if (!q) return;
+    const auto = q.choices.length > 0;
+    show("quizShowBtn", !auto && !revealed);
+    show("quizMissedBtn", !auto && revealed && !graded);
+    show("quizGotBtn", !auto && revealed && !graded);
+    show("quizNextBtn", graded);
+    if (!revealed && !graded) return;
+    show("quizAnswerBox", true);
+    const answerMd = q.choices.length && q.correct ? `**${q.correct}.** ${q.answer}` : q.answer || "*The note has no answer for this one. Open the linked notes to check yourself.*";
+    setRich($("quizAnswer"), answerMd);
+    renderExplanation(q);
+    const look = $("quizLook");
+    const list = $("quizLookList");
+    list.replaceChildren();
+    for (const p of q.lookBack || []) {
+      const li = document.createElement("li");
+      li.textContent = p.text;
+      li.dataset.key = p.key;
+      list.append(li);
+    }
+    look.hidden = !(q.lookBack || []).length;
+    for (const id of ["quizLookKnewBtn", "quizLookMissBtn"]) $(id).hidden = false;
+    refs.unlock();
+  }
+
+  function section(label, md, cls = "") {
+    const sec = document.createElement("section");
+    if (cls) sec.className = cls;
+    const l = document.createElement("div");
+    l.className = "quizLabel";
+    l.textContent = label;
+    const body = document.createElement("div");
+    body.className = "obsMd";
+    sec.append(l, body);
+    setRich(body, md);
+    return sec;
+  }
+
+  function renderExplanation(q) {
+    const host = $("quizExplain");
+    host.replaceChildren();
+    const parts = q.parts;
+    if (parts) {
+      if (parts.stem) host.append(section("What the question is testing", parts.stem));
+      if (parts.answer || parts.lead) host.append(section("Why this is right", parts.answer || parts.lead));
+      const wrong = pickedLetter && pickedLetter !== q.correct ? parts.distractors?.[pickedLetter] : "";
+      if (wrong) host.append(section(`Why not ${pickedLetter}`, `**${pickedLetter}.** ${q.choices[LETTERS.indexOf(pickedLetter)] || ""}\n\n${wrong}`, "quizWhyNot"));
+      const others = Object.entries(parts.distractors || {}).filter(([letter]) => letter !== pickedLetter || !wrong);
+      if (others.length) {
+        const d = document.createElement("details");
+        const sum = document.createElement("summary");
+        sum.textContent = wrong ? "The other options" : "Why the other options are wrong";
+        d.append(sum);
+        for (const [letter, why] of others) d.append(section(`${letter}. ${q.choices[LETTERS.indexOf(letter)] ? q.choices[LETTERS.indexOf(letter)].slice(0, 90) : ""}`, why));
+        host.append(d);
+      }
+      if (parts.background) host.append(section("Background", parts.background));
+      if (parts.sourceFlag) host.append(section("Source flag", parts.sourceFlag, "quizFlag"));
+      if (parts.other) host.append(section("Note", parts.other));
+    } else if (q.explanation) host.append(section("Explanation", q.explanation));
+    if (q.from === "deck" && q.sourceText) host.append(section(q.sourcePage ? `Source (p. ${q.sourcePage})` : "Source", `“${q.sourceText}”`));
+    host.hidden = !host.children.length;
+  }
+
+  function renderList() {
+    const list = $("quizList");
+    if (!list) return;
+    list.replaceChildren();
+    const all = filtered();
+    const qs = all.filter((q) => listFilter === "all" || statusOf(q) === listFilter);
+    setText("quizListCount", `(${all.length})`);
+    for (const chip of document.querySelectorAll("#quizListFilter [data-qfilter]")) chip.classList.toggle("active", chip.dataset.qfilter === listFilter);
+    for (const q of qs) {
+      const li = document.createElement("li");
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "studyListItem";
+      b.dataset.uid = q.uid;
+      if (current?.uid === q.uid) b.classList.add("current");
+      const dot = document.createElement("span");
+      dot.className = `studyDot ${statusOf(q)}`;
+      dot.title = statusOf(q);
+      const meta = document.createElement("span");
+      meta.className = "studyListMeta";
+      meta.textContent = q.label;
+      const text = document.createElement("span");
+      text.className = "studyListText";
+      text.textContent = q.prompt.split("\n")[0];
+      b.append(dot, meta, text);
+      li.append(b);
+      list.append(li);
+    }
+    if (!qs.length) list.append(Object.assign(document.createElement("li"), { className: "mini studyListEmpty", textContent: all.length ? "None with this status." : "No questions yet." }));
+  }
+
+  // ---------- practice ----------
+
+  function setMode(next) {
+    mode = next;
+    round = { seen: new Set(), answered: 0, right: 0, wrong: 0 };
+    pick();
+    render();
+  }
+
+  function practice(uid) {
+    const q = pool.find((x) => x.uid === uid);
+    if (!q) return;
+    current = q;
+    revealed = false;
+    graded = false;
+    pickedLetter = "";
+    render();
+    $("quizCard")?.scrollIntoView?.({ block: "nearest" });
+  }
+
+  function record(correct) {
+    const q = current;
+    if (!q || graded) return;
+    if (q.from === "deck") deps.deck.grade(q.id, correct);
+    else {
+      gradeNoteQuestion(q, correct);
+      saveQuestionProgress(storage, q);
+    }
+    graded = true;
+    revealed = true;
+    round.seen.add(q.uid);
+    round.answered += 1;
+    if (correct) round.right += 1;
+    else round.wrong += 1;
+    const res = $("quizResult");
+    res.hidden = false;
+    res.className = `quizResult ${correct ? "right" : "wrong"}`;
+    res.textContent = correct ? "Right. It will come back later." : q.choices.length && q.correct ? `Not quite. The answer is ${q.correct}. It comes back today.` : "Missed. It comes back today.";
+    renderHeader();
+    renderList();
+    applyReveal();
+    const first = refs.firstId;
+    if (first) {
+      if (!correct) refs.open(first).catch(() => {});
+      else refs.highlight(first);
+    }
+  }
+
+  /** Disabled or replaced buttons drop focus to the page; keep it in the panel so the keys keep working. */
+  function keepFocus() {
+    const panel = $("studyPanel");
+    if (panel && (document.activeElement === document.body || !document.activeElement?.isConnected)) panel.focus({ preventScroll: true });
+  }
+
+  function choose(letter) {
+    const q = current;
+    if (!q || graded || !q.choices.length) return;
+    pickedLetter = letter;
+    $("quizChoices")?.classList.add("answered");
+    for (const b of document.querySelectorAll("#quizChoices .studyChoice")) {
+      b.disabled = true;
+      if (b.dataset.letter === q.correct) b.classList.add("right");
+      else if (b.dataset.letter === letter) b.classList.add("wrong");
+    }
+    record(letter === q.correct);
+    keepFocus();
+  }
+
+  function showAnswer() {
+    if (!current || revealed) return;
+    revealed = true;
+    applyReveal();
+    ($("quizGotBtn") && !$("quizGotBtn").hidden ? $("quizGotBtn") : $("quizNextBtn"))?.focus({ preventScroll: true });
+  }
+
+  function next() {
+    if (current && !graded) round.seen.add(current.uid);
+    pick();
+    render();
+  }
+
+  function again() {
+    round = { seen: new Set(), answered: 0, right: 0, wrong: 0 };
+    pick();
+    render();
+  }
+
+  function lookAnswered(missed) {
+    show("quizLookKnewBtn", false);
+    show("quizLookMissBtn", false);
+    if (missed) {
+      const first = refs.firstId;
+      if (first) refs.open(first).catch(() => {});
+    }
+  }
+
+  // ---------- keyboard ----------
+
+  function inTextField(el) {
+    return Boolean(el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)));
+  }
+
+  /** Returns true when the quiz used the key. */
+  function handleKey(e) {
+    if (!active || !isOpen || inTextField(document.activeElement) || e.ctrlKey || e.metaKey || e.altKey) return false;
+    const q = current;
+    if (!q) return false;
+    const space = e.key === " " || e.code === "Space";
+    let handled = true;
+    if (space && !q.choices.length && !revealed) showAnswer();
+    else if (e.key === "1" && revealed && !graded && !q.choices.length) record(false);
+    else if (e.key === "2" && revealed && !graded && !q.choices.length) record(true);
+    else if (e.key === "Enter" && graded) next();
+    else if (q.choices.length && !graded) {
+      const k = e.key.toUpperCase();
+      const letter = q.type === "truefalse" ? (k === "T" ? "A" : k === "F" ? "B" : "") : LETTERS.slice(0, q.choices.length).includes(k) ? k : "";
+      if (letter) choose(letter);
+      else handled = false;
+    } else handled = false;
+    if (handled) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    return handled;
+  }
+
+  // ---------- wiring ----------
+
+  function wire() {
+    $("quizChips")?.addEventListener("click", (e) => {
+      const b = e.target.closest?.("[data-act]");
+      if (!b) return;
+      const id = b.dataset.id;
+      if (b.dataset.act === "remove") setSources(withoutSource(sources, id));
+      else if (b.dataset.act === "pin") pinCurrent(id);
+      else setSources(toggleSource(sources, id));
+    });
+    $("quizChangeBtn")?.addEventListener("click", () => openPicker());
+    $("quizReloadBtn")?.addEventListener("click", () => {
+      refresh().then(() => status("Read the notes again.")).catch(() => {});
+    });
+    $("quizModes")?.addEventListener("click", (e) => {
+      const chip = e.target.closest?.("[data-qmode]");
+      if (chip) setMode(chip.dataset.qmode);
+    });
+    $("quizListFilter")?.addEventListener("click", (e) => {
+      const chip = e.target.closest?.("[data-qfilter]");
+      if (!chip) return;
+      listFilter = chip.dataset.qfilter;
+      renderList();
+    });
+    $("quizList")?.addEventListener("click", (e) => {
+      const item = e.target.closest?.("[data-uid]");
+      if (item) practice(item.dataset.uid);
+    });
+    $("quizChoices")?.addEventListener("click", (e) => {
+      const b = e.target.closest?.("[data-letter]");
+      if (b) choose(b.dataset.letter);
+    });
+    $("quizFilterSource")?.addEventListener("change", (e) => {
+      srcFilter = e.target.value;
+      groupFilter = "all";
+      current = null;
+      round = { seen: new Set(), answered: 0, right: 0, wrong: 0 };
+      render();
+    });
+    $("quizFilterGroup")?.addEventListener("change", (e) => {
+      groupFilter = e.target.value;
+      current = null;
+      round = { seen: new Set(), answered: 0, right: 0, wrong: 0 };
+      render();
+    });
+    $("quizShowBtn")?.addEventListener("click", showAnswer);
+    $("quizMissedBtn")?.addEventListener("click", () => record(false));
+    $("quizGotBtn")?.addEventListener("click", () => record(true));
+    $("quizNextBtn")?.addEventListener("click", next);
+    $("quizAgainBtn")?.addEventListener("click", again);
+    $("quizLookKnewBtn")?.addEventListener("click", () => lookAnswered(false));
+    $("quizLookMissBtn")?.addEventListener("click", () => lookAnswered(true));
+  }
+
+  function openPicker() {
+    picker.open({ sources, hasPdf: deps.getContext().hasPdf });
+  }
+
+  wire();
+
+  return {
+    init,
+    refresh,
+    screenChanged,
+    handleKey,
+    openPicker,
+    setSources,
+    render,
+    renderHeader,
+    isActive: () => active,
+    setOpen(open) {
+      isOpen = open;
+      if (!open) {
+        clearTimeout(screenTimer);
+        picker.close();
+      }
+    },
+    /**
+     * Adds (and enables) sources, e.g. "Study this note" in a note header or on Home. An empty lecture
+     * deck is dropped so it doesn't sit in the bar as "0".
+     */
+    addSources(list) {
+      let next = sources;
+      for (const source of list) next = withSource(next, { ...source, enabled: true });
+      if (!deps.deck.questions().length) next = withoutSource(next, "deck");
+      return setSources(next);
+    },
+    addSource(source) {
+      return this.addSources([source]);
+    },
+    get sources() {
+      return sources;
+    },
+    get pool() {
+      return pool;
+    },
+    get reports() {
+      return reports;
+    },
+    get current() {
+      return current;
+    },
+  };
+}

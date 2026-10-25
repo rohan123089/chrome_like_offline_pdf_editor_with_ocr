@@ -22,6 +22,8 @@ import { lectureLinks, lectureShortlist, quickRelated, resolveInIndex, resolveRe
 import { enhanceObsidian, renderObsidianHtml, scrollToSubpath } from "./core/obsidianMarkdown.js";
 import { splitFrontmatter } from "./home/homeModel.js";
 import { loadVaultIndex } from "./studyStore.js";
+import { createQuizPanel } from "./quizPanel.js";
+import { makeSource } from "./core/quizSources.js";
 
 const LETTERS = "ABCDEFGH";
 const TYPE_LABEL = { short: "Short answer", mcq: "Multiple choice", truefalse: "True / false", flashcard: "Flashcard" };
@@ -56,6 +58,7 @@ const MODE_EMPTY = {
  *   },
  *   openStudyFile: (() => Promise<any>)|null,
  *   onToggle?: (open: boolean) => void,
+ *   quizEnv?: object,   // reads notes for "Questions from…" (see js/quizPanel.js); without it Study needs a PDF
  * }} deps
  */
 export function createStudyPanel(deps) {
@@ -78,6 +81,30 @@ export function createStudyPanel(deps) {
   let previewUrls = [];
 
   const deck = () => store.deck;
+  const hasPdf = () => Boolean(deps.getPdfName());
+
+  /** Questions that come from notes instead of (or beside) the lecture deck: see quizPanel.js. */
+  const quiz = deps.quizEnv
+    ? createQuizPanel({
+        $,
+        status: deps.status,
+        env: deps.quizEnv,
+        deck: {
+          questions: () => (hasPdf() ? deck()?.questions || [] : []),
+          grade: (id, correct) => {
+            const d = deck();
+            if (!d) return;
+            grade(d, id, correct);
+            store.markDirty();
+          },
+        },
+        getContext: () => ({ pdfKey: docKey(), hasPdf: hasPdf(), screenKind: deps.quizEnv.screenKind?.() || "none" }),
+        onActiveChange: (active) => {
+          panel.classList.toggle("quizMode", active);
+          document.body.classList.toggle("quiz-open", active && isOpen);
+        },
+      })
+    : null;
   const setText = (id, text) => {
     const el = $(id);
     if (el) el.textContent = text;
@@ -106,6 +133,7 @@ export function createStudyPanel(deps) {
     if (store.deck) endSession(store.deck);
     if (!key) {
       await store.flush().catch(() => {});
+      if (isOpen) await quiz?.init().catch(() => {});
       render();
       return;
     }
@@ -123,6 +151,7 @@ export function createStudyPanel(deps) {
     const pagesSel = $("studyPages");
     if (pagesSel) pagesSel.value = d.covered.length && uncoveredPages(d).length ? "uncovered" : "all";
     mode = stats(d).due ? "due" : stats(d).new ? "new" : "due";
+    if (isOpen) await quiz?.init().catch(() => {});
     render();
     if (isOpen) attachVault(key);
   }
@@ -168,7 +197,7 @@ export function createStudyPanel(deps) {
   // ---------- open / close ----------
 
   async function open() {
-    if (!deps.getPdfName()) {
+    if (!hasPdf() && !quiz) {
       deps.status("Open a lecture PDF first, then open Study.");
       return;
     }
@@ -177,7 +206,10 @@ export function createStudyPanel(deps) {
     document.body.classList.add("study-open");
     deps.onToggle?.(true);
     renderEngine();
-    await ensureLoaded();
+    quiz?.setOpen(true);
+    if (hasPdf()) await ensureLoaded();
+    await quiz?.init().catch((e) => deps.status(e?.message || String(e)));
+    document.body.classList.toggle("quiz-open", Boolean(quiz?.isActive()));
     render();
     panel.focus({ preventScroll: true });
   }
@@ -186,8 +218,9 @@ export function createStudyPanel(deps) {
     if (!isOpen) return;
     isOpen = false;
     stop();
+    quiz?.setOpen(false);
     panel.hidden = true;
-    document.body.classList.remove("study-open");
+    document.body.classList.remove("study-open", "quiz-open");
     deps.onToggle?.(false);
     if (store.deck) endSession(store.deck);
     store.flush().catch(() => {});
@@ -388,6 +421,8 @@ export function createStudyPanel(deps) {
   }
 
   function render() {
+    quiz?.render();
+    if (quiz?.isActive()) return;
     renderHeader();
     if (!current) pick();
     renderCard();
@@ -757,6 +792,14 @@ export function createStudyPanel(deps) {
   function onKey(e) {
     if (!isOpen || !panel.contains(document.activeElement) || inTextField(document.activeElement)) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (quiz?.isActive()) {
+      if (e.key === "Escape") {
+        close();
+        e.preventDefault();
+        e.stopPropagation();
+      } else quiz.handleKey(e);
+      return;
+    }
     const q = current;
     let handled = true;
     if (e.key === "Escape") close();
@@ -840,6 +883,27 @@ export function createStudyPanel(deps) {
     jumpToSource,
     againRound,
     importQuestions,
+    /** Study on a note: opens the panel (no PDF needed) and adds `source` ({ kind: "current" | "note", entry }) to the question sources. */
+    async openQuiz(sources = null) {
+      if (!quiz) return;
+      await open();
+      const list = (Array.isArray(sources) ? sources : sources ? [sources] : []).map((s) => makeSource(s));
+      if (list.length) await quiz.addSources(list);
+      document.body.classList.toggle("quiz-open", Boolean(quiz.isActive()));
+    },
+    /** Opens the "Questions from…" picker. */
+    changeSources: () => quiz?.openPicker(),
+    /** The note or PDF on screen changed: sources that follow the screen re-read it. */
+    screenChanged: () => quiz?.screenChanged(),
+    canQuiz: Boolean(quiz),
+    /** A summary of the quiz view for tests: sources, how many questions, the card on screen. */
+    quizState: () => ({
+      active: Boolean(quiz?.isActive()),
+      sources: (quiz?.sources || []).map((s) => ({ id: s.id, kind: s.kind, enabled: s.enabled })),
+      count: quiz?.pool.length || 0,
+      reports: (quiz?.reports || []).map((r) => ({ id: r.source.id, count: r.count, error: r.error })),
+      current: quiz?.current ? { label: quiz.current.label, type: quiz.current.type, prompt: quiz.current.prompt } : null,
+    }),
     questionContext,
     addGenerated,
     undoAdded,

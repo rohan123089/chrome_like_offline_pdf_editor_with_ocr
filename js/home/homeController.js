@@ -991,6 +991,74 @@ export function initHome(hooks) {
     status: hooks.status,
   });
 
+  /* ---------- notes for Study's "Questions from…" ---------- */
+
+  const isNoteFile = (f) => /\.md$/i.test(f?.name || "") && !/\s-\s(Study|Questions)\.md$/i.test(f.name);
+  const noteEntry = (root, f) => ({ rootId: root.id, rootName: root.name, rel: f.rel, name: f.name });
+
+  /** Every note (or every note under `rel`) of a pinned folder, once the folder has been scanned. */
+  function quizNotesIn(root, rel = "") {
+    const prefix = rel ? `${rel}/` : "";
+    return allFilesOf(root)
+      .filter((f) => isNoteFile(f) && !f.cloud && (!prefix || f.rel.startsWith(prefix)))
+      .map((f) => noteEntry(root, f));
+  }
+
+  async function quizScanAll() {
+    const roots = listRoots();
+    await Promise.all(roots.map((r) => loadCache(r).catch(() => null)));
+    await Promise.all(roots.map((r) => (trees.get(r.id)?.tree ? null : ensureTree(r).catch(() => null))));
+    return roots;
+  }
+
+  /** What Study needs from Home to find, list and pick notes. */
+  const quizFiles = {
+    listNotes: async () => (await quizScanAll()).flatMap((r) => quizNotesIn(r)),
+    folderNotes: async (entry) => {
+      await quizScanAll();
+      const root = getRoot(entry?.rootId);
+      return root ? quizNotesIn(root, entry.rel || "") : [];
+    },
+    /** A note by its name, like an Obsidian [[link]]: same folder first, then anywhere in the pinned folders. */
+    findByTitle: async (title, from = null) => {
+      await quizScanAll();
+      const want = String(title || "").replace(/\.md$/i, "").trim().toLowerCase();
+      if (!want) return null;
+      const pathLike = want.includes("/");
+      const hits = [];
+      for (const r of listRoots()) {
+        for (const f of allFilesOf(r)) {
+          if (!isNoteFile(f) || f.cloud) continue;
+          const stem = f.rel.replace(/\.md$/i, "").toLowerCase();
+          if (pathLike ? stem === want || stem.endsWith(`/${want}`) : f.name.replace(/\.md$/i, "").toLowerCase() === want) hits.push(noteEntry(r, f));
+        }
+      }
+      if (!hits.length) return null;
+      const dirOf = (rel) => String(rel || "").split("/").slice(0, -1);
+      const near = (h) => {
+        if (!from || h.rootId !== from.rootId) return 0;
+        const a = dirOf(h.rel);
+        const b = dirOf(from.rel);
+        let i = 0;
+        while (i < a.length && i < b.length && a[i] === b[i]) i += 1;
+        return i + 1;
+      };
+      return hits.sort((x, y) => near(y) - near(x) || x.rel.length - y.rel.length)[0];
+    },
+    pickFolder: async () => {
+      const roots = await quizScanAll();
+      const pick = await showFolderPicker({
+        title: "Pull questions from every note in…",
+        actionLabel: "Use this folder",
+        groups: roots.map((r) => ({ rootId: r.id, name: r.name, dirs: folderList(r) })),
+        whyNot: () => "",
+      });
+      if (!pick) return null;
+      const root = getRoot(pick.rootId);
+      return { rootId: pick.rootId, rel: pick.rel || "", rootName: root?.name || "", name: pick.rel ? pick.rel.split("/").pop() : root?.name || "Folder" };
+    },
+  };
+
   /** Open "Make questions" with these files (Home file entries or { rootId, rel }) already picked. */
   async function openQuestionMaker(files = []) {
     if (!hooks.ai || !hooks.runTask) {
@@ -3169,6 +3237,9 @@ export function initHome(hooks) {
         { label: "Open folder", icon: "folder", onClick: () => navigate(rel) },
         { label: "Set color or emoji…", icon: "palette", onClick: () => pickStyle(point, root, rel) },
         { label: "Make questions from this folder…", icon: "sparkle", title: "Questions and answers from every PDF and note in it, saved as one .md", onClick: () => openQuestionMaker(pickableFiles(root, rel)) },
+        hooks.studyNotes
+          ? { label: "Study questions in this folder", icon: "sparkle", title: "Quiz yourself on the practice questions in every note in this folder", onClick: () => hooks.studyNotes([{ kind: "folder", entry: { rootId: root.id, rel }, label: rel.split("/").pop() }]) }
+          : null,
         batchOcrMenuItem(root, rel),
         canShowInFolder() && onDisk ? { label: "Show in Explorer", icon: "folder", onClick: () => showInFolder(root, rel) } : null,
         ...(onDisk ? fileOpMenuItems(root, [{ rel, isDir: true }]) : []),
@@ -3203,6 +3274,17 @@ export function initHome(hooks) {
             icon: "sparkle",
             title: "Questions and answers from these files, with your own instructions, saved as one .md",
             onClick: () => openQuestionMaker(questionTargets.map((t) => ({ rootId: root.id, rel: t.rel }))),
+          }
+        : null,
+      hooks.studyNotes && questionTargets.some((t) => /\.md$/i.test(t.rel))
+        ? {
+            label: "Study this note",
+            icon: "sparkle",
+            title: "Quiz yourself on the practice questions in this note, with its answers and linked notes",
+            onClick: () =>
+              hooks.studyNotes(
+                questionTargets.filter((t) => /\.md$/i.test(t.rel)).map((t) => ({ kind: "note", entry: { rootId: root.id, rel: t.rel }, label: model.baseName(t.rel).replace(/\.md$/i, "") })),
+              ),
           }
         : null,
       root.kind === "electron" && canUseBundles() && /\.md$/i.test(file.name)
@@ -3274,6 +3356,7 @@ export function initHome(hooks) {
       canPickFolders() ? { label: "Add a folder to Home…", icon: "folder", onClick: () => addFolder() } : null,
       { label: "New board", icon: "board", onClick: () => hooks.newBoard() },
       hooks.ai ? { label: "Make questions from files…", icon: "sparkle", onClick: () => openQuestionMaker([]) } : null,
+      hooks.studyNotes ? { label: "Study from notes…", icon: "sparkle", title: "Quiz yourself on practice questions that are already in your notes", onClick: () => hooks.studyNotes([]) } : null,
       canUseBundles() ? { divider: true } : null,
       canUseBundles() ? { label: "Import a note bundle (zip)…", icon: "bundle", onClick: () => importBundle("zip") } : null,
       canUseBundles() ? { label: "Import an extracted bundle folder…", icon: "bundle", onClick: () => importBundle("folder") } : null,
@@ -3369,6 +3452,7 @@ export function initHome(hooks) {
     render,
     renderPlaces,
     openQuestionMaker,
+    quizFiles,
     /** The pinned folder (and subfolder) being browsed, or null on Recent / Drive / Boards. */
     currentFolder() {
       const root = currentRoot();

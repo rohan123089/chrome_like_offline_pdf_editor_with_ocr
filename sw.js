@@ -1,5 +1,5 @@
 /* Minimal app-shell service worker. Does not cache user PDFs. */
-const CACHE_NAME = "pdf-editor-shell-v36";
+const CACHE_NAME = "pdf-editor-shell-v37";
 const SHELL_URLS = [
   "./",
   "./chrome_like_offline_pdf_editor.html",
@@ -65,6 +65,9 @@ const SHELL_URLS = [
   "./js/workers/aiWorker.js",
   "./js/aiPanel.js",
   "./js/studyPanel.js",
+  "./js/quizPanel.js",
+  "./js/quizSourcePicker.js",
+  "./js/referenceViewer.js",
   "./js/recorderPanel.js",
   "./js/core/audioCapture.js",
   "./js/core/pcmChunker.js",
@@ -112,6 +115,8 @@ const SHELL_URLS = [
   "./js/studyStore.js",
   "./js/core/studyDeck.js",
   "./js/core/questionSet.js",
+  "./js/core/mdQuiz.js",
+  "./js/core/quizSources.js",
   "./js/core/vaultLinks.js",
   "./js/core/obsidianMarkdown.js",
   "./js/core/mermaidView.js",

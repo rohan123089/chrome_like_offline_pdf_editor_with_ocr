@@ -193,6 +193,7 @@ export function toCard(parsed, { source, note, ord, progress = {} }) {
     key: parsed.key,
     ord,
     order: parsed.order || 1,
+    hasOrder: Boolean(parsed.order),
     type: parsed.type,
     prompt: parsed.prompt,
     answer: parsed.answer,
@@ -203,6 +204,7 @@ export function toCard(parsed, { source, note, ord, progress = {} }) {
     sourceTitle: note.title,
     noteName: note.name,
     noteEntry: note.entry,
+    noteText: note.entry ? "" : note.text || "",
     label: parsed.label,
     group: parsed.group,
     stepTitle: parsed.stepTitle,
@@ -292,13 +294,13 @@ export async function collect({ sources, env, deckQuestions = () => [], progress
         }
         if (entries.length > MAX_FOLDER_NOTES) report.warnings.push(`Only the first ${MAX_FOLDER_NOTES} notes were read.`);
       } else if (source.kind === "current") {
-        const screen = env.screen?.() || { kind: "none" };
+        const screen = (await env.screen?.()) || { kind: "none" };
         report.note = screen.name || "";
         if (screen.kind === "note" && screen.entry) {
           const { parsed, note } = await readAndParse(screen.entry, { ...env, readNote: async (e) => ({ text: screen.text ?? (await env.readNote(e)).text, name: screen.name, entry: screen.entry }) }, screen.name);
           addNote(source, parsed, note, report);
         } else if (screen.kind === "note" || screen.kind === "pdf") {
-          const note = { entry: screen.entry || null, key: `screen:${screen.name || ""}`, name: screen.name || "Current screen", title: screen.name || "Current screen" };
+          const note = { entry: screen.entry || null, key: `screen:${screen.name || ""}`, name: screen.name || "Current screen", title: screen.name || "Current screen", text: screen.text || "" };
           const parsed = parseQuizNote(screen.text || "", { path: note.key, name: note.name });
           addNote(source, parsed, note, report);
         } else report.error = "Nothing to quiz on screen.";
