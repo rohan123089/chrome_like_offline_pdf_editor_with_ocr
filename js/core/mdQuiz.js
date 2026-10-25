@@ -212,18 +212,26 @@ function headerOf(line) {
   const bold = /^\*\*([^*]+?)\*\*\s*:?$/.exec(t);
   const label = stripMd(heading ? heading[1] : bold ? bold[1] : t).replace(/\s*\(.*\)\s*:?$/, "").replace(/:$/, "").trim();
   const loose = Boolean(heading || bold);
+  // How it was written: a Markdown heading (with its level), a bold-only line, or a plain line.
+  const how = { via: heading ? "heading" : bold ? "bold" : "plain", level: heading ? /^#+/.exec(t)[0].length : 0 };
   const stop = STOP_RE.exec(label);
-  if (stop && label.length < 140) return { kind: "stop", num: stop[1], title: label };
-  if (RECALL_RE.test(label)) return { kind: "recall", part: RECALL_RE.exec(label)[1].toUpperCase(), title: label };
+  if (stop && label.length < 140) return { kind: "stop", num: stop[1], title: label, ...how };
+  if (RECALL_RE.test(label)) return { kind: "recall", part: RECALL_RE.exec(label)[1].toUpperCase(), title: label, ...how };
   const part = PART_RE.exec(label);
-  if (part && label.length < 140 && !/\?\s*$/.test(label)) return { kind: "part", part: part[1].toUpperCase(), title: label };
+  if (part && label.length < 140 && !/\?\s*$/.test(label)) return { kind: "part", part: part[1].toUpperCase(), title: label, ...how };
   const key = KEY_RE.exec(stripMd(t));
-  if (key && t.length < 400) return { kind: "key", inline: key[1] || "", title: "Answer key" };
+  if (key && t.length < 400) return { kind: "key", inline: key[1] || "", title: "Answer key", ...how };
   if (label.length > 90) return null;
   for (const { kind, re } of SECTION_NAMES) {
-    if (re.test(label) && (loose || t.length < 120)) return { kind, title: label };
+    if (re.test(label) && (loose || t.length < 120)) return { kind, title: label, ...how };
   }
   return null;
+}
+
+/** `### 3. Correct: B …` → 3 (the heading level), else 0: a heading that starts one question's answer. */
+function entryHeadingLevel(text) {
+  const m = /^(#{1,6})\s+(?:\*\*|__)?(?:Q(?:uestion)?\s*)?\d{1,3}\b/i.exec(String(text || "").trim());
+  return m ? m[1].length : 0;
 }
 
 // ---------- keys, answers, look back ----------
@@ -301,7 +309,7 @@ function numberedEntries(lines, { allowStep = false } = {}) {
     if (m) {
       cur = { n: Number(m[2]), label: m[1] ? `${m[1][0].toUpperCase()}${m[1].slice(1).toLowerCase()} ${m[2]}` : m[2], text: m[3], line: line.idx };
       entries.push(cur);
-    } else if (cur && line.text.trim() && !headerOf(line)) {
+    } else if (cur && line.text.trim() && !SEPARATOR_RE.test(line.text) && !headerOf(line)) {
       cur.text += ` ${line.text.trim()}`;
     } else if (!line.text.trim() && cur && /\S/.test(cur.text)) {
       cur = null;
@@ -324,6 +332,98 @@ function parseLookBack(lines) {
     out.set(e.n, { prompts, refsRaw: oneLine(right), refs: findRefs(e.text) });
   }
   return out;
+}
+
+// ---------- answers written as one heading per question ----------
+
+const LABEL_LINE_RE = /^\s*(?:[-*+]\s+)?(?:\*\*|__)\s*([^*_\n:]{2,60}?)\s*(?::\s*(?:\*\*|__)|(?:\*\*|__)\s*:)\s*(.*)$/;
+const SEPARATOR_RE = /^\s*(?:[-*_]\s*){3,}$/;
+
+/** Items of a bulleted or numbered list ("- A. text", "1) text"); wrapped lines join the item above. */
+function listItems(lines) {
+  const items = [];
+  for (const raw of lines) {
+    const m = /^\s*(?:[-*+]|\d{1,3}[.)])\s+(.*)$/.exec(raw);
+    if (m) items.push(m[1].trim());
+    else if (raw.trim() && items.length) items[items.length - 1] += ` ${raw.trim()}`;
+  }
+  return items;
+}
+
+/**
+ * The body of one answer entry: paragraphs introduced by a bold label (`**Trace:** …`,
+ * `**Why the distractors fail:**` + a list, `**Look back:**` + a numbered list, `**Links:** [[a]] · [[b]]`).
+ */
+function parseEntryBody(lines, isKnownTitle = null) {
+  const blocks = [{ label: "", lines: [] }];
+  for (const line of lines) {
+    if (SEPARATOR_RE.test(line.text)) continue;
+    const m = LABEL_LINE_RE.exec(line.text);
+    if (m) blocks.push({ label: m[1].trim(), lines: m[2] ? [m[2]] : [] });
+    else blocks[blocks.length - 1].lines.push(line.text);
+  }
+  const parts = { lead: "", title: "", stem: "", answer: "", distractors: {}, background: "", sourceFlag: "", other: "", extra: [] };
+  const lookBack = [];
+  const refs = [];
+  let titleRaw = "";
+  for (const b of blocks) {
+    const body = b.lines.join("\n").trim();
+    if (!body) continue;
+    const L = b.label.toLowerCase();
+    if (!L) parts.lead = oneLine(body);
+    else if (/^look\s?back|^recall|^self[- ]?test/.test(L)) {
+      const items = listItems(b.lines);
+      const inline = body.split(/\s*\(([a-z])\)\s+/);
+      if (items.length) items.forEach((t, i) => lookBack.push({ key: String(i + 1), text: oneLine(t) }));
+      else if (inline.length > 2) for (let i = 1; i + 1 < inline.length; i += 2) lookBack.push({ key: inline[i], text: oneLine(inline[i + 1]) });
+      else lookBack.push({ key: "a", text: oneLine(body) });
+    } else if (/distractor|why (the )?(others?|wrong|incorrect)|why not|wrong answers?|other options|why the other/.test(L)) {
+      const items = listItems(b.lines);
+      parts.distractors = splitDistractors(items.length ? items.map((t) => t.replace(/^\(?([A-H])[.):]\s*/, "$1: ")).join(" ") : oneLine(body));
+    } else if (/^(links?|see( also)?|references?|resources?|review( notes?)?|go back to|notes?|study)$/.test(L)) {
+      const found = findRefs(body);
+      refs.push(...found);
+      if (!found.length) titleRaw = oneLine(body).replace(/\s+[·•|]\s+/g, ", ");
+    } else if (L === "stem") parts.stem = oneLine(body);
+    else if (/^(answer|why (this is )?(right|correct)|correct( answer)?)$/.test(L)) parts.answer = oneLine(body);
+    else if (L === "background") parts.background = oneLine(body);
+    else if (/^source( flag)?$/.test(L)) parts.sourceFlag = oneLine(body);
+    else parts.extra.push({ label: b.label.replace(/\s+/g, " "), text: body });
+  }
+  return { parts, lookBack, refs, titleRaw: titleRaw ? splitTitleList(titleRaw, isKnownTitle).join(", ") : "" };
+}
+
+/**
+ * `## Answer Key` with `### 1. Correct: B — Title` (or `### 1. B`) headings: one entry per heading,
+ * everything under it (until the next such heading) is that question's answer.
+ * @returns {Map<number, object>|null} null when the section isn't written that way
+ */
+function headingEntries(lines, isKnownTitle = null) {
+  const heads = [];
+  lines.forEach((l, i) => {
+    const level = entryHeadingLevel(l.text);
+    if (level) heads.push({ i, level });
+  });
+  if (!heads.length) return null;
+  const top = Math.min(...heads.map((h) => h.level));
+  const starts = heads.filter((h) => h.level === top);
+  const out = new Map();
+  starts.forEach((h, k) => {
+    const end = k + 1 < starts.length ? starts[k + 1].i : lines.length;
+    const head = lines[h.i].text.trim().replace(/^#{1,6}\s+/, "").replace(/\s*#+\s*$/, "");
+    const m = /^(?:\*\*|__)?(?:Q(?:uestion)?\s*)?(\d{1,3})(?:\*\*|__)?\s*[.:)\-–—]?\s*(.*)$/i.exec(head);
+    if (!m) return;
+    const n = Number(m[1]);
+    const rest = m[2].replace(/\*\*|__/g, "");
+    const explicit = /(?:^|\b)(?:correct(?:\s+answer)?|answer|ans)\s*[:\-–—]?\s*\(?([A-Ha-h])\)?(?![A-Za-z])/i.exec(rest);
+    const lead = explicit ? null : leadLetter(rest);
+    const letter = explicit ? explicit[1].toUpperCase() : lead?.letter || null;
+    const after = explicit ? rest.slice(explicit.index + explicit[0].length) : lead?.letter ? lead.rest : rest;
+    const body = parseEntryBody(lines.slice(h.i + 1, end), isKnownTitle);
+    body.parts.title = oneLine(after.replace(/^[\s:\-–—.)]+/, ""));
+    if (!out.has(n)) out.set(n, { n, structured: true, letter, ...body, line: lines[h.i].idx });
+  });
+  return out.size ? out : null;
 }
 
 // ---------- question blocks ----------
@@ -476,7 +576,10 @@ export function parseQuizNote(text, { path = "", name = "", isKnownTitle = null 
   const group = { stop: "", part: "" };
   let sawJourney = false;
   for (const line of lines) {
-    const h = headerOf(line);
+    let h = headerOf(line);
+    // Inside an answer section written as one heading per question, bold labels like "**Look back:**"
+    // and deeper headings belong to that question's answer; they don't start a new section.
+    if (h && (cur.kind === "key" || cur.kind === "answers") && cur.entryLevel && (h.via === "bold" || (h.via === "heading" && h.level > cur.entryLevel))) h = null;
     if (h) {
       if (h.kind === "stop") {
         group.stop = h.title;
@@ -493,6 +596,7 @@ export function parseQuizNote(text, { path = "", name = "", isKnownTitle = null 
       continue;
     }
     cur.lines.push(line);
+    if (!cur.entryLevel && (cur.kind === "key" || cur.kind === "answers")) cur.entryLevel = entryHeadingLevel(line.text);
   }
 
   const title =
@@ -589,7 +693,13 @@ export function parseQuizNote(text, { path = "", name = "", isKnownTitle = null 
   // A key written as a normal list/table inside an "Answers" section ("1. B", "| 1 | B |").
   const answerEntries = new Map();
   if (!sawJourney) {
+    // One heading per question ("### 1. Correct: B — …") in an "Answer Key" or "Answers" section.
+    for (const s of [...ofKind("key"), ...answerSections]) {
+      const byHeading = headingEntries(s.lines, isKnownTitle);
+      if (byHeading) for (const [n, e] of byHeading) if (!answerEntries.has(n)) answerEntries.set(n, e);
+    }
     for (const s of answerSections) {
+      if (s.entryLevel) continue;
       for (const e of numberedEntries(s.lines)) if (!answerEntries.has(e.n)) answerEntries.set(e.n, e);
     }
   }
@@ -601,8 +711,10 @@ export function parseQuizNote(text, { path = "", name = "", isKnownTitle = null 
     let stem = oneLine(b.stem.join(" "));
     if (!stem) continue;
     const entry = answerEntries.get(b.n);
-    const { letter: entryLetter, rest } = entry ? leadLetter(entry.text) : { letter: null, rest: "" };
-    const parts = entry ? splitExplanation(rest) : null;
+    const flat = entry && !entry.structured ? leadLetter(entry.text) : { letter: null, rest: "" };
+    const entryLetter = entry?.structured ? entry.letter : flat.letter;
+    const rest = flat.rest;
+    const parts = entry?.structured ? entry.parts : entry ? splitExplanation(rest) : null;
     const inlineText = oneLine(b.answerLines.join(" "));
     const explainText = oneLine(b.explainLines.join(" "));
     let correct = keyMap.get(b.n) || entryLetter || b.inlineLetter || null;
@@ -626,10 +738,14 @@ export function parseQuizNote(text, { path = "", name = "", isKnownTitle = null 
     if (type === "truefalse" && picked) answer = picked.text;
     if (!answer && parts?.lead) answer = parts.lead;
     const lb = lookBack.get(b.n);
-    const refs = [...findRefs(`${b.stem.join(" ")} ${inlineText} ${explainText} ${entry ? entry.text : ""}`), ...(lb ? lb.refs : [])];
-    const titleRaw = lb && lb.refsRaw && !lb.refs.length ? lb.refsRaw : "";
+    const refs = [
+      ...findRefs(`${b.stem.join(" ")} ${inlineText} ${explainText} ${entry && !entry.structured ? entry.text : ""}`),
+      ...(entry?.structured ? entry.refs : []),
+      ...(lb ? lb.refs : []),
+    ];
+    const titleRaw = entry?.structured && entry.titleRaw ? entry.titleRaw : lb && lb.refsRaw && !lb.refs.length ? lb.refsRaw : "";
     const titleRefs = titleRaw ? splitTitleList(titleRaw, isKnownTitle).map((t) => ({ kind: "wiki", target: t, subpath: "", label: t, plain: true })) : [];
-    const explanation = explainText || (entry ? oneLine(rest) : "");
+    const explanation = explainText || (entry?.structured ? entry.parts.extra.map((x) => x.text).join("\n\n") : entry ? oneLine(rest) : "");
     const key = hashKey(`${sourceKey}|${norm(stem)}|${choiceTexts.map(norm).join("|")}`);
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
@@ -643,8 +759,8 @@ export function parseQuizNote(text, { path = "", name = "", isKnownTitle = null 
       correct: type === "mcq" || type === "truefalse" ? correct : null,
       answer,
       explanation,
-      parts: parts && (parts.stem || parts.answer || Object.keys(parts.distractors).length || parts.background || parts.sourceFlag) ? parts : null,
-      lookBack: lb ? lb.prompts : [],
+      parts: parts && (parts.stem || parts.answer || parts.title || parts.extra?.length || Object.keys(parts.distractors).length || parts.background || parts.sourceFlag) ? parts : null,
+      lookBack: entry?.structured && entry.lookBack.length ? entry.lookBack : lb ? lb.prompts : [],
       refs: dedupeRefs([...refs, ...titleRefs]),
       titleRaw,
       stepTitle: "",

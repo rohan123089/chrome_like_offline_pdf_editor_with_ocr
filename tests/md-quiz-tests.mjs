@@ -130,6 +130,41 @@ test("Set 3: bold labels, bold numbering and bullet-style key/look-back give the
   assert.equal(b.questions[1].lookBack.length, 3);
 });
 
+test("Exam 3 layout: one heading per answer (### 1. Correct: B — …) with Trace, distractor bullets, Look back list and Links", () => {
+  const r = parseQuizNote(fixture("exam3-heading-key.md"), { path: "Exam 3 Part K.md" });
+  assert.equal(r.kind, "practice");
+  assert.equal(r.questions.length, 3);
+  assert.deepEqual(r.warnings, []);
+  assert.deepEqual(r.questions.map((q) => q.type), ["mcq", "mcq", "mcq"]);
+  assert.deepEqual(r.questions.map((q) => q.correct), ["B", "D", "C"]);
+  assert.deepEqual(r.questions.map((q) => q.choices.length), [5, 5, 5]);
+  const [q1, q2, q3] = r.questions;
+  assert.equal(q1.answer, "Sarcoidosis");
+  assert.equal(q1.parts.title, "Sarcoidosis (Lofgren syndrome)");
+  assert.deepEqual(Object.keys(q1.parts.distractors), ["A", "C", "D", "E"]);
+  assert.match(q1.parts.distractors.A, /caseating/);
+  assert.equal(q1.parts.extra[0].label, "Trace");
+  assert.match(q1.parts.extra[0].text, /^Sarcoidosis note: noncaseating granulomas/);
+  assert.ok(![q1, q2, q3].some((q) => /^-{3}$/m.test(q.explanation) || q.parts.extra.some((x) => /(^|\n)-{3}(\n|$)/.test(x.text))), "horizontal rules are not part of the explanation");
+  // Look back lists stay with their own question (a numbered list inside an answer is not a new answer).
+  assert.deepEqual(q1.lookBack.map((p) => p.key), ["1", "2", "3"]);
+  assert.match(q1.lookBack[0].text, /^What mechanism specifically explains/);
+  assert.deepEqual(q2.lookBack.map((p) => p.text), ["What does a low complement level say about the mechanism?", "Which immunofluorescence pattern is typical of lupus nephritis?"]);
+  assert.equal(q3.lookBack.length, 1);
+  assert.match(q3.lookBack[0].text, /^What clinical feature/);
+  // [[Links]] become that question's references; titles with commas stay whole.
+  assert.deepEqual(q1.refs.map((x) => x.target), ["Sarcoidosis, ILD, and Pneumoconiosis", "CSI Respiratory Infections by Organism (Weeks 8-9)"]);
+  assert.deepEqual(q3.refs.map((x) => x.target), ["Inflammatory Myopathies", "Muscle Biopsy Patterns"]);
+  assert.ok(r.related.some((x) => x.target === "Exam 3 Index"));
+});
+
+test("Exam 3 layout: also works with bold-only answer headings and a numbered key section name", () => {
+  const text = fixture("exam3-heading-key.md").replace(/^### (\d+)\. Correct: (\w) — (.*)$/gm, "#### **$1.** Correct: **$2** — $3").replace("## Answer Key", "## Answers");
+  const r = parseQuizNote(text, { path: "x.md" });
+  assert.deepEqual(r.questions.map((q) => q.correct), ["B", "D", "C"]);
+  assert.equal(r.questions[1].lookBack.length, 2);
+});
+
 test("Set 3: a resolver that knows the vault titles beats the heuristic", () => {
   const known = new Set(["Celiac Disease, Lost Regulation and Sex Bias", "Tolerance — Central, Peripheral, Regulatory Cells"]);
   const r = parseQuizNote(fixture("set3-practice.md"), { path: "x.md", isKnownTitle: (t) => known.has(t) });

@@ -87,7 +87,7 @@ export function createQuizPanel(deps) {
   async function setRich(el, text) {
     if (!el) return;
     const src = String(text || "");
-    if (!/[$*_=`[\]#<>|\\]/.test(src)) {
+    if (!/[$*_=`[\]#<>|\\\n]/.test(src)) {
       el.textContent = src;
       return;
     }
@@ -422,7 +422,9 @@ export function createQuizPanel(deps) {
     const parts = q.parts;
     if (parts) {
       if (parts.stem) host.append(section("What the question is testing", parts.stem));
-      if (parts.answer || parts.lead) host.append(section("Why this is right", parts.answer || parts.lead));
+      const why = [parts.title ? `**${parts.title}**` : "", parts.answer || parts.lead].filter(Boolean).join("\n\n");
+      if (why) host.append(section("Why this is right", why));
+      for (const x of parts.extra || []) host.append(section(x.label, x.text));
       const wrong = pickedLetter && pickedLetter !== q.correct ? parts.distractors?.[pickedLetter] : "";
       if (wrong) host.append(section(`Why not ${pickedLetter}`, `**${pickedLetter}.** ${q.choices[LETTERS.indexOf(pickedLetter)] || ""}\n\n${wrong}`, "quizWhyNot"));
       const others = Object.entries(parts.distractors || {}).filter(([letter]) => letter !== pickedLetter || !wrong);
