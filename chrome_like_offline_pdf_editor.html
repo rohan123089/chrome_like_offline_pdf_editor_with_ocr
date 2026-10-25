@@ -1611,6 +1611,12 @@ body.dark #studyPanel .linkBtn{color:var(--color-accent-400)}
 #studyPanel.quizMode{--study-w:min(940px,62vw);flex-direction:row;gap:14px}
 #studyPanel.quizMode .studyMain{flex:0 0 clamp(340px,42%,440px)}
 #studyPanel.quizMode .quizRefs{flex:1 1 0}
+#studyPanel.quizMode .studyScroll{order:2}
+#studyPanel.quizMode #studySources{order:3}
+#studyPanel.quizMode #studyStats,#studyPanel.quizMode #studySub{display:none}
+#studyPanel.quizMode #studyProgress{height:5px}
+#studyPanel.quizMode .studyHead{align-items:center}
+#studyPanel.quizMode .studyTitles h2{font-size:16px}
 #studyPanel.quizMode #studyGenerate,#studyPanel.quizMode section[aria-label="Practice"],#studyPanel.quizMode #studyListWrap,#studyPanel.quizMode #studyNotePreview,#studyPanel.quizMode #studyCovered,#studyPanel.quizMode .studySaveRow{display:none}
 body.narrow-ui #studyPanel.quizMode,body.tablet-ui #studyPanel.quizMode{flex-direction:column;height:min(88vh,780px);--study-w:auto}
 body.narrow-ui #studyPanel.quizMode .studyMain,body.tablet-ui #studyPanel.quizMode .studyMain{flex:1 1 auto}
@@ -1627,11 +1633,11 @@ body.narrow-ui #studyPanel.quizMode .quizRefs,body.tablet-ui #studyPanel.quizMod
 .quizTab.hot:not(.active){border-color:var(--color-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--color-accent) 30%,transparent)}
 .quizRefsBody{flex:1;min-height:0;overflow:auto;font-size:14px;line-height:1.55;padding-right:4px}
 .quizRefsNote{color:var(--muted);margin:6px 0}
-.quizSources{display:flex;flex-direction:column;gap:6px;border:1px solid var(--color-divider);border-radius:var(--radius-md);padding:8px 10px;background:var(--color-bg)}
-.quizSourcesTop{display:flex;align-items:center;gap:8px}
-.quizSourcesLabel{font-weight:700;color:inherit}
-.quizSourcesActions{margin-left:auto;display:flex;align-items:center;gap:10px}
-.quizChips{display:flex;gap:6px;flex-wrap:wrap}
+.quizSources{display:flex;flex-direction:column;gap:4px;border-top:1px solid var(--color-divider);padding:8px 2px 0}
+.quizSourcesRow{display:flex;align-items:center;gap:8px;min-width:0}
+.quizSourcesLabel{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+.quizSourcesActions{margin-left:auto;display:flex;align-items:center;gap:8px;flex:0 0 auto}
+.quizChips{display:flex;gap:6px;flex-wrap:wrap;min-width:0;flex:1}
 .quizChip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--color-divider);background:var(--color-neutral-100);border-radius:999px;padding:2px 4px 2px 10px;font-size:12px;max-width:100%}
 .quizChip button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
 .quizChip .quizChipName{max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 0}
@@ -1642,16 +1648,16 @@ body.narrow-ui #studyPanel.quizMode .quizRefs,body.tablet-ui #studyPanel.quizMod
 .quizChip.off .quizChipName{text-decoration:line-through}
 .quizChip.problem{border-color:#c4462f}
 .quizChip .quizFollow{font-size:11px;border:1px solid var(--color-divider);border-radius:999px;padding:0 6px;opacity:.85}
-.quizSourcesMsg{margin:0;color:var(--muted)}
+.quizSourcesMsg{display:block;text-align:left;margin:0;padding:0;border:0;background:none;color:var(--muted);font:inherit;font-size:12px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.quizSourcesMsg.open{white-space:normal}
+.quizSourcesMsg[hidden]{display:none}
 .quizView{display:flex;flex-direction:column;gap:8px}
 .quizView[hidden],.quizExplain[hidden],.quizSources[hidden],.quizFilters[hidden],.quizLook[hidden],.quizAnswerBox[hidden],.quizResult[hidden]{display:none}
-.quizFilters{display:flex;gap:10px;flex-wrap:wrap;color:var(--muted)}
+.quizFilters{display:flex;gap:10px;flex-wrap:wrap;color:var(--muted);margin-bottom:8px}
 .quizFilters select{max-width:200px}
 .quizCard{background:var(--color-bg);border-radius:var(--radius-md);padding:12px 12px 8px;box-shadow:var(--shadow-sm);display:flex;flex-direction:column;gap:8px}
 .quizCard[hidden]{display:none}
-.quizCardMeta{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.quizBadge{font-size:11px;font-weight:700;letter-spacing:.02em;text-transform:uppercase;padding:2px 8px;border-radius:999px;background:color-mix(in srgb,var(--color-accent) 16%,transparent);color:var(--color-accent-700,inherit);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-body.dark .quizBadge{color:var(--color-accent-300)}
+.quizCardMeta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:var(--muted)}
 .quizStep{margin:0;color:var(--muted)}
 .quizPrompt{font-size:15px;font-weight:600}
 .quizPrompt p{margin:0 0 6px}
@@ -2204,16 +2210,15 @@ body.prefers-reduced-motion #homeContent.homeSlideIn,body.prefers-reduced-motion
   <div class="mini studyStats"><span id="studyCovered"></span></div>
   <div class="studySaveRow mini"><span id="studySaveMsg" aria-live="polite"></span><button type="button" id="studyDownloadBtn" class="linkBtn" title="Save the Study .md to your Downloads" hidden>Download .md</button><button type="button" id="studyOpenFileBtn" class="linkBtn" title="Open the Study .md in Obsidian" hidden>Open in Obsidian</button></div>
   <div id="studySources" class="quizSources" aria-label="Where questions come from">
-    <div class="quizSourcesTop">
-      <span class="mini quizSourcesLabel">Questions from</span>
-      <span id="quizSourcesTotal" class="mini"></span>
+    <div class="quizSourcesRow">
+      <span class="quizSourcesLabel">From</span>
+      <div id="quizChips" class="quizChips" role="list"></div>
       <span class="quizSourcesActions">
-        <button type="button" id="quizReloadBtn" class="linkBtn" title="Read the notes again">Refresh</button>
+        <button type="button" id="quizReloadBtn" class="linkBtn" title="Read the notes again" aria-label="Refresh">↻</button>
         <button type="button" id="quizChangeBtn" class="studyChip quizChangeBtn" title="Choose where Study pulls its questions from">Change…</button>
       </span>
     </div>
-    <div id="quizChips" class="quizChips" role="list"></div>
-    <p id="quizSourcesMsg" class="mini quizSourcesMsg" aria-live="polite" hidden></p>
+    <button type="button" id="quizSourcesMsg" class="quizSourcesMsg" aria-live="polite" hidden></button>
   </div>
   <div class="studyScroll">
     <div id="quizView" class="quizView" hidden>
@@ -2223,14 +2228,9 @@ body.prefers-reduced-motion #homeContent.homeSlideIn,body.prefers-reduced-motion
         <button type="button" role="tab" class="studyChip" data-qmode="new">New <span class="studyCount">0</span></button>
         <button type="button" role="tab" class="studyChip" data-qmode="all">All <span class="studyCount">0</span></button>
       </div>
-      <div id="quizFilters" class="quizFilters mini" hidden>
-        <label>Note <select id="quizFilterSource" aria-label="Only questions from"></select></label>
-        <label id="quizFilterGroupWrap" hidden>Part <select id="quizFilterGroup" aria-label="Only this part"></select></label>
-      </div>
       <p id="quizEmpty" class="studyEmpty mini" hidden></p>
       <article id="quizCard" class="quizCard" hidden>
         <div class="quizCardMeta">
-          <span id="quizBadge" class="quizBadge"></span>
           <span id="quizTag" class="mini"></span>
         </div>
         <p id="quizStep" class="quizStep mini" hidden></p>
@@ -2263,6 +2263,10 @@ body.prefers-reduced-motion #homeContent.homeSlideIn,body.prefers-reduced-motion
       </div>
       <details id="quizListWrap" class="studySection">
         <summary>All questions <span id="quizListCount"></span></summary>
+        <div id="quizFilters" class="quizFilters mini" hidden>
+        <label>Note <select id="quizFilterSource" aria-label="Only questions from"></select></label>
+        <label id="quizFilterGroupWrap" hidden>Part <select id="quizFilterGroup" aria-label="Only this part"></select></label>
+      </div>
         <div id="quizListFilter" class="studyChips">
           <button type="button" class="studyChip active" data-qfilter="all">All</button>
           <button type="button" class="studyChip" data-qfilter="missed">Missed</button>

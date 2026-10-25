@@ -130,7 +130,6 @@ export function createQuizPanel(deps) {
     const my = (token += 1);
     screenSig = screenSignature();
     progress = loadProgress(storage);
-    setText("quizSourcesTotal", sources.length ? "Reading…" : "");
     let result;
     try {
       result = await collect({ sources, env, deckQuestions: () => deps.deck.questions(), progress });
@@ -208,7 +207,7 @@ export function createQuizPanel(deps) {
       name.title = source.enabled ? `${chip.title}\nClick to leave this out for now` : "Click to include again";
       let label = source.label;
       if (source.kind === "current") label = `Current screen${report?.note ? `: ${report.note.replace(/\.md$/i, "")}` : ""}`;
-      if (source.kind === "folder") label = `${source.label} (folder)`;
+      if (source.kind === "folder") label = `${source.label} /`;
       if (source.kind === "deck") label = "Lecture deck";
       name.textContent = label;
       chip.append(name);
@@ -242,22 +241,26 @@ export function createQuizPanel(deps) {
       if (r.error) msgs.push(`${r.source.kind === "current" ? "Current screen" : r.source.label}: ${r.error}`);
     }
     const warn = reports.flatMap((r) => r.warnings).filter(Boolean);
-    if (!msgs.length && warn.length) msgs.push(`${warn.length} question${warn.length === 1 ? "" : "s"} need a look: ${warn[0]}${warn.length > 1 ? ` (+${warn.length - 1} more)` : ""}`);
     const msg = $("quizSourcesMsg");
     if (msg) {
-      msg.hidden = !msgs.length;
-      msg.textContent = msgs.join(" · ");
+      // One short line; click it to read the details.
+      const short = msgs.length ? `⚠ ${msgs[0]}` : warn.length ? `⚠ ${warn.length} question${warn.length === 1 ? "" : "s"} may be read wrongly. Click for details.` : "";
+      const full = msgs.length ? msgs.join("\n") : warn.join("\n");
+      msg.hidden = !short;
+      msg.dataset.short = short;
+      msg.dataset.full = full;
+      msg.textContent = msg.classList.contains("open") ? `⚠ ${full}` : short;
+      msg.title = full;
     }
-    setText("quizSourcesTotal", sources.length ? `${pool.length} question${pool.length === 1 ? "" : "s"}` : "");
   }
 
   function renderHeader() {
     const list = filtered();
     const s = statsOf(list);
     const names = [...new Set(pool.filter((q) => q.from === "note").map((q) => q.sourceTitle))];
-    setText("studyTitle", names.length === 1 ? names[0] : "Study");
-    setText("studySub", names.length > 1 ? `${names.length} notes${pool.some((q) => q.from === "deck") ? " + lecture deck" : ""}` : "Questions from your notes");
-    setText("studyStats", `Due today ${s.due} · Mastered ${s.mastered} · Learning ${s.learning} · Missed ${s.missed} · New ${s.new}`);
+    setText("studyTitle", names.length === 1 ? names[0] : names.length > 1 ? `${names.length} notes` : "Study");
+    setText("studySub", "");
+    setText("studyStats", "");
     const bar = $("studyProgress");
     if (bar) {
       for (const seg of bar.querySelectorAll("[data-seg]")) {
@@ -283,6 +286,7 @@ export function createQuizPanel(deps) {
     const srcSel = $("quizFilterSource");
     const groups = [...new Set(pool.filter((q) => srcFilter === "all" || (q.noteName || "Lecture deck") === srcFilter).map((q) => q.group?.part).filter(Boolean))];
     show("quizFilters", names.length > 1 || groups.length > 1);
+    show("quizFilterSource", names.length > 1);
     if (srcSel) {
       srcSel.replaceChildren(new Option(`All notes (${pool.length})`, "all"));
       for (const n of names) srcSel.append(new Option(`${n.replace(/\.md$/i, "")} (${pool.filter((q) => (q.noteName || "Lecture deck") === n).length})`, n));
@@ -325,11 +329,18 @@ export function createQuizPanel(deps) {
     pickedLetter = "";
   }
 
+  const sameName = (a, b) => String(a).toLowerCase().replace(/\W+/g, " ").trim() === String(b).toLowerCase().replace(/\W+/g, " ").trim();
+
   function metaLine(q) {
     const bits = [q.label];
     if (q.order && (q.hasOrder || q.from === "deck")) bits.push(orderLabel(q.order));
     bits.push(TYPE_LABEL[q.type] || "Question");
     if (q.group?.part) bits.push(q.group.part.replace(/\..*$/, ""));
+    // Which note it came from, only when notes are mixed (the header already names a single one),
+    // and not when that is just the journey stop already named below.
+    const mixed = new Set(pool.map((x) => x.noteName || "deck")).size > 1;
+    const from = q.from === "deck" ? "Lecture deck" : (q.noteName || q.sourceTitle || "").replace(/\.md$/i, "");
+    if (mixed && !(q.group?.stop && sameName(q.group.stop, from))) bits.push(from);
     return bits.filter(Boolean).join(" · ");
   }
 
@@ -346,12 +357,13 @@ export function createQuizPanel(deps) {
       else setText("quizEmpty", emptyMessage());
       return;
     }
-    setText("quizBadge", q.from === "deck" ? "Lecture deck" : q.sourceTitle);
     setText("quizTag", metaLine(q));
     const step = $("quizStep");
     if (step) {
-      step.hidden = !(q.stepTitle || q.group?.stop);
-      step.textContent = [q.group?.stop, q.stepTitle].filter(Boolean).join("  ›  ");
+      // The stop is only worth repeating when the note holds several of them.
+      const stop = q.group?.stop && !sameName(q.group.stop, q.sourceTitle || q.noteName?.replace(/\.md$/i, "") || "") ? q.group.stop : "";
+      step.textContent = [stop, q.stepTitle].filter(Boolean).join("  ›  ");
+      step.hidden = !step.textContent;
     }
     setRich($("quizPrompt"), q.prompt);
     const box = $("quizChoices");
@@ -385,9 +397,9 @@ export function createQuizPanel(deps) {
     show("quizGotBtn", !auto && revealed && !graded);
     show("quizNextBtn", graded);
     if (!revealed && !graded) return;
-    show("quizAnswerBox", true);
-    const answerMd = q.choices.length && q.correct ? `**${q.correct}.** ${q.answer}` : q.answer || "*The note has no answer for this one. Open the linked notes to check yourself.*";
-    setRich($("quizAnswer"), answerMd);
+    // Multiple choice already shows the right option in green; the answer box is for the rest.
+    show("quizAnswerBox", !q.choices.length);
+    if (!q.choices.length) setRich($("quizAnswer"), q.answer || "*The note has no answer for this one. Open the linked notes to check yourself.*");
     renderExplanation(q);
     const look = $("quizLook");
     const list = $("quizLookList");
@@ -422,9 +434,10 @@ export function createQuizPanel(deps) {
     const parts = q.parts;
     if (parts) {
       if (parts.stem) host.append(section("What the question is testing", parts.stem));
-      const why = [parts.title ? `**${parts.title}**` : "", parts.answer || parts.lead].filter(Boolean).join("\n\n");
+      const trace = (parts.extra || []).filter((x) => /^(trace|explanation|rationale|why)$/i.test(x.label));
+      const why = [parts.title && q.choices.length ? `**${parts.title}**` : "", parts.answer || parts.lead, ...trace.map((x) => x.text)].filter(Boolean).join("\n\n");
       if (why) host.append(section("Why this is right", why));
-      for (const x of parts.extra || []) host.append(section(x.label, x.text));
+      for (const x of (parts.extra || []).filter((y) => !trace.includes(y))) host.append(section(x.label, x.text));
       const wrong = pickedLetter && pickedLetter !== q.correct ? parts.distractors?.[pickedLetter] : "";
       if (wrong) host.append(section(`Why not ${pickedLetter}`, `**${pickedLetter}.** ${q.choices[LETTERS.indexOf(pickedLetter)] || ""}\n\n${wrong}`, "quizWhyNot"));
       const others = Object.entries(parts.distractors || {}).filter(([letter]) => letter !== pickedLetter || !wrong);
@@ -512,7 +525,7 @@ export function createQuizPanel(deps) {
     const res = $("quizResult");
     res.hidden = false;
     res.className = `quizResult ${correct ? "right" : "wrong"}`;
-    res.textContent = correct ? "Right. It will come back later." : q.choices.length && q.correct ? `Not quite. The answer is ${q.correct}. It comes back today.` : "Missed. It comes back today.";
+    res.textContent = correct ? "Right. It comes back later." : "Missed. It comes back today.";
     renderHeader();
     renderList();
     applyReveal();
@@ -613,6 +626,11 @@ export function createQuizPanel(deps) {
       else setSources(toggleSource(sources, id));
     });
     $("quizChangeBtn")?.addEventListener("click", () => openPicker());
+    $("quizSourcesMsg")?.addEventListener("click", (e) => {
+      const m = e.currentTarget;
+      m.classList.toggle("open");
+      m.textContent = m.classList.contains("open") ? `⚠ ${m.dataset.full}` : m.dataset.short;
+    });
     $("quizReloadBtn")?.addEventListener("click", () => {
       refresh().then(() => status("Read the notes again.")).catch(() => {});
     });

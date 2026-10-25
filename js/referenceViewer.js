@@ -94,7 +94,8 @@ export function createReferenceViewer({ tabsEl, bodyEl, titleEl = null, subEl = 
       b.setAttribute("aria-selected", tab.id === activeId ? "true" : "false");
       tabsEl.append(b);
     }
-    tabsEl.hidden = !tabs.length;
+    // Note titles can give the answer away, so the tabs wait until the question is answered.
+    tabsEl.hidden = !tabs.length || locked;
     if (hadFocus) [...tabsEl.children].find((b) => b.dataset.id === hadFocus)?.focus({ preventScroll: true });
   }
 
@@ -111,12 +112,14 @@ export function createReferenceViewer({ tabsEl, bodyEl, titleEl = null, subEl = 
   function lock(message) {
     locked = true;
     lockedMessage = message || "The notes for this question open after you answer it.";
+    renderTabs();
     paintEmpty(lockedMessage);
   }
 
   function unlock() {
     if (!locked) return;
     locked = false;
+    renderTabs();
     paintEmpty();
   }
 
