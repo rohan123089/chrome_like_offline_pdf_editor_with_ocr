@@ -204,6 +204,57 @@ Answer key: 6 A · 7 B · 8 D
   assert.ok(r.questions.every((q) => !/---/.test(q.prompt + q.choices.join(" "))), "horizontal rules between questions are not part of them");
 });
 
+test("one document can mix layouts: bullets, an all-inline paragraph, half inline, Q:/A:, true/false", () => {
+  const text = `## Questions
+
+**1.** Which drug blocks CD28 engagement?
+
+- A. Cyclosporine
+- B. Belatacept
+
+---
+
+**2.** A woman has lupus and edema. Which best explains her renal findings?
+
+A. ANCA vasculitis B. Prerenal injury C. Cryoglobulinemia D. Immune-complex deposition in the glomerulus E. IgA complexes
+
+---
+
+**3.** A boy has fever, conjunctival injection and peeling fingertips. Which is the diagnosis?
+
+A. Kawasaki disease; coronary artery aneurysm B. Septic arthritis; joint destruction
+C. Acute rheumatic fever; valvular disease
+D. IgA vasculitis; intussusception
+
+---
+
+4. Name the vessel that supplies the SA node most often.
+Answer: The right coronary artery.
+
+5) True or false: MLR takes about 5 days.
+- True
+- False
+
+## Answer Key
+
+Answer key: 2 D · 3 A · 5 True
+
+### 1. Correct: B — Belatacept
+
+**Look back:**
+
+1. What does belatacept bind?
+`;
+  const r = parseQuizNote(text, { path: "mixed.md" });
+  assert.equal(r.questions.length, 5);
+  assert.deepEqual(r.warnings, []);
+  assert.deepEqual(r.questions.map((q) => q.type), ["mcq", "mcq", "mcq", "short", "truefalse"]);
+  assert.deepEqual(r.questions.map((q) => q.choices.length), [2, 5, 4, 0, 2]);
+  assert.deepEqual(r.questions.map((q) => q.correct), ["B", "D", "A", null, "A"]);
+  assert.equal(r.questions[3].answer, "The right coronary artery.");
+  assert.equal(r.questions[0].lookBack.length, 1);
+});
+
 test("splitInlineChoices ignores a stem's own 'A.' and needs letters in order", () => {
   const r = splitInlineChoices("Which vitamin A. deficiency sign is typical? A. Night blindness B. Scurvy C. Rickets");
   assert.equal(r.stem, "Which vitamin A. deficiency sign is typical?");

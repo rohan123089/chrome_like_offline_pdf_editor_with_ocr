@@ -239,12 +239,14 @@ function entryHeadingLevel(text) {
 /** "1 B · 2 A · 3 D", "1-B, 2-A", "1. b" … → Map(number → letter). */
 export function parseKeyPairs(text) {
   const map = new Map();
-  const re = /(?:^|[\s·,;|(])(?:Q\s*)?(\d{1,3})\s*[.):\-–—=|]?\s*\|?\s*\(?([A-Ha-h])\)?(?=$|[\s·,;|).:])/g;
+  const re = /(?:^|[\s·,;|(])(?:Q\s*)?(\d{1,3})\s*[.):\-–—=|]?\s*\|?\s*\(?([A-Ha-h]|True|False)\)?(?=$|[\s·,;|).:])/gi;
   let m;
   const src = String(text || "").replace(/\*\*/g, "");
   while ((m = re.exec(src))) {
     const n = Number(m[1]);
-    if (!map.has(n)) map.set(n, m[2].toUpperCase());
+    // True / false questions list their two options as A (True) and B (False).
+    const v = /^true$/i.test(m[2]) ? "A" : /^false$/i.test(m[2]) ? "B" : m[2].toUpperCase();
+    if (!map.has(n)) map.set(n, v);
   }
   return map;
 }
