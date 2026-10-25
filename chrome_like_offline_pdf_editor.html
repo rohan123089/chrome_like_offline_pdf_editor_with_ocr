@@ -861,7 +861,8 @@ body.libraryHome{
 body.libraryHome #sidebar{display:none!important}
 body.libraryHome #sidebarToggle{display:none}
 body.libraryHome #sidebarEdgeStrip{display:none!important}
-body.libraryHome:not(.note-doc-open):not(.side-open) #workspace{grid-template-columns:1fr}
+/* Sidebar is hidden on Home, so one column unless a side/split pane is open. */
+body.libraryHome:not(.side-open) #workspace{grid-template-columns:1fr}
 body.presentation #sidebarEdgeStrip{display:none!important}
 #presentExitBtn{
   display:none;position:fixed;top:max(12px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right));
@@ -1702,8 +1703,8 @@ body.dark .quizRefsBody a,body.dark .quizExplain a,body.dark .quizPrompt a,body.
 body.quiz-picker-open{overflow:hidden}
 /* A .md opened in the main window covers the viewer; the PDF underneath stays loaded. */
 body.note-doc-open #empty,body.note-doc-open #pages,body.note-doc-open #board{display:none!important}
-body.note-doc-open #viewer{padding:0;overflow:hidden}
-#noteDoc{height:100%;display:flex;flex-direction:column;background:var(--color-neutral-100);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);overflow:hidden;outline:none}
+body.note-doc-open #viewer{padding:0;overflow:hidden;display:flex;flex-direction:column}
+#noteDoc{flex:1;min-width:0;min-height:0;width:100%;height:100%;display:flex;flex-direction:column;background:var(--color-neutral-100);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);overflow:hidden;outline:none}
 #noteDoc[hidden]{display:none}
 .noteDocBar{display:flex;align-items:center;gap:10px;padding:8px 12px 8px 14px;border-bottom:1px solid var(--color-divider);flex:0 0 auto}
 .noteDocTitle{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-heading);font-weight:400;font-size:17px}
@@ -1730,7 +1731,7 @@ body.dark .noteDocSaveState[data-state="dirty"],body.dark .noteDocSaveState[data
 ::highlight(find-current){background-color:#f6a03c;color:#201e1d}
 /* Panes next to the PDF: a note (#sidePane) or a second document (#splitPane) */
 .sidePane{--side-w:440px;width:var(--side-w);position:relative;min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--color-neutral-100);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);overflow:hidden;outline:none}
-.sidePane[hidden],body.libraryHome:not(.note-doc-open):not(.side-open) .sidePane,body.presentation .sidePane,body.boardMode #splitPane{display:none!important}
+.sidePane[hidden],body.libraryHome:not(.side-open) .sidePane,body.presentation .sidePane,body.boardMode #splitPane{display:none!important}
 body.sidebar-collapsed .sidePane{margin-left:14px}
 .sidePaneResizer{position:absolute;left:0;top:0;bottom:0;width:7px;cursor:col-resize;z-index:2;touch-action:none}
 .sidePaneResizer:hover,.sidePaneResizer:focus-visible,.sidePane.resizing .sidePaneResizer{background:color-mix(in srgb,var(--color-accent) 35%,transparent);outline:none}
