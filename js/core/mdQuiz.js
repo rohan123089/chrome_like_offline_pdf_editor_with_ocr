@@ -392,6 +392,8 @@ function parseEntryBody(lines, isKnownTitle = null) {
     else if (/^source( flag)?$/.test(L)) parts.sourceFlag = oneLine(body);
     else parts.extra.push({ label: b.label.replace(/\s+/g, " "), text: body });
   }
+  // Links anywhere in the answer (Trace, distractor bullets, Look back, …) count too, not just the Links line.
+  refs.push(...findRefs(lines.filter((l) => !SEPARATOR_RE.test(l.text)).map((l) => l.text).join("\n")));
   return { parts, lookBack, refs, titleRaw: titleRaw ? splitTitleList(titleRaw, isKnownTitle).join(", ") : "" };
 }
 

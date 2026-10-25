@@ -230,14 +230,16 @@ export function createReferenceViewer({ tabsEl, bodyEl, titleEl = null, subEl = 
   }
 
   /** Opens a note found by a link inside the shown note as a new tab. */
-  async function follow(a) {
-    const target = a.dataset.wikilink || "";
-    const sub = a.dataset.subpath || "";
+  function follow(a) {
+    return openLink(a.dataset.wikilink || "", a.dataset.subpath || "", bodyEl._entry || null, true);
+  }
+
+  /** Opens `target` (a note name, or a PDF with #page=N) as a tab; `from` is the note the link was written in. */
+  async function openLink(target, sub = "", from = null, inBody = false) {
     if (!target) {
-      scrollToSubpath(bodyEl, sub);
+      if (inBody) scrollToSubpath(bodyEl, sub);
       return;
     }
-    const from = bodyEl._entry || null;
     const page = Number(/page=(\d+)/.exec(sub)?.[1]) || 0;
     if (/\.pdf$/i.test(target)) {
       if (env.openPdf) env.openPdf(target, page, from);
@@ -290,6 +292,7 @@ export function createReferenceViewer({ tabsEl, bodyEl, titleEl = null, subEl = 
       locked = false;
       paintEmpty("");
     },
+    openLink: (target, sub = "", from = null) => openLink(target, sub, from),
     get locked() {
       return locked;
     },

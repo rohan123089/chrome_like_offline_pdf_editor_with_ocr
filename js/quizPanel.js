@@ -665,6 +665,18 @@ export function createQuizPanel(deps) {
       round = { seen: new Set(), answered: 0, right: 0, wrong: 0 };
       render();
     });
+    // [[links]] written in the question, answer or explanation open in the references column.
+    for (const id of ["quizPrompt", "quizAnswer", "quizExplain", "quizLookList"]) {
+      $(id)?.addEventListener("click", (e) => {
+        const a = e.target.closest?.("a");
+        if (!a) return;
+        e.preventDefault();
+        if (a.classList.contains("qlWikilink")) {
+          if (refs.locked) return status("Answer the question first; its notes open after that.");
+          refs.openLink(a.dataset.wikilink || "", a.dataset.subpath || "", current?.noteEntry || null).catch((err) => status(err?.message || String(err)));
+        } else if (/^https?:/i.test(a.getAttribute("href") || "")) env.openExternal?.(a.getAttribute("href"));
+      });
+    }
     $("quizShowBtn")?.addEventListener("click", showAnswer);
     $("quizMissedBtn")?.addEventListener("click", () => record(false));
     $("quizGotBtn")?.addEventListener("click", () => record(true));

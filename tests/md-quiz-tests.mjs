@@ -158,6 +158,71 @@ test("Exam 3 layout: one heading per answer (### 1. Correct: B — …) with Tra
   assert.ok(r.related.some((x) => x.target === "Exam 3 Index"));
 });
 
+test("Exam 3 layout: links anywhere in an answer (Trace, distractors, Look back) are references too", () => {
+  const text = fixture("exam3-heading-key.md")
+    .replace("**Trace:** Sarcoidosis note:", "**Trace:** See [[Granuloma Types#Noncaseating]]. Sarcoidosis note:")
+    .replace("- A. TB granulomas are classically", "- A. [[Tuberculosis]] granulomas are classically")
+    .replace("2. What is the other named", "2. What is the other named [[Heerfordt syndrome]]");
+  const r = parseQuizNote(text, { path: "x.md" });
+  const targets = r.questions[0].refs.map((x) => x.target);
+  assert.ok(targets.includes("Granuloma Types"), "link in the Trace");
+  assert.ok(targets.includes("Tuberculosis"), "link in a distractor bullet");
+  assert.ok(targets.includes("Heerfordt syndrome"), "link in the Look back list");
+  assert.ok(targets.includes("Sarcoidosis, ILD, and Pneumoconiosis"), "link on the Links line");
+  assert.equal(new Set(targets).size, targets.length, "no duplicates");
+  assert.equal(r.questions[0].refs.find((x) => x.target === "Granuloma Types").subpath, "Noncaseating");
+});
+
+test("Exam 3 layout: a real answer block (PMR) with commas and dashes in titles and a Links line of three notes", () => {
+  const text = `## Questions
+
+4. A 68-year-old woman has bilateral shoulder and hip-girdle pain and morning stiffness, with an ESR of 95 and a normal CK. Which diagnosis is most likely?
+
+- A. Dermatomyositis
+- B. Fibromyalgia
+- C. Polymyalgia rheumatica
+- D. Giant cell arteritis
+- E. Polymyositis
+
+## Answer Key
+
+### 4. Correct: C — Polymyalgia rheumatica, given the absence of true weakness and normal CK
+
+**Trace:** *"PMR… no true weakness of the proximal arm/leg muscles; what looks like limited range of motion is driven by pain, not by myopathy. This is the key discriminator from an inflammatory myositis."* Normal CK and the absence of headache/visual symptoms also argue against GCA and against an inflammatory myopathy.
+
+**Why the distractors fail:**
+
+- A. Dermatomyositis would show elevated CK and typically a rash (Gottron's/heliotrope) — neither is present, and CK is explicitly normal here.
+- B. Fibromyalgia is a reasonable mimic but is characterized by tender points and chronic widespread pain rather than this specific shoulder/hip-girdle pattern with a markedly elevated ESR (95) — PMR's ESR elevation is a defining lab feature fibromyalgia doesn't share.
+- D. GCA requires its own findings (headache, jaw claudication, vision changes) to diagnose — none are present in this stem, even though GCA/PMR overlap.
+- E. Polymyositis would show elevated CK and endomysial CD8+ infiltrate on biopsy — the normal CK and absent true weakness argue against it.
+
+**Look back:**
+
+1. What percentage of PMR patients go on to develop GCA?
+2. What muscle enzyme pattern would instead point toward an inflammatory myopathy in this same patient?
+3. What distinguishes fibromyalgia's presentation from PMR's, even though both can cause widespread aching?
+
+**Links:** [[Large and Medium Vessel Vasculitis — GCA, PMR, Takayasu, PAN, and Buerger Disease]] · [[Fibromyalgia]] · [[Inflammatory Myositis — Dermatomyositis, Polymyositis, and Inclusion Body Myositis]]
+`;
+  const r = parseQuizNote(text, { path: "x.md" });
+  assert.equal(r.questions.length, 1);
+  assert.deepEqual(r.warnings, []);
+  const q = r.questions[0];
+  assert.equal(q.type, "mcq");
+  assert.equal(q.correct, "C");
+  assert.equal(q.answer, "Polymyalgia rheumatica");
+  assert.equal(q.parts.title, "Polymyalgia rheumatica, given the absence of true weakness and normal CK");
+  assert.deepEqual(Object.keys(q.parts.distractors), ["A", "B", "D", "E"]);
+  assert.match(q.parts.distractors.B, /PMR's ESR elevation is a defining lab feature/);
+  assert.equal(q.lookBack.length, 3);
+  assert.deepEqual(q.refs.map((r) => r.target), [
+    "Large and Medium Vessel Vasculitis — GCA, PMR, Takayasu, PAN, and Buerger Disease",
+    "Fibromyalgia",
+    "Inflammatory Myositis — Dermatomyositis, Polymyositis, and Inclusion Body Myositis",
+  ]);
+});
+
 test("Exam 3 layout: also works with bold-only answer headings and a numbered key section name", () => {
   const text = fixture("exam3-heading-key.md").replace(/^### (\d+)\. Correct: (\w) — (.*)$/gm, "#### **$1.** Correct: **$2** — $3").replace("## Answer Key", "## Answers");
   const r = parseQuizNote(text, { path: "x.md" });
