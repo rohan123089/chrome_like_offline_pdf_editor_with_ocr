@@ -113,6 +113,23 @@ for (const [label, text] of [
   });
 }
 
+test("Set 3: bold labels, bold numbering and bullet-style key/look-back give the same result", () => {
+  const plain = parseQuizNote(fixture("set3-practice.md"), { path: "a.md" });
+  const bolded = fixture("set3-practice.md")
+    .replace(/^(\d+)\. ([A-E])\. (Stem:)/gm, "**$1. $2.** $3")
+    .replace(/\b(Stem|Answer|Distractors|Background|Source flag):/g, "**$1:**")
+    .replace(/^Answer key:/m, "**Answer key:**")
+    .replace(/^\* (Q\d+:)/gm, "- **$1**")
+    .replace(/^(\d+)\. (Two immature|A mature)/gm, "**$1.** $2");
+  const b = parseQuizNote(bolded, { path: "a.md" });
+  assert.equal(b.questions.length, 10);
+  assert.deepEqual(b.questions.map((q) => q.correct), plain.questions.map((q) => q.correct));
+  assert.equal(b.questions[0].parts.stem, plain.questions[0].parts.stem);
+  assert.deepEqual(Object.keys(b.questions[0].parts.distractors), ["A", "C", "D", "E"]);
+  assert.deepEqual(b.questions.map((q) => q.refs.map((r) => r.target)), plain.questions.map((q) => q.refs.map((r) => r.target)));
+  assert.equal(b.questions[1].lookBack.length, 3);
+});
+
 test("Set 3: a resolver that knows the vault titles beats the heuristic", () => {
   const known = new Set(["Celiac Disease, Lost Regulation and Sex Bias", "Tolerance — Central, Peripheral, Regulatory Cells"]);
   const r = parseQuizNote(fixture("set3-practice.md"), { path: "x.md", isKnownTitle: (t) => known.has(t) });

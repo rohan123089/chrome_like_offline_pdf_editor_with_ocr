@@ -245,7 +245,10 @@ const PART_LABELS = /(?:^|\s)(Stem|Answer|Distractors?|Background|Source flag|So
 
 /** Splits "Stem: … Answer: … Distractors: A: … C: … Source flag: …" into labelled parts. */
 export function splitExplanation(text) {
-  const src = oneLine(text);
+  // Labels may be written bold (`**Stem:** …`); the labels are structure, so drop their markup.
+  const src = oneLine(text)
+    .replace(/(?:\*\*|__)\s*(Stem|Answer|Distractors?|Background|Source flag|Source|Explanation|Rationale|Why|Note)\s*:?\s*(?:\*\*|__)\s*:?\s*/g, "$1: ")
+    .replace(/^(?:\*\*|__)\s*/, "");
   const parts = { lead: "", stem: "", answer: "", distractors: {}, background: "", sourceFlag: "", other: "" };
   const hits = [...src.matchAll(PART_LABELS)];
   if (!hits.length) {
