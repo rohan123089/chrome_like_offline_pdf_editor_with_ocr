@@ -294,3 +294,8 @@ body.dark .noteCmHost .cm-link-text,body.dark .noteCmHost .cm-url,body.dark .not
   .noteOutline{display:none}
   .noteArticle{padding:20px 18px 48px}
 }
+.noteCmHost .cm-img{position:relative;display:inline-block;max-width:100%}
+.noteCmHost .cm-img img{cursor:grab;max-width:100%;height:auto}
+.noteCmHost .cm-img-selected{outline:2px solid var(--color-accent-600);outline-offset:2px}
+.noteCmHost .cm-img-handle{display:none;position:absolute;right:-6px;bottom:-6px;width:12px;height:12px;border-radius:3px;background:var(--color-accent-600);border:2px solid #fff;cursor:nwse-resize;z-index:2}
+.noteCmHost .cm-img-selected .cm-img-handle{display:block}
