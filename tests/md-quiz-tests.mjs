@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { describeParse, findRefs, hashKey, parseKeyPairs, parseQuizNote, resolveTitleList, splitExplanation, splitTitleList } from "../js/core/mdQuiz.js";
+import { describeParse, findRefs, hashKey, parseKeyPairs, parseQuizNote, resolveTitleList, splitExplanation, splitInlineChoices, splitTitleList } from "../js/core/mdQuiz.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixture = (name) => fs.readFileSync(path.join(here, "fixtures", "quiz", name), "utf8");
@@ -163,6 +163,54 @@ test("Exam 3 layout: also works with bold-only answer headings and a numbered ke
   const r = parseQuizNote(text, { path: "x.md" });
   assert.deepEqual(r.questions.map((q) => q.correct), ["B", "D", "C"]);
   assert.equal(r.questions[1].lookBack.length, 2);
+});
+
+test("choices that run together in one paragraph are split into options", () => {
+  const r = parseQuizNote(`## Questions
+
+**6.** A woman has a rash. Which finding would make dermatomyositis more likely than her current presentation?
+
+A. Gottron's papules over the MCP/PIP joints and a heliotrope rash B. Oral ulcers and photosensitivity
+C. A rash sparing the nasolabial folds
+D. A nonerosive, symmetric polyarthritis
+E. Positive ANA
+
+---
+
+**7.** A 55-year-old healthcare worker has 6 weeks of cough and an apical cavitary lesion on chest imaging. Which is the most appropriate next diagnostic step?
+
+A. Reassurance, since cough under 8 weeks does not meet the red-flag threshold B. Sputum AFB smear and culture, given the pattern points to active tuberculosis C. Empiric azithromycin for presumed atypical pneumonia D. Methacholine challenge test for asthma
+E. Observation with repeat imaging in 3 months
+
+---
+
+**8.** A patient with COPD has a baseline ABG of pH 7.36, pCO2 58, HCO3 31. Now pH 7.28, pCO2 68, HCO3 32. Which best characterizes the change?
+
+A. A new, isolated metabolic acidosis superimposed on his baseline B. Simple chronic respiratory acidosis, fully compensated C. Respiratory alkalosis with inadequate compensation D. Acute-on-chronic respiratory acidosis, with the acute component likely driven by the new pneumonia E. A laboratory error, since COPD patients cannot develop superimposed acute illness
+
+## Answer Key
+Answer key: 6 A · 7 B · 8 D
+`);
+  assert.equal(r.questions.length, 3);
+  assert.deepEqual(r.questions.map((q) => q.choices.length), [5, 5, 5]);
+  assert.deepEqual(r.questions.map((q) => q.type), ["mcq", "mcq", "mcq"]);
+  assert.deepEqual(r.questions.map((q) => q.correct), ["A", "B", "D"]);
+  assert.equal(r.questions[0].choices[0], "Gottron's papules over the MCP/PIP joints and a heliotrope rash");
+  assert.equal(r.questions[0].choices[1], "Oral ulcers and photosensitivity");
+  assert.equal(r.questions[1].choices[1], "Sputum AFB smear and culture, given the pattern points to active tuberculosis");
+  assert.equal(r.questions[2].choices[4], "A laboratory error, since COPD patients cannot develop superimposed acute illness".replace(/^A /, "A "));
+  assert.match(r.questions[0].prompt, /dermatomyositis more likely than her current presentation\?$/);
+  assert.doesNotMatch(r.questions[2].prompt, /A new, isolated/);
+  assert.ok(r.questions.every((q) => !/---/.test(q.prompt + q.choices.join(" "))), "horizontal rules between questions are not part of them");
+});
+
+test("splitInlineChoices ignores a stem's own 'A.' and needs letters in order", () => {
+  const r = splitInlineChoices("Which vitamin A. deficiency sign is typical? A. Night blindness B. Scurvy C. Rickets");
+  assert.equal(r.stem, "Which vitamin A. deficiency sign is typical?");
+  assert.deepEqual(r.choices.map((c) => c.text), ["Night blindness", "Scurvy", "Rickets"]);
+  assert.equal(splitInlineChoices("Plain stem with no options."), null);
+  assert.equal(splitInlineChoices("Only one: A. thing"), null);
+  assert.equal(splitInlineChoices("B. first C. second"), null);
 });
 
 test("Set 3: a resolver that knows the vault titles beats the heuristic", () => {

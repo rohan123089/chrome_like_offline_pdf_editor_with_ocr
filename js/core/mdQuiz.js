@@ -426,6 +426,36 @@ function headingEntries(lines, isKnownTitle = null) {
   return out.size ? out : null;
 }
 
+// ---------- choices written inside one paragraph ----------
+
+/**
+ * "…which is best? A. First B. Second C. Third" → the stem and its choices. Used when the choices
+ * aren't on their own lines. Needs letters in order starting at A (so "vitamin A." in a stem is
+ * ignored unless B, C… follow it), uppercase, each followed by "." or ")" and a space.
+ * @returns {{ stem: string, choices: Array<{ letter: string, text: string }> }|null}
+ */
+export function splitInlineChoices(text) {
+  const src = String(text || "");
+  const marks = [...src.matchAll(/(?:^|\s)\(?([A-H])[.)]\s+(?=\S)/g)].map((m) => ({ letter: m[1], at: m.index, end: m.index + m[0].length, lead: m[0].length - m[0].trimStart().length }));
+  // The last "A." that is followed by B, C, … in order is where the choices begin.
+  for (let a = marks.length - 1; a >= 0; a--) {
+    if (marks[a].letter !== "A") continue;
+    const run = [marks[a]];
+    for (let i = a + 1; i < marks.length; i++) {
+      const want = LETTERS[LETTERS.indexOf(run[run.length - 1].letter) + 1];
+      if (marks[i].letter === want) run.push(marks[i]);
+    }
+    if (run.length < 2) continue;
+    const choices = run.map((m, i) => {
+      const stop = i + 1 < run.length ? run[i + 1].at : src.length;
+      return { letter: m.letter, text: src.slice(m.end, stop).replace(/\s+/g, " ").trim() };
+    });
+    if (choices.some((c) => !c.text)) continue;
+    return { stem: src.slice(0, run[0].at).replace(/\s+/g, " ").trim(), choices };
+  }
+  return null;
+}
+
 // ---------- question blocks ----------
 
 function newBlock(label, n, stem, line, group) {
@@ -493,6 +523,7 @@ function collectBlocks(lines, group) {
       continue;
     }
     if (!cur) continue;
+    if (SEPARATOR_RE.test(t)) continue; // a horizontal rule between questions
     cur.raw.push(t);
     if (!trimmed) {
       if (cur.mode === "stem" && cur.stem.length && cur.choices.length) cur.mode = "afterChoices";
@@ -710,6 +741,17 @@ export function parseQuizNote(text, { path = "", name = "", isKnownTitle = null 
   for (const b of blocks) {
     let stem = oneLine(b.stem.join(" "));
     if (!stem) continue;
+    // Choices that share a paragraph ("A. … B. … C. …"), with or without a first one on its own line.
+    let blockChoices = b.choices;
+    {
+      const joined = blockChoices.length ? blockChoices.map((c) => `${c.letter}. ${c.text}`).join(" ") : stem;
+      const inline = splitInlineChoices(joined);
+      if (inline && inline.choices.length > blockChoices.length) {
+        if (!blockChoices.length) stem = inline.stem;
+        blockChoices = inline.choices;
+      }
+      if (!stem) continue;
+    }
     const entry = answerEntries.get(b.n);
     const flat = entry && !entry.structured ? leadLetter(entry.text) : { letter: null, rest: "" };
     const entryLetter = entry?.structured ? entry.letter : flat.letter;
@@ -718,7 +760,7 @@ export function parseQuizNote(text, { path = "", name = "", isKnownTitle = null 
     const inlineText = oneLine(b.answerLines.join(" "));
     const explainText = oneLine(b.explainLines.join(" "));
     let correct = keyMap.get(b.n) || entryLetter || b.inlineLetter || null;
-    const choices = b.choices.map((c) => ({ ...c }));
+    const choices = blockChoices.map((c) => ({ ...c }));
     const isTF = choices.length === 2 && choices.every((c) => c.tf || /^(true|false)$/i.test(c.text));
     let type = "short";
     if (isTF) {
