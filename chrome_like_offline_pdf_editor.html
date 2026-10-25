@@ -1545,8 +1545,8 @@ body.homeQLOpen{overflow:hidden}
 body.study-open #workspace{grid-template-columns:minmax(0,auto) 1fr minmax(0,auto)}
 body.study-open.sidebar-collapsed #workspace{grid-template-columns:0fr 1fr minmax(0,auto)}
 body.study-open.sidebar-collapsed #studyPanel{margin-left:14px}
-body.study-open.libraryHome:not(.note-doc-open) #workspace{grid-template-columns:1fr}
-body.study-open.libraryHome.note-doc-open #workspace,body.study-open.libraryHome.note-doc-open.sidebar-collapsed #workspace{grid-template-columns:minmax(0,1fr) minmax(0,auto)}
+/* Home has no pages sidebar: the page (or note) and the Study panel are the only two columns. */
+body.study-open.libraryHome:not(.side-open) #workspace{grid-template-columns:minmax(0,1fr) minmax(0,auto)}
 body.narrow-ui.study-open #workspace,body.tablet-ui.study-open #workspace{grid-template-columns:1fr}
 body.narrow-ui #studyPanel,body.tablet-ui #studyPanel{
   position:fixed;left:0;right:0;bottom:0;width:auto;height:min(60vh,560px);z-index:48;margin:0;
