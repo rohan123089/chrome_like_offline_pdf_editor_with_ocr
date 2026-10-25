@@ -36,6 +36,7 @@ const NODE_SUITES = [
   { name: "md-editor", file: "tests/md-editor-tests.mjs" },
   { name: "ai-paragraphs", file: "tests/ai-paragraphs-tests.mjs" },
   { name: "note-files", file: "tests/note-files-tests.mjs" },
+  { name: "note-home-layout", file: "tests/note-home-layout-tests.mjs" },
   { name: "split-view", file: "tests/split-view-tests.mjs" },
   { name: "find-text", file: "tests/find-text-tests.mjs" },
   { name: "tool-prefs", file: "tests/tool-prefs-tests.mjs" },
