@@ -263,7 +263,7 @@ export async function collect({ sources, env, deckQuestions = () => [], progress
     report.count += parsed.questions.length;
     report.kind = report.kind || parsed.kind;
     report.warnings.push(...parsed.warnings.map((w) => `${note.name}: ${w}`));
-    report.notes.push({ name: note.name, title: note.title, count: parsed.questions.length, description: describeParse(parsed), related: parsed.related });
+    report.notes.push({ name: note.name, title: note.title, count: parsed.questions.length, description: describeParse(parsed), related: parsed.related, profile: parsed.profile || null });
     for (const q of parsed.questions) pool.push(toCard(q, { source, note, ord: (ord += 1), progress }));
   };
 

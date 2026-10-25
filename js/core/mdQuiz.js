@@ -251,16 +251,45 @@ export function parseKeyPairs(text) {
   return map;
 }
 
-const PART_LABELS = /(?:^|\s)(Stem|Answer|Distractors?|Background|Source flag|Source|Explanation|Rationale|Why|Note)\s*:\s+/g;
+const BASE_LABELS = ["Stem", "Answer", "Distractors?", "Background", "Source flag", "Source", "Explanation", "Rationale", "Why", "Note"];
+const BASE_LABEL_NAMES = new Set(["stem", "answer", "distractor", "distractors", "background", "source flag", "source", "explanation", "rationale", "why", "note"]);
+const escapeRe = (t) => String(t).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+function labelRegex(extra = []) {
+  return new RegExp(`(?:^|\\s)(${[...BASE_LABELS, ...extra.map(escapeRe)].join("|")})\\s*:\\s+`, "g");
+}
+
+/**
+ * Labels this note uses in every (or most) explanations without being on the usual list
+ * ("Mnemonic: …", "Common mistake: …"), found by counting capitalised "Label:" openings per entry.
+ */
+export function learnLabels(texts) {
+  const entries = texts.filter(Boolean);
+  if (entries.length < 2) return [];
+  const counts = new Map();
+  for (const t of entries) {
+    const seen = new Set();
+    const src = oneLine(t).replace(/\*\*|__/g, "");
+    for (const m of src.matchAll(/(?:^|[.!?)"”]\s+)([A-Z][A-Za-z'’/-]*(?:\s[A-Za-z'’/-]+){0,3}):\s+(?=\S)/g)) {
+      const label = m[1].trim();
+      if (label.length < 3 || label.length > 32 || BASE_LABEL_NAMES.has(label.toLowerCase())) continue;
+      seen.add(label);
+    }
+    for (const l of seen) counts.set(l, (counts.get(l) || 0) + 1);
+  }
+  const need = Math.max(2, Math.ceil(entries.length * 0.5));
+  return [...counts].filter(([, n]) => n >= need).map(([l]) => l);
+}
 
 /** Splits "Stem: … Answer: … Distractors: A: … C: … Source flag: …" into labelled parts. */
-export function splitExplanation(text) {
+export function splitExplanation(text, extraLabels = []) {
   // Labels may be written bold (`**Stem:** …`); the labels are structure, so drop their markup.
+  const names = [...BASE_LABELS, ...extraLabels.map(escapeRe)].join("|");
   const src = oneLine(text)
-    .replace(/(?:\*\*|__)\s*(Stem|Answer|Distractors?|Background|Source flag|Source|Explanation|Rationale|Why|Note)\s*:?\s*(?:\*\*|__)\s*:?\s*/g, "$1: ")
+    .replace(new RegExp(`(?:\\*\\*|__)\\s*(${names})\\s*:?\\s*(?:\\*\\*|__)\\s*:?\\s*`, "g"), "$1: ")
     .replace(/^(?:\*\*|__)\s*/, "");
-  const parts = { lead: "", stem: "", answer: "", distractors: {}, background: "", sourceFlag: "", other: "" };
-  const hits = [...src.matchAll(PART_LABELS)];
+  const parts = { lead: "", title: "", stem: "", answer: "", distractors: {}, background: "", sourceFlag: "", other: "", extra: [] };
+  const hits = [...src.matchAll(labelRegex(extraLabels))];
   if (!hits.length) {
     parts.lead = src;
     return parts;
@@ -276,7 +305,8 @@ export function splitExplanation(text) {
     else if (label.startsWith("distractor")) parts.distractors = splitDistractors(body);
     else if (label === "background") parts.background = body;
     else if (label === "source flag" || label === "source") parts.sourceFlag = body;
-    else parts.other = [parts.other, body].filter(Boolean).join(" ");
+    else if (BASE_LABEL_NAMES.has(label)) parts.other = [parts.other, body].filter(Boolean).join(" ");
+    else parts.extra.push({ label: h[1].trim(), text: body });
   });
   return parts;
 }
@@ -533,7 +563,16 @@ function collectBlocks(lines, group) {
       if (cur.mode === "stem" && cur.stem.length && cur.choices.length) cur.mode = "afterChoices";
       continue;
     }
-    const choice = CHOICE_RE.exec(t);
+    // Choices laid out as a table: | A | text |  or  | A. text |  (header and separator rows are skipped).
+    let choice = CHOICE_RE.exec(t);
+    if (!choice && /^\s*\|/.test(t)) {
+      const cells = t.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+      const lead = /^\(?([A-Ha-h])[.)]?\)?$/.exec(cells[0] || "");
+      const merged = /^\(?([A-Ha-h])[.)]\s+(\S.*)$/.exec(cells[0] || "");
+      if (lead && cells[1]) choice = [t, undefined, lead[1], cells.slice(1).filter(Boolean).join(" — ")];
+      else if (merged) choice = [t, undefined, merged[1], [merged[2], ...cells.slice(1)].filter(Boolean).join(" — ")];
+      else if (cur.mode !== "answer" && cur.mode !== "explain") continue;
+    }
     const ans = INLINE_ANSWER_RE.exec(t) || shortAnswer(t, li);
     const exp = EXPLAIN_RE.exec(t);
     if (ans && cur.mode !== "explain") {
@@ -741,6 +780,9 @@ export function parseQuizNote(text, { path = "", name = "", isKnownTitle = null 
   const lookBack = new Map();
   for (const s of ofKind("lookback")) for (const [n, v] of parseLookBack(s.lines)) lookBack.set(n, v);
 
+  // Labels this note repeats in its explanations beyond the usual ones become their own sections.
+  const learned = learnLabels([...answerEntries.values()].filter((e) => !e.structured).map((e) => leadLetter(e.text).rest));
+
   const seenKeys = new Set();
   for (const b of blocks) {
     let stem = oneLine(b.stem.join(" "));
@@ -760,7 +802,7 @@ export function parseQuizNote(text, { path = "", name = "", isKnownTitle = null 
     const flat = entry && !entry.structured ? leadLetter(entry.text) : { letter: null, rest: "" };
     const entryLetter = entry?.structured ? entry.letter : flat.letter;
     const rest = flat.rest;
-    const parts = entry?.structured ? entry.parts : entry ? splitExplanation(rest) : null;
+    const parts = entry?.structured ? entry.parts : entry ? splitExplanation(rest, learned) : null;
     const inlineText = oneLine(b.answerLines.join(" "));
     const explainText = oneLine(b.explainLines.join(" "));
     let correct = keyMap.get(b.n) || entryLetter || b.inlineLetter || null;
@@ -868,7 +910,47 @@ export function parseQuizNote(text, { path = "", name = "", isKnownTitle = null 
 
   let kind = "none";
   if (questions.length) kind = sawJourney && journeyCount ? "journey" : questions.some((q) => q.kind === "practice") ? "practice" : "cards";
-  return { kind, title: oneLine(title), order, preamble: oneLine(preamble).slice(0, 1200), questions, related: dedupeRefs(related), warnings };
+  return { kind, title: oneLine(title), order, preamble: oneLine(preamble).slice(0, 1200), questions, related: dedupeRefs(related), warnings, profile: profileOf(questions, kind) };
+}
+
+/**
+ * What the reader found, for the status line: how many questions have choices, answers, explanations,
+ * look-back prompts and links, and which ones are missing something that their kind normally has.
+ */
+export function profileOf(questions, kind = "practice") {
+  const list = questions || [];
+  const hasAnswer = (q) => Boolean(q.correct || (q.answer && q.answer.trim()));
+  const mcqLike = list.filter((q) => q.type === "mcq" || q.type === "truefalse" || /^- [A-H]\. /m.test(q.prompt || ""));
+  const out = {
+    kind,
+    total: list.length,
+    // Choices that were found but couldn't be scored (no answer) stay listed in the question text.
+    withChoices: list.filter((q) => (q.choices || []).length >= 2 || /^- [A-H]\. /m.test(q.prompt || "")).length,
+    answered: list.filter(hasAnswer).length,
+    explained: list.filter((q) => q.explanation || q.parts).length,
+    lookBack: list.filter((q) => (q.lookBack || []).length).length,
+    links: list.reduce((n, q) => n + (q.refs || []).filter((r) => r.kind !== "url").length, 0),
+    missingAnswers: list.filter((q) => !hasAnswer(q) || (q.type === "short" && /^- [A-H]\. /m.test(q.prompt || ""))).map((q) => q.label),
+    // A question that looks like multiple choice but came out without choices (or the reverse) was probably misread.
+    oddChoices: list.filter((q) => q.kind === "practice" && q.type === "short" && !(q.choices || []).length && mcqLike.includes(q)).map((q) => q.label),
+  };
+  out.problems = [];
+  if (!out.total) out.problems.push("no questions found");
+  if (out.missingAnswers.length) out.problems.push(`no answer for ${out.missingAnswers.slice(0, 4).join(", ")}${out.missingAnswers.length > 4 ? ` and ${out.missingAnswers.length - 4} more` : ""}`);
+  return out;
+}
+
+/** The detection line: "10 questions · choices, answers, explanations, look back, 24 links". */
+export function describeProfile(p) {
+  if (!p || !p.total) return "";
+  const bits = [];
+  const part = (n, what) => (n === p.total ? what : n ? `${what} (${n}/${p.total})` : "");
+  if (p.withChoices) bits.push(part(p.withChoices, "choices"));
+  bits.push(part(p.answered, "answers") || "no answers");
+  if (p.explained) bits.push(part(p.explained, "explanations"));
+  if (p.lookBack) bits.push(part(p.lookBack, "look back"));
+  if (p.links) bits.push(`${p.links} link${p.links === 1 ? "" : "s"}`);
+  return `${p.total} question${p.total === 1 ? "" : "s"} · ${bits.filter(Boolean).join(", ")}`;
 }
 
 function dedupeRefs(refs) {

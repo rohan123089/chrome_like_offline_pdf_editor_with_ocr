@@ -6,6 +6,7 @@
  */
 
 import { orderLabel, statusOf } from "./core/studyDeck.js";
+import { describeProfile } from "./core/mdQuiz.js";
 import { enhanceObsidian, renderObsidianHtml } from "./core/obsidianMarkdown.js";
 import {
   collect,
@@ -189,6 +190,22 @@ export function createQuizPanel(deps) {
 
   // ---------- rendering ----------
 
+  /** What the reader found across the notes in use: counts when all is well, the gaps when not. */
+  function healthLine(errors = []) {
+    const notes = reports.filter((r) => r.source.enabled).flatMap((r) => r.notes || []).filter((n) => n.profile);
+    if (!notes.length) return { short: errors.length ? `⚠ ${errors[0]}` : "", full: errors.join("\n"), ok: false };
+    const sum = (k) => notes.reduce((n, x) => n + (x.profile[k] || 0), 0);
+    const merged = { total: sum("total"), withChoices: sum("withChoices"), answered: sum("answered"), explained: sum("explained"), lookBack: sum("lookBack"), links: sum("links") };
+    const problems = notes
+      .filter((n) => n.profile.problems.length)
+      .map((n) => `${notes.length > 1 ? `${n.title || n.name}: ` : ""}${n.profile.problems.join("; ")}`);
+    const lines = notes.map((n) => `${n.title || n.name}\n  ${describeProfile(n.profile)}${n.profile.problems.length ? `\n  ⚠ ${n.profile.problems.join("; ")}` : ""}`);
+    const detail = [...errors.map((e) => `⚠ ${e}`), ...lines, ...reports.flatMap((r) => r.warnings).filter(Boolean)].join("\n");
+    if (errors.length) return { short: `⚠ ${errors[0]}`, full: detail, ok: false };
+    if (problems.length) return { short: `⚠ ${merged.total} question${merged.total === 1 ? "" : "s"} · ${problems[0]}`, full: detail, ok: false };
+    return { short: `✓ ${describeProfile(merged)}`, full: detail, ok: true };
+  }
+
   function renderSources() {
     const chips = $("quizChips");
     if (!chips) return;
@@ -240,17 +257,17 @@ export function createQuizPanel(deps) {
       if (!r.source.enabled) continue;
       if (r.error) msgs.push(`${r.source.kind === "current" ? "Current screen" : r.source.label}: ${r.error}`);
     }
-    const warn = reports.flatMap((r) => r.warnings).filter(Boolean);
     const msg = $("quizSourcesMsg");
     if (msg) {
-      // One short line; click it to read the details.
-      const short = msgs.length ? `⚠ ${msgs[0]}` : warn.length ? `⚠ ${warn.length} question${warn.length === 1 ? "" : "s"} may be read wrongly. Click for details.` : "";
-      const full = msgs.length ? msgs.join("\n") : warn.join("\n");
+      // One line saying what was found in the notes; click it for the per-note breakdown.
+      const { short, full, ok } = healthLine(msgs);
       msg.hidden = !short;
+      msg.classList.remove("open");
+      msg.classList.toggle("ok", ok);
       msg.dataset.short = short;
       msg.dataset.full = full;
-      msg.textContent = msg.classList.contains("open") ? `⚠ ${full}` : short;
-      msg.title = full;
+      msg.textContent = short;
+      msg.title = "Click for details";
     }
   }
 
@@ -629,7 +646,7 @@ export function createQuizPanel(deps) {
     $("quizSourcesMsg")?.addEventListener("click", (e) => {
       const m = e.currentTarget;
       m.classList.toggle("open");
-      m.textContent = m.classList.contains("open") ? `⚠ ${m.dataset.full}` : m.dataset.short;
+      m.textContent = m.classList.contains("open") ? m.dataset.full : m.dataset.short;
     });
     $("quizReloadBtn")?.addEventListener("click", () => {
       refresh().then(() => status("Read the notes again.")).catch(() => {});

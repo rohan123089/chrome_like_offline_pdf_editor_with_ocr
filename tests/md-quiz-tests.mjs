@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { describeParse, findRefs, hashKey, parseKeyPairs, parseQuizNote, resolveTitleList, splitExplanation, splitInlineChoices, splitTitleList } from "../js/core/mdQuiz.js";
+import { describeParse, describeProfile, findRefs, hashKey, learnLabels, parseKeyPairs, parseQuizNote, resolveTitleList, splitExplanation, splitInlineChoices, splitTitleList } from "../js/core/mdQuiz.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixture = (name) => fs.readFileSync(path.join(here, "fixtures", "quiz", name), "utf8");
@@ -318,6 +318,68 @@ Answer key: 2 D · 3 A · 5 True
   assert.deepEqual(r.questions.map((q) => q.correct), ["B", "D", "A", null, "A"]);
   assert.equal(r.questions[3].answer, "The right coronary artery.");
   assert.equal(r.questions[0].lookBack.length, 1);
+});
+
+test("profile: says what was found, and names the questions that came out without an answer", () => {
+  const good = parseQuizNote(fixture("set3-practice.md"), { path: "a.md" }).profile;
+  assert.deepEqual([good.total, good.withChoices, good.answered, good.explained, good.lookBack], [10, 10, 10, 10, 10]);
+  assert.deepEqual(good.problems, []);
+  assert.equal(describeProfile(good), "10 questions · choices, answers, explanations, look back, 10 links".replace("10 links", `${good.links} links`));
+  const noKey = parseQuizNote("1. First?\nA. Yes\nB. No\n\n2. Second?\nA. Left\nB. Right\nAnswer: B\n\n3. Third?\nA. Up\nB. Down\n", { path: "b.md" }).profile;
+  assert.deepEqual(noKey.missingAnswers, ["Q1", "Q3"]);
+  assert.equal(noKey.problems[0], "no answer for Q1, Q3");
+  assert.equal(describeProfile(noKey), "3 questions · choices, answers (1/3)");
+  const none = parseQuizNote("# Just prose").profile;
+  assert.deepEqual(none.problems, ["no questions found"]);
+  assert.equal(describeProfile(none), "");
+});
+
+test("learned labels: a label this note repeats in its explanations becomes its own section", () => {
+  const text = `## Questions
+
+1. First question?
+A. Yes
+B. No
+
+2. Second question?
+A. Left
+B. Right
+
+3. Third question?
+A. Up
+B. Down
+
+## Answers and breakdown
+
+1. A. Answer: Yes is right. Mnemonic: Y for yes. Pitfall: confusing it with no.
+2. B. Answer: Right is right. Mnemonic: R for right. Pitfall: mixing up sides.
+3. A. Answer: Up is right. Pitfall: reading it upside down.
+`;
+  const r = parseQuizNote(text, { path: "l.md" });
+  assert.deepEqual(r.questions.map((q) => q.correct), ["A", "B", "A"]);
+  assert.deepEqual(r.questions[0].parts.extra.map((x) => x.label), ["Mnemonic", "Pitfall"]);
+  assert.equal(r.questions[0].parts.extra[1].text, "confusing it with no.");
+  assert.deepEqual(r.questions[2].parts.extra.map((x) => x.label), ["Pitfall"]);
+  assert.deepEqual(learnLabels(["Answer: a. Mnemonic: x.", "Answer: b. Mnemonic: y."]), ["Mnemonic"]);
+  assert.deepEqual(learnLabels(["Answer: a. Hint: x.", "Answer: b."]), [], "a label in fewer than half of the entries is just prose");
+});
+
+test("choices laid out as a table", () => {
+  const r = parseQuizNote(`1. Which cells make IL-10?
+
+| Option | Cell |
+|--------|------|
+| A | Tregs and Bregs |
+| B. | Neutrophils |
+| C. Mast cells | |
+
+Answer: A
+`, { path: "t.md" });
+  assert.equal(r.questions.length, 1);
+  assert.equal(r.questions[0].type, "mcq");
+  assert.deepEqual(r.questions[0].choices, ["Tregs and Bregs", "Neutrophils", "Mast cells"]);
+  assert.equal(r.questions[0].correct, "A");
+  assert.doesNotMatch(r.questions[0].prompt, /Option|---/);
 });
 
 test("splitInlineChoices ignores a stem's own 'A.' and needs letters in order", () => {
