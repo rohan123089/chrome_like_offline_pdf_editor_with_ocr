@@ -4,6 +4,23 @@
  *
  * Not wired into the UI. Consumers (Session 2A+): note Word surface, palette
  * "Comfort", later PDF page tint. Fonts resolve through js/core/fonts.js.
+ *
+ * Storage argument (get/set/reset/getAll):
+ *   - `undefined` — use localStorage under STORAGE_KEY + module cache
+ *   - `null` — shared in-memory store for this session (survives across calls
+ *     until clearComfortCache(); never touches localStorage)
+ *   - Storage-like object — read/write that store (no module cache)
+ *
+ * Preset field:
+ *   `preset` is the **last-selected named preset (metadata)**. Passing a named
+ *   preset expands its visuals, then any other fields in the same patch win
+ *   (e.g. dim + pdfTint grey keeps preset "dim"). Field edits that omit
+ *   `preset` flip to "custom" only when looksCustom() detects divergence from
+ *   the named PRESETS visuals.
+ *
+ * Persist failures (quota / missing localStorage / setItem throw) do not throw:
+ * prefs are still returned/applied in memory. Check lastPersistOk() after
+ * setComfort / resetComfort.
  */
 
 import { cssStackFor, getFont, listFonts } from "./fonts.js";
@@ -87,8 +104,14 @@ const PDF_TINTS = new Set([null, "warm", "grey", "dim"]);
 
 const HEX_RE = /^#[0-9a-f]{6}$/i;
 
-/** @type {Map<ComfortSurface, ComfortPrefs>|null} */
+/** @type {Map<ComfortSurface, ComfortPrefs>|null} localStorage-backed cache (storage === undefined) */
 let cache = null;
+
+/** @type {Map<ComfortSurface, ComfortPrefs>|null} session memory when storage === null */
+let memoryOnly = null;
+
+/** Last setComfort/resetComfort persist outcome (true if written or in-memory-only). */
+let lastPersistOkFlag = true;
 
 function defaultStorage() {
   if (typeof globalThis !== "undefined" && globalThis.localStorage) {
@@ -290,8 +313,11 @@ function loadAll(storage) {
 /**
  * @param {Map<ComfortSurface, ComfortPrefs>} map
  * @param {Storage|null|undefined} storage
+ * @returns {boolean}
  */
 function persistAll(map, storage) {
+  // null = in-memory session store; map is already the source of truth.
+  if (storage === null) return true;
   const store = storage === undefined ? defaultStorage() : storage;
   if (!store || typeof store.setItem !== "function") return false;
   const payload = {};
@@ -308,8 +334,13 @@ function persistAll(map, storage) {
 
 /**
  * @param {Storage|null|undefined} [storage]
+ * @returns {Map<ComfortSurface, ComfortPrefs>}
  */
 function ensureCache(storage) {
+  if (storage === null) {
+    if (!memoryOnly) memoryOnly = loadAll(null);
+    return memoryOnly;
+  }
   if (storage !== undefined) {
     return loadAll(storage);
   }
@@ -317,9 +348,15 @@ function ensureCache(storage) {
   return cache;
 }
 
-/** Drop in-memory cache (tests / after external storage writes). */
+/** Drop localStorage cache + null-storage session memory (tests / external writes). */
 export function clearComfortCache() {
   cache = null;
+  memoryOnly = null;
+}
+
+/** Whether the most recent setComfort/resetComfort persist succeeded. */
+export function lastPersistOk() {
+  return lastPersistOkFlag;
 }
 
 /**
@@ -367,7 +404,8 @@ export function setComfort(surface, partial, storage) {
 
   map.set(s, next);
   if (storage === undefined) cache = map;
-  persistAll(map, storage);
+  if (storage === null) memoryOnly = map;
+  lastPersistOkFlag = persistAll(map, storage);
   return { ...next };
 }
 
@@ -400,7 +438,8 @@ export function resetComfort(surface, storage) {
   const next = defaultComfort(s);
   map.set(s, next);
   if (storage === undefined) cache = map;
-  persistAll(map, storage);
+  if (storage === null) memoryOnly = map;
+  lastPersistOkFlag = persistAll(map, storage);
   return { ...next };
 }
 

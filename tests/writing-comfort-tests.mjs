@@ -14,6 +14,7 @@ import {
   getAllComfort,
   getComfort,
   getComfortFont,
+  lastPersistOk,
   listComfortFonts,
   normalizeComfort,
   normalizeHex,
@@ -209,6 +210,40 @@ await test("getAllComfort returns all three surfaces", () => {
   assertEq(Object.keys(all).sort().join(","), "app,note,pdf");
   assertEq(all.app.preset, "dim");
   assertEq(all.note.preset, "standard");
+});
+
+await test("storage null keeps a shared in-memory session store", () => {
+  clearComfortCache();
+  const a = setComfort("note", { preset: "comfort", fontSizePx: 20 }, null);
+  assertEq(a.preset, "comfort");
+  assert(lastPersistOk(), "null storage counts as persisted in-memory");
+  assertEq(getComfort("note", null).fontSizePx, 20);
+  assertEq(getComfort("pdf", null).preset, "standard");
+  setComfort("pdf", { preset: "dim", pdfTint: "grey" }, null);
+  assertEq(getComfort("pdf", null).preset, "dim");
+  assertEq(getComfort("pdf", null).pdfTint, "grey");
+  assertEq(getComfort("note", null).preset, "comfort");
+  // Clearing session memory drops null-store prefs
+  clearComfortCache();
+  assertEq(getComfort("note", null).preset, "standard");
+});
+
+await test("persist failure still returns prefs; lastPersistOk is false", () => {
+  clearComfortCache();
+  const failing = {
+    getItem: () => null,
+    setItem: () => {
+      throw new Error("quota");
+    },
+  };
+  const prefs = setComfort("note", { preset: "dim", fontSizePx: 18 }, failing);
+  assertEq(prefs.preset, "dim");
+  assertEq(prefs.fontSizePx, 18);
+  assertEq(lastPersistOk(), false);
+  // Successful write flips the flag back
+  const okStore = memoryStorage();
+  setComfort("note", { preset: "standard" }, okStore);
+  assert(lastPersistOk());
 });
 
 clearComfortCache();
