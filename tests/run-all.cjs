@@ -69,11 +69,9 @@ const NODE_SUITES = [
   { name: "export-bundle", file: "tests/export-bundle-tests.mjs" },
   { name: "import-bundle", file: "tests/import-bundle-tests.mjs" },
   { name: "fonts", file: "tests/fonts-tests.mjs" },
-<<<<<<< HEAD
-=======
   { name: "tokens-hex-budget", file: "tests/tokens-hex-budget-tests.mjs" },
->>>>>>> session2/2a-tokens-comfort
   { name: "writing-comfort", file: "tests/writing-comfort-tests.mjs" },
+  { name: "vault-write", file: "tests/vault-write-tests.mjs" },
 ];
 
 const SUITES = [

@@ -1,10 +1,11 @@
 /**
  * Agent change journal (Electron-free so tests can run it directly).
- * - `.journal/<device>/<YYYY-MM-DD>.jsonl` in the vault: one JSON line per Agent/MCP apply.
+ * - `.journal/<device>/<YYYY-MM-DD>.jsonl` in the vault: one JSON line per apply (LOCKED path).
  * - `.versions/<vault-relative path>/<UTC>-<batch_id>.md`: the note as it was before an apply,
  *   with frontmatter (path, batch_id, actor, ts). Undo for notes restores from these.
  * - Pending map for dryRun: a planned change waits here (nothing on disk) until it's applied.
- * Only Agent/MCP writes go through here for now; ordinary UI saves are not journaled.
+ * Agent/MCP append via mcpFiles; note editor / Study / recorder append via vaultWrite.cjs
+ * (same createJournal.append — do not invent a second sidecar).
  */
 
 const crypto = require("node:crypto");

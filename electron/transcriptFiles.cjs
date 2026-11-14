@@ -15,6 +15,7 @@ const { app, dialog, ipcMain } = require("electron");
 const { isAllowed, markSelfWrite } = require("./fileSave.cjs");
 const { isWritableText } = require("./textFiles.cjs");
 const { insideHomeRoot } = require("./homeFileOps.cjs");
+const { journalVaultWrite } = require("./vaultWrite.cjs");
 
 const TRANSCRIPT_MAX_BYTES = 2 * 1024 * 1024;
 const AUDIO_CHUNK_MAX_BYTES = 8 * 1024 * 1024;
@@ -113,6 +114,15 @@ async function createTranscript({ notePath = "", pdfPath = "", folderPath = "", 
   const id = crypto.randomUUID();
   sessions.set(id, { path: file, pdfPath: pdfPath ? path.resolve(pdfPath) : "" });
   const st = await fs.promises.stat(file);
+  await journalVaultWrite({
+    absPath: file,
+    before: null,
+    after: text,
+    created: true,
+    client: "recorder",
+    tool: "recorder",
+    op: "create",
+  });
   return { ok: true, id, path: file, name: path.basename(file), mtimeMs: st.mtimeMs };
 }
 
@@ -139,6 +149,7 @@ async function writeTranscript({ id, text } = {}) {
   const s = sessionFor(id);
   if (typeof text !== "string") throw new Error("Missing transcript text.");
   if (Buffer.byteLength(text, "utf8") > TRANSCRIPT_MAX_BYTES) throw new Error("The transcript would be over 2 MB.");
+  const before = await fs.promises.readFile(s.path, "utf8").catch(() => null);
   const tmp = `${s.path}.${process.pid}.${++tmpSeq}.ope-tmp`;
   markSelfWrite(s.path);
   markSelfWrite(tmp);
@@ -151,6 +162,17 @@ async function writeTranscript({ id, text } = {}) {
   }
   markSelfWrite(s.path);
   const st = await fs.promises.stat(s.path);
+  if (before !== text) {
+    await journalVaultWrite({
+      absPath: s.path,
+      before,
+      after: text,
+      created: before == null,
+      client: "recorder",
+      tool: "recorder",
+      op: before == null ? "create" : "edit",
+    });
+  }
   return { ok: true, path: s.path, mtimeMs: st.mtimeMs };
 }
 
@@ -466,6 +488,7 @@ module.exports = {
   registerTranscriptFiles,
   listTranscripts,
   createTranscript,
+  writeTranscript,
   stamp,
   safeName,
   beginPcm,

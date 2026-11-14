@@ -11,6 +11,7 @@ const fs = require("fs");
 const path = require("path");
 const { ipcMain } = require("electron");
 const { markSelfWrite } = require("./fileSave.cjs");
+const { journalVaultWrite } = require("./vaultWrite.cjs");
 
 const TEXT_READ_MAX_BYTES = 2 * 1024 * 1024;
 const writable = new Set();
@@ -52,6 +53,7 @@ async function writeTextFile(filePath, text, expectMtime) {
     const onDisk = current ? current.mtimeMs : 0;
     if (Math.abs(onDisk - Number(expectMtime || 0)) > 1) return { conflict: true, mtimeMs: onDisk };
   }
+  const before = await fs.promises.readFile(file, "utf8").catch(() => null);
   const tmp = `${file}.${process.pid}.ope-tmp`;
   markSelfWrite(file);
   markSelfWrite(tmp);
@@ -64,6 +66,17 @@ async function writeTextFile(filePath, text, expectMtime) {
   }
   markSelfWrite(file);
   const st = await fs.promises.stat(file);
+  if (before !== text) {
+    await journalVaultWrite({
+      absPath: file,
+      before,
+      after: text,
+      created: before == null,
+      client: "app-ui",
+      tool: "note_editor",
+      op: before == null ? "create" : "edit",
+    });
+  }
   return { conflict: false, mtimeMs: st.mtimeMs };
 }
 
