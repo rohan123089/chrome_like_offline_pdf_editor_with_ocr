@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Doc tabs tests</title>
+  <style>
+    body { font: 14px/1.4 system-ui, sans-serif; margin: 24px; }
+    #log { white-space: pre-wrap; }
+    .ok { color: #157a3a; }
+    .fail { color: #b00020; }
+  </style>
+</head>
+<body>
+  <h1>Doc tabs</h1>
+  <p>Overflow → Recent, pinned never collapse, tab keys. Also runnable via <code>node tests/doc-tabs-tests.mjs</code>.</p>
+  <div id="log"></div>
+  <script type="module">
+    import {
+      tabKey,
+      mergeTabs,
+      neighbourAfterClose,
+      planStripTabs,
+      maxSlotsForWidth,
+      createDocTabs,
+    } from "../js/docTabs.js";
+
+    const log = document.getElementById("log");
+    let passed = 0;
+    let failed = 0;
+
+    function assert(cond, msg) {
+      if (!cond) throw new Error(msg || "assertion failed");
+    }
+    function assertEq(a, b, msg) {
+      if (a !== b) throw new Error(`${msg || "assertEq"}: expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`);
+    }
+    function test(name, fn) {
+      try {
+        fn();
+        passed += 1;
+        log.innerHTML += `<div class="ok">✔ ${name}</div>`;
+      } catch (err) {
+        failed += 1;
+        log.innerHTML += `<div class="fail">✖ ${name}: ${err.message || err}</div>`;
+      }
+    }
+
+    test("tabKey prefers path", () => {
+      assertEq(tabKey({ sourcePath: "C:/A.pdf", docId: "d1" }), "path:c:\\a.pdf");
+    });
+
+    test("mergeTabs prefers open copy", () => {
+      const merged = mergeTabs([{ key: "path:a", name: "Live" }], [{ key: "path:a", name: "Saved" }, { key: "path:b", name: "B" }]);
+      assertEq(merged.find((t) => t.key === "path:a").name, "Live");
+      assertEq(merged.length, 2);
+    });
+
+    test("neighbourAfterClose", () => {
+      assertEq(neighbourAfterClose([{ id: "a" }, { id: "b" }], 0).id, "b");
+    });
+
+    test("overflow only when full; pinned never collapse", () => {
+      const tabs = [
+        { id: "pin", pinned: true },
+        { id: "shown", pinned: false },
+        { id: "x", pinned: false },
+        { id: "y", pinned: false },
+      ];
+      const { visible, overflow } = planStripTabs(tabs, { shownId: "shown", maxSlots: 2 });
+      assert(visible.some((t) => t.id === "pin"));
+      assert(visible.some((t) => t.id === "shown"));
+      assert(overflow.every((t) => !t.pinned));
+    });
+
+    test("maxSlotsForWidth", () => {
+      assertEq(maxSlotsForWidth(800, 3, { tabPx: 148, recentPx: 78 }), 3);
+      assert(maxSlotsForWidth(300, 5, { tabPx: 148, recentPx: 78 }) < 5);
+    });
+
+    async function testAsync(name, fn) {
+      try {
+        await fn();
+        passed += 1;
+        log.innerHTML += `<div class="ok">✔ ${name}</div>`;
+      } catch (err) {
+        failed += 1;
+        log.innerHTML += `<div class="fail">✖ ${name}: ${err.message || err}</div>`;
+      }
+    }
+
+    await testAsync("createDocTabs dirty + pin + closed → onClosed", async () => {
+      const bar = document.createElement("div");
+      document.body.append(bar);
+      const closed = [];
+      let cur = {
+        name: "A.pdf",
+        sourcePath: "C:\\A.pdf",
+        docId: "doc-a",
+        hasFile: true,
+        dirty: true,
+        page: 1,
+        zoom: 1,
+        fitMode: "width",
+      };
+      const tabs = createDocTabs({
+        bar,
+        current: () => cur,
+        snapshotBytes: async () => new Uint8Array([1]),
+        openTab: async (tab) => {
+          cur = {
+            name: tab.name,
+            sourcePath: tab.sourcePath,
+            docId: tab.docId,
+            hasFile: true,
+            dirty: Boolean(tab.dirty),
+            page: 1,
+            zoom: 1,
+            fitMode: "width",
+          };
+          tabs.noteOpened(cur);
+          return { opened: true };
+        },
+        showActive: () => {},
+        closeDocument: async () => {
+          cur = null;
+        },
+        flush: async () => ({ ok: true }),
+        status: () => {},
+        confirm: () => true,
+        storage: {
+          _d: {},
+          getItem(k) {
+            return this._d[k] || null;
+          },
+          setItem(k, v) {
+            this._d[k] = v;
+          },
+        },
+        onClosed: (t) => closed.push(t.name),
+        listHomeRecent: () => [],
+      });
+      tabs.noteOpened({ name: "A.pdf", sourcePath: "C:\\A.pdf", docId: "doc-a", dirty: true });
+      tabs.setDirty(true);
+      await tabs.noteLeaving();
+      cur = {
+        name: "B.pdf",
+        sourcePath: "C:\\B.pdf",
+        docId: "doc-b",
+        hasFile: true,
+        dirty: false,
+        page: 1,
+        zoom: 1,
+        fitMode: "width",
+      };
+      tabs.noteOpened(cur);
+      assert(tabs.count >= 2, "two tabs");
+      const a = tabs.findByKey(tabKey({ sourcePath: "C:\\A.pdf" }));
+      assert(a, "find A");
+      assert(a.dirty, "A kept dirty after leave");
+      tabs.setPinned(a.id, true);
+      assert(tabs.get(a.id).pinned, "pinned");
+      await tabs.close(a.id);
+      assert(closed.includes("A.pdf"), "closed lands in onClosed");
+      bar.remove();
+    });
+
+    log.innerHTML += `<p><b>${passed} passed, ${failed} failed</b></p>`;
+    const total = passed + failed;
+    window.__TEST_REPORT__ = {
+      suite: "doc-tabs-html",
+      ok: failed === 0,
+      passed,
+      failed,
+      total,
+      results: [],
+    };
+  </script>
+</body>
+</html>
