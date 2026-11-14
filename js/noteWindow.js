@@ -9,8 +9,18 @@ import { createNoteView, showSaveState, wireNoteHeader } from "./noteView.js";
 import { createFindBar } from "./find/findBar.js";
 import { setBuiltinProvider } from "./core/ai.js";
 import { builtinProvider, builtinSupported } from "./core/aiEngines/builtin.js";
+import { STORAGE_KEY, applyComfortCssVars, getComfort } from "./core/writingComfort.js";
 
 setBuiltinProvider(builtinSupported() ? builtinProvider : null);
+
+/** Apply note-surface Comfort prefs when the main window already saved them. */
+try {
+  if (globalThis.localStorage?.getItem(STORAGE_KEY)) {
+    applyComfortCssVars(document.documentElement, getComfort("note"));
+  }
+} catch {
+  /* private mode */
+}
 
 const api = window.electronAPI || {};
 const params = new URLSearchParams(location.search);

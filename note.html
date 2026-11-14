@@ -5,7 +5,9 @@
 <title>Note</title>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <link rel="icon" href="icons/favicon.ico" sizes="any" />
+<link rel="stylesheet" href="tokens.css" />
 <link rel="stylesheet" href="theme.css" />
+<link rel="stylesheet" href="fonts.css" />
 <link rel="stylesheet" href="note.css" />
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Caprasimo&family=Figtree:wght@400;600;700&display=swap');
@@ -21,14 +23,14 @@ body{display:grid;grid-template-rows:auto 1fr}
 #noteBar .noteIconBtn{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:32px;height:30px;padding:0 8px}
 #noteBar .noteIconBtn[hidden]{display:none}
 #noteHost{min-height:0;overflow:hidden}
-.noteRecState{display:inline-flex;align-items:center;gap:6px;font:600 12.5px var(--font-body);font-variant-numeric:tabular-nums;padding:4px 8px;border-radius:999px;background:color-mix(in srgb,#dc2626 12%,transparent)}
+.noteRecState{display:inline-flex;align-items:center;gap:6px;font:600 12.5px var(--font-body);font-variant-numeric:tabular-nums;padding:4px 8px;border-radius:999px;background:color-mix(in srgb,var(--color-red-600) 12%,transparent)}
 .noteRecState[hidden]{display:none}
-.noteRecDot{width:9px;height:9px;border-radius:50%;background:#dc2626;animation:noteRecPulse 1.4s ease-in-out infinite}
+.noteRecDot{width:9px;height:9px;border-radius:50%;background:var(--color-red-600);animation:noteRecPulse 1.4s ease-in-out infinite}
 .noteRecState[data-phase=paused] .noteRecDot{background:var(--muted);animation:none}
 .noteRecState[data-phase=finishing] .noteRecDot,.noteRecState[data-phase=refining] .noteRecDot,.noteRecState[data-phase=tidying] .noteRecDot,.noteRecState[data-phase=starting] .noteRecDot{background:var(--color-accent);animation:none}
 @keyframes noteRecPulse{0%,100%{opacity:1}50%{opacity:.35}}
-#noteRecBtn[data-active] {color:#dc2626}
-#noteStatus{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--color-neutral-900);color:#fff;padding:7px 14px;border-radius:999px;font-size:12.5px;box-shadow:var(--shadow-md);pointer-events:none;opacity:0;transition:opacity .2s}
+#noteRecBtn[data-active] {color:var(--color-red-600)}
+#noteStatus{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--color-neutral-900);color:var(--color-white);padding:7px 14px;border-radius:999px;font-size:12.5px;box-shadow:var(--shadow-md);pointer-events:none;opacity:0;transition:opacity .2s}
 #noteStatus.show{opacity:1}
 #noteError{padding:40px;color:var(--muted);text-align:center}
 #noteSaveState{font-size:12px;color:var(--muted);white-space:nowrap}
@@ -37,14 +39,14 @@ body{display:grid;grid-template-rows:auto 1fr}
 .findBar[hidden]{display:none}
 .findBar input{width:220px;border:0;background:transparent;padding:5px 2px;font:inherit;font-size:13.5px;color:inherit}
 .findBar input:focus{outline:none}
-.findBar.noMatch input{color:var(--danger,#c0392b)}
+.findBar.noMatch input{color:var(--danger,var(--color-red-deep))}
 .findCount{font-size:12px;color:var(--muted);min-width:44px;text-align:right;font-variant-numeric:tabular-nums;padding-right:6px}
 .findSep{width:1px;height:20px;background:var(--color-divider);margin:0 4px}
 .findBar button{display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:999px;background:transparent;color:var(--color-text);cursor:pointer}
 .findBar button:hover:not(:disabled){background:var(--color-neutral-300)}
 .findBar button:disabled{opacity:.4;cursor:default}
-::highlight(find-hit){background-color:#fde58a;color:inherit}
-::highlight(find-current){background-color:#f6a03c;color:#201e1d}
+::highlight(find-hit){background-color:var(--color-find-hit);color:inherit}
+::highlight(find-current){background-color:var(--color-amber-orange);color:var(--color-text)}
 </style>
 </head>
 <body>
