@@ -72,6 +72,7 @@ const NODE_SUITES = [
   { name: "tokens-hex-budget", file: "tests/tokens-hex-budget-tests.mjs" },
   { name: "writing-comfort", file: "tests/writing-comfort-tests.mjs" },
   { name: "vault-write", file: "tests/vault-write-tests.mjs" },
+  { name: "folder-nav", file: "tests/folder-nav-tests.mjs" },
 ];
 
 const SUITES = [
