@@ -1,0 +1,460 @@
+/**
+ * Agent engines (electron/agentHost.cjs): Ollama tool loop against a fake Ollama and the real
+ * in-process MCP tool layer, and the Claude / Cursor / Codex CLI runners against a fake CLI.
+ * Run: node tests/agent-host-tests.mjs
+ */
+
+import { createRequire } from "node:module";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createNodeHarness } from "./node-harness.mjs";
+
+const requireCjs = createRequire(import.meta.url);
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, "..");
+const FAKE = path.join(HERE, "fixtures", "fake-agent-cli.cjs");
+const { createAgentHost, parseClaudeAgentLine, parseCursorAgentLine, parseCodexLine, MODE_PERMISSIONS } = requireCjs("../electron/agentHost.cjs");
+const { createMcpHost } = requireCjs("../electron/mcpServer.cjs");
+const { test, finish, assert, assertEq } = createNodeHarness("agent-host");
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agent-host-"));
+const vault = path.join(tmp, "vault");
+fs.mkdirSync(vault, { recursive: true });
+fs.writeFileSync(path.join(vault, "Adrenal.md"), "# Adrenal\nCortisol notes.\n");
+
+// ---------- fake Ollama ----------
+
+/** script(body, n) → { content?, tool_calls? } for the n-th /api/chat call. */
+function fakeOllama(script) {
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    if (req.url === "/api/version") return res.end(JSON.stringify({ version: "0.0.0" }));
+    if (req.url === "/api/tags") return res.end(JSON.stringify({ models: [{ name: "qwen3:8b" }, { name: "llama3.1" }] }));
+    if (req.url === "/api/chat" && req.method === "POST") {
+      let raw = "";
+      req.on("data", (c) => (raw += c));
+      req.on("end", () => {
+        const body = JSON.parse(raw);
+        seen.push(body);
+        const out = script(body, seen.length);
+        if (out.status) {
+          res.writeHead(out.status, { "content-type": "application/json" });
+          return res.end(JSON.stringify({ error: out.error }));
+        }
+        res.writeHead(200, { "content-type": "application/x-ndjson" });
+        const text = out.content || "";
+        for (const piece of text.match(/.{1,6}/gs) || []) res.write(`${JSON.stringify({ message: { role: "assistant", content: piece }, done: false })}\n`);
+        res.write(`${JSON.stringify({ message: { role: "assistant", content: "", tool_calls: out.tool_calls }, done: true })}\n`);
+        res.end();
+      });
+      return;
+    }
+    res.statusCode = 404;
+    res.end();
+  });
+  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve({ server, seen, url: `http://127.0.0.1:${server.address().port}` })));
+}
+
+const noOllamaCheck = { ensureOllama: async () => ({ running: true, started: false, installed: true }), findOllama: () => ({ file: "ollama" }) };
+
+// ---------- real MCP host (never started on HTTP unless a test enables it) ----------
+
+const userData = path.join(tmp, "userData");
+const rendererCalls = [];
+const mcp = createMcpHost({
+  userDataDir: userData,
+  exePath: "",
+  version: "9.9.9",
+  bridgeScript: path.join(ROOT, "mcp", "stdio-bridge.cjs"),
+  bridgeExe: process.execPath,
+  renderer: async (method, params) => {
+    rendererCalls.push({ method, params });
+    if (method === "status") return { activePdf: null, tabs: [], notes: [] };
+    throw new Error(`fake editor: ${method}`);
+  },
+});
+mcp.setHomeRoots([vault]);
+
+const registerCalls = [];
+const fakeRegister = async (target, stdio) => {
+  registerCalls.push({ target, stdio });
+  return { ok: true, message: `registered ${target}` };
+};
+const cliDeps = (style, mode, extra = {}) => ({
+  getHost: () => mcp,
+  userDataDir: userData,
+  defaultWorkspace: path.join(tmp, "workspace"),
+  registerAgent: fakeRegister,
+  findClaude: () => FAKE,
+  findCursorAgent: () => FAKE,
+  findCodex: () => FAKE,
+  findCursorApp: () => "",
+  claudeSignedIn: async () => process.env.FAKE_AGENT_SIGNED_IN !== "0",
+  ...extra,
+});
+function withFake(style, mode, fn) {
+  return async () => {
+    const prev = { s: process.env.FAKE_AGENT_STYLE, m: process.env.FAKE_AGENT_MODE };
+    process.env.FAKE_AGENT_STYLE = style;
+    process.env.FAKE_AGENT_MODE = mode;
+    try {
+      await fn();
+    } finally {
+      process.env.FAKE_AGENT_STYLE = prev.s ?? "";
+      process.env.FAKE_AGENT_MODE = prev.m ?? "";
+      delete process.env.FAKE_AGENT_SIGNED_IN;
+    }
+  };
+}
+
+// ---------- parsers ----------
+
+await test("parsers: claude line shapes", () => {
+  assertEq(parseClaudeAgentLine(JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "hi" } } }))[0].delta, "hi");
+  const tool = parseClaudeAgentLine(JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "a", name: "mcp__kula__md_read", input: { path: "x" } }] } }))[0].tool;
+  assertEq(tool.name, "md_read");
+  assertEq(tool.input.path, "x");
+  const res = parseClaudeAgentLine(JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "a", is_error: true, content: "boom" }] } }))[0].toolResult;
+  assertEq(res.ok, false);
+  assertEq(parseClaudeAgentLine("not json").length, 0);
+  assert(parseClaudeAgentLine(JSON.stringify({ type: "result", subtype: "success", result: "done", session_id: "s" })).some((r) => r.final === "done"));
+});
+
+await test("parsers: cursor and codex line shapes", () => {
+  const started = parseCursorAgentLine(JSON.stringify({ type: "tool_call", subtype: "started", call_id: "c", tool_call: { mcpToolCall: { args: { name: "md_find_files", args: { query: "a" } } } } }))[0].tool;
+  assertEq(started.name, "md_find_files");
+  assert(parseCursorAgentLine(JSON.stringify({ type: "result", is_error: true, result: "bad" })).some((r) => r.error === "bad"));
+  assertEq(parseCodexLine(JSON.stringify({ type: "thread.started", thread_id: "t" }))[0].session, "t");
+  assertEq(parseCodexLine(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "yo" } }))[0].message, "yo");
+  assertEq(parseCodexLine(JSON.stringify({ type: "item.started", item: { id: "i", type: "mcp_tool_call", tool: "md_read" } }))[0].tool.name, "md_read");
+});
+
+// ---------- Ollama ----------
+
+await test("ollama: tool loop calls an injected tools.invoke and streams the final answer", async () => {
+  const fake = await fakeOllama((body, n) =>
+    n === 1
+      ? { content: "", tool_calls: [{ function: { name: "md_read", arguments: { path: "Adrenal.md" } } }] }
+      : { content: "Cortisol is in the notes." },
+  );
+  try {
+    const invoked = [];
+    const tools = {
+      list: async () => [{ name: "md_read", description: "Read a note", inputSchema: { type: "object", properties: { path: { type: "string" } } } }],
+      invoke: async (name, args) => {
+        invoked.push({ name, args });
+        return { text: "# Adrenal\nCortisol notes.", isError: false };
+      },
+    };
+    const events = [];
+    const agent = createAgentHost({ ...noOllamaCheck, ollamaUrl: fake.url });
+    const out = await agent.runOllamaAgentTurn({ prompt: "What does Adrenal say?", tools, onEvent: (e) => events.push(e), system: "SYS" });
+    assertEq(out.text, "Cortisol is in the notes.");
+    assertEq(out.model, "qwen3:8b", "first installed model is the default");
+    assertEq(invoked.length, 1);
+    assertEq(invoked[0].args.path, "Adrenal.md");
+    assertEq(fake.seen[0].tools[0].function.name, "md_read");
+    assertEq(fake.seen[0].messages[0].content, "SYS");
+    const second = fake.seen[1].messages;
+    assertEq(second.at(-1).role, "tool");
+    assertEq(second.at(-1).tool_name, "md_read");
+    assert(second.at(-1).content.includes("Cortisol"), "tool result fed back");
+    assert(events.some((e) => e.type === "tool" && e.name === "md_read"));
+    assert(events.some((e) => e.type === "tool-result" && e.ok));
+    assertEq(events.filter((e) => e.type === "delta").map((e) => e.text).join(""), "Cortisol is in the notes.");
+    assertEq(out.messages.at(-1).content, "Cortisol is in the notes.");
+  } finally {
+    fake.server.close();
+  }
+});
+
+await test("ollama: unknown tool, bad arguments and tool errors go back to the model, not out as a crash", async () => {
+  const fake = await fakeOllama((body, n) =>
+    n === 1
+      ? { tool_calls: [{ function: { name: "nope", arguments: {} } }, { function: { name: "boom", arguments: "{\"a\":1}" } }] }
+      : { content: "ok" },
+  );
+  try {
+    const tools = {
+      list: async () => [{ name: "boom", description: "", inputSchema: { type: "object", properties: {} } }],
+      invoke: async () => {
+        throw new Error("kaput");
+      },
+    };
+    const agent = createAgentHost({ ...noOllamaCheck, ollamaUrl: fake.url });
+    const out = await agent.runOllamaAgentTurn({ prompt: "go", model: "llama3.1", tools, system: "" });
+    assertEq(out.text, "ok");
+    const toolMsgs = fake.seen[1].messages.filter((m) => m.role === "tool");
+    assert(toolMsgs[0].content.includes("[not_found]"), toolMsgs[0].content);
+    assert(toolMsgs[1].content.includes("kaput"), toolMsgs[1].content);
+    assertEq(fake.seen[0].model, "llama3.1");
+    assertEq(fake.seen[0].messages[0].role, "user", "empty system prompt is left out");
+  } finally {
+    fake.server.close();
+  }
+});
+
+await test("ollama: stops after maxSteps, and a model without tool support gets a clear message", async () => {
+  const loop = await fakeOllama(() => ({ tool_calls: [{ function: { name: "t", arguments: {} } }] }));
+  try {
+    const tools = { list: async () => [{ name: "t", description: "", inputSchema: { type: "object", properties: {} } }], invoke: async () => ({ text: "x" }) };
+    const agent = createAgentHost({ ...noOllamaCheck, ollamaUrl: loop.url });
+    const out = await agent.runOllamaAgentTurn({ prompt: "go", tools, maxSteps: 3, system: "" });
+    assertEq(out.truncated, true);
+    assertEq(loop.seen.length, 3);
+  } finally {
+    loop.server.close();
+  }
+  const bad = await fakeOllama(() => ({ status: 400, error: "registry.ollama.ai/library/gemma does not support tools" }));
+  try {
+    const agent = createAgentHost({ ...noOllamaCheck, ollamaUrl: bad.url });
+    let msg = "";
+    await agent.runOllamaAgentTurn({ prompt: "go", model: "gemma", tools: { list: async () => [], invoke: async () => ({}) }, system: "" }).catch((e) => (msg = e.message));
+    assert(/can't use tools/.test(msg), msg);
+  } finally {
+    bad.server.close();
+  }
+});
+
+await test("ollama: not installed / not running is an error that says so; Stop aborts", async () => {
+  const agent = createAgentHost({ ensureOllama: async () => ({ running: false, installed: false }), findOllama: () => null });
+  let msg = "";
+  await agent.runOllamaAgentTurn({ prompt: "hi", tools: { list: async () => [], invoke: async () => ({}) } }).catch((e) => (msg = e.message));
+  assert(/isn't installed/.test(msg), msg);
+
+  const fake = await fakeOllama(() => ({ content: "never" }));
+  try {
+    const controller = new AbortController();
+    controller.abort();
+    const live = createAgentHost({ ...noOllamaCheck, ollamaUrl: fake.url });
+    let name = "";
+    await live.runOllamaAgentTurn({ prompt: "hi", tools: { list: async () => [], invoke: async () => ({}) }, signal: controller.signal, system: "" }).catch((e) => (name = e.name));
+    assertEq(name, "AbortError");
+  } finally {
+    fake.server.close();
+  }
+});
+
+await test("ollama + real MCP tool layer: lists Kula's tools and calls one in-process, honoring read mode", async () => {
+  const fake = await fakeOllama((body, n) => {
+    if (n === 1) return { tool_calls: [{ function: { name: "md_find_files", arguments: { query: "adrenal" } } }] };
+    if (n === 2) return { tool_calls: [{ function: { name: "md_append", arguments: { path: path.join(vault, "Adrenal.md"), text: "\nsneaky" } } }] };
+    return { content: "done" };
+  });
+  try {
+    const events = [];
+    const agent = createAgentHost({ ...noOllamaCheck, ollamaUrl: fake.url, getHost: () => mcp });
+    const out = await agent.runOllamaAgentTurn({ prompt: "find adrenal", model: "qwen3:8b", onEvent: (e) => events.push(e), mode: "read" });
+    assertEq(out.text, "done");
+    const names = fake.seen[0].tools.map((t) => t.function.name);
+    assert(names.includes("md_find_files") && names.includes("md_read") && names.includes("pdf_read_text"), `tools: ${names.length}`);
+    assert(fake.seen[0].messages[0].content.includes("Read-only"), "system prompt carries the mode");
+    const found = fake.seen[1].messages.at(-1).content;
+    assert(found.includes("Adrenal"), `md_find_files result: ${found}`);
+    const results = events.filter((e) => e.type === "tool-result");
+    assertEq(results[0].ok, true);
+    assertEq(results[1].ok, false, "write is refused in read mode");
+    assert(/permission|Write|can't do that/i.test(fake.seen[2].messages.at(-1).content), fake.seen[2].messages.at(-1).content);
+    assert(!fs.readFileSync(path.join(vault, "Adrenal.md"), "utf8").includes("sneaky"), "note untouched");
+    const conn = mcp.store.list().find((c) => c.app === "agent");
+    assertEq(conn.name, "Kula Agent");
+    assertEq(conn.permissions.write, false);
+    assertEq(JSON.stringify(MODE_PERMISSIONS.edit), JSON.stringify({ read: true, write: true, annotate: true, images: true }));
+  } finally {
+    fake.server.close();
+  }
+});
+
+await test("ollama + real MCP tool layer: edit mode allows a write", async () => {
+  const fake = await fakeOllama((body, n) =>
+    n === 1 ? { tool_calls: [{ function: { name: "md_append", arguments: { path: path.join(vault, "Adrenal.md"), text: "\nAdded by agent." } } }] } : { content: "appended" },
+  );
+  try {
+    const agent = createAgentHost({ ...noOllamaCheck, ollamaUrl: fake.url, getHost: () => mcp });
+    const out = await agent.runOllamaAgentTurn({ prompt: "append", model: "qwen3:8b", mode: "edit" });
+    assertEq(out.text, "appended");
+    assert(fs.readFileSync(path.join(vault, "Adrenal.md"), "utf8").includes("Added by agent."), "note changed");
+    assertEq(mcp.store.list().find((c) => c.app === "agent").permissions.write, true);
+  } finally {
+    fake.server.close();
+  }
+});
+
+// ---------- detect ----------
+
+await test("detect: reports ollama models, claude sign-in, cursor agent/app and codex", async () => {
+  const fake = await fakeOllama(() => ({}));
+  try {
+    process.env.FAKE_AGENT_STYLE = "claude";
+    const agent = createAgentHost(cliDeps("claude", "ok", { ...noOllamaCheck, ollamaUrl: fake.url, findCursorAgent: () => "", findCursorApp: () => "C:\\x\\Cursor.exe" }));
+    const d = await agent.detect();
+    assertEq(d.ollama.running, true);
+    assertEq(d.ollama.models.length, 2);
+    assertEq(d.claude.found, true);
+    assertEq(d.claude.signedIn, true);
+    assert(d.claude.version.includes("1.2.3"), d.claude.version);
+    assertEq(d.cursor.agent.found, false);
+    assertEq(d.cursor.app.found, true);
+    assertEq(d.codex.found, true);
+  } finally {
+    fake.server.close();
+  }
+  const none = createAgentHost({ findOllama: () => null, ollamaUrl: "http://127.0.0.1:1", findClaude: () => "", findCursorAgent: () => "", findCodex: () => "", findCursorApp: () => "" });
+  const d = await none.detect();
+  assertEq(d.ollama.running, false);
+  assertEq(d.ollama.installed, false);
+  assertEq(d.claude.found, false);
+  assertEq(d.claude.signedIn, null);
+  assertEq(d.codex.found, false);
+});
+
+// ---------- Claude / Cursor / Codex ----------
+
+await test("claude: registers once, runs with tools/MCP on, resumes sessions, streams tool events", withFake("claude", "ok", async () => {
+  registerCalls.length = 0;
+  const agent = createAgentHost(cliDeps());
+  const events = [];
+  const out = await agent.runClaudeAgentTurn({ prompt: "hello kula", mode: "read", onEvent: (e) => events.push(e) });
+  assertEq(out.text, "Echo: hello kula");
+  assertEq(out.sessionId, "sess-claude-1");
+  assert(events.some((e) => e.type === "tool" && e.name === "editor_status"));
+  assert(events.some((e) => e.type === "tool-result" && e.ok));
+  assertEq(events.filter((e) => e.type === "delta").map((e) => e.text).join(""), "Echo: hello kula");
+  assertEq(registerCalls.filter((c) => c.target === "claude-cli").length, 1);
+  await agent.runClaudeAgentTurn({ prompt: "again", mode: "read" });
+  assertEq(registerCalls.filter((c) => c.target === "claude-cli").length, 1, "second run doesn't re-register");
+  assert(registerCalls[0].stdio.env.OPE_CLIENT_ID, "agent connection credentials passed to the CLI setup");
+  const state = JSON.parse(fs.readFileSync(path.join(userData, "agent-host.json"), "utf8"));
+  assert(state.registered["claude-cli"], "remembered on disk");
+  await mcp.stop();
+}));
+
+await test("claude: arguments keep tools/MCP on (not the tools-off one-shot) and never touch OAuth", withFake("claude", "args", async () => {
+  const agent = createAgentHost(cliDeps());
+  const out = await agent.runClaudeAgentTurn({ prompt: "x", mode: "edit", sessionId: "abc-1", model: "sonnet" });
+  const seen = JSON.parse(out.text);
+  const a = seen.args;
+  assert(a.includes("-p") && a.includes("stream-json"));
+  assert(!a.includes("--strict-mcp-config"), "kula MCP server is allowed to load");
+  assert(!a.includes("--no-session-persistence"), "sessions persist so a chat can resume");
+  assertEq(a[a.indexOf("--allowedTools") + 1], "mcp__kula");
+  assertEq(a[a.indexOf("--resume") + 1], "abc-1");
+  assertEq(a[a.indexOf("--model") + 1], "sonnet");
+  assertEq(seen.stdin, "x");
+  assertEq(seen.cwd.toLowerCase(), fs.realpathSync(path.join(tmp, "workspace")).toLowerCase());
+  assertEq(mcp.store.list().find((c) => c.app === "agent").permissions.write, true, "edit mode");
+  await mcp.stop();
+}));
+
+await test("claude: not signed in → clear error, nothing registered or spawned", withFake("claude", "ok", async () => {
+  process.env.FAKE_AGENT_SIGNED_IN = "0";
+  registerCalls.length = 0;
+  const agent = createAgentHost(cliDeps({}, {}, {}));
+  let msg = "";
+  await agent.runClaudeAgentTurn({ prompt: "hi" }).catch((e) => (msg = e.message));
+  assert(/isn't signed in/.test(msg), msg);
+  assertEq(registerCalls.length, 0);
+}));
+
+await test("claude: CLI failure becomes a readable error", withFake("claude", "error", async () => {
+  const agent = createAgentHost(cliDeps());
+  let msg = "";
+  await agent.runClaudeAgentTurn({ prompt: "hi" }).catch((e) => (msg = e.message));
+  assert(/isn't signed in/.test(msg), msg);
+  await mcp.stop();
+}));
+
+await test("claude: Stop kills the run", withFake("claude", "slow", async () => {
+  const agent = createAgentHost(cliDeps());
+  const controller = new AbortController();
+  const started = Date.now();
+  const p = agent.runClaudeAgentTurn({ prompt: "hi", signal: controller.signal, onEvent: (e) => e.type === "delta" && controller.abort() });
+  let name = "";
+  await p.catch((e) => (name = e.name));
+  assertEq(name, "AbortError");
+  assert(Date.now() - started < 15000, "didn't wait for the fake to finish");
+  await mcp.stop();
+}));
+
+await test("cursor: agent CLI with --workspace, plan mode for read, --approve-mcps, never --force", withFake("cursor", "args", async () => {
+  registerCalls.length = 0;
+  const agent = createAgentHost(cliDeps());
+  const ws = path.join(tmp, "pack");
+  const out = await agent.runCursorAgentTurn({ prompt: "plan this", mode: "read", workspace: ws });
+  const a = JSON.parse(out.text).args;
+  assertEq(a[a.indexOf("-p") + 1].includes("plan this"), true);
+  assertEq(a[a.indexOf("--workspace") + 1], ws);
+  assertEq(a[a.indexOf("--mode") + 1], "plan");
+  assert(a.includes("--approve-mcps"));
+  assert(!a.includes("--force") && !a.includes("-f") && !a.includes("--yolo"), "no force");
+  assertEq(registerCalls.filter((c) => c.target === "cursor-file").length, 1);
+  const edit = await agent.runCursorAgentTurn({ prompt: "do it", mode: "edit", workspace: ws });
+  const e = JSON.parse(edit.text).args;
+  assert(!e.includes("--mode") && !e.includes("--force"), `edit args: ${e.join(" ")}`);
+  await mcp.stop();
+}));
+
+await test("cursor: streams tool + message events and returns the session", withFake("cursor", "ok", async () => {
+  const agent = createAgentHost(cliDeps());
+  const events = [];
+  const out = await agent.runCursorAgentTurn({ prompt: "hello", onEvent: (e) => events.push(e) });
+  assert(out.text.startsWith("Echo: ") && out.text.includes("hello"), out.text);
+  assertEq(out.sessionId, "sess-cursor-1");
+  assert(events.some((e) => e.type === "tool" && e.name === "editor_status"));
+  await mcp.stop();
+}));
+
+await test("cursor: no agent CLI → opens Cursor on the workspace; neither → clear error", withFake("cursor", "ok", async () => {
+  const opened = [];
+  const agent = createAgentHost(cliDeps({}, {}, { findCursorAgent: () => "", findCursorApp: () => "C:\\Cursor.exe", openCursorApp: (w) => (opened.push(w), true) }));
+  const ws = path.join(tmp, "pack2");
+  const out = await agent.runCursorAgentTurn({ prompt: "hello", workspace: ws });
+  assertEq(out.fallback, "cursor-app");
+  assertEq(opened[0], ws);
+  assertEq(out.prompt, "hello");
+  const none = createAgentHost(cliDeps({}, {}, { findCursorAgent: () => "", openCursorApp: () => false }));
+  let msg = "";
+  await none.runCursorAgentTurn({ prompt: "x" }).catch((e) => (msg = e.message));
+  assert(/Cursor isn't installed/.test(msg), msg);
+  await mcp.stop();
+}));
+
+await test("codex: exec --json with prompt on stdin, read-only sandbox, registers codex-cli", withFake("codex", "args", async () => {
+  registerCalls.length = 0;
+  const agent = createAgentHost(cliDeps());
+  const out = await agent.runCodexAgentTurn({ prompt: "look", mode: "edit" });
+  const seen = JSON.parse(out.text);
+  assertEq(seen.args[0], "exec");
+  assert(seen.args.includes("--json"));
+  assertEq(seen.args[seen.args.indexOf("--sandbox") + 1], "read-only");
+  assertEq(seen.args.at(-1), "-");
+  assert(seen.stdin.includes("look"));
+  assertEq(registerCalls.filter((c) => c.target === "codex-cli").length, 1);
+  await mcp.stop();
+}));
+
+await test("codex: missing CLI and failed turns give readable errors; dispatcher picks the engine", withFake("codex", "error", async () => {
+  const missing = createAgentHost(cliDeps({}, {}, { findCodex: () => "" }));
+  let msg = "";
+  await missing.runCodexAgentTurn({ prompt: "x" }).catch((e) => (msg = e.message));
+  assert(/Codex isn't installed/.test(msg), msg);
+  const agent = createAgentHost(cliDeps());
+  await agent.runAgentTurn({ engine: "codex", prompt: "x" }).catch((e) => (msg = e.message));
+  assert(/isn't signed in/.test(msg), msg);
+  await mcp.stop();
+}));
+
+await test("registration failure stops the engine before it runs", withFake("claude", "ok", async () => {
+  const agent = createAgentHost(cliDeps({}, {}, { registerAgent: async () => ({ ok: false, message: "Claude Code didn't add Kula." }), userDataDir: path.join(tmp, "fresh-state") }));
+  let msg = "";
+  await agent.runClaudeAgentTurn({ prompt: "x" }).catch((e) => (msg = e.message));
+  assert(/didn't add Kula/.test(msg), msg);
+  await mcp.stop();
+}));
+
+await mcp.stop();
+fs.rmSync(tmp, { recursive: true, force: true });
+finish();

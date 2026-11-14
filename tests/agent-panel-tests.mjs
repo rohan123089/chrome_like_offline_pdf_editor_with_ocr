@@ -1,0 +1,146 @@
+/**
+ * Kula Agent Wave B1: Agent tab logic (slash palette, host resolution, confirm, transcript)
+ * plus a structural check of the #aiModal markup.
+ * Run: node tests/agent-panel-tests.mjs
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createNodeHarness } from "./node-harness.mjs";
+import {
+  BASE_COMMANDS,
+  confirmPlan,
+  createTranscript,
+  demoPlanEvent,
+  filterSlashCommands,
+  parseSlash,
+  planToReviseText,
+  registerAgentHost,
+  resolveAgentHost,
+} from "../js/agent/agentModel.js";
+
+const { test, finish, assert, assertEq } = createNodeHarness("agent-panel");
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+await test("parseSlash splits command and argument", () => {
+  assertEq(parseSlash("/goal read ch 2").name, "goal");
+  assertEq(parseSlash("/goal read ch 2").arg, "read ch 2");
+  assertEq(parseSlash("/clear").arg, "");
+  assertEq(parseSlash("hello /goal"), null);
+  assertEq(parseSlash("/ "), null);
+});
+
+await test("filterSlashCommands: prefix first, only while typing the command word", () => {
+  const cmds = [...BASE_COMMANDS, { name: "search-sessions", hint: "" }];
+  assertEq(filterSlashCommands(cmds, "/").length, cmds.length);
+  assertEq(filterSlashCommands(cmds, "/g")[0].name, "goal");
+  const s = filterSlashCommands(cmds, "/se").map((c) => c.name);
+  assertEq(s[0], "search-sessions");
+  assertEq(filterSlashCommands(cmds, "/goal text").length, 0, "no palette after a space");
+  assertEq(filterSlashCommands(cmds, "goal").length, 0, "must start with /");
+  assertEq(filterSlashCommands([{ name: "a" }, { name: "a" }], "/").length, 1, "dedupes");
+});
+
+await test("resolveAgentHost: stub, registered host, electronAPI.agentHost, loose functions", () => {
+  registerAgentHost(null);
+  assertEq(resolveAgentHost({}).available, false);
+  assertEq(resolveAgentHost({ electronAPI: {} }).available, false);
+
+  const calls = [];
+  const loose = resolveAgentHost({
+    electronAPI: {
+      agentApplyBatch: async (p) => (calls.push(p), { ok: true }),
+      agentSendTurn: async (t) => calls.push(t),
+    },
+  });
+  assert(loose.available && loose.applyBatch && loose.sendTurn);
+
+  const viaApi = resolveAgentHost({ electronAPI: { agentHost: { sendTurn() {} } } });
+  assert(viaApi.available && viaApi.sendTurn);
+
+  registerAgentHost({ applyBatch() {} });
+  assert(resolveAgentHost({ electronAPI: { agentHost: { sendTurn() {} } } }).applyBatch, "registered host wins");
+  registerAgentHost(null);
+});
+
+await test("loose agentSendTurn drops functions that IPC can't clone", async () => {
+  let got = null;
+  const host = resolveAgentHost({ electronAPI: { agentSendTurn: async (t) => (got = t) } });
+  await host.sendTurn({ text: "hi", signal: {}, emit() {} });
+  assertEq(got.text, "hi");
+  assert(!("emit" in got) && !("signal" in got));
+});
+
+await test("confirmPlan: applies through host.applyBatch with the batch id", async () => {
+  let seen = null;
+  const host = { applyBatch: async (p) => ((seen = p), { ok: true, changed: true }) };
+  const r = await confirmPlan(host, { batchId: "b1", sessionId: "s1" });
+  assertEq(r.state, "applied");
+  assertEq(seen.batchId, "b1");
+  assertEq(seen.sessionId, "s1");
+});
+
+await test("confirmPlan: stub when host has no applyBatch, error paths never throw", async () => {
+  assertEq((await confirmPlan({}, { batchId: "b" })).state, "stub");
+  assertEq((await confirmPlan({ applyBatch: async () => ({ ok: false, message: "stale" }) }, { batchId: "b" })).message, "stale");
+  assertEq((await confirmPlan({ applyBatch: async () => { throw new Error("boom"); } }, { batchId: "b" })).message, "boom");
+  assertEq((await confirmPlan({ applyBatch() {} }, { batchId: "" })).state, "error");
+});
+
+await test("transcript: thinking/token/plan events build one message", () => {
+  const t = createTranscript();
+  let renders = 0;
+  t.subscribe(() => renders++);
+  t.add("user", "do it");
+  const m = t.add("agent", "");
+  t.applyEvent(m.id, { type: "thinking", text: "hmm " });
+  t.applyEvent(m.id, { type: "thinking", text: "ok" });
+  t.applyEvent(m.id, { type: "token", text: "Plan:" });
+  t.applyEvent(m.id, { type: "plan", steps: ["a", "b"], batchId: "x" });
+  assertEq(m.thinking, "hmm ok");
+  assertEq(m.text, "Plan:");
+  assertEq(m.plan.steps.length, 2);
+  assertEq(m.plan.state, "pending");
+  t.setPlanState(m.id, "cancelled", "Nothing was changed.");
+  assertEq(m.plan.state, "cancelled");
+  assert(renders >= 6);
+  t.clear();
+  assertEq(t.messages.length, 0);
+});
+
+await test("edit text lists the steps; demo plan has a batch id", () => {
+  const txt = planToReviseText({ steps: ["one", "two"] });
+  assert(txt.includes("1. one") && txt.includes("2. two"));
+  assert(demoPlanEvent().batchId);
+});
+
+await test("#aiPanel: side chat keeps Door B ids; settings stay separate from chat", () => {
+  const html = fs.readFileSync(path.join(ROOT, "chrome_like_offline_pdf_editor.html"), "utf8");
+  const start = html.indexOf('id="aiPanel"');
+  assert(start >= 0, "aiPanel exists");
+  const end = html.indexOf("</aside>", start) + 8;
+  const panel = html.slice(start, end);
+  const setup = panel.slice(panel.indexOf('id="aiSetupView"'), panel.indexOf('id="aiMainView"'));
+  const main = panel.slice(panel.indexOf('id="aiMainView"'));
+  assert(!setup.includes("aiTabBar"), "no tabs in setup view");
+  for (const id of ["aiChatView", "aiTabSettings", "agentTranscript", "agentComposer", "agentSlashPalette", "aiHomeActions"]) {
+    assert(main.includes(`id="${id}"`), `${id} inside aiMainView`);
+  }
+  for (const id of [
+    "aiSummarizeBtn", "aiExplainBtn", "aiTranslateBtn", "aiAskBtn", "aiGenerateQuestionsBtn", "aiQuestionInput",
+    "aiScope", "aiOutput", "aiStopBtn", "aiStudyTheseBtn", "aiEngineMsg", "aiSettings", "aiEngineSelect", "aiChangeEngineBtn",
+    "aiSettingsToggleBtn", "aiCloseBtn",
+  ]) {
+    assert(panel.includes(`id="${id}"`), `${id} still exists`);
+  }
+  const chat = main.slice(main.indexOf('id="aiChatView"'), main.indexOf('id="aiTabSettings"'));
+  assert(chat.includes('id="aiSummarizeBtn"') && chat.includes('id="aiOutput"'));
+  assert(!chat.includes('id="aiSettings"'));
+  const settings = main.slice(main.indexOf('id="aiTabSettings"'));
+  assert(settings.includes('id="aiSettings"') && settings.includes('id="aiSettingsOnlineSlot"'));
+  const ids = [...panel.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
+  assertEq(new Set(ids).size, ids.length, "duplicate ids in #aiPanel");
+});
+
+finish();

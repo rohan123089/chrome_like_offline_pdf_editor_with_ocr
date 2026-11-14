@@ -19,7 +19,9 @@ import { createStudyPanel } from "./studyPanel.js";
 import { createRecorderPanel } from "./recorderPanel.js";
 import { addTranscriptLink } from "./core/transcriptDoc.js";
 import { insertLineAfterHeading, isTranscriptNote } from "./core/recorderAnchor.js";
-import { needsOcr, pagesToAdopt, readSharedOcr } from "./core/sharedOcrCache.js";
+import { needsOcr, pagesToAdopt, carryEffect } from "./core/sharedOcrCache.js";
+import { formatOcrBlocks } from "./core/ocrWords.js";
+import { addInvisibleOcrText } from "./core/searchablePdf.js";
 import { createNoteSurfaces } from "./noteSurfaces.js";
 import { createFindBar } from "./find/findBar.js";
 import { createPdfFind } from "./find/pdfFind.js";
@@ -107,7 +109,7 @@ import {
   forgetRecentPath,
 } from "./core/recentPdfs.js";
 import { openPhoneDrawSession, closePhoneDrawSession, getImageDataUrl, copyPhoneDrawUrl } from "./phoneCompanion.js";
-import { wireOcrButtons } from "./ocr.js";
+import { wireOcrButtons, renderPageToCanvas, recognizeCanvas } from "./ocr.js";
 import { annotationsForFlatExport, burnRedactedPages, scaleRedactAnnsForBurn } from "./core/secureRedact.js";
 import {
   canUseFileSystemAccess,
@@ -312,6 +314,14 @@ const state = {
   libraryVisible: true,
   /** Home folder the open PDF came from: { rootId, rel } (drives Drive path tags). */
   homeSource: null,
+  /** SHA-256 of the open file's on-disk bytes. OCR carry-over copies that entry onto the saved bytes. */
+  ocrSourceSha: "",
+  /** Pages whose OCR must not follow a save: burned by redaction, or rotated. */
+  ocrCarrySkip: null,
+  /** A page insert, delete, move, or duplicate made page numbers unsafe to carry. */
+  ocrCarryBroken: false,
+  /** Word boxes from local OCR or the cache, keyed by page, for Save as searchable PDF. */
+  ocrWords: null,
   /**
    * Bookmarks shown in the Outline tab (core/outlineTree.js). `dirty` once edited: saves then
    * replace the file's outline with `items`. `gen` is the openGeneration they belong to.
@@ -2989,7 +2999,10 @@ function observePages() {
   shells.forEach((shell) => observer.observe(shell));
   if (!viewer.dataset.activeThumbScrollWired) {
     viewer.dataset.activeThumbScrollWired = "1";
-    viewer.addEventListener("scroll", () => scheduleActiveThumbSync(), { passive: true });
+    viewer.addEventListener("scroll", () => {
+      scheduleActiveThumbSync();
+      scheduleVisiblePageOcr();
+    }, { passive: true });
   }
   syncActiveThumb();
 }
@@ -3614,6 +3627,7 @@ async function applyPageEdit(build, { undoLabel = "", done = "" } = {}) {
     status("Can't delete every page — keep at least one.");
     return false;
   }
+  noteOcrCarry(plan);
   if (!pageEdits.running && !pageEdits.plan) pageEdits.snapshot = undoSnap || capturePageState();
   beginPageStructureChange();
   remapPageState(plan);
@@ -4626,10 +4640,28 @@ function beginSnip(event, page, overlay) {
   overlay.addEventListener("pointercancel", stop);
 }
 
+/** Clipboard + temp stage so AI (snip_get / snip_list) can reuse the same PNG. */
 async function copyPageImage(page, rect = null) {
   const canvas = await renderSnipCanvas(page, rect);
-  await copyPngToClipboard(await canvasToPngBlob(canvas), window.electronAPI);
-  status(rect ? `Copied the snip from page ${page}.` : `Copied page ${page} as an image.`);
+  const blob = await canvasToPngBlob(canvas);
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  await copyPngToClipboard(blob, window.electronAPI);
+  let staged = null;
+  if (window.electronAPI?.snipStage) {
+    staged = await window.electronAPI.snipStage({
+      buffer: bytes,
+      name: snipFileName(state.pdfName, page),
+      page,
+      pdfName: state.pdfName || "",
+      pdfPath: state.pdfSourcePath || "",
+      source: "snip",
+    });
+  }
+  if (staged?.ok) {
+    status(rect ? `Copied snip from page ${page} (clipboard + staged for AI).` : `Copied page ${page} (clipboard + staged for AI).`);
+  } else {
+    status(rect ? `Copied the snip from page ${page}.` : `Copied page ${page} as an image.`);
+  }
 }
 
 /** Write a file into the PDF's folder (asking before replacing), else download it. */
@@ -4654,7 +4686,18 @@ async function saveBesidePdfOrDownload(name, { blob = null, text = null } = {}) 
 
 async function saveSnip(page, rect) {
   const blob = await canvasToPngBlob(await renderSnipCanvas(page, rect));
+  const bytes = new Uint8Array(await blob.arrayBuffer());
   await saveBesidePdfOrDownload(snipFileName(state.pdfName, page), { blob });
+  if (window.electronAPI?.snipStage) {
+    await window.electronAPI.snipStage({
+      buffer: bytes,
+      name: snipFileName(state.pdfName, page),
+      page,
+      pdfName: state.pdfName || "",
+      pdfPath: state.pdfSourcePath || "",
+      source: "snip-save",
+    });
+  }
 }
 
 let lastNoteSurface = null;
@@ -4684,7 +4727,18 @@ async function insertSnipIntoNote(page, rect) {
   const pdfFile = state.pdfSourcePath ? state.pdfSourcePath.split(/[\\/]/).pop() : "";
   const label = `${(state.pdfName || "PDF").replace(/\.pdf$/i, "")}, p. ${page}`;
   const link = pdfFile ? `[[${pdfFile}#page=${page}|${label}]]` : "";
-  const saved = await view.insertImage(new Uint8Array(await blob.arrayBuffer()), stem, link);
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  if (window.electronAPI?.snipStage) {
+    await window.electronAPI.snipStage({
+      buffer: bytes,
+      name: `${stem}.png`,
+      page,
+      pdfName: state.pdfName || "",
+      pdfPath: state.pdfSourcePath || "",
+      source: "snip-note",
+    });
+  }
+  const saved = await view.insertImage(bytes, stem, link);
   status(`Added ${saved.name} to “${view.title}”.`);
 }
 
@@ -5177,13 +5231,52 @@ async function readAllPageText(gen) {
   if (read === (state.pdfDoc?.numPages || 0) && total < 20) status("Search text is limited; this may be scanned/image-only.");
 }
 
-function upsertOcrText(pageNumber, ocrText) {
+function ocrSkipSet() {
+  if (!state.ocrCarrySkip) state.ocrCarrySkip = new Set();
+  return state.ocrCarrySkip;
+}
+
+function noteOcrCarry(plan) {
+  const effect = carryEffect(plan);
+  if (effect.broken) {
+    state.ocrCarryBroken = true;
+    return;
+  }
+  for (const page of effect.skip) ocrSkipSet().add(page);
+}
+
+function ocrEncrypted() {
+  return Boolean(state.pdfPassword) || isEncryptedPdf(state.pdfBytes);
+}
+
+function upsertOcrText(pageNumber, ocrText, words, engine, blocks) {
   const idx = state.pageTextCache.findIndex((p) => p.page === pageNumber);
-  if (idx < 0) state.pageTextCache.push({ page: pageNumber, text: "", ocrText });
-  else state.pageTextCache[idx].ocrText = ocrText || "";
+  const entry = idx < 0 ? { page: pageNumber, text: "", ocrText } : state.pageTextCache[idx];
+  entry.ocrText = ocrText || "";
+  if (Array.isArray(blocks) && blocks.length) entry.ocrBlocks = blocks;
+  if (idx < 0) state.pageTextCache.push(entry);
+  if (!state.ocrWords) state.ocrWords = {};
+  if (Array.isArray(words) && words.length) state.ocrWords[pageNumber] = words;
   updateHomeStats({ ocrPages: ocrPageCount() });
   const loc = currentHomeLocation();
   if (loc) addOcrText(loc.root.id, loc.rel, pageNumber, ocrText).catch(() => {});
+  const api = window.electronAPI;
+  if (api?.ocrCacheWrite && state.pdfSourcePath && !isBoardMode() && !ocrEncrypted()) {
+    const page = {
+      text: ocrText || "",
+      words: words || [],
+      engine: engine || (words?.length ? "tesseract.js@5" : "textdetector"),
+      lang: $("ocrLangSelect")?.value || "eng",
+    };
+    if (Array.isArray(blocks) && blocks.length) page.blocks = blocks;
+    api.ocrCacheWrite({
+      filePath: state.pdfSourcePath,
+      pageCount: state.pdfDoc?.numPages || 0,
+      pages: { [pageNumber]: page },
+    }).then((res) => {
+      if (res?.sha && !state.ocrSourceSha) state.ocrSourceSha = res.sha;
+    }).catch(() => {});
+  }
 }
 
 /**
@@ -5191,24 +5284,135 @@ function upsertOcrText(pageNumber, ocrText) {
  * for pages whose own text layer is too thin: scanned slides become searchable and readable by
  * the AI and the recorder without running Tesseract here.
  */
+let visibleOcrTimer = 0;
+
+function scheduleVisiblePageOcr() {
+  clearTimeout(visibleOcrTimer);
+  if (!state.pdfDoc || isBoardMode() || !state.pdfSourcePath || ocrEncrypted()) return;
+  const gen = openGeneration;
+  const page = Number(getVisiblePage()) || 0;
+  if (!page) return;
+  visibleOcrTimer = setTimeout(() => {
+    void ocrVisiblePage(gen, page);
+  }, 1500);
+}
+
+async function ocrVisiblePage(gen, page) {
+  if (gen !== openGeneration || editorOcrRunning || isBoardMode() || !state.pdfDoc) return;
+  if ((Number(getVisiblePage()) || 0) !== page || ocrEncrypted()) return;
+  await ensurePageText();
+  if (gen !== openGeneration) return;
+  const entry = state.pageTextCache.find((p) => p.page === page);
+  if (!entry || !needsOcr(entry.text) || String(entry.ocrText || "").trim()) return;
+  editorOcrRunning = true;
+  try {
+    const pdfPage = await state.pdfDoc.getPage(page);
+    if (gen !== openGeneration) return;
+    const rotate = ((Number(pdfPage.rotate) || 0) % 360 + 360) % 360;
+    const canvas = await renderPageToCanvas(state.pdfDoc, page, 2);
+    if (gen !== openGeneration) return;
+    const found = await recognizeCanvas(canvas, $("ocrLangSelect")?.value || "eng", rotate, { boxes: true });
+    if (gen !== openGeneration) return;
+    upsertOcrText(page, found.text, found.words, found.engine, found.blocks);
+  } catch (error) {
+    if (gen === openGeneration) status(`OCR failed: ${error?.message || "Unknown error"}`);
+  } finally {
+    editorOcrRunning = false;
+  }
+}
+
 async function adoptSharedOcr(gen) {
+  clearTimeout(visibleOcrTimer);
+  state.ocrSourceSha = "";
+  state.ocrCarrySkip = new Set();
+  state.ocrCarryBroken = false;
+  state.ocrWords = {};
   const api = window.electronAPI;
   const filePath = state.pdfSourcePath;
-  if (!api?.ocrCacheRead || !filePath || isBoardMode()) return;
-  const cached = await readSharedOcr(api, filePath);
-  if (gen !== openGeneration || !Object.keys(cached).length) return;
+  if (!api?.ocrCacheRead || !filePath || isBoardMode() || ocrEncrypted()) return;
+  const res = await api.ocrCacheRead(filePath).catch(() => null);
+  if (gen !== openGeneration || !res) return;
+  if (res.sha) state.ocrSourceSha = res.sha;
+  for (const [key, words] of Object.entries(res.words || {})) {
+    if (Array.isArray(words) && words.length) state.ocrWords[Number(key)] = words;
+  }
   await ensurePageText();
   if (gen !== openGeneration) return;
   const loc = currentHomeLocation();
   let adopted = 0;
-  for (const { page, text } of pagesToAdopt(state.pageTextCache, cached)) {
+  for (const { page, text } of pagesToAdopt(state.pageTextCache, res.pages || {})) {
     const entry = state.pageTextCache.find((p) => p.page === page);
     if (!entry || !needsOcr(entry.text)) continue;
     entry.ocrText = text;
+    if (Array.isArray(res.blocks?.[page]) && res.blocks[page].length) entry.ocrBlocks = res.blocks[page];
     adopted += 1;
     if (loc) addOcrText(loc.root.id, loc.rel, page, text).catch(() => {});
   }
   if (adopted) updateHomeStats({ ocrPages: ocrPageCount() });
+  const missing = state.pageTextCache.some((p) => needsOcr(p.text) && !String(p.ocrText || "").trim());
+  if (!missing) return;
+  api.ocrHubEnqueue?.({ paths: [filePath], priority: 0 }).catch(() => {});
+  scheduleVisiblePageOcr();
+}
+
+async function carryOcrAfterSave(filePath) {
+  const fromSha = state.ocrSourceSha;
+  const api = window.electronAPI;
+  if (!fromSha || !filePath || state.ocrCarryBroken || !api?.ocrCacheCarry || ocrEncrypted()) return;
+  const res = await api.ocrCacheCarry({
+    filePath,
+    fromSha,
+    skipPages: [...(state.ocrCarrySkip || [])],
+  }).catch(() => null);
+  if (res?.sha) {
+    state.ocrSourceSha = res.sha;
+    state.ocrCarrySkip = new Set();
+  }
+}
+
+/** Invisible text from word boxes, written to a new file. Pages that already have a text layer are left alone. */
+async function saveSearchablePdf() {
+  if (isBoardMode() || !state.pdfBytes) return status("Open a PDF first.");
+  if (ocrEncrypted()) return status("Searchable PDF isn't available for password-protected files.");
+  await ensurePageText();
+  const words = { ...(state.ocrWords || {}) };
+  const api = window.electronAPI;
+  if (api?.ocrCacheRead && state.pdfSourcePath) {
+    const res = await api.ocrCacheRead(state.pdfSourcePath).catch(() => null);
+    for (const [key, list] of Object.entries(res?.words || {})) {
+      if (!words[Number(key)]?.length && Array.isArray(list) && list.length) words[Number(key)] = list;
+    }
+  }
+  const pageWords = {};
+  let skipped = 0;
+  for (const entry of state.pageTextCache) {
+    if (!needsOcr(entry.text)) continue;
+    const list = words[entry.page];
+    if (!list?.length) {
+      skipped += 1;
+      continue;
+    }
+    pageWords[entry.page] = list;
+  }
+  const ready = Object.keys(pageWords);
+  if (!ready.length) {
+    return status(skipped ? "No word boxes yet. Run OCR, or leave a scanned page on screen for a moment." : "Every page already has text.");
+  }
+  status("Building searchable PDF…");
+  const { bytes, pagesPlaced } = await addInvisibleOcrText(state.pdfBytes, pageWords, PDFLib);
+  if (!pagesPlaced) return status("Couldn't place OCR text on this PDF.");
+  const name = `${(state.pdfName || "document.pdf").replace(/\.pdf$/i, "")}-searchable.pdf`;
+  const note = skipped ? ` ${skipped} page${skipped === 1 ? "" : "s"} had no word boxes.` : "";
+  if (api?.savePdfAs) {
+    const dir = state.pdfSourcePath ? state.pdfSourcePath.replace(/[\\/][^\\/]*$/, "") : "";
+    const res = await api.savePdfAs({ defaultPath: dir ? `${dir}\\${name}` : name, buffer: bytes });
+    if (!res) return status("Save cancelled.");
+    if (res.ok === false) throw new Error(res.error || "Save failed.");
+    status(`Saved searchable PDF to ${res.path}.${note}`);
+    return;
+  }
+  downloadBlob(new Blob([bytes], { type: "application/pdf" }), name);
+  status(`Downloaded ${name}.${note}`);
 }
 
 /* ---------- Bookmarks (Outline tab) ---------- */
@@ -6453,7 +6657,7 @@ function initHomeBrowser() {
       saveConsent: () => aiPanel.saveConsent(),
       engineText: () => aiPanel.engineText(),
       confirmOnline: (c, opts) => aiPanel.confirmOnlineSend(c, opts),
-      openSettings: () => aiPanel.open(""),
+      openSettings: () => aiPanel.open("", { tab: "settings" }),
     },
     /** Home's "Study this note / folder / Study from notes…": opens Study on those notes (the picker when none). */
     studyNotes: async (sources) => {
@@ -7783,6 +7987,7 @@ async function saveDocumentToFile() {
     if (res.path) state.pdfSourcePath = res.path;
     const loc = currentHomeLocation();
     if (loc && res.size) homeBrowser?.fileWritten?.(loc.root.id, loc.rel, { size: res.size, mtime: Math.round(res.mtimeMs || 0) });
+    await carryOcrAfterSave(state.pdfSourcePath);
     return { ok: true };
   }
 
@@ -8035,6 +8240,7 @@ async function applyPendingRedactions() {
   );
   if (!ok) return;
   status("Applying redactions…");
+  for (const a of redacts) ocrSkipSet().add(a.page);
   const burned = await burnRedactedPages({
     pdfBytes: state.pdfBytes,
     pdfJsDoc: state.pdfDoc,
@@ -8145,6 +8351,7 @@ async function saveDocumentAsNewFile() {
   if (state.pdfFileHandle) await rememberFileHandle(state.pdfFileHandle).catch(() => {});
   docTabs.retarget(currentTabInfo());
   await persistSession({ bytes: true }).catch(() => {});
+  if (state.pdfSourcePath) await carryOcrAfterSave(state.pdfSourcePath);
   status(`Saved to ${label}. Edits now save into this file.`);
 }
 
@@ -8956,7 +9163,6 @@ function openModal(id) {
 function closeModal(id) {
   const el = $(id);
   if (el) el.style.display = "none";
-  if (id === "aiModal") aiPanel.onClose();
 }
 
 function isPanelModalOpen(id) {
@@ -8974,7 +9180,6 @@ const PANEL_MODAL_IDS = [
   "docOpsModal",
   "convertModal",
   "securityModal",
-  "aiModal",
   "accountModal",
   "compareModal",
   "watermarkModal",
@@ -9251,7 +9456,7 @@ function updateAccountStatus() {
     } else if (driveAccount?.provider === "google-drive" && !hasLiveDriveToken()) {
       hintEl.textContent = "Your Google account is still linked. Click Connect once to refresh access — the app will not auto-open Google on launch.";
     } else {
-      hintEl.textContent = "Cloud sync keeps documents in your Google Drive folder “Offline PDF Editor”. Open them from Home or the Cloud tab.";
+      hintEl.textContent = "Cloud sync keeps documents in your Google Drive folder “Kula”. Open them from Home or the Cloud tab.";
     }
   }
   if (listEl && !isDriveConnected()) {
@@ -9737,6 +9942,12 @@ document.addEventListener("keydown", (event) => {
     setMoreMenuOpen(false);
     return;
   }
+  if (document.body.classList.contains("ai-open") && typeof aiPanel?.close === "function") {
+    event.preventDefault();
+    setMoreMenuOpen(false);
+    aiPanel.close();
+    return;
+  }
   setMoreMenuOpen(false);
   if (document.body.classList.contains("sidebar-open")) setSidebarOpen(false);
 });
@@ -9745,7 +9956,7 @@ syncSidebarEdgeChrome();
 $("darkBtn").onclick = () => document.body.classList.toggle("dark");
 $("setDefaultPdfBtn").onclick = async () => {
   if (!window.electronAPI?.registerAsDefaultPdf) {
-    status("Open the desktop app (Open PDF Editor.bat / Offline PDF Editor.exe) to set the default PDF viewer.");
+    status("Open the desktop app (Open Kula.bat / Kula.exe) to set the default PDF viewer.");
     return;
   }
   try {
@@ -9756,10 +9967,10 @@ $("setDefaultPdfBtn").onclick = async () => {
         window.alert(
           result.message ||
             [
-              "Default PDF registration needs the packaged Offline PDF Editor.exe — not bare electron.exe.",
+              "Default PDF registration needs the packaged Kula.exe — not bare electron.exe.",
               "",
               "1. Run: npm run dist:dir",
-              "2. Launch with Open PDF Editor.bat (not npm start)",
+              "2. Launch with Open Kula.bat (not npm start)",
               "3. More → Set as Default PDF again",
             ].join("\n")
         );
@@ -9769,16 +9980,16 @@ $("setDefaultPdfBtn").onclick = async () => {
     if (result?.warnBareElectron) {
       window.alert(
         [
-          "Registered Offline PDF Editor for .pdf, but this window was launched via electron.exe (npm start).",
+          "Registered Kula for .pdf, but this window was launched via electron.exe (npm start).",
           "",
           "Windows defaults and the taskbar name stick reliably only when you use the packaged app:",
-          "Open PDF Editor.bat → More → Set as Default PDF.",
+          "Open Kula.bat → More → Set as Default PDF.",
           "",
-          "Windows Settings should still open — pick Offline PDF Editor for .pdf.",
+          "Windows Settings should still open — pick Kula for .pdf.",
         ].join("\n")
       );
     }
-    status(result?.message || "Opened Windows default-app settings — pick Offline PDF Editor for .pdf.");
+    status(result?.message || "Opened Windows default-app settings — pick Kula for .pdf.");
   } catch (error) {
     handleError(error, "Could not register as default PDF app.");
   }
@@ -9791,8 +10002,15 @@ $("docOpsBtn").onclick = () => {
 };
 $("convertBtn").onclick = () => openModal("convertModal");
 $("securityBtn").onclick = () => openModal("securityModal");
-$("aiBtn").onclick = () => {
-  aiPanel.open(normalizeAiCorpus(window.getSelection()?.toString() || ""));
+function openAiTools(tab) {
+  const selection = normalizeAiCorpus(window.getSelection()?.toString() || "");
+  if (tab) aiPanel.open(selection, { tab });
+  else aiPanel.toggle(selection);
+}
+$("aiBtn").onclick = () => openAiTools();
+$("aiToolsMenubarBtn").onclick = () => {
+  // From anywhere (Home, note, PDF): open the side chat.
+  openAiTools("agent");
 };
 $("accountBtn").onclick = () => {
   openModal("accountModal");
@@ -9802,7 +10020,6 @@ $("accountBtn").onclick = () => {
 $("docOpsCloseBtn").onclick = () => closeModal("docOpsModal");
 $("convertCloseBtn").onclick = () => closeModal("convertModal");
 $("securityCloseBtn").onclick = () => closeModal("securityModal");
-$("aiCloseBtn").onclick = () => closeModal("aiModal");
 $("accountCloseBtn").onclick = () => closeModal("accountModal");
 
 $("docOpsSelectAllBtn").onclick = () => {
@@ -10021,6 +10238,14 @@ $("copyPageImageBtn").onclick = async () => {
     await copyPageImage(Number(getVisiblePage()) || 1);
   } catch (error) {
     handleError(error, "Couldn't copy the page.");
+  }
+};
+$("saveSearchablePdfBtn").onclick = async () => {
+  setMoreMenuOpen(false);
+  try {
+    await saveSearchablePdf();
+  } catch (error) {
+    handleError(error, "Couldn't save a searchable PDF.");
   }
 };
 $("exportTextMdBtn").onclick = async () => {
@@ -10399,7 +10624,10 @@ function normalizeAiCorpus(text) {
 }
 
 function aiPageEntry(p) {
-  return { page: p.page, text: normalizeAiCorpus(`${p.text || ""}\n${p.ocrText || ""}`) };
+  const ocr = needsOcr(p.text) && Array.isArray(p.ocrBlocks) && p.ocrBlocks.length
+    ? formatOcrBlocks(p.ocrBlocks)
+    : (p.ocrText || "");
+  return { page: p.page, text: normalizeAiCorpus(`${p.text || ""}\n${ocr}`) };
 }
 
 /** Text for the chosen AI scope, with page numbers kept so answers can cite them. */
@@ -10418,21 +10646,27 @@ function getAiScopeContent(scope, selectionStash) {
 
 const aiBuiltin = builtinSupported() ? builtinProvider : null;
 setBuiltinProvider(aiBuiltin);
+/** Filled after createStudyPanel; AI and Study close each other. */
+let studyPanel = null;
 const aiPanel = createAiPanel({
   $,
   builtin: aiBuiltin,
   runTask,
   status,
-  openModal,
+  closeStudy: () => studyPanel?.close?.(),
+  onToggle: (open) => {
+    $("aiToolsMenubarBtn")?.classList.toggle("active", open);
+    $("aiToolsMenubarBtn")?.setAttribute("aria-pressed", open ? "true" : "false");
+  },
   getScopeContent: getAiScopeContent,
   getLiveSelection: () => normalizeAiCorpus(window.getSelection()?.toString() || ""),
   getDocumentKey: () => state.pdfFingerprint || state.pdfName || "",
   openExternal: (url) => Promise.resolve(openExternalUrl(url)).catch(() => status("Couldn't open that link.")),
-  questionContext: (text) => studyPanel.questionContext(text),
-  // Questions written in AI Tools land in this lecture's Study deck straight away.
+  questionContext: (text) => studyPanel?.questionContext?.(text),
+  // Questions written in AI land in this lecture's Study deck straight away.
   onQuestions: async (result, context) => {
-    const ids = await studyPanel.addGenerated(result, context).catch(() => []);
-    if (!ids.length) return;
+    const ids = await studyPanel?.addGenerated?.(result, context).catch(() => []);
+    if (!ids?.length) return;
     showUndoToast(`Added ${ids.length} to Study`, () => {
       studyPanel.undoAdded(ids);
       status("Removed them from Study.");
@@ -10622,7 +10856,7 @@ function notifyQuizScreen() {
   }
 }
 
-const studyPanel = createStudyPanel({
+studyPanel = createStudyPanel({
   $,
   quizEnv,
   store: studyStore,
@@ -10638,12 +10872,13 @@ const studyPanel = createStudyPanel({
   revealQuote: (page, quote) => revealSearchHit(page, quote.split(/\s+/).slice(0, 8).join(" ")),
   runTask,
   status,
+  closeAi: () => aiPanel.close(),
   ai: {
     config: () => aiPanel.config(),
     saveConsent: () => aiPanel.saveConsent(),
     engineText: () => aiPanel.engineText(),
     confirmOnline: (c) => aiPanel.confirmOnlineSend(c),
-    openSettings: () => aiPanel.open(""),
+    openSettings: () => aiPanel.open("", { tab: "settings" }),
   },
   vaultFiles: {
     read: async (vaultRoot, rel) => {
@@ -10817,7 +11052,7 @@ recorderPanel = createRecorderPanel({
     config: () => aiPanel.config(),
     saveConsent: () => aiPanel.saveConsent(),
     confirmOnline: (c) => aiPanel.confirmOnlineSend(c),
-    openSettings: () => aiPanel.open(""),
+    openSettings: () => aiPanel.open("", { tab: "settings" }),
   },
   // Never over the note the recording was anchored to: beside the PDF, else a note window.
   openNote: (notePath, { beside, avoid = "" }) => {
@@ -10844,7 +11079,7 @@ window.electronAPI?.onRecorderHotkey?.(() => recorderPanel.supported && recorder
 $("studyCloseBtn").onclick = () => studyPanel.close();
 $("studyGenerateBtn").onclick = studyAction(() => studyPanel.generate(), "Couldn't generate questions.");
 $("studyStopBtn").onclick = () => studyPanel.stop();
-$("studyEngineChangeBtn").onclick = () => aiPanel.open("");
+$("studyEngineChangeBtn").onclick = () => aiPanel.open("", { tab: "settings" });
 $("studyMultiBtn").onclick = studyAction(async () => {
   if (!homeBrowser) {
     status("Pin a folder on Home first, then pick files from it.");
@@ -10872,7 +11107,7 @@ $("studyNoteSideBtn").onclick = studyAction(() => studyPanel.previewInSidePane()
 $("aiStudyTheseBtn").onclick = studyAction(async () => {
   const result = aiPanel.lastQuestions;
   if (!result) return;
-  closeModal("aiModal");
+  aiPanel.close();
   const added = await studyPanel.importQuestions(result);
   status(added ? `Added ${added} question${added === 1 ? "" : "s"} to Study.` : "Those questions are already in Study.");
 }, "Couldn't add those questions to Study.");
@@ -11550,8 +11785,8 @@ async function initOcrButtons() {
     getVisiblePage: () => getVisiblePage(),
     confirmBeforeAll: async (pageCount) =>
       confirmHeavyIfNeeded("ocrAll", { pageCount }),
-    onOcrResult: (page, text) => {
-      upsertOcrText(page, text);
+    onOcrResult: (page, text, words, engine, blocks) => {
+      upsertOcrText(page, text, words, engine, blocks);
     },
     onBeforeRun: () => {
       editorOcrRunning = true;
@@ -11626,7 +11861,10 @@ if ($("driveAutoSave")) $("driveAutoSave").checked = Boolean(runtimeCfg.driveAut
 applyOnlineModuleState(runtimeCfg);
 window.addEventListener("online", () => applyOnlineModuleState(getRuntimeConfig()));
 window.addEventListener("offline", () => applyOnlineModuleState(getRuntimeConfig()));
-if (!isFeatureEnabled("aiEnabled")) $("aiBtn").disabled = true;
+if (!isFeatureEnabled("aiEnabled")) {
+  $("aiBtn").disabled = true;
+  if ($("aiToolsMenubarBtn")) $("aiToolsMenubarBtn").disabled = true;
+}
 // Account / Drive is always available so users can paste a Client ID.
 
 window.addEventListener("beforeunload", (event) => {

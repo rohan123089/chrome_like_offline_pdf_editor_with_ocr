@@ -12,6 +12,7 @@
 
 import { enhanceObsidian, followFootnote, headingKey, renderObsidianHtml, scrollToSubpath } from "./core/obsidianMarkdown.js";
 import { describeTidy, tidyMarkdown } from "./core/mdTidy.js";
+import { autocorrectInput } from "./editor/proof.js";
 import { writeToFileHandle } from "./core/fileAccess.js";
 import { parseMarkdownMeta, splitFrontmatter } from "./home/homeModel.js";
 import { createCodeMirrorFind, createDomFind, createTextareaFind } from "./find/noteFind.js";
@@ -114,10 +115,10 @@ export function showSaveState({ pill, modeSwitch = null, fontBtn = null, tidyBtn
     aiBtn.classList.toggle("running", Boolean(s.ai));
     const step = aiBtn.querySelector(".noteAiStep");
     if (step) step.textContent = s.ai?.total > 1 ? `${s.ai.step}/${s.ai.total}` : "";
-    aiBtn.setAttribute("aria-label", s.ai ? "Stop AI paragraphs" : "AI paragraphs");
+    aiBtn.setAttribute("aria-label", s.ai ? "Stop AI format" : "AI format");
     aiBtn.title = s.ai
-      ? `${s.ai.message || "Regrouping paragraphs…"} Click to stop.`
-      : "AI paragraphs: let a local AI model decide where paragraphs start and end. Every word stays as written.";
+      ? `${s.ai.message || "Formatting the note…"} Click to stop.`
+      : "AI format: a local model regroups paragraphs and bolds labels and key terms. Every word stays as written.";
   }
   if (modeSwitch) {
     modeSwitch.hidden = !mdWritable;
@@ -238,7 +239,7 @@ export function createNoteView(opts) {
   const useDiskBtn = el("button", { type: "button", text: "Use the version on disk" });
   const conflictEl = el("div", { class: "noteConflict", role: "alert", hidden: "" }, conflictMsg, keepMineBtn, useDiskBtn);
   const backdrop = el("div", { class: "noteEditorBackdrop", "aria-hidden": "true", hidden: "" });
-  const textarea = el("textarea", { class: "noteEditorText", spellcheck: "false", "aria-label": "Note text" });
+  const textarea = el("textarea", { class: "noteEditorText", spellcheck: "true", "aria-label": "Note text" });
   const mdToolbarHost = el("div", { class: "noteToolbarHost" });
   const mdHost = el("div", { class: "noteCmHost" });
   const editorEl = el(
@@ -540,6 +541,7 @@ export function createNoteView(opts) {
     tagsEl.replaceChildren(...meta.tags.map((t) => el("span", { class: "homeNoteTag", text: `#${t}` })));
     tagsEl.hidden = !meta.tags.length;
     const notePath = current.path;
+    if (notePath || current.name) body.dataset.noteKey = notePath || current.name;
     await enhanceObsidian(body, {
       loadImage: notePath && api.readNoteImage
         ? async (src) => {
@@ -914,7 +916,7 @@ export function createNoteView(opts) {
     return true;
   }
 
-  /** Local AI picks paragraph breaks; a second click stops it. */
+  /** Local AI regroups paragraphs and bolds short labels and key terms; a second click stops it. */
   async function aiParagraphs() {
     if (aiJob) {
       aiJob.abort();
@@ -927,7 +929,7 @@ export function createNoteView(opts) {
     const startText = current.text;
     const { body } = splitFrontmatter(startText);
     if (!canRegroup(body)) {
-      status("There are no plain paragraphs here to regroup.");
+      status("There is no plain text here to format.");
       return;
     }
     const job = new AbortController();
@@ -945,7 +947,7 @@ export function createNoteView(opts) {
       }
       if (job.signal.aborted) return;
       const ok = window.confirm(
-        `Regroup the paragraphs in “${current.name}” with ${picked.label}?\n\nThe AI only chooses where paragraphs start and end; every word stays as written, and headings, lists and code don't move. It runs on this computer; nothing is sent online.\n\nTo undo afterwards: switch to editing, then Ctrl+Z.`,
+        `Format “${current.name}” with ${picked.label}?\n\nThe AI regroups paragraphs, bolds short labels and key terms, and clears bold that wraps a whole clause. Every word stays as written. Headings, lists, and code stay where they are. It runs on this computer; nothing is sent online.\n\nTo undo afterwards: switch to editing, then Ctrl+Z.`,
       );
       if (!ok) return;
       const result = await regroupParagraphs(body, {
@@ -961,15 +963,21 @@ export function createNoteView(opts) {
         return;
       }
       if (!result.changed) {
-        status("The AI kept the paragraphs as they were.");
+        status("The AI kept the paragraphs and formatting as they were.");
         return;
       }
       if (!(await replaceBody(body, result.text))) return;
+      const parts = [];
+      if (result.before !== result.after) parts.push(`Paragraphs regrouped: ${result.before} → ${result.after}.`);
+      if (result.bolds) parts.push(`Bolded ${result.bolds} ${result.bolds === 1 ? "phrase" : "phrases"}.`);
+      if (result.unwrapped) parts.push(`Cleared ${result.unwrapped} ${result.unwrapped === 1 ? "long bold span" : "long bold spans"}.`);
+      if (result.tightened) parts.push(`Cleaned ${result.tightened} ${result.tightened === 1 ? "bold marker" : "bold markers"}.`);
       const left = result.skipped ? ` ${result.skipped} section${result.skipped === 1 ? "" : "s"} kept as they were (the model's answer wasn't usable).` : "";
-      status(`Paragraphs regrouped: ${result.before} → ${result.after}.${left} To undo: switch to editing, then Ctrl+Z.`);
+      const summary = parts.length ? parts.join(" ") : "Updated the formatting.";
+      status(`${summary}${left} To undo: switch to editing, then Ctrl+Z.`);
     } catch (error) {
       if (job.signal.aborted || error?.name === "AbortError") status("Stopped. Nothing was changed.");
-      else status(`AI paragraphs failed: ${error?.message || error}`);
+      else status(`AI format failed: ${error?.message || error}`);
     } finally {
       if (aiJob === job) {
         aiJob = null;
@@ -1128,7 +1136,14 @@ export function createNoteView(opts) {
       back();
     }
   });
-  textarea.addEventListener("input", () => onEdit(textarea.value));
+  textarea.addEventListener("input", () => {
+    if (textarea.dataset.fixing !== "1") {
+      textarea.dataset.fixing = "1";
+      autocorrectInput(textarea);
+      delete textarea.dataset.fixing;
+    }
+    onEdit(textarea.value);
+  });
   textarea.addEventListener("keydown", (event) => {
     if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && !textarea.readOnly) {
       event.preventDefault();

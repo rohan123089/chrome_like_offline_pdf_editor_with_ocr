@@ -223,6 +223,36 @@ test("Exam 3 layout: a real answer block (PMR) with commas and dashes in titles 
   ]);
 });
 
+test("Stop 4 answer key: Answer N — Letter) keeps every question's letter, trace, distractors and look backs", () => {
+  const r = parseQuizNote(fixture("stop4-answer-key.md"), { path: "Stop 4 — Antimuscarinic Drugs Practice Questions.md" });
+  assert.equal(r.kind, "practice");
+  assert.equal(r.questions.length, 10);
+  assert.deepEqual(r.warnings, []);
+  assert.deepEqual(r.questions.map((q) => q.correct), ["C", "C", "B", "B", "D", "B", "A", "B", "B", "B"]);
+  assert.ok(r.questions.every((q) => q.type === "mcq" && q.choices.length === 5 && q.lookBack.length === 3));
+  const q1 = r.questions[0];
+  assert.match(q1.explanation, /Beers Criteria/);
+  assert.match(q1.parts.distractors.A, /Raising an anticholinergic dose/);
+  assert.match(q1.lookBack[0].text, /^What does "Beers Criteria"/);
+  assert.ok(q1.refs.some((x) => x.target.startsWith("Antimuscarinic Drugs")));
+  assert.ok(r.questions.every((q) => q.lookBack.every((p) => !/contraindications shared|quaternary agent spare/i.test(p.text))));
+});
+
+test("Stop 4 inline answers: Correct answer, breakdown and look back stay on each question", () => {
+  const r = parseQuizNote(fixture("stop4-inline-answers.md"), { path: "Stop 4 backup.md" });
+  assert.equal(r.questions.length, 10);
+  assert.deepEqual(r.warnings, []);
+  assert.deepEqual(r.questions.map((q) => q.correct), ["C", "C", "B", "B", "D", "B", "A", "B", "B", "B"]);
+  assert.ok(r.questions.every((q) => q.type === "mcq" && q.choices.length === 5 && q.lookBack.length === 3));
+  assert.ok(r.questions.every((q) => !/^\((case|recall)\)/.test(q.prompt)));
+  const q1 = r.questions[0];
+  assert.match(q1.explanation, /beta-3 agonist/);
+  assert.match(q1.parts.distractors.A, /increasing the dose of an anticholinergic/);
+  assert.match(q1.lookBack[0].text, /^What does "Beers Criteria"/);
+  assert.match(r.questions[9].lookBack[2].text, /quaternary structure/);
+  assert.equal(r.questions.filter((q) => q.lookBack.length === 3).length, 10);
+});
+
 test("Exam 3 layout: also works with bold-only answer headings and a numbered key section name", () => {
   const text = fixture("exam3-heading-key.md").replace(/^### (\d+)\. Correct: (\w) — (.*)$/gm, "#### **$1.** Correct: **$2** — $3").replace("## Answer Key", "## Answers");
   const r = parseQuizNote(text, { path: "x.md" });

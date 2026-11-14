@@ -18,6 +18,8 @@ import { renderPageRegion, canvasToPngBlob } from "../snip.js";
 import { effectiveRotation } from "../core/rotation.js";
 import { shapeDrawingFromDrag, SHAPE_KINDS } from "../core/inkTools.js";
 import { DEFAULT_MARKUP_COLOR, MARKUP_KINDS } from "../core/textMarkup.js";
+import { textWithOcr } from "../core/sharedOcrCache.js";
+import { formatOcrBlocks } from "../core/ocrWords.js";
 
 const SHADOW_MAX = 2;
 const SHADOW_TTL_MS = 120000;
@@ -90,6 +92,8 @@ function summarizeAnnotation(a) {
   if (a.markup) out.markup = a.markup;
   if (a.label) out.label = a.label;
   if (a.author) out.author = a.author;
+  if (a.meaning) out.meaning = a.meaning;
+  if (a.contents && a.contents !== a.text) out.contents = String(a.contents).slice(0, 200);
   return out;
 }
 
@@ -191,10 +195,10 @@ export function installEditorTools(ctx) {
     return intIn(page, 1, doc.numPages, "page");
   }
 
-  async function pageText(target, n) {
+  async function layerText(target, n) {
     if (target.active) {
       const entry = state.pageTextCache?.find((t) => t.page === n);
-      if (entry && !entry.textPending) return `${entry.text || ""}${entry.ocrText ? `\n${entry.ocrText}` : ""}`.trim();
+      if (entry && !entry.textPending) return String(entry.text || "").trim();
     }
     const page = await target.doc.getPage(n);
     const content = await page.getTextContent();
@@ -204,6 +208,53 @@ export function installEditorTools(ctx) {
       text += item.str + (item.hasEOL ? "\n" : " ");
     }
     return text.replace(/[ \t]+/g, " ").replace(/ ?\n ?/g, "\n").trim();
+  }
+
+  /** Shared-cache OCR for this file, plus any OCR the open tab has that isn't in the cache yet. */
+  async function loadOcrPages(target) {
+    if (target.ocrPages) return target.ocrPages;
+    const pages = {};
+    const blocks = {};
+    if (api.ocrCacheRead && target.path) {
+      const res = await api.ocrCacheRead(target.path).catch(() => null);
+      if (res?.hit && res.pages) Object.assign(pages, res.pages);
+      if (res?.hit && res.blocks) Object.assign(blocks, res.blocks);
+    }
+    if (target.active) {
+      for (const entry of state.pageTextCache || []) {
+        const t = String(entry.ocrText || "").trim();
+        if (t && !String(pages[entry.page] || "").trim()) pages[entry.page] = t;
+        if (Array.isArray(entry.ocrBlocks) && entry.ocrBlocks.length) blocks[entry.page] = entry.ocrBlocks;
+      }
+    }
+    target.ocrPages = pages;
+    target.ocrBlocks = blocks;
+    return pages;
+  }
+
+  async function enqueueOcr(target) {
+    if (target.ocrEnqueued || !target.path || !api.ocrHubEnqueue) return false;
+    target.ocrEnqueued = true;
+    const res = await api.ocrHubEnqueue({ paths: [target.path], priority: 0 }).catch(() => null);
+    target.ocrQueued = Boolean(res);
+    return target.ocrQueued;
+  }
+
+  /**
+   * Page text for MCP. `ocr` is `auto` (cache when the text layer is thin), `force`, or `off`.
+   * A thin page with no cache entry is sent to the hub once.
+   */
+  async function pageText(target, n, ocr = "auto") {
+    const layer = await layerText(target, n);
+    if (ocr === "off") return { text: layer, source: "text" };
+    const pages = await loadOcrPages(target);
+    const got = textWithOcr(layer, pages[n], ocr);
+    if (got.source === "ocr") {
+      const formatted = formatOcrBlocks(target.ocrBlocks?.[n]);
+      if (formatted) got.text = formatted;
+    }
+    if (got.source === "missing") await enqueueOcr(target);
+    return got;
   }
 
   function undoAdds(ids, label) {
@@ -258,7 +309,7 @@ export function installEditorTools(ctx) {
     return { path: activePath(), name: state.pdfName, pageCount: state.pdfDoc.numPages };
   });
 
-  handleMcp("pdf.text", async ({ path = "", pages = "", maxChars = TEXT_MAX_CHARS }) => {
+  handleMcp("pdf.text", async ({ path = "", pages = "", maxChars = TEXT_MAX_CHARS, ocr = "auto" }) => {
     const target = await readable(path);
     const n = target.doc.numPages;
     const list = pages ? parsePageList(pages, n) : Array.from({ length: n }, (_, i) => i + 1);
@@ -267,29 +318,48 @@ export function installEditorTools(ctx) {
     const out = [];
     let used = 0;
     let nextPage = 0;
+    let fromCache = 0;
+    let missing = 0;
     for (const p of list) {
-      const text = await pageText(target, p);
-      if (used + text.length > cap && out.length) {
+      const got = await pageText(target, p, ocr);
+      if (got.source === "ocr") fromCache += 1;
+      if (got.source === "missing") missing += 1;
+      if (used + got.text.length > cap && out.length) {
         nextPage = p;
         break;
       }
       const g = await pageGeometry(target.doc, p, target.rotation);
-      out.push({ page: p, width: round(g.width), height: round(g.height), text: text || "(no text on this page — it may be a scan; OCR it in the editor or look at it with pdf_render_page)" });
-      used += text.length;
+      const empty = got.source === "missing"
+        ? "(no text on this page — it looks scanned; OCR was sent to the background hub if Kula can see the file)"
+        : "(no text on this page — it may be a scan; OCR it in the editor or look at it with pdf_render_page)";
+      out.push({ page: p, width: round(g.width), height: round(g.height), text: got.text || empty, ocr: got.source === "ocr" });
+      used += got.text.length;
     }
-    return { path: target.path, name: target.name, pageCount: n, pages: out, nextPage };
+    return {
+      path: target.path,
+      name: target.name,
+      pageCount: n,
+      pages: out,
+      nextPage,
+      ocr: { mode: ocr === "off" || ocr === "force" ? ocr : "auto", fromCache, missing, queued: Boolean(target.ocrQueued) },
+    };
   });
 
-  handleMcp("pdf.search", async ({ path = "", query, limit = 30 }) => {
+  handleMcp("pdf.search", async ({ path = "", query, limit = 30, ocr = "auto" }) => {
     const q = foldQuery(query);
     if (!q) throw new McpUserError("Say what to search for.");
     const target = await readable(path);
     const max = Math.max(1, Math.min(SEARCH_MAX, Number(limit) || 30));
     const hits = [];
     for (let p = 1; p <= target.doc.numPages && hits.length < max; p += 1) {
-      const search = buildSearchText([await pageText(target, p)]);
+      const got = await pageText(target, p, ocr);
+      const search = buildSearchText([got.text]);
       for (const [s, e] of findMatches(search, q, max - hits.length)) {
-        hits.push({ page: p, snippet: search.text.slice(Math.max(0, s - 60), Math.min(search.text.length, e + 60)).trim() });
+        hits.push({
+          page: p,
+          snippet: search.text.slice(Math.max(0, s - 60), Math.min(search.text.length, e + 60)).trim(),
+          ...(got.source === "ocr" ? { ocr: true } : {}),
+        });
       }
     }
     return { path: target.path, name: target.name, query, matches: hits, more: hits.length >= max };
@@ -466,7 +536,7 @@ export function installEditorTools(ctx) {
     return new McpUserError(`“${quote}” appears more than once. Say which: pass page (and occurrence), or all: true.\n${where}`);
   }
 
-  handleMcp("pdf.highlight", async ({ path = "", quote, page = 0, occurrence = 0, all = false, color = "", comment = "", style = "highlight", actor = "" }) => {
+  handleMcp("pdf.highlight", async ({ path = "", quote, page = 0, occurrence = 0, all = false, color = "", comment = "", meaning = "", style = "highlight", actor = "" }) => {
     if (!String(quote || "").trim()) throw new McpUserError("Give the exact text to highlight (quote).");
     const target = await editable(path);
     const found = await locateQuote(target, quote, page);
@@ -491,10 +561,22 @@ export function installEditorTools(ctx) {
       kind === "highlight"
         ? { color: colorOr(color, ctx.toolColor("highlight") || "#fff200"), opacity: 0.35 }
         : { markup: kind, color: colorOr(color, DEFAULT_MARKUP_COLOR), opacity: 1 };
+    const tag = String(meaning || "").trim();
     const additions = [];
     for (const { page: p, m } of picks) {
       for (const b of m.boxes) {
-        additions.push({ id: ctx.uid(), type: "highlight", page: p, x: b.x, y: b.y, w: b.w, h: b.h, ...look, author: actor || undefined });
+        additions.push({
+          id: ctx.uid(),
+          type: "highlight",
+          page: p,
+          x: b.x,
+          y: b.y,
+          w: b.w,
+          h: b.h,
+          ...look,
+          author: actor || undefined,
+          ...(tag ? { meaning: tag, contents: tag } : {}),
+        });
       }
     }
     if (comment && picks.length) {

@@ -1,5 +1,5 @@
 /**
- * Keep dist/win-unpacked/Offline PDF Editor.exe in sync with source.
+ * Keep dist/win-unpacked/Kula.exe in sync with source.
  *
  * Rebuilds when any packaged input (package.json "build.files") is newer than
  * app.asar, then points the Windows .pdf registration at that exe so
@@ -14,7 +14,7 @@ const { registerPdfFileAssociation, PROGID, MD_PROGID, TXT_PROGID } = require(".
 
 const ROOT = path.resolve(__dirname, "..");
 const UNPACKED = path.join(ROOT, "dist", "win-unpacked");
-const EXE_NAME = "Offline PDF Editor.exe";
+const EXE_NAME = "Kula.exe";
 const EXE = path.join(UNPACKED, EXE_NAME);
 const ASAR = path.join(UNPACKED, "resources", "app.asar");
 
@@ -91,11 +91,11 @@ function registeredCommand(progId) {
 
 function build() {
   if (isAppRunning()) {
-    console.log("Offline PDF Editor is open with an older build.");
+    console.log("Kula is open with an older build.");
     console.log("Close it and the update will continue automatically...");
     while (isAppRunning()) sleep(1000);
   }
-  console.log("Building Offline PDF Editor (about a minute)...");
+  console.log("Building Kula (about a minute)...");
   const result = spawnSync("npx electron-builder --win --dir", {
     cwd: ROOT,
     stdio: "inherit",

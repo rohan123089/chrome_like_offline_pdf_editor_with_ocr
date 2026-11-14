@@ -27,6 +27,7 @@ const REQUIRED_IDS = [
   "presentBtn",
   "ocrPageBtn",
   "ocrAllBtn",
+  "saveSearchablePdfBtn",
   "saveAsPdfBtn",
   "printBtn",
   "addBookmarkBtn",
@@ -91,8 +92,9 @@ const REQUIRED_IDS = [
   "protectPdfBtn",
   "batesExportBtn",
   "batesApplyBtn",
-  "aiModal",
+  "aiPanel",
   "aiCloseBtn",
+  "aiSettingsToggleBtn",
   "aiSummarizeBtn",
   "aiExplainBtn",
   "aiTranslateBtn",
@@ -382,7 +384,6 @@ const MODAL_OPENERS = [
   ["docOpsBtn", "docOpsModal", "docOpsCloseBtn"],
   ["convertBtn", "convertModal", "convertCloseBtn"],
   ["securityBtn", "securityModal", "securityCloseBtn"],
-  ["aiBtn", "aiModal", "aiCloseBtn"],
   ["compareBtn", "compareModal", "compareCloseBtn"],
   ["shareDriveBtn", "shareDriveModal", "shareDriveCloseBtn"],
   ["accountBtn", "accountModal", "accountCloseBtn"],
@@ -454,9 +455,14 @@ await test("docOps / convert / security / ai nested controls present after open"
   d.getElementById("securityCloseBtn").click();
 
   d.getElementById("aiBtn").click();
+  const aiPanel = d.getElementById("aiPanel");
+  assert(aiPanel && !aiPanel.hidden, "AI side panel opens");
+  assert(d.body.classList.contains("ai-open"));
   assert(d.getElementById("aiConsent"));
   assert(d.getElementById("aiQuestionInput"));
+  assert(d.getElementById("agentComposer"));
   d.getElementById("aiCloseBtn").click();
+  assert(aiPanel.hidden && !d.body.classList.contains("ai-open"), "AI side panel closes");
 });
 
 await test("export / share buttons have handlers and don't throw", async () => {

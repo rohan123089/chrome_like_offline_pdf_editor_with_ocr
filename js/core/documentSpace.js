@@ -99,7 +99,7 @@ export function migrateProjectToV5(project) {
  */
 export function buildV5ProjectData(fields) {
   return {
-    app: fields.app || "Chrome-like Offline PDF Editor",
+    app: fields.app || "Chrome-like Kula",
     version: PROJECT_VERSION_V5,
     coordSpace: COORD_SPACE_PAGE_POINTS,
     pdfName: fields.pdfName,

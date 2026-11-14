@@ -128,7 +128,7 @@ Goal: generate practice questions *from* lecture images — a clinical photo, a 
 
 ## 14. Claude terminal bridge — in-vault question generation
 
-**Status: replaced by #17.** Study mode already has the question file this item asks for: `<lecture> - Study.md` next to the PDF holds the questions, answers, and `[[lecture.pdf#page=N]]` source links. It merges Obsidian edits and skips duplicates. So the gap was only "let Claude write the questions", which #17 does inside the app. A visible terminal session can still use the connector's tools to edit that same file.
+**Status: Agent tab partial (2026-11-13).** In-app Agent chat (engines + MCP tools + rules + Confirm) shipped under AI Tools → Agent; full Claude Code `--resume` / exit criteria still open. #17 remains the one-shot Study engine (`claude -p`, tools off). Vault plan: `Projects/In-App-Claude-Code-Chat-Plan.md`. The Study.md question-file format below still applies when that chat writes questions.
 
 Goal: a button/action in pdf-editor that spawns a terminal running Claude (Claude Code) scoped to whatever document is open, which generates study questions and writes them straight into a vault .md file. pdf-editor's existing quiz UI already renders that file as a question panel on the right, with wrong answers pulling up their source material on the left — so the generation side is the real gap here, not the display side.
 

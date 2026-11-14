@@ -105,13 +105,13 @@ await test("unusable answers leave the text as it was", async () => {
   }
 });
 
-await test("runs too short to regroup aren't sent", async () => {
-  const engine = fakeEngine(() => '{"starts":[1]}');
+await test("short runs keep their paragraph breaks and can still be bolded", async () => {
+  const engine = fakeEngine(() => '{"starts":[2],"bold":[{"s":1,"t":"Another"}]}');
   const text = "# T\n\nOne sentence only.\n\n## U\n\nAnother. And one more.";
-  assert(!canRegroup(text));
+  assert(canRegroup(text));
   const result = await regroupParagraphs(text, { engine });
-  assertEq(engine.calls.length, 0);
-  assert(!result.changed);
+  assertEq(result.text, "# T\n\nOne sentence only.\n\n## U\n\n**Another**. And one more.");
+  assertEq(result.bolds, 1);
 });
 
 await test("long runs split into prompt-sized chunks at paragraph breaks", async () => {
@@ -133,6 +133,65 @@ await test("abort stops the run", async () => {
     threw = error.name === "AbortError";
   }
   assert(threw, "AbortError");
+});
+
+await test("bolds exact phrases, clears a whole-clause bold, and keeps every word", async () => {
+  const text = [
+    "**Klebsiella pneumoniae is bolded from the start of the sentence all the way through.** It grows in the lungs.",
+    "",
+    "Geography: the Ohio valley. The capsule blocks phagocytosis.",
+  ].join("\n");
+  const engine = fakeEngine(() => JSON.stringify({
+    starts: [1, 3],
+    bold: [
+      { s: 1, t: "Klebsiella pneumoniae" },
+      { s: 4, t: "capsule" },
+      { s: 3, t: "Geography:" },
+      { s: 3, t: "this phrase is not in the note" },
+      { s: 4, t: "The capsule blocks phagocytosis." },
+    ],
+  }));
+  const result = await regroupParagraphs(text, { engine });
+  assert(result.text.includes("**Klebsiella pneumoniae** is bolded"), result.text);
+  assert(!result.text.includes("**Klebsiella pneumoniae is bolded"), result.text);
+  assert(result.text.includes("**capsule**"), result.text);
+  assert(result.text.includes("**Geography:**"), result.text);
+  assert(!result.text.includes("not in the note"), result.text);
+  assert(!result.text.includes("**The capsule blocks phagocytosis.**"), result.text);
+  assertEq(result.text.replace(/\*\*/g, ""), text.replace(/\*\*/g, ""));
+  assert(result.bolds >= 2, `bolds ${result.bolds}`);
+  assertEq(result.unwrapped, 1);
+});
+
+await test("an existing short bold is not doubled, and a junk reply changes nothing", async () => {
+  const kept = "The **capsule** blocks uptake. A second sentence follows it. A third sentence ends the run.";
+  const doubled = await regroupParagraphs(kept, {
+    engine: fakeEngine(() => '{"starts":[1],"bold":[{"s":1,"t":"capsule"}]}'),
+  });
+  assertEq(doubled.text, kept);
+  const wrapped = "**One two three four five six seven.** Second sentence here. Third sentence here.";
+  const junk = await regroupParagraphs(wrapped, { engine: fakeEngine(() => "no idea") });
+  assertEq(junk.text, wrapped);
+  assert(!junk.changed);
+});
+
+await test("a bold phrase has to match a whole word", async () => {
+  const text = "A cellular response follows. The T-cell arrives next. A third sentence closes it.";
+  const result = await regroupParagraphs(text, {
+    engine: fakeEngine(() => '{"starts":[1],"bold":[{"s":1,"t":"cell"},{"s":2,"t":"T-cell"}]}'),
+  });
+  assert(result.text.includes("**T-cell**"), result.text);
+  assert(!result.text.includes("**cell**"), result.text);
+  assertEq(result.text.replace(/\*\*/g, ""), text);
+});
+
+await test("a bold phrase inside code is left alone", async () => {
+  const text = "Run `Klebsiella` carefully now. Second sentence is here. Third sentence is here too.";
+  const result = await regroupParagraphs(text, {
+    engine: fakeEngine(() => '{"starts":[1],"bold":[{"s":1,"t":"Klebsiella"}]}'),
+  });
+  assertEq(result.text, text);
+  assertEq(result.bolds, 0);
 });
 
 await test("hard-wrapped AI text is tidied before regrouping", async () => {

@@ -6,7 +6,7 @@ Users keep PDFs in **their own Google Drive**. You do not host files or run a da
 
 1. Open the app (desktop `.exe` or `Start-Web.bat`)
 2. Connect Google Drive once
-3. Save / open PDFs from the app folder **Offline PDF Editor**
+3. Save / open PDFs from the app folder **Kula**
 4. Same Google account → same files on every device (Drive is the sync layer; no app hosting required)
 
 Editable overlays are stored next to each PDF as `Something.edit.json`.
@@ -15,7 +15,7 @@ Editable overlays are stored next to each PDF as `Something.edit.json`.
 
 ### 1) Run the app locally (no hosting)
 
-- Desktop: `Open PDF Editor.bat` / packaged `.exe`
+- Desktop: `Open Kula.bat` / packaged `.exe`
 - Browser on this PC: `Start-Web.bat` → `http://localhost:8080/...`
 
 The desktop app Connects Drive via **loopback OAuth** (`http://127.0.0.1:<port>/oauth/callback`).
@@ -45,7 +45,7 @@ With the secret, the desktop app uses the authorization-code + PKCE flow and kee
 
 | Launcher | Drive |
 |---|---|
-| `Open PDF Editor.bat` / installed `.exe` | Loopback OAuth in Electron |
+| `Open Kula.bat` / installed `.exe` | Loopback OAuth in Electron |
 | `Start-Web.bat` / hosted HTTPS | Google Identity Services in the browser |
 
 ## Privacy notes

@@ -14,9 +14,9 @@ body.dark .homeQLNoteBody a{color:var(--color-accent-400)}
 .homeQLNoteBody pre{background:var(--color-neutral-200);padding:12px 14px;border-radius:10px;overflow:auto}
 .homeQLNoteBody pre code{background:none;padding:0}
 .homeQLNoteBody blockquote{border-left:3px solid var(--color-accent-300);padding:2px 0 2px 14px;color:var(--muted)}
-.homeQLNoteBody table{border-collapse:collapse;display:block;overflow:auto}
-.homeQLNoteBody th,.homeQLNoteBody td{border:1px solid var(--color-divider);padding:5px 9px;text-align:left}
-.homeQLNoteBody img{max-width:100%;height:auto;border-radius:6px}
+.homeQLNoteBody table{border-collapse:collapse}
+.homeQLNoteBody th,.homeQLNoteBody td{border:1px solid var(--color-divider);padding:5px 9px;text-align:left;vertical-align:top;overflow-wrap:break-word}
+.homeQLNoteBody img{max-width:100%;height:auto;border-radius:6px;cursor:zoom-in}
 .homeQLNoteBody hr{border:0;border-top:1px solid var(--color-divider);margin:1.5em 0}
 .qlImgMissing{display:inline-block;font-size:12px;color:var(--muted);border:1px dashed var(--color-divider);border-radius:6px;padding:1px 7px}
 /* Obsidian-flavored Markdown (obsidianMarkdown.js) */
@@ -73,6 +73,16 @@ body.dark .obsMd .mmdErrorHead{color:#f2a19a}
 .mmdOverlay .mmdTitle{flex:1;min-width:0;font:400 16px var(--font-heading);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mmdOverlay .mmdStageFull{flex:1;border-radius:0;background:transparent;cursor:grab}
 .mmdOverlay .mmdClose{margin-left:6px;background:var(--color-surface)}
+/* Click a picture in a note (imageZoom.js). */
+.imgZoom{position:fixed;inset:0;z-index:10000;background:rgba(20,18,16,.88);overflow:hidden;cursor:zoom-out;touch-action:none;outline:none}
+.imgZoom img{position:absolute;left:50%;top:50%;max-width:92vw;max-height:92vh;transform-origin:center;user-select:none;cursor:grab;border-radius:6px;box-shadow:0 12px 40px rgba(0,0,0,.45)}
+.imgZoom.is-dragging img{cursor:grabbing}
+.imgZoomBar{position:absolute;top:12px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:4px;padding:4px;border-radius:999px;background:var(--color-neutral-100);border:1px solid var(--color-divider);box-shadow:var(--shadow-md);cursor:default;max-width:calc(100vw - 24px)}
+.imgZoomBtn{all:unset;cursor:pointer;padding:4px 10px;border-radius:999px;color:var(--color-text);font:600 13px var(--font-body);white-space:nowrap}
+.imgZoomBtn:hover{background:color-mix(in srgb,var(--color-text) 12%,transparent)}
+.imgZoomBtn:focus-visible{outline:2px solid var(--color-accent-500)}
+.imgZoomPct{min-width:48px;text-align:center;color:var(--muted);font:12px var(--font-body);font-variant-numeric:tabular-nums}
+.imgZoomHint{color:var(--muted);font:12px var(--font-body);padding:0 6px}
 .noteCmHost .cm-rendered-mermaid{display:block;padding:2px 0}
 .obsMd .obsFlash{animation:obsFlash 1.6s ease-out}
 @keyframes obsFlash{0%,40%{background:color-mix(in srgb,var(--color-accent-300) 45%,transparent)}100%{background:transparent}}
@@ -118,7 +128,25 @@ body.dark .noteOutlineRow.is-current .noteOutlineItem,body.dark .noteOutlineItem
 .noteOutlineItem.lvl4{font-size:12.5px}
 .noteView.outlineHidden .noteOutlineHead{padding:12px 6px 6px}
 .noteView.outlineHidden :is(.noteOutlineLabel,.noteOutlineFold,.noteOutlineList){display:none}
-.noteScroll{overflow:auto;min-height:0;min-width:0;outline:none}
+.noteScroll{overflow-x:clip;overflow-y:auto;min-height:0;min-width:0;outline:none}
+/* Tables size to their columns. Ones wider than the 760px column break out up to the pane (--pane-w). */
+.obsMd .mdTableWrap{width:fit-content;max-width:100%;margin:0 0 .9em;overflow-x:auto;box-sizing:border-box}
+.obsMd .mdTableWrap table{margin:0;width:max-content;max-width:none}
+:is(.noteScroll,.homeQLBody,.cm-scroller) .obsMd .mdTableWrap.is-wide{
+  max-width:calc(var(--pane-w) - 24px);
+  margin:0 0 .9em;margin-left:calc(50% - var(--pane-w) / 2 + 12px);
+  overflow-x:auto;scrollbar-width:thin;background:var(--color-neutral-100)
+}
+.homeQLBody .mdTableWrap.is-wide{box-shadow:0 0 0 1px var(--color-divider)}
+.mdTableWrap .mdColHead{position:relative}
+.mdTableWrap .mdColResize{position:absolute;top:0;right:0;width:8px;height:100%;cursor:col-resize;z-index:1;touch-action:none}
+.mdTableWrap .mdColResize:hover,.mdTableWrap .mdColResize.is-active{background:color-mix(in srgb,var(--color-accent-500) 45%,transparent)}
+.mdTableWrap :is(th,td).mdColHidden{width:0;max-width:0;padding:0;border:0;overflow:hidden;font-size:0;line-height:0;color:transparent;white-space:nowrap}
+.mdTableWrap :is(th,td).mdColHidden .mdColResize{display:none}
+.mdColMenu{position:fixed;z-index:5000;min-width:180px;max-width:280px;padding:4px;border:1px solid var(--color-divider);border-radius:10px;background:var(--color-neutral-100);box-shadow:var(--shadow-lg);display:flex;flex-direction:column}
+.mdColMenuItem{all:unset;display:block;box-sizing:border-box;width:100%;cursor:pointer;padding:6px 10px;border-radius:7px;color:var(--color-text);font:13px var(--font-body);text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mdColMenuItem:hover,.mdColMenuItem:focus-visible{background:var(--color-neutral-200)}
+.mdColMenuRule{height:1px;margin:4px 6px;background:var(--color-divider)}
 .noteBody :is(h1,h2,h3,h4){scroll-margin-top:12px}
 .noteArticle{max-width:760px;margin:0 auto;padding:28px 40px 64px;font-size:15px;line-height:1.65;box-sizing:border-box}
 .noteTags{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 14px}
@@ -214,6 +242,15 @@ body.dark :is(#noteBar,#noteDoc,.sidePane) .noteModeSwitch .noteModeBtn[aria-pre
 .noteCmHost .cm-editor .cm-selectionLayer .cm-selectionBackground{background:color-mix(in srgb,var(--color-accent-300) 35%,transparent)}
 .noteCmHost .cm-editor.cm-focused .cm-selectionLayer .cm-selectionBackground{background:color-mix(in srgb,var(--color-accent-400) 40%,transparent)}
 .noteCmHost .cm-editor[data-level="source"] .cm-scroller{font:14px/1.65 ui-monospace,Consolas,"Cascadia Mono",monospace}
+.noteCmHost .cm-editor .cm-proof-spell{text-decoration:underline wavy #d23b3b;text-decoration-thickness:1px;text-underline-offset:3px}
+.noteCmHost .cm-editor .cm-proof-grammar{text-decoration:underline wavy #2f6fdb;text-decoration-thickness:1px;text-underline-offset:3px}
+body.dark .noteCmHost .cm-editor .cm-proof-spell{text-decoration-color:#f07178}
+body.dark .noteCmHost .cm-editor .cm-proof-grammar{text-decoration-color:#7cb3ff}
+.proofMenu{position:fixed;z-index:80;min-width:180px;max-width:280px;padding:4px;border-radius:10px;background:var(--color-neutral-50);color:var(--color-text);border:1px solid var(--color-divider);box-shadow:0 10px 28px rgba(0,0,0,.16)}
+.proofMenuWhy,.proofMenuEmpty{padding:6px 8px 4px;font:600 11.5px var(--font-body);color:var(--muted)}
+.proofMenuItem{display:block;width:100%;text-align:left;border:0;background:transparent;color:inherit;border-radius:7px;padding:6px 8px;font:14px var(--font-body);cursor:pointer}
+.proofMenuItem:hover,.proofMenuItem:focus-visible{background:var(--color-neutral-200);outline:none}
+.proofMenuQuiet{color:var(--muted);font-size:13px}
 .noteCmHost .cm-editor .cm-find-hit{background:#fde58a;border-radius:2px}
 .noteCmHost .cm-editor .cm-find-current{background:#f6a03c}
 body.dark .noteCmHost .cm-editor .cm-find-hit{background:#7a6520}

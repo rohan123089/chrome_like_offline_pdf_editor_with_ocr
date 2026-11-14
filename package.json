@@ -28,8 +28,8 @@
   "author": "",
   "license": "ISC",
   "build": {
-    "appId": "com.rohanw.chromepdfeditor",
-    "productName": "Offline PDF Editor",
+    "appId": "com.rohanw.kula",
+    "productName": "Kula",
     "icon": "build/icon.png",
     "files": [
       "chrome_like_offline_pdf_editor.html",
@@ -45,6 +45,7 @@
       "icons/**/*",
       "electron/**/*",
       "mcp/**/*",
+      "agent/**/*",
       "package.json"
     ],
     "asarUnpack": [
@@ -100,7 +101,7 @@
       "createStartMenuShortcut": true,
       "perMachine": false,
       "menuCategory": "Office",
-      "shortcutName": "Offline PDF Editor"
+      "shortcutName": "Kula"
     }
   },
   "type": "commonjs",

@@ -1,5 +1,5 @@
 import { grade, isDue, statusOf } from "./studyDeck.js";
-import { describeParse, parseQuizNote, resolveTitleList } from "./mdQuiz.js";
+import { describeParse, findRefs, parseQuizNote, resolveTitleList } from "./mdQuiz.js";
 
 /**
  * Where Study's questions come from. A selection is a list of sources:
@@ -73,6 +73,64 @@ export function toggleSource(list, id) {
   return list.map((s) => (s.id === id ? { ...s, enabled: !s.enabled } : s));
 }
 
+/**
+ * One entry per real note. Overlapping pins or a saved set can list the same practice note twice
+ * under different root ids; keep the shorter path and merge enabled flags.
+ */
+export function dedupeSources(list) {
+  const out = [];
+  const seenId = new Set();
+  const noteAt = new Map();
+  for (const s of Array.isArray(list) ? list : []) {
+    if (!s?.id || !SOURCE_KINDS.includes(s.kind)) continue;
+    if (seenId.has(s.id)) continue;
+    if (s.kind === "note") {
+      const name = baseOf(s.label || s.entry?.rel || s.entry?.path || "").toLowerCase();
+      const rel = String(s.entry?.rel || s.entry?.path || "")
+        .replace(/\\/g, "/")
+        .toLowerCase();
+      const key = name || `r:${rel}`;
+      const prev = noteAt.get(key);
+      if (prev != null) {
+        const keep = out[prev];
+        const keepRel = String(keep.entry?.rel || keep.entry?.path || "").replace(/\\/g, "/");
+        const shorter = rel && (!keepRel || rel.length < keepRel.length);
+        out[prev] = {
+          ...keep,
+          enabled: keep.enabled !== false || s.enabled !== false,
+          entry: shorter ? { ...s.entry } : keep.entry,
+          label: keep.label || s.label,
+        };
+        continue;
+      }
+      noteAt.set(key, out.length);
+    } else if (s.kind === "deck" || s.kind === "current") {
+      const at = out.findIndex((x) => x.kind === s.kind);
+      if (at >= 0) {
+        out[at] = { ...out[at], ...s };
+        continue;
+      }
+    }
+    seenId.add(s.id);
+    out.push({ ...s, entry: s.entry ? { ...s.entry } : undefined });
+  }
+  return out;
+}
+
+/** Chip text for the From bar: “Stop 4”, not the whole long title. */
+export function shortSourceLabel(source, full = "") {
+  const text = String(full || source?.label || "").trim();
+  if (source?.kind === "current") return text || "Current screen";
+  if (source?.kind === "deck") return "Lecture deck";
+  if (source?.kind === "folder") return text.endsWith("/") ? text : `${text} /`;
+  const stop = /\bStop\s+(\d+)\b/i.exec(text);
+  if (stop) return `Stop ${stop[1]}`;
+  const parts = text.split(/\s*[—–]\s*/).map((p) => p.trim()).filter(Boolean);
+  if (parts.length >= 2 && parts[1].length <= 36) return parts[1];
+  if (text.length <= 28) return text;
+  return `${text.slice(0, 24).trim()}…`;
+}
+
 // ---------- remembering the selection ----------
 
 /** `pdf:<docKey>`, `note:<entry key>` or "none": the context a selection is remembered for. */
@@ -85,12 +143,13 @@ export function contextKey({ pdfKey = "", noteKey = "" } = {}) {
 export function loadSelection(storage, ctx) {
   const own = safeJson(storage, SEL_PREFIX + ctx, null);
   const list = Array.isArray(own) ? own : safeJson(storage, LAST_KEY, null);
-  return Array.isArray(list) ? list.filter((s) => s && SOURCE_KINDS.includes(s.kind) && s.id) : null;
+  return Array.isArray(list) ? dedupeSources(list.filter((s) => s && SOURCE_KINDS.includes(s.kind) && s.id)) : null;
 }
 
 export function saveSelection(storage, ctx, sources) {
-  safeStore(storage, SEL_PREFIX + ctx, sources);
-  safeStore(storage, LAST_KEY, sources);
+  const clean = dedupeSources(sources);
+  safeStore(storage, SEL_PREFIX + ctx, clean);
+  safeStore(storage, LAST_KEY, clean);
 }
 
 /** What a context starts with before the user chooses: the deck for a PDF, else what's on screen. */
@@ -109,7 +168,7 @@ export function saveSet(storage, name, sources) {
   const clean = String(name || "").trim().slice(0, 80);
   if (!clean) return listSets(storage);
   // A saved set keeps what to pull from, not what is on screen at that moment.
-  const keep = sources.filter((s) => s.kind !== "current").map((s) => ({ ...s, enabled: true }));
+  const keep = dedupeSources(sources.filter((s) => s.kind !== "current").map((s) => ({ ...s, enabled: true })));
   const sets = listSets(storage).filter((s) => s.name.toLowerCase() !== clean.toLowerCase());
   sets.push({ name: clean, sources: keep });
   safeStore(storage, SETS_KEY, sets);
@@ -234,10 +293,30 @@ async function resolveRefs(parsed, note, env) {
 async function readAndParse(entry, env, nameHint = "") {
   const read = await env.readNote(entry);
   const name = read.name || nameHint || baseOf(entry.rel || entry.path);
-  const parsed = parseQuizNote(read.text || "", { path: entryKey(entry), name });
+  const text = read.text || "";
+  const parsed = parseQuizNote(text, { path: entryKey(entry), name });
   const note = { entry: read.entry || entry, key: entryKey(read.entry || entry), name, title: parsed.title || baseOf(name) };
   for (const q of parsed.questions) q.refs = await resolveRefs(q, note, env);
-  return { parsed, note };
+  return { parsed, note, text };
+}
+
+/** Titles a note points at ([[links]] and Related), for "go one note deeper" when it has no questions of its own. */
+export function linkTargetsFromNote(text, parsed = null) {
+  const out = [];
+  const seen = new Set();
+  const add = (raw) => {
+    const title = String(raw || "")
+      .replace(/\.md$/i, "")
+      .trim();
+    if (!title) return;
+    const key = title.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(title);
+  };
+  for (const r of parsed?.related || []) if (r.target) add(r.target);
+  for (const r of findRefs(text || "")) if (r.kind === "wiki" && r.target) add(r.target);
+  return out;
 }
 
 /**
@@ -280,8 +359,9 @@ export async function collect({ sources, env, deckQuestions = () => [], progress
           report.count += 1;
         }
       } else if (source.kind === "note") {
-        const { parsed, note } = await readAndParse(source.entry, env, source.label);
+        const { parsed, note, text } = await readAndParse(source.entry, env, source.label);
         addNote(source, parsed, note, report);
+        if (!parsed.questions.length) report.linkedTitles = linkTargetsFromNote(text, parsed);
       } else if (source.kind === "folder") {
         const entries = (await env.folderNotes?.(source.entry)) || [];
         for (const entry of entries.slice(0, MAX_FOLDER_NOTES)) {
@@ -297,12 +377,15 @@ export async function collect({ sources, env, deckQuestions = () => [], progress
         const screen = (await env.screen?.()) || { kind: "none" };
         report.note = screen.name || "";
         if (screen.kind === "note" && screen.entry) {
-          const { parsed, note } = await readAndParse(screen.entry, { ...env, readNote: async (e) => ({ text: screen.text ?? (await env.readNote(e)).text, name: screen.name, entry: screen.entry }) }, screen.name);
+          const { parsed, note, text } = await readAndParse(screen.entry, { ...env, readNote: async (e) => ({ text: screen.text ?? (await env.readNote(e)).text, name: screen.name, entry: screen.entry }) }, screen.name);
           addNote(source, parsed, note, report);
+          if (!parsed.questions.length) report.linkedTitles = linkTargetsFromNote(text, parsed);
         } else if (screen.kind === "note" || screen.kind === "pdf") {
           const note = { entry: screen.entry || null, key: `screen:${screen.name || ""}`, name: screen.name || "Current screen", title: screen.name || "Current screen", text: screen.text || "" };
-          const parsed = parseQuizNote(screen.text || "", { path: note.key, name: note.name });
+          const text = screen.text || "";
+          const parsed = parseQuizNote(text, { path: note.key, name: note.name });
           addNote(source, parsed, note, report);
+          if (!parsed.questions.length) report.linkedTitles = linkTargetsFromNote(text, parsed);
         } else report.error = "Nothing to quiz on screen.";
       }
     } catch (error) {

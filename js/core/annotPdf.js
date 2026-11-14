@@ -644,7 +644,7 @@ export async function writeOpeFile(opts) {
     const json = new TextEncoder().encode(JSON.stringify(studyDeck));
     await doc.attach(json, STUDY_ATTACHMENT, {
       mimeType: "application/json",
-      description: "Offline PDF Editor study deck",
+      description: "Kula study deck",
       creationDate: now,
       modificationDate: now,
     });
@@ -653,7 +653,7 @@ export async function writeOpeFile(opts) {
   if (links?.transcripts?.length) {
     await doc.attach(new TextEncoder().encode(JSON.stringify(links)), LINKS_ATTACHMENT, {
       mimeType: "application/json",
-      description: "Offline PDF Editor linked notes",
+      description: "Kula linked notes",
       creationDate: now,
       modificationDate: now,
     });

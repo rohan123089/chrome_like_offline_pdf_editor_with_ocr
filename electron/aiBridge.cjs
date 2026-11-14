@@ -404,4 +404,4 @@ function detectGpus() {
   return gpuCache;
 }
 
-module.exports = { registerAiBridge, validateTarget, isPrivateLanHost };
+module.exports = { registerAiBridge, validateTarget, isPrivateLanHost, ensureOllamaRunning, findOllama };

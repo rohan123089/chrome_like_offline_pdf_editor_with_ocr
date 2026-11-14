@@ -18,6 +18,7 @@ const { isInitializeRequest } = require("@modelcontextprotocol/sdk/types.js");
 const { createConnectionStore } = require("./mcpConnections.cjs");
 const { createMcpFiles } = require("./mcpFiles.cjs");
 const { registerTools, INSTRUCTIONS } = require("./mcpTools.cjs");
+const { claudeCommandText, codexTomlBlock, cursorServer } = require("./mcpCli.cjs");
 
 const DEFAULT_PORT = 47821;
 const PORT_TRIES = 10;
@@ -78,6 +79,7 @@ function readBody(req) {
  * }} opts
  */
 function createMcpHost(opts) {
+  const appRoot = path.resolve(opts.appRoot || path.join(__dirname, ".."));
   const settingsFile = path.join(opts.userDataDir, "mcp-settings.json");
   const discoveryFile = path.join(opts.userDataDir, "mcp.json");
   const settings = {
@@ -129,7 +131,7 @@ function createMcpHost(opts) {
   function writeDiscovery() {
     try {
       writeJson(discoveryFile, {
-        app: "Offline PDF Editor",
+        app: "Kula",
         version: opts.version,
         enabled: Boolean(settings.enabled && listeningPort),
         port: listeningPort || settings.port,
@@ -164,12 +166,14 @@ function createMcpHost(opts) {
   }
 
   async function newSession(connection) {
-    const server = new McpServer({ name: "offline-pdf-editor", title: "Offline PDF Editor", version: opts.version }, { instructions: INSTRUCTIONS });
+    const server = new McpServer({ name: "kula", title: "Kula", version: opts.version }, { instructions: INSTRUCTIONS });
     const entry = { transport: null, server, connectionId: connection.id, clientName: "", lastAt: Date.now() };
     registerTools(server, {
       connectionId: connection.id,
       store,
       files,
+      appRoot,
+      snipStage: opts.snipStage || null,
       renderer: opts.renderer,
       isPaused: () => settings.paused,
       notify,
@@ -235,7 +239,7 @@ function createMcpHost(opts) {
       if (pathname === "/health" && req.method === "GET") {
         if (req.headers.origin || !hostOk(req)) return rpcError(res, 403, "Not allowed.");
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ app: "Offline PDF Editor", version: opts.version, enabled: settings.enabled, paused: settings.paused }));
+        res.end(JSON.stringify({ app: "Kula", version: opts.version, enabled: settings.enabled, paused: settings.paused }));
         return;
       }
       if (pathname === "/mcp") {
@@ -369,6 +373,41 @@ function createMcpHost(opts) {
     saveSettings();
   }
 
+  /**
+   * An in-process MCP client wired straight to the same tool layer the HTTP server uses (same
+   * permission, pause, folder and journal checks), without sockets or a secret. For Kula's own
+   * agent (agentHost). Works even while the HTTP server is off.
+   * @returns {Promise<{ client: import("@modelcontextprotocol/sdk/client/index.js").Client, close: () => Promise<void> }>}
+   */
+  async function openInProcess(connectionId) {
+    const { Client } = require("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = require("@modelcontextprotocol/sdk/inMemory.js");
+    if (!store.find(connectionId)) throw new Error("That connection no longer exists.");
+    const server = new McpServer({ name: "kula", title: "Kula", version: opts.version }, { instructions: INSTRUCTIONS });
+    registerTools(server, {
+      connectionId,
+      store,
+      files,
+      appRoot,
+      snipStage: opts.snipStage || null,
+      renderer: opts.renderer,
+      isPaused: () => settings.paused,
+      notify,
+      clientName: () => "Kula Agent",
+    });
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "kula-agent", version: opts.version || "0" });
+    await server.connect(serverSide);
+    await client.connect(clientSide);
+    return {
+      client,
+      close: async () => {
+        await client.close().catch(() => {});
+        await server.close().catch(() => {});
+      },
+    };
+  }
+
   /** Signs in as `id` against this server, like a client would, and explains what went wrong. */
   async function test(id) {
     const conn = store.find(id);
@@ -421,12 +460,11 @@ function createMcpHost(opts) {
     const conn = store.find(id);
     if (!conn) throw new Error("That connection no longer exists.");
     const secret = store.reveal(id);
-    const serverName = "pdf-editor";
+    const serverName = "kula";
     const env = { ELECTRON_RUN_AS_NODE: "1", OPE_CLIENT_ID: conn.clientId, OPE_SECRET: secret };
     const stdio = { command: opts.bridgeExe, args: [opts.bridgeScript], env };
     const httpCfg = { url: url(), headers: { Authorization: `Bearer ${secret}` } };
     const q = (s) => `"${String(s).replace(/"/g, '\\"')}"`;
-    const tomlStr = (s) => JSON.stringify(String(s));
     const cursorConfig = Buffer.from(JSON.stringify(httpCfg)).toString("base64");
     return {
       clientId: conn.clientId,
@@ -435,14 +473,9 @@ function createMcpHost(opts) {
       stdio,
       claudeDesktopJson: JSON.stringify({ mcpServers: { [serverName]: stdio } }, null, 2),
       cursorDeepLink: `cursor://anysphere.cursor-deeplink/mcp/install?name=${encodeURIComponent(serverName)}&config=${encodeURIComponent(cursorConfig)}`,
-      cursorJson: JSON.stringify({ mcpServers: { [serverName]: httpCfg } }, null, 2),
-      claudeCode: `claude mcp add --transport http ${serverName} ${url()} --header ${q(`Authorization: Bearer ${secret}`)}`,
-      codexToml: [
-        `[mcp_servers.${serverName.replace(/-/g, "_")}]`,
-        `command = ${tomlStr(opts.bridgeExe)}`,
-        `args = [${tomlStr(opts.bridgeScript)}]`,
-        `env = { ELECTRON_RUN_AS_NODE = "1", OPE_CLIENT_ID = ${tomlStr(conn.clientId)}, OPE_SECRET = ${tomlStr(secret)} }`,
-      ].join("\n"),
+      cursorJson: JSON.stringify({ mcpServers: { [serverName]: cursorServer(stdio) } }, null, 2),
+      claudeCode: claudeCommandText(stdio),
+      codexToml: codexTomlBlock(stdio),
       chatgptTunnel: [
         `$env:ELECTRON_RUN_AS_NODE = "1"`,
         `$env:OPE_CLIENT_ID = ${q(conn.clientId)}`,
@@ -461,6 +494,7 @@ function createMcpHost(opts) {
     setHomeRoots,
     test,
     setup,
+    openInProcess,
     store,
     files,
     get settings() {

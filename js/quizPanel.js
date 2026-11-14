@@ -11,6 +11,7 @@ import { enhanceObsidian, renderObsidianHtml } from "./core/obsidianMarkdown.js"
 import {
   collect,
   contextKey,
+  dedupeSources,
   defaultSelection,
   gradeNoteQuestion,
   loadProgress,
@@ -19,6 +20,7 @@ import {
   pickFrom,
   saveQuestionProgress,
   saveSelection,
+  shortSourceLabel,
   statsOf,
   toggleSource,
   withSource,
@@ -120,7 +122,7 @@ export function createQuizPanel(deps) {
   }
 
   async function setSources(list) {
-    sources = list;
+    sources = dedupeSources(list);
     srcFilter = "all";
     groupFilter = "all";
     persist();
@@ -131,6 +133,7 @@ export function createQuizPanel(deps) {
     const my = (token += 1);
     screenSig = screenSignature();
     progress = loadProgress(storage);
+    sources = dedupeSources(sources);
     let result;
     try {
       result = await collect({ sources, env, deckQuestions: () => deps.deck.questions(), progress });
@@ -140,6 +143,16 @@ export function createQuizPanel(deps) {
     if (my !== token) return;
     pool = result.pool;
     reports = result.reports;
+    // Study Journey / group-kit hubs with no questions of their own: leave them off so From stays clean.
+    let silenced = false;
+    for (const s of sources) {
+      if (s.kind !== "note" || s.enabled === false) continue;
+      const r = reports.find((x) => x.source.id === s.id);
+      if (!r || r.count || !r.error || !/no questions found/i.test(r.error)) continue;
+      s.enabled = false;
+      silenced = true;
+    }
+    if (silenced) persist();
     const c = deps.getContext();
     const nowActive = sources.some((s) => s.enabled && s.kind !== "deck") || (!c.hasPdf && isOpen);
     const changed = nowActive !== active;
@@ -206,51 +219,76 @@ export function createQuizPanel(deps) {
     return { short: `✓ ${describeProfile(merged)}`, full: detail, ok: true };
   }
 
+  const CHIP_SHOW = 2;
+
+  function sourceLabel(source, report) {
+    if (source.kind === "current") return `Current screen${report?.note ? `: ${report.note.replace(/\.md$/i, "")}` : ""}`;
+    if (source.kind === "folder") return `${source.label} /`;
+    if (source.kind === "deck") return "Lecture deck";
+    return source.label;
+  }
+
+  function appendSourceChip(host, source) {
+    const report = reports.find((r) => r.source.id === source.id);
+    const chip = document.createElement("span");
+    chip.className = `quizChip${source.enabled ? "" : " off"}${report?.error ? " problem" : ""}`;
+    chip.setAttribute("role", "listitem");
+    const full = sourceLabel(source, report);
+    chip.title = report?.error || [full, ...(report?.warnings || [])].filter(Boolean).join("\n");
+    const label = shortSourceLabel(source, full);
+    const name = document.createElement("button");
+    name.type = "button";
+    name.className = "quizChipName";
+    name.dataset.act = "toggle";
+    name.dataset.id = source.id;
+    name.title = source.enabled ? `${full}\nClick to leave this out for now` : "Click to include again";
+    name.textContent = label;
+    chip.append(name);
+    const count = document.createElement("span");
+    count.className = "quizChipCount";
+    count.textContent = report?.error ? "!" : String(report?.count ?? "");
+    chip.append(count);
+    if (source.kind === "current") {
+      const f = document.createElement("button");
+      f.type = "button";
+      f.className = "quizFollow";
+      f.dataset.act = "pin";
+      f.dataset.id = source.id;
+      f.textContent = source.follow === false ? "Follow" : "Pin";
+      f.title = source.follow === false ? "Quiz whatever is on screen" : "Keep quizzing this note even when you switch";
+      chip.append(f);
+    }
+    const x = document.createElement("button");
+    x.type = "button";
+    x.className = "quizChipX";
+    x.dataset.act = "remove";
+    x.dataset.id = source.id;
+    x.setAttribute("aria-label", `Remove ${full}`);
+    x.title = `Remove ${full}`;
+    x.textContent = "×";
+    chip.append(x);
+    host.append(chip);
+  }
+
   function renderSources() {
     const chips = $("quizChips");
     if (!chips) return;
     chips.replaceChildren();
-    for (const source of sources) {
-      const report = reports.find((r) => r.source.id === source.id);
-      const chip = document.createElement("span");
-      chip.className = `quizChip${source.enabled ? "" : " off"}${report?.error ? " problem" : ""}`;
-      chip.setAttribute("role", "listitem");
-      chip.title = report?.error || [source.label, ...(report?.warnings || [])].join("\n");
-      const name = document.createElement("button");
-      name.type = "button";
-      name.className = "quizChipName";
-      name.dataset.act = "toggle";
-      name.dataset.id = source.id;
-      name.title = source.enabled ? `${chip.title}\nClick to leave this out for now` : "Click to include again";
-      let label = source.label;
-      if (source.kind === "current") label = `Current screen${report?.note ? `: ${report.note.replace(/\.md$/i, "")}` : ""}`;
-      if (source.kind === "folder") label = `${source.label} /`;
-      if (source.kind === "deck") label = "Lecture deck";
-      name.textContent = label;
-      chip.append(name);
-      const count = document.createElement("span");
-      count.className = "quizChipCount";
-      count.textContent = report?.error ? "!" : String(report?.count ?? "");
-      chip.append(count);
-      if (source.kind === "current") {
-        const f = document.createElement("button");
-        f.type = "button";
-        f.className = "quizFollow";
-        f.dataset.act = "pin";
-        f.dataset.id = source.id;
-        f.textContent = source.follow === false ? "Follow" : "Pin";
-        f.title = source.follow === false ? "Quiz whatever is on screen" : "Keep quizzing this note even when you switch";
-        chip.append(f);
-      }
-      const x = document.createElement("button");
-      x.type = "button";
-      x.className = "quizChipX";
-      x.dataset.act = "remove";
-      x.dataset.id = source.id;
-      x.setAttribute("aria-label", `Remove ${label}`);
-      x.textContent = "×";
-      chip.append(x);
-      chips.append(chip);
+    const activeSources = sources.filter((s) => s.enabled !== false);
+    const shownList = activeSources.length ? activeSources : sources;
+    // Two named chips at most; beyond that From is just a count and Change… holds the checklist.
+    if (shownList.length > CHIP_SHOW) {
+      const summary = document.createElement("button");
+      summary.type = "button";
+      summary.className = "quizChip quizChipMore";
+      summary.dataset.act = "change";
+      const n = shownList.length;
+      const notes = shownList.filter((s) => s.kind === "note").length;
+      summary.textContent = notes === n ? `${n} notes` : `${n} sources`;
+      summary.title = `${n} in total. Open Change… to see or remove them.`;
+      chips.append(summary);
+    } else {
+      for (const source of shownList) appendSourceChip(chips, source);
     }
     const msgs = [];
     for (const r of reports) {
@@ -322,7 +360,7 @@ export function createQuizPanel(deps) {
     if (!sources.length) return "Choose where Study should pull questions from. Open a note and use Change… → Current screen, or pick notes from your folders.";
     if (!pool.length) {
       const bad = reports.find((r) => r.source.enabled && r.error);
-      return bad ? "No questions yet. See the note above." : "Everything is switched off. Turn a source back on above.";
+      return bad ? "No questions yet. Open Change… → Quick picks → Notes linked from this note if this is a hub." : "Everything is switched off. Turn a source back on above.";
     }
     return { due: "Nothing is due right now.", missed: "No missed questions. Nice.", new: "No new questions left in this selection.", all: "No questions in this selection." }[mode];
   }
@@ -637,8 +675,11 @@ export function createQuizPanel(deps) {
     $("quizChips")?.addEventListener("click", (e) => {
       const b = e.target.closest?.("[data-act]");
       if (!b) return;
+      e.preventDefault();
+      e.stopPropagation();
       const id = b.dataset.id;
-      if (b.dataset.act === "remove") setSources(withoutSource(sources, id));
+      if (b.dataset.act === "change") openPicker();
+      else if (b.dataset.act === "remove") setSources(withoutSource(sources, id));
       else if (b.dataset.act === "pin") pinCurrent(id);
       else setSources(toggleSource(sources, id));
     });

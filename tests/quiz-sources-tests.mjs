@@ -17,6 +17,8 @@ import {
   deleteSet,
   entryKey,
   gradeNoteQuestion,
+  dedupeSources,
+  linkTargetsFromNote,
   listSets,
   loadProgress,
   loadSelection,
@@ -25,6 +27,7 @@ import {
   saveQuestionProgress,
   saveSelection,
   saveSet,
+  shortSourceLabel,
   statsOf,
   toggleSource,
   withSource,
@@ -271,6 +274,38 @@ test("pickFrom and statsOf follow the Due / Missed / New / All modes", async () 
   assert.equal(pickFrom(pool, "new", { now, exclude: new Set([pool[0].uid]) }).label, "Q2");
   assert.equal(pickFrom(pool, "all", { now }).label, "Q1");
   assert.equal(pickFrom([], "all", { now }), null);
+});
+
+test("dedupeSources collapses the same practice note under overlapping pins", () => {
+  const a = makeSource({ kind: "note", entry: { rootId: "vault", rel: "Medical School/Practice Questions/Stop 1.md" }, label: "Exam 4 Practice Questions — Stop 1 — Headache" });
+  const b = makeSource({ kind: "note", entry: { rootId: "pq", rel: "Practice Questions/Stop 1.md" }, label: "Exam 4 Practice Questions — Stop 1 — Headache" });
+  const out = dedupeSources([a, b, makeSource({ kind: "current" }), makeSource({ kind: "current" })]);
+  assert.equal(out.filter((s) => s.kind === "note").length, 1);
+  assert.equal(out.filter((s) => s.kind === "current").length, 1);
+  assert.equal(out.find((s) => s.kind === "note").entry.rel, "Practice Questions/Stop 1.md");
+  assert.equal(shortSourceLabel(a, a.label), "Stop 1");
+});
+
+test("a hub note with no questions still reports the notes it links to", async () => {
+  const hub = `# Exam 4 Study Journey
+
+No questions here — open the practice sets.
+
+## Related concepts
+[[Exam 4 Practice Questions — Stop 1]] · [[Exam 4 Practice Questions — Stop 2]]
+
+See also [[Exam 4 Index]].
+`;
+  const env = fakeEnv({ "Journey.md": hub });
+  const { pool, reports } = await collect({ sources: [makeSource({ kind: "note", entry: E("Journey.md"), label: "Exam 4 Study Journey" })], env });
+  assert.equal(pool.length, 0);
+  assert.match(reports[0].error, /No questions found/);
+  assert.deepEqual(reports[0].linkedTitles, [
+    "Exam 4 Practice Questions — Stop 1",
+    "Exam 4 Practice Questions — Stop 2",
+    "Exam 4 Index",
+  ]);
+  assert.deepEqual(linkTargetsFromNote("See [[Alpha]] and [[Alpha]] again.", null), ["Alpha"]);
 });
 
 for (const run of pending) await run();

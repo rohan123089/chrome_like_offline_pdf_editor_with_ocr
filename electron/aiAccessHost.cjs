@@ -8,6 +8,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { createMcpHost } = require("./mcpServer.cjs");
 const { buildMcpb } = require("./mcpBundle.cjs");
+const { registerAgent } = require("./mcpCli.cjs");
 const { McpFileError } = require("./mcpFiles.cjs");
 
 const INVOKE_TIMEOUT_MS = 90000;
@@ -142,6 +143,7 @@ function registerAiAccess(deps) {
       renderer,
       liveNote,
       notify,
+      snipStage: deps.snipStage || null,
       encrypt: (s) => safeStorage.encryptString(s),
       decrypt: (b) => safeStorage.decryptString(b),
       canEncrypt: () => {
@@ -208,20 +210,36 @@ function registerAiAccess(deps) {
     if (target === "mcpb") {
       const dir = path.join(app.getPath("userData"), "AI Access");
       await fs.promises.mkdir(dir, { recursive: true });
-      const file = path.join(dir, "Offline PDF Editor.mcpb");
-      const bytes = buildMcpb({ bridgePath: bridgePaths().source, version: app.getVersion(), clientId: info.clientId, exePath: app.isPackaged ? process.execPath : "" });
+      const file = path.join(dir, "Kula.mcpb");
+      const bridge = bridgePaths();
+      // Prefer unpacked bridge when packaged; always run via Kula/Electron as Node (Store Node dies on Windows).
+      const bridgePath = fs.existsSync(bridge.script) ? bridge.script : bridge.source;
+      const bytes = buildMcpb({
+        bridgePath,
+        version: app.getVersion(),
+        clientId: info.clientId,
+        exePath: process.execPath,
+      });
       await fs.promises.writeFile(file, bytes);
       clipboard.writeText(info.secret);
       const err = await shell.openPath(file);
-      return { ...info, mcpbPath: file, opened: !err, openError: err || "" };
+      return { ...info, mcpbPath: file, opened: !err, openError: err || "", exePath: process.execPath };
     }
     if (target === "cursor") {
       await shell.openExternal(info.cursorDeepLink).catch(() => {});
       return { ...info, opened: true };
     }
     if (target === "showBundle") {
-      shell.showItemInFolder(path.join(app.getPath("userData"), "AI Access", "Offline PDF Editor.mcpb"));
+      shell.showItemInFolder(path.join(app.getPath("userData"), "AI Access", "Kula.mcpb"));
       return info;
+    }
+    if (target === "claude-cli" || target === "codex-cli" || target === "cursor-file") {
+      try {
+        const result = await registerAgent(target, info.stdio);
+        return { ...info, ...result };
+      } catch (error) {
+        return { ...info, ok: false, message: error?.message || String(error) };
+      }
     }
     return info;
   });

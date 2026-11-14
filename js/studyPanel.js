@@ -201,6 +201,7 @@ export function createStudyPanel(deps) {
       deps.status("Open a lecture PDF first, then open Study.");
       return;
     }
+    deps.closeAi?.();
     isOpen = true;
     panel.hidden = false;
     document.body.classList.add("study-open");

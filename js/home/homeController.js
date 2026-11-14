@@ -69,7 +69,7 @@ import { reconcileChildren, keyed, carryThumbnail } from "./reconcile.js";
 import { createQuickLook } from "./quickLook.js";
 import { createQuickOpen } from "./quickOpen.js";
 import { loadStats, getStats, onStatsChange, noteFingerprint, localFingerprints, allStats, updateStats, movedRel, renameStatsKeys, dropStatsKeys } from "./fileStats.js";
-import { configureTextIndex, syncRootText, searchText, scannedDocs, ocrDocuments, onTextIndexChange, textIndexProgress, renameTextKeys, dropTextKeys, documentPages } from "./textIndex.js";
+import { configureTextIndex, syncRootText, searchText, scannedDocs, ocrDocuments, onTextIndexChange, textIndexProgress, renameTextKeys, dropTextKeys, documentPages, probeOcrHub, ocrHubReachable } from "./textIndex.js";
 import { createQuestionMaker } from "./questionMaker.js";
 import { notePages } from "../core/questionSet.js";
 import { ocrAvailable } from "../ocr.js";
@@ -1074,9 +1074,26 @@ export function initHome(hooks) {
     return roots;
   }
 
+  /**
+   * One row per real file. Overlapping pinned folders (vault + a subfolder) would otherwise list
+   * the same note several times in Study's search; keep the hit under the most specific root.
+   */
+  function dedupeQuizNotes(notes) {
+    const seen = new Map();
+    for (const n of notes) {
+      const root = getRoot(n.rootId);
+      const abs = root ? absPathFor(root, n.rel) : "";
+      const key = abs ? abs.replace(/\//g, "\\").toLowerCase() : `r:${n.rootId || ""}:${String(n.rel || "").toLowerCase()}`;
+      const rootLen = String(root?.path || "").length;
+      const prev = seen.get(key);
+      if (!prev || rootLen > prev.rootLen) seen.set(key, { note: n, rootLen });
+    }
+    return [...seen.values()].map((x) => x.note);
+  }
+
   /** What Study needs from Home to find, list and pick notes. */
   const quizFiles = {
-    listNotes: async () => (await quizScanAll()).flatMap((r) => quizNotesIn(r)),
+    listNotes: async () => dedupeQuizNotes((await quizScanAll()).flatMap((r) => quizNotesIn(r))),
     folderNotes: async (entry) => {
       await quizScanAll();
       const root = getRoot(entry?.rootId);
@@ -1151,7 +1168,11 @@ export function initHome(hooks) {
     readText: (root, file, maxBytes) => readRootText(root, file.rel, { maxBytes }).then((r) => r.text),
     isBusy: () => Boolean(hooks.isBusy?.()) || quickLook.isOpen(),
     priorityOf: textPriority,
+    pathOf: (root, file) => absPathFor(root, file.rel),
+    rootsOf: () => listRoots().filter((r) => r.kind === "electron" && r.path).map((r) => r.path),
+    sharedOcr: typeof window !== "undefined" ? window.electronAPI : null,
   });
+  probeOcrHub().then((up) => { if (up) refreshScanHint(); }).catch(() => {});
 
   /** Index what's in view first, then what gets opened most; notes are cheap so they go early. */
   function textPriority(root, file) {
@@ -1285,6 +1306,18 @@ export function initHome(hooks) {
     const docs = scannedIn(root, rel);
     if (!docs.length) return null;
     const pages = docs.reduce((n, m) => n + m.needOcr, 0);
+    if (ocrHubReachable()) {
+      return el(
+        "div",
+        { class: "homeScanHint" },
+        iconSpan("scan", "homeScanIco"),
+        el("span", {
+          class: "homeScanText",
+          text: `${docs.length} scanned PDF${docs.length === 1 ? "" : "s"} (${pages} page${pages === 1 ? "" : "s"}) — background OCR is reading them.`,
+        }),
+        actionButton("Read now", () => runBatchOcr(root, rel)),
+      );
+    }
     return el(
       "div",
       { class: "homeScanHint" },
@@ -1341,6 +1374,15 @@ export function initHome(hooks) {
         },
         onDocDone: (it, meta) => updateStats(root.id, it.file.rel, { ocrPages: meta.ocrCount }),
       });
+      if (res.via === "hub") {
+        hooks.status(
+          res.queued
+            ? `Sent ${res.queued} scanned PDF${res.queued === 1 ? "" : "s"} to background OCR.`
+            : "Those PDFs are already queued or cached.",
+        );
+        refreshScanHint();
+        return;
+      }
       hooks.status(
         res.cancelled
           ? `OCR stopped — ${res.pagesDone} page${res.pagesDone === 1 ? "" : "s"} read so far are searchable.`

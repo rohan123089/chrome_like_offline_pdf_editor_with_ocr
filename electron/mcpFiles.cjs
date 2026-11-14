@@ -5,8 +5,10 @@
  *   and the Obsidian vaults around them), narrowed further by the connection's own folder limits,
  *   minus the folders skipped in Settings → AI Access (for every AI, or for one connection).
  * - Writes are .md / .markdown notes and .png attachments only. Before a note is changed, the
- *   version on disk is copied to the app's backup folder (so Undo can put it back); nothing is
- *   ever deleted, and undoing a newly created note moves it into that backup folder.
+ *   old text is saved to the vault's `.versions/` (journal.cjs) and the change is logged in
+ *   `.journal/` (so Undo can put it back); notes outside a vault fall back to the app's backup
+ *   folder. Nothing is ever deleted, and undoing a newly created note moves it into the backups.
+ * - Write tools take dryRun (a diff and a pending batch id, nothing on disk) and applyPending.
  * - A note open in the app with unsaved edits is changed through the app (liveNote hooks), so the
  *   editor and the AI never overwrite each other.
  */
@@ -17,14 +19,30 @@ const path = require("node:path");
 const { markSelfWrite } = require("./fileSave.cjs");
 const { findVaultRoot } = require("./studyFiles.cjs");
 const { resolveNoteLink } = require("./noteFiles.cjs");
+const { createJournal, newBatchId, unifiedDiff, sha1 } = require("./journal.cjs");
 
 const NOTE_MAX_BYTES = 2 * 1024 * 1024;
+const FILE_MAX_BYTES = NOTE_MAX_BYTES;
+const JSON_GET_MAX_CHARS = 32 * 1024;
+const FILE_TEXT_EXT = /\.(json|jsonl|ndjson|yaml|yml|toml|csv|txt|canvas|xml|svg|ini|cfg|conf)$/i;
+const JSON_EXT = /\.json$/i;
 const IMAGE_MAX_BYTES = 30 * 1024 * 1024;
+const ATTACHMENT_READ_MAX = 8 * 1024 * 1024;
+const MCP_IMAGE_EXT = /\.(png|jpe?g|webp|gif)$/i;
+const MCP_IMAGE_MIME = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
+const TAG_NOTES_MAX = 200;
+const TODO_MAX = 500;
 const WALK_MAX_FILES = 50000;
 const WALK_MAX_DEPTH = 24;
 const SEARCH_MAX_HITS = 200;
+const SEARCH_PDFS_MAX_MATCHES = 50;
+const SEARCH_PDFS_MAX_PDFS = 200;
+const VAULT_CHECK_MAX_BROKEN = 200;
+const VAULT_CHECK_MAX_NOTES = 5000;
 const GREP_MAX_HITS = 500;
 const READ_MANY_MAX = 20;
+/** Cap for md_batch / md_write_many (bulk study rewrites need more than a chatty 20). */
+const BATCH_MAX = 80;
 const CACHE_MAX_CHARS = 100 * 1024 * 1024;
 const SKIP_DIRS = new Set(["node_modules", "$recycle.bin", "system volume information", "dist", "win-unpacked", ".git", ".obsidian", ".trash"]);
 const NOTE_EXT = /\.(md|markdown)$/i;
@@ -54,6 +72,40 @@ function toPosix(p) {
 
 async function exists(p) {
   return Boolean(await fs.promises.stat(p).catch(() => null));
+}
+
+function looksBinary(buf) {
+  const n = Math.min(buf.length, 8192);
+  for (let i = 0; i < n; i += 1) if (buf[i] === 0) return true;
+  return false;
+}
+
+function decodeJsonPointer(token) {
+  return String(token).replace(/~1/g, "/").replace(/~0/g, "~");
+}
+
+/** Dot path (`a.b.0.c`) or JSON Pointer (`/a/b/0/c`). */
+function queryParts(query) {
+  const q = String(query ?? "").trim();
+  if (!q || q === "/") return [];
+  if (q.startsWith("/")) return q.slice(1).split("/").map(decodeJsonPointer);
+  return q.split(".").filter((p) => p.length > 0);
+}
+
+function valueAtPath(doc, query) {
+  const parts = queryParts(query);
+  if (!parts.length) return { found: true, value: doc };
+  let cur = doc;
+  for (const key of parts) {
+    if (cur == null || typeof cur !== "object") return { found: false, value: undefined };
+    if (Array.isArray(cur)) {
+      const i = Number(key);
+      if (!Number.isInteger(i) || i < 0 || i >= cur.length) return { found: false, value: undefined };
+      cur = cur[i];
+    } else if (!Object.prototype.hasOwnProperty.call(cur, key)) return { found: false, value: undefined };
+    else cur = cur[key];
+  }
+  return { found: true, value: cur };
 }
 
 /** Where `doc` gets `block`: at the end, the start (after frontmatter), or the end of a heading's section. */
@@ -160,6 +212,135 @@ function outlineOf(text) {
     if (b) blocks.push({ id: b[1], line: i + 1 });
   }
   return { lines: lines.length, frontmatter, headings, blocks };
+}
+
+/** Body text after YAML frontmatter (if any). */
+function bodyAfterFrontmatter(text) {
+  const m = /^\uFEFF?---[ \t]*\n([\s\S]*?)\n(?:---|\.\.\.)[ \t]*(?:\n|$)/.exec(String(text || ""));
+  return m ? String(text).slice(m[0].length) : String(text || "");
+}
+
+/** Simple YAML-ish frontmatter: scalars, inline lists, and `- item` lists. */
+function parseFrontmatter(text) {
+  const m = /^\uFEFF?---[ \t]*\n([\s\S]*?)\n(?:---|\.\.\.)/.exec(String(text || ""));
+  if (!m) return {};
+  const out = {};
+  let key = null;
+  let buf = [];
+  const parseScalar = (s) => {
+    const t = String(s || "").trim();
+    if (!t) return "";
+    if (t === "true") return true;
+    if (t === "false") return false;
+    if (t === "null" || t === "~") return null;
+    if (/^-?\d+$/.test(t)) return Number(t);
+    if (/^-?\d*\.\d+$/.test(t)) return Number(t);
+    const q = /^(['"])(.*)\1$/.exec(t);
+    if (q) return q[2];
+    return t;
+  };
+  const flush = () => {
+    if (!key) return;
+    const lines = buf.map((l) => l.trimEnd());
+    const inline = lines.join("\n").trim();
+    if (lines.length && lines.every((l) => /^-\s/.test(l))) out[key] = lines.map((l) => parseScalar(l.replace(/^-\s*/, "")));
+    else if (inline.startsWith("[") && inline.endsWith("]")) {
+      const inner = inline.slice(1, -1).trim();
+      out[key] = inner ? inner.split(",").map((x) => parseScalar(x.trim())) : [];
+    } else out[key] = parseScalar(inline);
+    key = null;
+    buf = [];
+  };
+  for (const line of m[1].split("\n")) {
+    const kv = /^([A-Za-z0-9_-][^:\n]*?)\s*:\s*(.*)$/.exec(line);
+    if (kv && !/^\s/.test(line)) {
+      flush();
+      key = kv[1].trim();
+      const rest = kv[2];
+      buf = rest === "" ? [] : [rest];
+      if (rest && rest.startsWith("[") && rest.includes("]")) flush();
+    } else if (key) buf.push(line);
+  }
+  flush();
+  return out;
+}
+
+/** `#tags` in the note body, outside code fences. */
+function inlineTagsOf(text) {
+  const tags = new Set();
+  let fence = false;
+  for (const line of bodyAfterFrontmatter(text).split("\n")) {
+    if (/^(```|~~~)/.test(line)) fence = !fence;
+    if (fence) continue;
+    const re = /(?:^|[\s(,])#([a-zA-Z][\w/-]*)/g;
+    let hit;
+    while ((hit = re.exec(line))) tags.add(hit[1].toLowerCase());
+  }
+  return [...tags];
+}
+
+/** Frontmatter `tags:` plus inline `#tags`. */
+function tagsFromNote(text) {
+  const fm = parseFrontmatter(text);
+  const tags = new Set(inlineTagsOf(text));
+  const raw = fm.tags;
+  if (Array.isArray(raw)) raw.forEach((t) => tags.add(String(t).replace(/^#/, "").toLowerCase()));
+  else if (typeof raw === "string") {
+    raw.split(/[\s,]+/).forEach((t) => {
+      const x = t.replace(/^#/, "").trim();
+      if (x) tags.add(x.toLowerCase());
+    });
+  }
+  return [...tags];
+}
+
+function tagMatches(noteTags, want) {
+  const w = String(want || "").replace(/^#/, "").trim().toLowerCase();
+  return Boolean(w && noteTags.some((t) => t === w || t.startsWith(`${w}/`)));
+}
+
+/** A heading section or `^block` line slice (1-based line range). */
+function sliceNote(text, { heading, block, occurrence = 1 } = {}) {
+  const lines = String(text || "").split("\n");
+  if (block) {
+    const id = String(block).replace(/^\^/, "").trim();
+    if (!id) throw new McpFileError("Say which block id.", "invalid");
+    let fence = false;
+    for (let i = 0; i < lines.length; i += 1) {
+      if (/^(```|~~~)/.test(lines[i])) fence = !fence;
+      if (fence) continue;
+      const b = /(?:^|\s)\^([A-Za-z0-9-]+)\s*$/.exec(lines[i]);
+      if (b && b[1] === id) return { text: lines[i], lineStart: i + 1, lineEnd: i + 1, kind: "block", id };
+    }
+    throw new McpFileError(`There's no block id ^${id} in this note. md_outline lists them.`, "not_found");
+  }
+  if (heading) {
+    const want = String(heading).replace(/^#+\s*/, "").trim().toLowerCase();
+    const all = headingsOf(lines);
+    const matches = all.filter((h) => h.text.toLowerCase() === want);
+    if (!matches.length) throw new McpFileError(`There's no heading "${heading}" in this note. md_outline lists them.`, "not_found");
+    const target = matches[Math.max(0, (occurrence || 1) - 1)];
+    if (!target) throw new McpFileError(`There are only ${matches.length} headings "${heading}".`, "not_found");
+    const next = all.find((h) => h.line > target.line && h.level <= target.level);
+    const end = next ? next.line : lines.length;
+    const slice = lines.slice(target.line, end);
+    return { text: slice.join("\n"), lineStart: target.line + 1, lineEnd: end, kind: "heading", heading: target.text };
+  }
+  return null;
+}
+
+function formatObsidianDate(fmt, d) {
+  const y = d.getFullYear();
+  const m = d.getMonth() + 1;
+  const day = d.getDate();
+  const pad2 = (n) => String(n).padStart(2, "0");
+  return String(fmt || "YYYY-MM-DD")
+    .replace(/YYYY/g, String(y))
+    .replace(/YY/g, String(y).slice(-2))
+    .replace(/MM/g, pad2(m))
+    .replace(/M(?!M)/g, String(m))
+    .replace(/DD/g, pad2(day))
+    .replace(/D(?!D)/g, String(day));
 }
 
 function isBoundary(s, i) {
@@ -276,6 +457,18 @@ function lineAt(text, index) {
   return text.slice(start, end < 0 ? text.length : end).trim().slice(0, 240);
 }
 
+function lineOfIndex(text, index) {
+  return String(text || "").slice(0, Math.max(0, index)).split("\n").length;
+}
+
+function decodeLinkSub(sub) {
+  try {
+    return decodeURIComponent(String(sub || "").replace(/^#+/, ""));
+  } catch {
+    return String(sub || "").replace(/^#+/, "");
+  }
+}
+
 function titleOf(text, file) {
   const fm = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)/.exec(text);
   const t = fm && /^title\s*:\s*["']?(.+?)["']?\s*$/im.exec(fm[1]);
@@ -291,12 +484,17 @@ function titleOf(text, file) {
  *   backupDir: string,
  *   liveNote?: { get: (abs: string) => Promise<string|null>, set: (abs: string, text: string) => Promise<any> },
  *   now?: () => number,
+ *   device?: string,                         // journal folder name (default: this PC's name)
+ *   journal?: ReturnType<typeof createJournal>,
  * }} deps
  */
 function createMcpFiles(deps) {
   const now = deps.now || (() => Date.now());
-  /** backup id → { target, backup: string|null (null = the note was new) } for Undo. */
+  const journal = deps.journal || createJournal({ device: deps.device, now });
+  /** backup id → { target, version: .versions file|null, backup: string|null, batchId } for Undo. */
   const backups = new Map();
+  /** batch id → backup ids of its notes (Undo on a batch id undoes them all). */
+  const batches = new Map();
   /** abs key → { mtimeMs, size, text }; Map order = least recently used first. */
   const noteCache = new Map();
   let cacheChars = 0;
@@ -346,7 +544,7 @@ function createMcpFiles(deps) {
   }
 
   function noRootsError() {
-    return new McpFileError("The AI can't see any folders yet. In the PDF Editor, pin a folder on Home or add one in Settings → AI Access.", "no_folders");
+    return new McpFileError("The AI can't see any folders yet. In Kula, pin a folder on Home or add one in Settings → AI Access.", "no_folders");
   }
 
   /** Absolute path for `p` if it's inside an allowed folder (symlinks resolved), else an error. */
@@ -447,53 +645,201 @@ function createMcpFiles(deps) {
     markSelfWrite(abs);
   }
 
+  /** Vault the note lives in (where .versions and .journal go), or "" for a loose note. */
+  async function vaultOf(abs) {
+    return (await findVaultRoot(abs).catch(() => null)) || "";
+  }
+
+  const relIn = (vault, abs) => (vault ? toPosix(path.relative(vault, abs)) : abs);
+
   /**
-   * Change a note with `transform(currentText) → newText`. Goes through the app when the note is
-   * open there with unsaved edits. Returns { path, created, changed, backupId, mtimeMs, text }.
+   * What changing a note with `transform(currentText) → newText` would do; touches nothing on disk.
+   * A note open in the app with unsaved edits is the base (changes go through the app).
+   * `chain` (a batch) hands later edits to the same note the text the earlier ones produced.
    */
-  async function updateNote(abs, transform, { create = false, expectMtime = null } = {}) {
-    const disk = await readNoteFile(abs);
-    if (!disk && !create) throw new McpFileError(`There's no note at "${abs}". Use md_write to create it.`, "not_found");
-    if (disk && expectMtime != null && Math.abs(disk.mtimeMs - Number(expectMtime)) > 1) {
-      throw new McpFileError(`The note changed since you read it (now mtimeMs ${disk.mtimeMs}). Read it again (md_read or md_outline) and retry.`, "stale");
+  async function planNote(abs, transform, { create = false, expectMtime = null, chain = null, op = "" } = {}) {
+    const prior = chain?.get(keyOf(abs));
+    let disk;
+    let live;
+    if (prior) {
+      ({ disk, live } = prior);
+    } else {
+      disk = await readNoteFile(abs);
+      if (!disk && !create) throw new McpFileError(`There's no note at "${abs}". Use md_write to create it.`, "not_found");
+      if (disk && expectMtime != null && Math.abs(disk.mtimeMs - Number(expectMtime)) > 1) {
+        throw new McpFileError(`The note changed since you read it (now mtimeMs ${disk.mtimeMs}). Read it again (md_read or md_outline) and retry.`, "stale");
+      }
+      live = deps.liveNote ? await deps.liveNote.get(abs).catch(() => null) : null;
     }
-    const live = deps.liveNote ? await deps.liveNote.get(abs).catch(() => null) : null;
-    const base = live ?? disk?.text ?? "";
+    const base = prior ? prior.next : live ?? disk?.text ?? "";
     const next = String(transform(base) ?? "").replace(/\r\n?/g, "\n");
     if (Buffer.byteLength(next, "utf8") > NOTE_MAX_BYTES) throw new McpFileError("The note would be over 2 MB.", "too_large");
-    if (next === base && disk) return { path: abs, created: false, changed: false, backupId: "", mtimeMs: disk.mtimeMs, text: next };
+    if (prior) {
+      prior.next = next;
+      prior.ops.push(op);
+      return prior;
+    }
+    const plan = { abs, disk, live, base, next, created: !disk, ops: [op] };
+    chain?.set(keyOf(abs), plan);
+    return plan;
+  }
+
+  const planChanged = (plan) => plan.created || plan.next !== plan.base;
+
+  /**
+   * Write one plan: save the old text to .versions, change the note, journal it.
+   * Returns { path, created, changed, backupId, batchId, version, mtimeMs, text }.
+   */
+  async function commitPlan(plan, { batchId, actor, tool }) {
+    const { abs, disk, live, next } = plan;
     const id = crypto.randomBytes(6).toString("hex");
-    const backup = disk ? await backupCopy(abs) : null;
-    backups.set(id, { target: abs, backup });
+    const vault = await vaultOf(abs);
+    const before = disk ? (live ?? disk.raw) : null;
+    const version = disk && vault ? await journal.writeVersion(vault, abs, before, { batchId, actor }) : null;
+    // No vault (or the snapshot failed): fall back to the app's backup folder.
+    const backup = disk && !version ? await backupCopy(abs) : null;
+    backups.set(id, { target: abs, version: version?.file || null, backup, batchId, actor });
     if (live != null) {
       await deps.liveNote.set(abs, next);
     } else {
       await atomicWrite(abs, disk?.crlf ? next.replace(/\n/g, "\r\n") : next);
     }
     const st = await fs.promises.stat(abs).catch(() => null);
-    return { path: abs, created: !disk, changed: true, backupId: id, mtimeMs: st?.mtimeMs || 0, text: next };
+    await journal.append(vault, {
+      batch_id: batchId,
+      actor,
+      kind: "note",
+      tool: tool || plan.ops.join("+"),
+      op: plan.ops.join("+"),
+      path: relIn(vault, abs),
+      created: !disk,
+      version: version?.rel || "",
+      before_sha1: before == null ? "" : sha1(before),
+      after_sha1: sha1(next),
+    });
+    return { path: abs, created: !disk, changed: true, backupId: id, batchId, version: version?.file || "", mtimeMs: st?.mtimeMs || 0, text: next };
   }
 
-  /** Undo one AI change to a note: restore the copy from before it, or set a new note aside. */
-  async function undo(backupId) {
+  const unchangedResult = (plan) => ({ path: plan.abs, created: false, changed: false, backupId: "", mtimeMs: plan.disk?.mtimeMs || 0, text: plan.next });
+
+  function dryResult(plan, batchId) {
+    return {
+      path: plan.abs,
+      created: plan.created,
+      changed: planChanged(plan),
+      dryRun: true,
+      batchId,
+      mtimeMs: plan.disk?.mtimeMs || 0,
+      diff: unifiedDiff(plan.created ? "" : plan.base, plan.next, path.basename(plan.abs)),
+    };
+  }
+
+  /**
+   * Apply (or, with dryRun, only preview) planned changes as one batch.
+   * Apply: writes each note; if one fails, the ones already written are put back.
+   * dryRun: nothing on disk; the plans wait under the batch id for applyPending.
+   */
+  async function finishPlans(plans, conn, { dryRun = false, actor = "", tool = "", batchId = newBatchId() } = {}) {
+    const todo = plans.filter(planChanged);
+    if (dryRun) {
+      if (!todo.length) return plans.map(unchangedResult).map((r) => ({ ...r, dryRun: true, batchId: "", diff: "" }));
+      journal.putPending({ batchId, owner: conn?.id || "", actor, tool, plans: todo });
+      return plans.map((p) => (planChanged(p) ? dryResult(p, batchId) : { ...unchangedResult(p), dryRun: true, batchId, diff: "" }));
+    }
+    const done = new Map();
+    try {
+      for (const plan of todo) done.set(plan, await commitPlan(plan, { batchId, actor, tool }));
+    } catch (error) {
+      for (const r of [...done.values()].reverse()) await undoOne(r.backupId).catch(() => {});
+      throw error;
+    }
+    return plans.map((p) => done.get(p) || unchangedResult(p));
+  }
+
+  /**
+   * Change a note with `transform(currentText) → newText`. Goes through the app when the note is
+   * open there with unsaved edits. Returns { path, created, changed, backupId, mtimeMs, text };
+   * with dryRun: { path, created, changed, dryRun, batchId, diff } and nothing is written.
+   */
+  async function updateNote(abs, transform, { create = false, expectMtime = null, dryRun = false, actor = "", tool = "", conn = null } = {}) {
+    const plan = await planNote(abs, transform, { create, expectMtime, op: tool });
+    const [res] = await finishPlans([plan], conn, { dryRun, actor, tool });
+    return res;
+  }
+
+  /** Put a dryRun's changes on disk, as long as nothing changed under it since. */
+  async function applyPending(batchId, conn, { actor = "" } = {}) {
+    const p = journal.getPending(batchId);
+    if (!p) throw new McpFileError("There's no pending change with that id (it was applied, expired after 15 minutes, or never existed). Run the edit again with dryRun: true.", "not_found");
+    if ((p.owner || "") !== (conn?.id || "")) throw new McpFileError("That pending change belongs to a different connection.", "not_allowed");
+    for (const plan of p.plans) {
+      await allowed(plan.abs, conn, { exts: NOTE_EXT });
+      const disk = await readNoteFile(plan.abs);
+      const live = deps.liveNote ? await deps.liveNote.get(plan.abs).catch(() => null) : null;
+      const current = live ?? disk?.text ?? null;
+      if (plan.created ? disk : current !== plan.base) {
+        throw new McpFileError(`${path.basename(plan.abs)} changed since the preview. Run the edit again with dryRun: true.`, "stale");
+      }
+      Object.assign(plan, { disk, live });
+    }
+    const results = await finishPlans(p.plans, conn, { actor: actor || p.actor, tool: p.tool, batchId: p.batchId });
+    journal.dropPending(batchId);
+    return { batchId: p.batchId, tool: p.tool, changed: results.some((r) => r.changed), notes: results, backupId: groupBatch(p.batchId, results) };
+  }
+
+  /** Undo one note change: restore the text from before it, or set a new note aside. */
+  async function undoOne(backupId) {
     const entry = backups.get(backupId);
     if (!entry) throw new McpFileError("That change can't be undone any more.", "not_found");
     backups.delete(backupId);
-    if (entry.backup) {
-      const data = await fs.promises.readFile(entry.backup);
+    const vault = await vaultOf(entry.target);
+    const log = (fields) => journal.append(vault, { batch_id: entry.batchId || "", actor: entry.actor || "", kind: "note", tool: "undo", op: "undo", path: relIn(vault, entry.target), ...fields });
+    let data = null;
+    if (entry.version) data = await journal.readVersion(entry.version).then((v) => Buffer.from(v.body, "utf8")).catch(() => null);
+    if (!data && entry.backup) data = await fs.promises.readFile(entry.backup);
+    if (!data && (entry.version || entry.backup)) throw new McpFileError("The saved copy from before that change is missing, so it can't be undone.", "not_found");
+    if (data) {
       const live = deps.liveNote ? await deps.liveNote.get(entry.target).catch(() => null) : null;
       if (live != null) await deps.liveNote.set(entry.target, data.toString("utf8").replace(/\r\n?/g, "\n"));
       else await atomicWrite(entry.target, data);
+      await log({ restored: true, version: entry.version ? relIn(vault, entry.version) : "" });
       return { path: entry.target, restored: true };
     }
-    if (await exists(entry.target)) {
+    if (!entry.version && !entry.backup && (await exists(entry.target))) {
       const aside = await backupCopy(entry.target);
       markSelfWrite(entry.target);
       await fs.promises.unlink(entry.target);
+      await log({ restored: false, moved_to: aside });
       return { path: entry.target, restored: false, movedTo: aside };
     }
     return { path: entry.target, restored: false };
   }
+
+  /** Undo a change by its backup id, or every note of a batch by its batch id. */
+  async function undo(id) {
+    const group = batches.get(id);
+    if (!group) return undoOne(id);
+    batches.delete(id);
+    const notes = [];
+    for (const backupId of [...group].reverse()) notes.push(await undoOne(backupId));
+    return { batchId: id, restored: notes.some((n) => n.restored), notes, path: notes[0]?.path || "" };
+  }
+
+  /** Group a batch's notes under its batch id so one Undo covers all of them. */
+  function groupBatch(batchId, results) {
+    const ids = results.filter((r) => r.changed && r.backupId).map((r) => r.backupId);
+    if (ids.length > 1) batches.set(batchId, ids);
+    return ids.length > 1 ? batchId : ids[0] || "";
+  }
+
+  /** Journal an annotation change the editor made for an AI (no file is written; PDFs get no .md). */
+  async function journalPdf(pdfPath, { actor = "", tool = "", summary = "", batchId = newBatchId(), detail = null } = {}) {
+    if (typeof pdfPath !== "string" || !path.isAbsolute(pdfPath)) return null;
+    const vault = await vaultOf(pdfPath);
+    const file = await journal.append(vault, { batch_id: batchId, actor, kind: "pdf", tool, op: tool, path: relIn(vault, pdfPath), summary: String(summary).slice(0, 300), ...(detail ? { detail } : {}) });
+    return file ? { batchId, file } : null;
+  }
+
 
   /**
    * Visit files under `roots` (breadth first, skipping hidden, junk and `excluded` folders).
@@ -579,8 +925,216 @@ function createMcpFiles(deps) {
     return { path: abs, text: live ?? disk.text, mtimeMs: disk.mtimeMs, size: disk.size, unsavedInApp: live != null };
   }
 
-  async function mdRead(p, conn) {
-    return readOne(await allowed(p, conn, { exts: /\.(md|markdown|txt)$/i, mustExist: true }));
+  async function readGenericText(abs) {
+    const st = await fs.promises.stat(abs).catch(() => null);
+    if (!st?.isFile()) throw new McpFileError(`There's no file at "${abs}".`, "not_found");
+    if (st.size > FILE_MAX_BYTES) throw new McpFileError("That file is over 2 MB.", "too_large");
+    const buf = await fs.promises.readFile(abs);
+    if (looksBinary(buf)) throw new McpFileError("That file looks binary. Use pdf_* for PDFs, or only text files here.", "invalid");
+    const text = buf.toString("utf8");
+    return { path: abs, text, mtimeMs: st.mtimeMs, size: st.size };
+  }
+
+  async function fileRead(p, conn) {
+    return readGenericText(await allowed(p, conn, { exts: FILE_TEXT_EXT, mustExist: true }));
+  }
+
+  async function jsonGet(p, conn, { path: query = "", maxChars = JSON_GET_MAX_CHARS } = {}) {
+    const abs = await allowed(p, conn, { exts: JSON_EXT, mustExist: true });
+    const disk = await readGenericText(abs);
+    const raw = disk.text.replace(/^\uFEFF/, "");
+    let doc;
+    try {
+      doc = JSON.parse(raw);
+    } catch (error) {
+      throw new McpFileError(`Invalid JSON in "${abs}": ${error.message}`, "invalid");
+    }
+    const hit = valueAtPath(doc, query);
+    if (!hit.found) throw new McpFileError(`No value at path "${query || "/"}" in "${path.basename(abs)}".`, "not_found");
+    let text = JSON.stringify(hit.value, null, 2);
+    let truncated = false;
+    if (text.length > maxChars) {
+      const compact = JSON.stringify(hit.value);
+      text = compact.length <= maxChars ? compact : `${compact.slice(0, maxChars)}…`;
+      truncated = compact.length > maxChars;
+    }
+    const type = Array.isArray(hit.value) ? "array" : hit.value === null ? "null" : typeof hit.value;
+    const keys =
+      type === "object" && hit.value
+        ? Object.keys(hit.value).slice(0, 50)
+        : type === "array" && Array.isArray(hit.value)
+          ? { length: hit.value.length }
+          : undefined;
+    return { path: abs, query: query || "/", type, keys, value: truncated ? undefined : hit.value, text, truncated, mtimeMs: disk.mtimeMs, size: disk.size };
+  }
+
+  async function mdRead(p, conn, { heading, block, occurrence } = {}) {
+    const note = await readOne(await allowed(p, conn, { exts: /\.(md|markdown|txt)$/i, mustExist: true }));
+    if (heading || block) {
+      const slice = sliceNote(note.text, { heading, block, occurrence });
+      return {
+        ...note,
+        text: slice.text,
+        lineStart: slice.lineStart,
+        lineEnd: slice.lineEnd,
+        slice: slice.kind,
+        ...(slice.id ? { blockId: slice.id } : {}),
+        ...(slice.heading ? { heading: slice.heading } : {}),
+      };
+    }
+    return note;
+  }
+
+  async function mdGetFrontmatter(p, conn) {
+    const note = await readOne(await allowed(p, conn, { exts: NOTE_EXT, mustExist: true }));
+    return { path: note.path, mtimeMs: note.mtimeMs, frontmatter: parseFrontmatter(note.text), tags: tagsFromNote(note.text) };
+  }
+
+  async function listTags(conn, { folder = "" } = {}) {
+    const roots = await searchRoots(folder, conn);
+    const counts = new Map();
+    let notes = 0;
+    const walk = await walkNotes(
+      roots,
+      async (abs) => {
+        const st = await fs.promises.stat(abs).catch(() => null);
+        if (!st || st.size > NOTE_MAX_BYTES) return true;
+        notes += 1;
+        for (const t of tagsFromNote(await cachedText(abs, st))) counts.set(t, (counts.get(t) || 0) + 1);
+        return true;
+      },
+      { excluded: excludedFor(conn) },
+    );
+    const tags = [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([tag, count]) => ({ tag, count }));
+    return { tags, notes, truncated: walk.truncated };
+  }
+
+  async function mdNotesByTag(tag, conn, { folder = "", limit = 50 } = {}) {
+    const want = String(tag || "").replace(/^#/, "").trim();
+    if (!want) throw new McpFileError("Say which tag.", "invalid");
+    const max = Math.max(1, Math.min(TAG_NOTES_MAX, Number(limit) || 50));
+    const roots = await searchRoots(folder, conn);
+    const hits = [];
+    const walk = await walkNotes(
+      roots,
+      async (abs) => {
+        if (hits.length >= max) return false;
+        const st = await fs.promises.stat(abs).catch(() => null);
+        if (!st || st.size > NOTE_MAX_BYTES) return true;
+        const text = await cachedText(abs, st);
+        if (!tagMatches(tagsFromNote(text), want)) return true;
+        hits.push({ path: abs, title: titleOf(text, abs), mtimeMs: st.mtimeMs });
+        return hits.length < max;
+      },
+      { excluded: excludedFor(conn) },
+    );
+    hits.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    return { tag: want, notes: hits, truncated: walk.truncated || hits.length >= max };
+  }
+
+  async function mdReadAttachment(conn, { path: filePath, fromNote, name } = {}) {
+    let abs;
+    if (filePath) abs = await allowed(filePath, conn, { exts: MCP_IMAGE_EXT, mustExist: true });
+    else if (fromNote && name) {
+      const noteAbs = await allowed(fromNote, conn, { exts: NOTE_EXT, mustExist: true });
+      let src = String(name).trim();
+      if (src.startsWith("![[")) src = src.slice(3);
+      if (src.endsWith("]]")) src = src.slice(0, -2);
+      src = src.split("|")[0].trim();
+      src = src.replace(/\\/g, "/").replace(/^\/+/, "").split(/[?#]/)[0];
+      if (!MCP_IMAGE_EXT.test(src)) throw new McpFileError("That isn't an image file (png, jpeg, webp, gif).", "invalid");
+      const noteDir = path.dirname(noteAbs);
+      const { dir } = await attachmentDirFor(noteAbs);
+      const vault = await findVaultRoot(noteAbs);
+      const tries = [path.join(noteDir, ...src.split("/")), path.join(dir, ...src.split("/"))];
+      if (vault) tries.push(path.join(vault, ...src.split("/")));
+      let found = null;
+      for (const t of tries) {
+        if (await exists(t)) {
+          found = t;
+          break;
+        }
+      }
+      if (!found) {
+        const hit = await resolveNoteLink(noteAbs, src).catch(() => null);
+        if (hit?.path && MCP_IMAGE_EXT.test(hit.path)) found = hit.path;
+      }
+      if (!found) throw new McpFileError(`Can't find image "${name}" for that note.`, "not_found");
+      abs = await allowed(found, conn, { exts: MCP_IMAGE_EXT, mustExist: true });
+    } else throw new McpFileError("Give path or fromNote and name.", "invalid");
+    const st = await fs.promises.stat(abs);
+    if (st.size > ATTACHMENT_READ_MAX) throw new McpFileError("That image is over 8 MB.", "too_large");
+    const ext = path.extname(abs).toLowerCase();
+    const mime = MCP_IMAGE_MIME[ext];
+    if (!mime) throw new McpFileError("Only png, jpeg, webp, and gif images are returned.", "invalid");
+    const data = await fs.promises.readFile(abs);
+    return { path: abs, mime, bytes: st.size, data };
+  }
+
+  async function getOpenTodos(conn, { folder = "", limit = 200 } = {}) {
+    const max = Math.max(1, Math.min(TODO_MAX, Number(limit) || 200));
+    const roots = await searchRoots(folder, conn);
+    const todos = [];
+    let truncated = false;
+    const walk = await walkNotes(
+      roots,
+      async (abs) => {
+        const st = await fs.promises.stat(abs).catch(() => null);
+        if (!st || st.size > NOTE_MAX_BYTES) return true;
+        const text = await cachedText(abs, st);
+        const lines = text.split("\n");
+        let fence = false;
+        for (let i = 0; i < lines.length; i += 1) {
+          if (/^(```|~~~)/.test(lines[i])) fence = !fence;
+          if (fence) continue;
+          const m = /^\s*(?:>\s*)*(?:[*\-+]|\d+\.)\s+\[\s\]\s+(.+)$/.exec(lines[i]);
+          if (!m) continue;
+          todos.push({ path: abs, line: i + 1, text: m[1].trim().slice(0, 300) });
+          if (todos.length >= max) {
+            truncated = true;
+            return false;
+          }
+        }
+        return true;
+      },
+      { excluded: excludedFor(conn) },
+    );
+    return { todos, truncated: truncated || walk.truncated };
+  }
+
+  async function dailyNoteConfig(vaultRoot) {
+    if (!vaultRoot) return { folder: "Daily notes", format: "YYYY-MM-DD" };
+    try {
+      const cfg = JSON.parse(await fs.promises.readFile(path.join(vaultRoot, ".obsidian", "daily-notes.json"), "utf8"));
+      return {
+        folder: typeof cfg.folder === "string" ? cfg.folder : "Daily notes",
+        format: typeof cfg.format === "string" ? cfg.format : "YYYY-MM-DD",
+      };
+    } catch {
+      return { folder: "Daily notes", format: "YYYY-MM-DD" };
+    }
+  }
+
+  async function appendDailyNote(text, conn, { folder = "" } = {}) {
+    const body = String(text || "").trim();
+    if (!body) throw new McpFileError("Say what to append.", "invalid");
+    const roots = await searchRoots(folder, conn);
+    let vault = null;
+    for (const r of roots) {
+      vault = await findVaultRoot(r);
+      if (vault) break;
+    }
+    const base = vault || roots[0];
+    const cfg = await dailyNoteConfig(vault || "");
+    const date = new Date(now());
+    const name = `${formatObsidianDate(cfg.format, date)}.md`;
+    const rel = String(cfg.folder || "Daily notes").replace(/\\/g, "/").replace(/^\/+/, "");
+    const notePath = path.join(base, ...rel.split("/").filter(Boolean), name);
+    await allowed(notePath, conn, { exts: NOTE_EXT });
+    const res = await mdAppend(notePath, body, conn, { actor: conn?.name || "agent" });
+    return { ...res, daily: true, date: date.toISOString().slice(0, 10), format: cfg.format, folder: cfg.folder };
   }
 
   /** Several notes in one call; a failing path gets { path, error, code } instead of failing all. */
@@ -604,39 +1158,107 @@ function createMcpFiles(deps) {
     return { path: note.path, mtimeMs: note.mtimeMs, size: note.size, unsavedInApp: note.unsavedInApp, ...outlineOf(note.text) };
   }
 
-  async function mdWrite(p, content, conn, { expectMtime = null } = {}) {
-    const abs = await allowed(p, conn, { exts: NOTE_EXT });
-    if (typeof content !== "string") throw new McpFileError("Missing note content.");
-    return updateNote(abs, () => content, { create: true, expectMtime });
-  }
-
-  async function mdEdit(p, find, replace, conn, { all = false, expectMtime = null } = {}) {
-    const abs = await allowed(p, conn, { exts: NOTE_EXT, mustExist: true });
-    if (!find) throw new McpFileError("Say what text to find.");
-    let count = 0;
-    const res = await updateNote(
-      abs,
-      (text) => {
-        const parts = text.split(find);
-        count = parts.length - 1;
+  /** Plan one md_write / md_edit / md_append / md_replace_section (`a.op` without "md_") without writing. */
+  async function planOp(a, conn, chain = null) {
+    const op = String(a.op || "");
+    const needsNote = op === "edit" || op === "replace_section";
+    const abs = await allowed(a.path, conn, { exts: NOTE_EXT, mustExist: needsNote && !chain });
+    const extra = {};
+    let transform;
+    let create = false;
+    if (op === "write") {
+      if (typeof a.content !== "string") throw new McpFileError("Missing note content.");
+      transform = () => a.content;
+      create = true;
+    } else if (op === "edit") {
+      if (!a.find) throw new McpFileError("Say what text to find.");
+      transform = (text) => {
+        const parts = text.split(a.find);
+        const count = parts.length - 1;
         if (!count) throw new McpFileError("That text isn't in the note. Read it again (md_read) and copy the exact text.", "no_match");
-        if (count > 1 && !all) throw new McpFileError(`That text appears ${count} times. Include more of the surrounding text, or set all: true.`, "ambiguous");
-        return parts.join(String(replace ?? ""));
-      },
-      { expectMtime },
-    );
-    return { ...res, replaced: count };
+        if (count > 1 && !a.all) throw new McpFileError(`That text appears ${count} times. Include more of the surrounding text, or set all: true.`, "ambiguous");
+        extra.replaced = count;
+        return parts.join(String(a.replace ?? ""));
+      };
+    } else if (op === "append") {
+      const position = a.heading ? { at: "afterHeading", heading: a.heading } : a.atStart ? "start" : "end";
+      transform = (doc) => insertMarkdown(doc, a.text, position);
+      create = !a.heading;
+    } else if (op === "replace_section") {
+      transform = (doc) => replaceSection(doc, a.heading, a.text, { occurrence: a.occurrence || 0 });
+    } else {
+      throw new McpFileError(`Unknown edit "${op}". Use write, edit, append or replace_section.`, "invalid");
+    }
+    const plan = await planNote(abs, transform, { create, expectMtime: a.expectMtime ?? null, chain, op: `md_${op}` });
+    return { plan, extra };
   }
 
-  async function mdAppend(p, text, conn, { heading = "", atStart = false, expectMtime = null } = {}) {
-    const abs = await allowed(p, conn, { exts: NOTE_EXT });
-    const position = heading ? { at: "afterHeading", heading } : atStart ? "start" : "end";
-    return updateNote(abs, (doc) => insertMarkdown(doc, text, position), { create: !heading, expectMtime });
+  /** One note edit. `o`: { expectMtime, dryRun, actor } plus the op's own options. */
+  async function runOp(a, conn, o = {}) {
+    const { plan, extra } = await planOp(a, conn);
+    const [res] = await finishPlans([plan], conn, { dryRun: Boolean(o.dryRun), actor: o.actor || "", tool: `md_${a.op}` });
+    return { ...res, ...extra };
   }
 
-  async function mdReplaceSection(p, heading, text, conn, { occurrence = 0, expectMtime = null } = {}) {
-    const abs = await allowed(p, conn, { exts: NOTE_EXT, mustExist: true });
-    return updateNote(abs, (doc) => replaceSection(doc, heading, text, { occurrence }), { expectMtime });
+  const mdWrite = (p, content, conn, o = {}) => runOp({ op: "write", path: p, content, expectMtime: o.expectMtime }, conn, o);
+
+  const mdEdit = (p, find, replace, conn, o = {}) => runOp({ op: "edit", path: p, find, replace, all: o.all, expectMtime: o.expectMtime }, conn, o);
+
+  const mdAppend = (p, text, conn, o = {}) => runOp({ op: "append", path: p, text, heading: o.heading, atStart: o.atStart, expectMtime: o.expectMtime }, conn, o);
+
+  const mdReplaceSection = (p, heading, text, conn, o = {}) => runOp({ op: "replace_section", path: p, heading, text, occurrence: o.occurrence, expectMtime: o.expectMtime }, conn, o);
+
+  /**
+   * Several note edits under one batch id. Every edit is planned first (nothing is written if one
+   * fails); later edits to the same note build on the earlier ones; one Undo covers the batch.
+   */
+  async function mdBatch(edits, conn, { dryRun = false, actor = "", tool = "md_batch" } = {}) {
+    const list = Array.isArray(edits) ? edits : [];
+    if (!list.length) throw new McpFileError("Give at least one edit.", "invalid");
+    if (list.length > BATCH_MAX) throw new McpFileError(`At most ${BATCH_MAX} edits per batch.`, "too_large");
+    const chain = new Map();
+    const plans = new Set();
+    const summary = [];
+    for (let i = 0; i < list.length; i += 1) {
+      try {
+        const { plan, extra } = await planOp(list[i] || {}, conn, chain);
+        plans.add(plan);
+        summary.push({ op: list[i].op, path: plan.abs, ...extra });
+      } catch (error) {
+        if (error instanceof McpFileError) error.message = `Edit ${i + 1} of ${list.length} (${list[i]?.op || "?"} ${list[i]?.path || ""}) failed, so nothing was changed: ${error.message}`;
+        throw error;
+      }
+    }
+    const batchId = newBatchId();
+    const notes = await finishPlans([...plans], conn, { dryRun, actor, tool, batchId });
+    return { batchId: dryRun && !notes.some((n) => n.changed) ? "" : batchId, dryRun, changed: notes.some((n) => n.changed), notes, edits: summary, backupId: dryRun ? "" : groupBatch(batchId, notes) };
+  }
+
+  /** Full-body rewrites of many notes in one batch (study rewrites). Prefer this over N× md_write. */
+  async function mdWriteMany(notes, conn, { dryRun = false, actor = "" } = {}) {
+    const list = Array.isArray(notes) ? notes : [];
+    if (!list.length) throw new McpFileError("Give at least one note to write.", "invalid");
+    if (list.length > BATCH_MAX) throw new McpFileError(`At most ${BATCH_MAX} notes per md_write_many.`, "too_large");
+    const edits = list.map((n) => ({
+      op: "write",
+      path: n.path,
+      content: n.content,
+      expectMtime: n.expectMtime,
+    }));
+    return mdBatch(edits, conn, { dryRun, actor, tool: "md_write_many" });
+  }
+
+  /** Journal lines for the vault that owns `folder` (or the first reachable vault). */
+  async function journalList(conn, { folder = "", since = "", limit = 100, pathContains = "" } = {}) {
+    const roots = folder ? [await allowed(folder, conn)] : await rootsFor(conn);
+    if (!roots.length) throw noRootsError();
+    let vault = null;
+    for (const r of roots) {
+      vault = await findVaultRoot(r);
+      if (vault) break;
+    }
+    if (!vault) vault = roots[0];
+    return journal.list(vault, { since, limit, pathContains });
   }
 
   async function searchRoots(folder, conn) {
@@ -786,6 +1408,259 @@ function createMcpFiles(deps) {
   }
 
   /** Notes (in the allowed folders) that link to `pdfPath`, with the pages they point at. */
+  /** Whether a wikilink / Markdown link from `fromAbs` resolves (notes, PDFs, headings, block ids). */
+  async function resolveMcpLink(fromAbs, link, conn, text) {
+    const target = String(link?.target || "").trim();
+    const sub = String(link?.sub || "").trim();
+    if (/^[a-z]+:/i.test(target) && !/^file:/i.test(target)) return { ok: true, external: true, target };
+    const sameFile = async () => {
+      if (sub.startsWith("^")) {
+        const id = sub.slice(1);
+        return outlineOf(text).blocks.some((b) => b.id === id) ? { ok: true, kind: "block", local: true } : { ok: false, reason: "missing_block", target: `^${id}` };
+      }
+      if (sub && !/^page=/i.test(sub)) {
+        const want = decodeLinkSub(sub).trim().toLowerCase();
+        return outlineOf(text).headings.some((h) => h.text.toLowerCase() === want)
+          ? { ok: true, kind: "heading", local: true }
+          : { ok: false, reason: "missing_heading", target: sub };
+      }
+      return { ok: true, kind: "note", local: true };
+    };
+    if (!target) return sameFile();
+    if (target.startsWith("^")) {
+      const id = target.slice(1);
+      return outlineOf(text).blocks.some((b) => b.id === id) ? { ok: true, kind: "block", local: true } : { ok: false, reason: "missing_block", target: `^${id}` };
+    }
+    const hit = await resolveNoteLink(fromAbs, `${target}${sub ? `#${sub}` : ""}`);
+    if (!hit) return { ok: false, reason: "missing", target: target + (sub ? `#${sub}` : "") };
+    try {
+      await allowed(hit.path, conn, { mustExist: true });
+    } catch (error) {
+      return { ok: false, reason: error.code === "not_allowed" ? "not_allowed" : "missing", path: hit.path, target };
+    }
+    if (sub.startsWith("^")) {
+      const disk = await readNoteFile(hit.path);
+      if (!disk) return { ok: false, reason: "missing", path: hit.path, target };
+      const id = sub.slice(1);
+      return outlineOf(disk.text).blocks.some((b) => b.id === id)
+        ? { ok: true, path: hit.path, kind: "block", target }
+        : { ok: false, reason: "missing_block", path: hit.path, target: `${target}#^${id}` };
+    }
+    if (sub && !/^page=/i.test(sub)) {
+      const want = decodeLinkSub(sub).trim().toLowerCase();
+      const disk = hit.kind === "md" ? await readNoteFile(hit.path) : null;
+      if (disk && !outlineOf(disk.text).headings.some((h) => h.text.toLowerCase() === want)) {
+        return { ok: false, reason: "missing_heading", path: hit.path, target: `${target}#${sub}` };
+      }
+    }
+    return { ok: true, path: hit.path, kind: hit.kind, target };
+  }
+
+  async function collectBrokenLinks(conn, { folder = "", limit = VAULT_CHECK_MAX_BROKEN } = {}) {
+    const max = Math.max(1, Math.min(VAULT_CHECK_MAX_BROKEN, Number(limit) || VAULT_CHECK_MAX_BROKEN));
+    const roots = await searchRoots(folder, conn);
+    const broken = [];
+    let notesScanned = 0;
+    let truncated = false;
+    const walk = await walkNotes(
+      roots,
+      async (abs) => {
+        if (broken.length >= max) return false;
+        const st = await fs.promises.stat(abs).catch(() => null);
+        if (!st || st.size > NOTE_MAX_BYTES) return true;
+        notesScanned += 1;
+        if (notesScanned > VAULT_CHECK_MAX_NOTES) {
+          truncated = true;
+          return false;
+        }
+        const text = await cachedText(abs, st);
+        for (const link of noteLinks(text)) {
+          const status = await resolveMcpLink(abs, link, conn, text);
+          if (status.ok || status.external) continue;
+          broken.push({
+            path: abs,
+            line: lineOfIndex(text, link.index),
+            target: status.target || link.target + (link.sub ? `#${link.sub}` : ""),
+            reason: status.reason || "missing",
+            context: lineAt(text, link.index),
+          });
+          if (broken.length >= max) return false;
+        }
+        return true;
+      },
+      { excluded: excludedFor(conn) },
+    );
+    truncated = truncated || walk.truncated || broken.length >= max;
+    return { notesScanned, broken, truncated };
+  }
+
+  async function mdLinks(p, conn) {
+    const abs = await allowed(p, conn, { exts: NOTE_EXT, mustExist: true });
+    const note = await readOne(abs);
+    const links = [];
+    for (const link of noteLinks(note.text)) {
+      const status = await resolveMcpLink(abs, link, conn, note.text);
+      links.push({
+        target: link.target,
+        sub: link.sub,
+        line: lineOfIndex(note.text, link.index),
+        context: lineAt(note.text, link.index),
+        ...status,
+      });
+    }
+    return { path: abs, links };
+  }
+
+  async function mdBacklinks(target, conn, { folder = "", limit = 50 } = {}) {
+    let targetAbs;
+    let targetKey;
+    if (/\.(md|markdown|pdf)$/i.test(String(target || ""))) {
+      targetAbs = await allowed(target, conn, { mustExist: true });
+      targetKey = keyOf(targetAbs);
+    } else {
+      const name = String(target || "").trim();
+      if (!name) throw new McpFileError("Say which note or file to find backlinks for.");
+      const roots = await searchRoots(folder, conn);
+      const want = name.toLowerCase();
+      const candidates = [];
+      await walkNotes(
+        roots,
+        async (abs) => {
+          const base = path.basename(abs).toLowerCase();
+          const stem = base.replace(/\.(md|markdown|pdf)$/i, "");
+          if (base === want || stem === want || base === `${want}.md`) candidates.push(abs);
+          return candidates.length < 20;
+        },
+        { excluded: excludedFor(conn), ext: /\.(md|markdown|pdf)$/i },
+      );
+      const uniq = [...new Map(candidates.map((c) => [keyOf(c), c])).values()];
+      if (uniq.length === 1) targetAbs = uniq[0];
+      else if (!uniq.length) throw new McpFileError(`There's no note or PDF named "${name}".`, "not_found");
+      else throw new McpFileError(`"${name}" matches more than one file. Pass the full path.`, "ambiguous");
+      targetKey = keyOf(targetAbs);
+    }
+    const max = Math.max(1, Math.min(200, Number(limit) || 50));
+    const roots = await searchRoots(folder, conn);
+    const targetName = path.basename(targetAbs).toLowerCase();
+    const targetStem = targetName.replace(/\.(md|markdown|pdf)$/i, "");
+    const notes = [];
+    await walkNotes(
+      roots,
+      async (abs) => {
+        if (keyOf(abs) === targetKey) return true;
+        const st = await fs.promises.stat(abs).catch(() => null);
+        if (!st || st.size > NOTE_MAX_BYTES) return true;
+        const text = await cachedText(abs, st);
+        const hits = [];
+        for (const link of noteLinks(text)) {
+          const status = await resolveMcpLink(abs, link, conn, text);
+          if (!status.ok) {
+            const t = (link.target || "").toLowerCase();
+            const tb = t.slice(t.lastIndexOf("/") + 1);
+            if (tb === targetName || tb === targetStem || tb === `${targetStem}.md`) hits.push({ line: lineOfIndex(text, link.index), unresolved: true, context: lineAt(text, link.index) });
+            continue;
+          }
+          if (status.path && keyOf(status.path) === targetKey) hits.push({ line: lineOfIndex(text, link.index), context: lineAt(text, link.index), sub: link.sub });
+        }
+        if (hits.length) notes.push({ path: abs, title: titleOf(text, abs), links: hits.length, lines: hits.slice(0, 5) });
+        return notes.length < max;
+      },
+      { excluded: excludedFor(conn) },
+    );
+    return { target: targetAbs, backlinks: notes.slice(0, max) };
+  }
+
+  const mdBrokenLinks = (conn, o = {}) => collectBrokenLinks(conn, o).then((r) => ({ broken: r.broken, notesScanned: r.notesScanned, truncated: r.truncated }));
+
+  async function vaultCheck(conn, { folder = "", limit = 100 } = {}) {
+    const report = await collectBrokenLinks(conn, { folder, limit });
+    const byReason = {};
+    for (const b of report.broken) byReason[b.reason] = (byReason[b.reason] || 0) + 1;
+
+    // Orphans: notes that no other scanned note links to (inbound wikilink). Cap work.
+    const roots = await searchRoots(folder, conn);
+    const noteMeta = [];
+    await walkNotes(
+      roots,
+      async (abs) => {
+        const st = await fs.promises.stat(abs).catch(() => null);
+        if (!st || st.size > NOTE_MAX_BYTES) return noteMeta.length < VAULT_CHECK_MAX_NOTES;
+        const text = await cachedText(abs, st);
+        noteMeta.push({ path: abs, key: keyOf(abs), name: path.basename(abs).toLowerCase(), stem: path.basename(abs).replace(/\.(md|markdown)$/i, "").toLowerCase(), text });
+        return noteMeta.length < VAULT_CHECK_MAX_NOTES;
+      },
+      { excluded: excludedFor(conn) },
+    );
+    const linkedTo = new Set();
+    for (const note of noteMeta) {
+      for (const link of noteLinks(note.text)) {
+        const status = await resolveMcpLink(note.path, link, conn, note.text);
+        if (status.ok && status.path) linkedTo.add(keyOf(status.path));
+      }
+    }
+    const orphanLimit = Math.max(1, Math.min(100, Number(limit) || 100));
+    const orphans = noteMeta.filter((n) => !linkedTo.has(n.key)).slice(0, orphanLimit).map((n) => ({ path: n.path, title: titleOf(n.text, n.path) }));
+
+    return {
+      notesScanned: report.notesScanned,
+      brokenCount: report.broken.length,
+      byReason,
+      broken: report.broken,
+      orphanCount: orphans.length,
+      orphans,
+      truncated: report.truncated || noteMeta.length >= VAULT_CHECK_MAX_NOTES,
+      note: "Ledger-quote checks are not included yet.",
+    };
+  }
+
+  async function searchPdfs(query, conn, { folder = "", limit = 30, perPdf = 5, searchPdf } = {}) {
+    const q = String(query || "").trim();
+    if (!q) throw new McpFileError("Say what to search for.");
+    if (typeof searchPdf !== "function") throw new McpFileError("PDF search needs the editor renderer (open Kula or pass a single pdf_search path).", "editor");
+    const roots = await searchRoots(folder, conn);
+    const max = Math.max(1, Math.min(SEARCH_PDFS_MAX_MATCHES, Number(limit) || 30));
+    const per = Math.max(1, Math.min(20, Number(perPdf) || 5));
+    const matches = [];
+    const pdfSeen = new Set();
+    let pdfsSearched = 0;
+    let truncated = false;
+    const walk = await walkNotes(
+      roots,
+      async (abs, root) => {
+        if (matches.length >= max) return false;
+        const pdfKey = keyOf(abs);
+        if (pdfSeen.has(pdfKey)) return true;
+        pdfSeen.add(pdfKey);
+        pdfsSearched += 1;
+        if (pdfsSearched > SEARCH_PDFS_MAX_PDFS) {
+          truncated = true;
+          return false;
+        }
+        const res = await searchPdf(abs, q, per).catch(() => null);
+        if (res?.matches?.length) {
+          const rel = toPosix(path.relative(root, abs));
+          const deck = toPosix(path.relative(root, path.dirname(abs)));
+          for (const m of res.matches) {
+            matches.push({
+              path: abs,
+              rel,
+              name: path.basename(abs),
+              deck: deck === "." ? "" : deck,
+              page: m.page,
+              snippet: m.snippet,
+              ...(m.ocr ? { ocr: true } : {}),
+            });
+            if (matches.length >= max) return false;
+          }
+        }
+        return true;
+      },
+      { excluded: excludedFor(conn), ext: /\.pdf$/i },
+    );
+    truncated = truncated || walk.truncated || matches.length >= max;
+    return { query: q, matches, pdfsSearched, truncated };
+  }
+
   async function notesLinkingToPdf(pdfPath, conn, { limit = 50 } = {}) {
     const pdfAbs = await allowed(pdfPath, conn, { exts: /\.pdf$/i });
     const name = path.basename(pdfAbs).toLowerCase();
@@ -868,6 +1743,14 @@ function createMcpFiles(deps) {
     hasSkips: () => excludedFor(null).length > 0,
     mdRead,
     mdReadMany,
+    mdGetFrontmatter,
+    listTags,
+    mdNotesByTag,
+    mdReadAttachment,
+    getOpenTodos,
+    appendDailyNote,
+    fileRead,
+    jsonGet,
     mdOutline,
     mdWrite,
     mdEdit,
@@ -877,14 +1760,25 @@ function createMcpFiles(deps) {
     mdSearch,
     mdGrep,
     mdFindFiles,
+    searchPdfs,
+    mdLinks,
+    mdBacklinks,
+    mdBrokenLinks,
+    vaultCheck,
     linkToPdfPage,
     notesLinkingToPdf,
     attachmentDirFor,
     saveAttachment,
+    mdBatch,
+    mdWriteMany,
+    journalList,
+    applyPending,
+    journalPdf,
     updateNote,
     undo,
     setAside,
-    canUndo: (id) => backups.has(id),
+    canUndo: (id) => backups.has(id) || batches.has(id),
+    journal,
   };
 }
 
@@ -893,6 +1787,11 @@ module.exports = {
   insertMarkdown,
   replaceSection,
   outlineOf,
+  parseFrontmatter,
+  tagsFromNote,
+  inlineTagsOf,
+  sliceNote,
+  formatObsidianDate,
   fuzzyScore,
   resolveAttachmentDir,
   noteLinks,

@@ -193,10 +193,9 @@ export function createQuestionMaker(deps) {
     if (!overlay) return;
     overlay.hidden = true;
     deps.ai.openSettings();
-    const modal = document.getElementById("aiModal");
     const timer = setInterval(() => {
       if (!overlay) return clearInterval(timer);
-      if (modal && getComputedStyle(modal).display !== "none") return;
+      if (document.body.classList.contains("ai-open")) return;
       clearInterval(timer);
       overlay.hidden = false;
       renderEngine();

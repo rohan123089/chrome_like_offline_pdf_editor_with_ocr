@@ -2,11 +2,11 @@ const { execFileSync, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const PROGID = "OfflinePDFEditor.PDF";
-const MD_PROGID = "OfflinePDFEditor.MD";
-const TXT_PROGID = "OfflinePDFEditor.TXT";
-const APP_NAME = "Offline PDF Editor";
-const APP_ID = "com.rohanw.chromepdfeditor";
+const PROGID = "Kula.PDF";
+const MD_PROGID = "Kula.MD";
+const TXT_PROGID = "Kula.TXT";
+const APP_NAME = "Kula";
+const APP_ID = "com.rohanw.kula";
 /** Relative path under HKCU — RegisteredApplications values must not include HKCU\ prefix. */
 const CAPABILITIES_KEY = `Software\\${APP_NAME}\\Capabilities`;
 
@@ -22,7 +22,7 @@ function tryRequireElectron() {
   }
 }
 
-/** Prefer the packaged Offline PDF Editor.exe — never register bare electron.exe. */
+/** Prefer the packaged Kula.exe — never register bare electron.exe. */
 function isBareElectronExe(exePath) {
   if (!exePath) return false;
   return path.basename(String(exePath)).toLowerCase() === "electron.exe";
@@ -41,11 +41,11 @@ function resolveRegisterableExePath(preferredExePath) {
     /* app may be unavailable outside Electron */
   }
 
-  candidates.push(path.join(__dirname, "..", "dist", "win-unpacked", "Offline PDF Editor.exe"));
+  candidates.push(path.join(__dirname, "..", "dist", "win-unpacked", "Kula.exe"));
   try {
     const localApp = process.env.LOCALAPPDATA;
     if (localApp) {
-      candidates.push(path.join(localApp, "Programs", "Offline PDF Editor", "Offline PDF Editor.exe"));
+      candidates.push(path.join(localApp, "Programs", "Kula", "Kula.exe"));
     }
   } catch {
     /* ignore */
@@ -71,7 +71,7 @@ function registerPdfFileAssociation(exePath) {
       needsBuild: true,
       wouldUseBareElectron: true,
       message:
-        "Refusing to register bare electron.exe as the default PDF app. Build Offline PDF Editor.exe (npm run dist:dir), then try again.",
+        "Refusing to register bare electron.exe as the default PDF app. Build Kula.exe (npm run dist:dir), then try again.",
     };
   }
 
@@ -81,7 +81,7 @@ function registerPdfFileAssociation(exePath) {
       ok: false,
       needsBuild: true,
       message:
-        "No Offline PDF Editor.exe found. Run Open PDF Editor.bat (or “npm run build:app”), then try again.",
+        "No Kula.exe found. Run Open Kula.bat (or “npm run build:app”), then try again.",
     };
   }
 
@@ -209,7 +209,7 @@ function registerPdfFileAssociation(exePath) {
       ok: true,
       exePath: absExe,
       message:
-        "Registered Offline PDF Editor for .pdf, .md and .txt. In Windows Settings, choose it as the default for .pdf or .txt (search the extension or look under Offline PDF Editor).",
+        "Registered Kula for .pdf, .md and .txt. In Windows Settings, choose it as the default for .pdf or .txt (search the extension or look under Kula).",
     };
   } catch (error) {
     return { ok: false, message: error?.message || "Registry registration failed." };

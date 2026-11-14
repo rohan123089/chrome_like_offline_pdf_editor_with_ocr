@@ -4,7 +4,8 @@
  * (each with how many questions were found in it), folders, and saved sets.
  */
 
-import { deleteSet, entryKey, listSets, makeSource, previewNote, saveSet, toggleSource, withSource, withoutSource } from "./core/quizSources.js";
+import { parseQuizNote } from "./core/mdQuiz.js";
+import { dedupeSources, deleteSet, entryKey, linkTargetsFromNote, listSets, makeSource, previewNote, saveSet, shortSourceLabel, toggleSource, withSource, withoutSource } from "./core/quizSources.js";
 
 const PRACTICE_RE = /practice[\s-]*questions?|question[\s-]*set|\bquiz\b|self[\s-]*test/i;
 const JOURNEY_RE = /study[\s-]*journey|\bjourney\b|\bSTOP\s*\d/i;
@@ -60,7 +61,8 @@ export function createSourcePicker({ storage, env, status, apply }) {
     ui.delSet = el("button", { type: "button", class: "studyChip", text: "Delete" });
     ui.setName = el("input", { type: "text", class: "quizPickerSetName", placeholder: "Name this selection…", maxlength: "80", "aria-label": "Name for the saved set" });
     ui.saveSet = el("button", { type: "button", class: "studyChip", text: "Save set" });
-    ui.chips = el("div", { class: "quizChips" });
+    ui.draftHead = el("span", { class: "mini quizPickerDraftHead", text: "Questions from" });
+    ui.draft = el("ul", { class: "quizPickerDraftList", "aria-label": "Selected sources" });
     ui.apply = el("button", { type: "button", class: "primary", text: "Use these" });
     ui.cancel = el("button", { type: "button", text: "Cancel" });
     const dialog = el(
@@ -73,7 +75,7 @@ export function createSourcePicker({ storage, env, status, apply }) {
         el("section", {}, el("div", { class: "quizLabel", text: "Notes in your folders" }), el("div", { class: "quizPickerFind" }, ui.search, ui.addFolder), ui.list, ui.listNote),
         el("section", {}, el("div", { class: "quizLabel", text: "Saved sets" }), el("div", { class: "quizPickerRow" }, ui.sets, ui.useSet, ui.delSet), el("div", { class: "quizPickerRow" }, ui.setName, ui.saveSet)),
       ),
-      el("footer", { class: "quizPickerFoot" }, el("div", { class: "quizPickerDraft" }, el("span", { class: "mini", text: "Questions from" }), ui.chips), el("div", { class: "quizPickerBtns" }, ui.cancel, ui.apply)),
+      el("footer", { class: "quizPickerFoot" }, el("div", { class: "quizPickerDraft" }, ui.draftHead, ui.draft), el("div", { class: "quizPickerBtns" }, ui.cancel, ui.apply)),
     );
     overlay = el("div", { class: "quizPickerOverlay" }, dialog);
     document.body.append(overlay);
@@ -90,7 +92,7 @@ export function createSourcePicker({ storage, env, status, apply }) {
       }
     });
     ui.apply.addEventListener("click", () => {
-      const list = draft.slice();
+      const list = dedupeSources(draft);
       closePicker();
       apply(list);
     });
@@ -135,10 +137,12 @@ export function createSourcePicker({ storage, env, status, apply }) {
       draft = cb.checked ? withSource(draft, src) : withoutSource(draft, src.id);
       renderDraft();
     });
-    ui.chips.addEventListener("click", (e) => {
+    ui.draft.addEventListener("click", (e) => {
       const b = e.target.closest?.("[data-act]");
       if (!b) return;
-      draft = b.dataset.act === "remove" ? withoutSource(draft, b.dataset.id) : toggleSource(draft, b.dataset.id);
+      if (b.dataset.act === "remove") draft = withoutSource(draft, b.dataset.id);
+      else if (b.dataset.act === "toggle") draft = toggleSource(draft, b.dataset.id);
+      draft = dedupeSources(draft);
       renderDraft();
       renderList();
     });
@@ -190,6 +194,30 @@ export function createSourcePicker({ storage, env, status, apply }) {
         for (const n of ((await env.linkedNotes()) || []).slice(0, 40)) draft = withSource(draft, noteSource(n));
       });
     }
+    add("Notes linked from this note", "Every [[note]] the open note links to — use this for a Study Journey or hub with no questions of its own", async () => {
+      const screen = (await env.screen?.()) || { kind: "none" };
+      if (screen.kind !== "note") return status("Open a note first, then use this quick pick.");
+      const text = screen.text || "";
+      const parsed = parseQuizNote(text, { name: screen.name || "" });
+      const titles = linkTargetsFromNote(text, parsed);
+      if (!titles.length) return status("That note doesn’t link to any other notes.");
+      let added = 0;
+      let missing = 0;
+      for (const title of titles) {
+        const entry = await env.findNote?.(title, screen.entry || null).catch(() => null);
+        if (!entry) {
+          missing += 1;
+          continue;
+        }
+        const label = (entry.rel || entry.path || title).replace(/^.*[\\/]/, "").replace(/\.md$/i, "") || title;
+        const src = makeSource({ kind: "note", entry, label });
+        if (!inDraft(src.id)) added += 1;
+        draft = withSource(draft, src);
+      }
+      if (!added && !missing) status("Those linked notes were already selected.");
+      else if (!added) status(`Couldn't find the linked notes in your pinned folders (${missing} missing).`);
+      else status(`Added ${added} linked note${added === 1 ? "" : "s"}${missing ? ` (${missing} not found)` : ""}. Scroll the list below to see them.`);
+    });
     const addMatching = (re) => async () => {
       const hits = notes.filter((n) => re.test(n.name) || re.test(n.rel)).slice(0, 40);
       if (!hits.length) return status("No matching notes in your pinned folders.");
@@ -208,18 +236,28 @@ export function createSourcePicker({ storage, env, status, apply }) {
   }
 
   function renderDraft() {
-    ui.chips.replaceChildren();
-    for (const s of draft) {
-      const label = s.kind === "current" ? "Current screen" : s.kind === "deck" ? "Lecture deck" : s.kind === "folder" ? `${s.label} (folder)` : s.label;
-      const chip = el("span", { class: `quizChip${s.enabled === false ? " off" : ""}` });
-      const name = el("button", { type: "button", class: "quizChipName", "data-act": "toggle", "data-id": s.id, text: label, title: "Click to leave this out" });
-      const x = el("button", { type: "button", class: "quizChipX", "data-act": "remove", "data-id": s.id, "aria-label": `Remove ${label}`, text: "×" });
-      chip.append(name, x);
-      ui.chips.append(chip);
+    draft = dedupeSources(draft);
+    ui.draft.replaceChildren();
+    const on = draft.filter((s) => s.enabled !== false).length;
+    ui.draftHead.textContent = draft.length ? `Questions from (${on}/${draft.length})` : "Questions from";
+    if (!draft.length) {
+      ui.draft.append(el("li", { class: "mini quizPickerDraftEmpty", text: "Nothing yet. Pick something above." }));
+    } else {
+      for (const s of draft) {
+        const full = s.kind === "current" ? "Current screen" : s.kind === "deck" ? "Lecture deck" : s.kind === "folder" ? `${s.label} (folder)` : s.label;
+        const short = shortSourceLabel(s, full);
+        const row = el("li", { class: `quizPickerDraftRow${s.enabled === false ? " off" : ""}` });
+        const cb = el("input", { type: "checkbox", "data-act": "toggle", "data-id": s.id, title: "Include or leave out" });
+        cb.checked = s.enabled !== false;
+        const name = el("button", { type: "button", class: "quizPickerDraftName", "data-act": "toggle", "data-id": s.id, text: full, title: `${full}\nClick to include or leave out` });
+        const x = el("button", { type: "button", class: "quizChipX", "data-act": "remove", "data-id": s.id, "aria-label": `Remove ${full}`, title: `Remove ${full}`, text: "×" });
+        row.append(cb, el("div", { class: "quizPickerDraftText" }, name), x);
+        ui.draft.append(row);
+      }
+      ui.draft.scrollTop = ui.draft.scrollHeight;
     }
-    if (!draft.length) ui.chips.append(el("span", { class: "mini", text: "Nothing yet. Pick something above." }));
     ui.apply.disabled = !draft.length;
-    ui.apply.textContent = draft.length ? `Use ${draft.filter((s) => s.enabled !== false).length || draft.length} source${draft.length === 1 ? "" : "s"}` : "Use these";
+    ui.apply.textContent = draft.length ? `Use ${on || draft.length} source${(on || draft.length) === 1 ? "" : "s"}` : "Use these";
   }
 
   function renderList() {
@@ -228,8 +266,15 @@ export function createSourcePicker({ storage, env, status, apply }) {
     const rank = (n) => (PRACTICE_RE.test(`${n.name} ${n.rel}`) || JOURNEY_RE.test(`${n.name} ${n.rel}`) ? 0 : 1);
     const hits = notes
       .filter((n) => !query || `${n.name} ${n.rel} ${n.rootName || ""}`.toLowerCase().includes(query))
-      .sort((a, b) => rank(a) - rank(b) || String(a.name).localeCompare(String(b.name), undefined, { numeric: true, sensitivity: "base" }));
-    const shown = hits.slice(0, LIST_LIMIT);
+      .sort((a, b) => {
+        const aOn = inDraft(noteSource(a).id) ? 0 : 1;
+        const bOn = inDraft(noteSource(b).id) ? 0 : 1;
+        return aOn - bOn || rank(a) - rank(b) || String(a.name).localeCompare(String(b.name), undefined, { numeric: true, sensitivity: "base" });
+      });
+    // When many notes are selected (e.g. linked from a hub), keep every selected one visible in the list.
+    const selected = hits.filter((n) => inDraft(noteSource(n).id));
+    const rest = hits.filter((n) => !inDraft(noteSource(n).id));
+    const shown = [...selected, ...rest].slice(0, Math.max(LIST_LIMIT, selected.length));
     for (const n of shown) {
       const key = entryKey(n);
       const src = noteSource(n);
@@ -272,7 +317,7 @@ export function createSourcePicker({ storage, env, status, apply }) {
   async function open({ sources = [], hasPdf: pdf = false } = {}) {
     if (!overlay) build();
     returnFocus = document.activeElement;
-    draft = sources.map((s) => ({ ...s }));
+    draft = dedupeSources(sources.map((s) => ({ ...s })));
     hasPdf = pdf;
     query = "";
     ui.search.value = "";
@@ -283,7 +328,15 @@ export function createSourcePicker({ storage, env, status, apply }) {
     renderDraft();
     ui.list.replaceChildren(el("li", { class: "mini", text: "Looking through your folders…" }));
     try {
-      notes = ((await env.listNotes?.()) || []).filter((n) => /\.md$/i.test(n.name || n.rel || ""));
+      const raw = ((await env.listNotes?.()) || []).filter((n) => /\.md$/i.test(n.name || n.rel || ""));
+      // listNotes already collapses overlapping pins; keep a second pass by entry key for older callers.
+      const seen = new Set();
+      notes = raw.filter((n) => {
+        const k = entryKey(n);
+        if (!k || seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      });
     } catch {
       notes = [];
     }

@@ -193,6 +193,7 @@ export function createQuickLook(opts) {
     const article = el("article", { class: "homeQLNote" });
     if (meta.tags.length) article.append(el("div", { class: "homeNoteTags" }, meta.tags.map((t) => el("span", { class: "homeNoteTag", text: `#${t}` }))));
     const content = el("div", { class: "homeQLNoteBody obsMd" });
+    content.dataset.noteKey = file.rel || file.name || "";
     content.innerHTML = html;
     article.append(content);
     if (read.truncated) article.append(el("p", { class: "homeQLNotice", text: "This note is long — the preview shows the first 2 MB. Open it to read the rest." }));

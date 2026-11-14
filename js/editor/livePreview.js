@@ -21,6 +21,7 @@ import {
 } from "../../libs/codemirror/codemirror.mjs";
 import { obsTags, parseCalloutHead } from "./obsidianSyntax.js";
 import { calloutGroup, enhanceObsidian, renderObsidianHtml, splitLinkInner } from "../core/obsidianMarkdown.js";
+import { openImageZoom } from "../core/imageZoom.js";
 import { parseFrontmatter } from "../home/homeModel.js";
 
 export const LEVELS = ["source", "live", "word"];
@@ -152,74 +153,6 @@ function withImageWidth(source, width) {
   return md ? `![${md[1]}|${w}](${md[2]})` : source;
 }
 
-function openZoom(src) {
-  const shade = document.createElement("div");
-  shade.style.cssText = "position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.82);overflow:hidden;cursor:grab;touch-action:none";
-  const img = document.createElement("img");
-  img.src = src;
-  img.draggable = false;
-  img.style.cssText = "position:absolute;left:50%;top:50%;max-width:92vw;max-height:92vh;transform-origin:center;user-select:none";
-  shade.append(img);
-  let scale = 1;
-  let x = 0;
-  let y = 0;
-  const apply = () => {
-    img.style.transform = `translate(calc(-50% + ${x}px), calc(-50% + ${y}px)) scale(${scale})`;
-  };
-  apply();
-  const close = () => {
-    shade.remove();
-    document.removeEventListener("keydown", onKey, true);
-  };
-  const onKey = (event) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      close();
-    }
-  };
-  document.addEventListener("keydown", onKey, true);
-  shade.addEventListener(
-    "wheel",
-    (event) => {
-      event.preventDefault();
-      const next = Math.min(12, Math.max(0.2, scale * Math.exp(-event.deltaY * 0.0015)));
-      const cx = event.clientX - innerWidth / 2 - x;
-      const cy = event.clientY - innerHeight / 2 - y;
-      x -= cx * (next / scale - 1);
-      y -= cy * (next / scale - 1);
-      scale = next;
-      apply();
-    },
-    { passive: false },
-  );
-  let drag = null;
-  shade.addEventListener("pointerdown", (event) => {
-    if (event.target !== img) return close();
-    drag = { px: event.clientX, py: event.clientY, x, y };
-    shade.setPointerCapture(event.pointerId);
-    shade.style.cursor = "grabbing";
-  });
-  shade.addEventListener("pointermove", (event) => {
-    if (!drag) return;
-    x = drag.x + event.clientX - drag.px;
-    y = drag.y + event.clientY - drag.py;
-    apply();
-  });
-  const end = () => {
-    drag = null;
-    shade.style.cursor = "grab";
-  };
-  shade.addEventListener("pointerup", end);
-  shade.addEventListener("pointercancel", end);
-  shade.addEventListener("dblclick", () => {
-    scale = 1;
-    x = 0;
-    y = 0;
-    apply();
-  });
-  document.body.append(shade);
-}
-
 function wireImage(el, source, view) {
   const img = el.querySelector("img");
   if (!img) return;
@@ -319,7 +252,7 @@ function wireImage(el, source, view) {
   });
   img.addEventListener("dblclick", (event) => {
     stop(event);
-    if (img.src) openZoom(img.src);
+    if (img.src) openImageZoom(img.currentSrc || img.src, img.alt || "");
   });
   // Scrolling over the selected picture grows or shrinks it.
   let wheelTimer = 0;

@@ -24,6 +24,7 @@ import {
   indentUnit,
   keymap,
 } from "../../libs/codemirror/codemirror.mjs";
+import { proofExtensions } from "./proofEditor.js";
 import { obsidianLanguage } from "./obsidianSyntax.js";
 import { livePreview, previewLevel, setPreviewLevel } from "./livePreview.js";
 import {
@@ -191,7 +192,8 @@ export function createNoteEditor(opts) {
     },
   });
 
-  const spellFor = (level) => EditorView.contentAttributes.of({ spellcheck: level === "source" ? "false" : "true" });
+  // Our own underlines replace the browser's spellcheck, so grammar and spelling share one menu.
+  const spellFor = () => EditorView.contentAttributes.of({ spellcheck: "false" });
   const readOnlyFor = (readOnly) => [EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)];
 
   function makeState(text, level, readOnly) {
@@ -206,6 +208,7 @@ export function createNoteEditor(opts) {
         obsidianLanguage(),
         lp.extension(level),
         findField,
+        proofExtensions(),
         hotkeys,
         keymap.of([...defaultKeymap, ...historyKeymap]),
         followLinks,

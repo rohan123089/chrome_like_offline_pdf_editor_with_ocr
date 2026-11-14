@@ -157,6 +157,20 @@ await test("sections for heading and block embeds", () => {
   assert.equal(extractSection(md, "Missing"), md);
 });
 
+await test("render: color styles stay and other CSS is dropped", async () => {
+  const { safeColorStyle } = await import("../js/core/obsidianMarkdown.js");
+  assert.equal(safeColorStyle("color:#2e7d32"), "color: #2e7d32");
+  assert.equal(safeColorStyle("color: #1565c0; background: #fff"), "color: #1565c0; background-color: #fff");
+  assert.equal(safeColorStyle("color:red;position:fixed;background:url(https://evil.test/x)"), "color: red");
+  assert.equal(safeColorStyle("background:url(javascript:alert(1))"), "");
+  assert.equal(safeColorStyle("color: expression(alert(1))"), "");
+  const out = await html('<span style="color:#2e7d32">**Bethanechol**</span> <span style="color:red;position:fixed">no</span>');
+  assert.match(out, /style="color: #2e7d32"/);
+  assert.match(out, /<strong>Bethanechol<\/strong>/);
+  assert.match(out, /style="color: red"/);
+  assert.doesNotMatch(out, /position|expression|url\(/);
+});
+
 await test("study file block ids and stable headings work in the renderer", async () => {
   const deck = createDeck({ pdfName: "L1.pdf", pageCount: 3 });
   addQuestions(deck, [{ prompt: "What is $K^+$ doing?", answer: "Moving", sourcePage: 1, sourceText: "potassium" }]);

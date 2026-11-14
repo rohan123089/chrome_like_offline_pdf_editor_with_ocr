@@ -11,6 +11,8 @@ import {
 } from "./core/aiEngines/ollama.js";
 import { ONLINE_PROVIDERS, getOnlineProvider, hasOnlineKey, testOnlineKey } from "./core/aiEngines/online.js";
 import { desktopAiApi } from "./core/aiEngines/transport.js";
+import { createAgentPanel } from "./agent/agentPanel.js";
+import { wireElectronAgentHost } from "./agent/electronAgentHost.js";
 import { getDeviceProfile, isTabletLike, recommendEngine, recommendOllamaModel } from "./core/aiRecommend.js";
 
 const FALLBACK_OLLAMA_MODEL = "qwen3:4b";
@@ -21,22 +23,26 @@ const FALLBACK_OLLAMA_MODEL = "qwen3:4b";
  * @param {(id: string) => HTMLElement|null} deps.$
  * @param {(kind: string, run: Function) => Promise<any>} deps.runTask
  * @param {(msg: string) => void} deps.status
- * @param {(id: string) => void} deps.openModal
  * @param {(scope: string) => { text: string, pages: Array<{page:number,text:string}>|null }} deps.getScopeContent
  * @param {() => string} deps.getLiveSelection
  * @param {() => string} deps.getDocumentKey
  * @param {(url: string) => void} deps.openExternal
+ * @param {() => void} [deps.closeStudy] close Study when AI opens (mutual exclusion)
+ * @param {(open: boolean) => void} [deps.onToggle]
  * @param {object|null} [deps.builtin] downloadable model provider (Phase 2)
  */
 export function createAiPanel(deps) {
-  const { $, runTask, status, openModal, getScopeContent, getLiveSelection, getDocumentKey, openExternal } = deps;
+  const { $, runTask, status, getScopeContent, getLiveSelection, getDocumentKey, openExternal } = deps;
   const builtin = deps.builtin || null;
   let selectionStash = "";
   let controller = null;
   let ollamaInfo = null;
   let lastRecommendation = null;
   let lastQuestions = null;
+  let isOpen = false;
   const confirmedOnlineDocs = new Set();
+  wireElectronAgentHost();
+  const agent = createAgentPanel({ $, status, getHost: deps.getAgentHost });
 
   const cfg = () => getRuntimeConfig();
   const save = (patch) => setRuntimeConfig(patch);
@@ -86,8 +92,13 @@ export function createAiPanel(deps) {
     }
     const tag = $("aiEngineTag");
     if (tag) {
-      tag.className = `capabilityTag ${summary.online ? "online" : "local"}`;
+      tag.className = `aiStatusLabel ${summary.online ? "online" : "local"}`;
       tag.textContent = summary.online ? "Online" : "On this device";
+    }
+    const dot = $("aiPanel")?.querySelector(".aiStatusDot");
+    if (dot) {
+      dot.classList.toggle("is-online", summary.online);
+      dot.classList.toggle("is-local", !summary.online);
     }
     show("aiConsentRow", !c.aiConsent);
     if (!controller && !$("aiOutput")?.value) setText("aiEngineMsg", "Ready.");
@@ -503,10 +514,11 @@ export function createAiPanel(deps) {
     showMain();
   }
 
-  function showMain() {
+  function showMain({ tab } = {}) {
     placeOnlineFields("settings");
     show("aiSetupView", false);
     show("aiMainView", true);
+    agent.onMainShown({ tab });
     renderUsing();
     renderOnline().catch(() => {});
     renderBuiltin().catch(() => {});
@@ -518,7 +530,7 @@ export function createAiPanel(deps) {
   // ---------- Running actions ----------
 
   function setBusy(busy) {
-    for (const btn of document.querySelectorAll("#aiModal .aiActionBtn")) btn.disabled = busy;
+    for (const btn of document.querySelectorAll("#aiPanel .aiActionBtn")) btn.disabled = busy;
     show("aiStopBtn", busy);
   }
 
@@ -527,6 +539,29 @@ export function createAiPanel(deps) {
     if (!out) return;
     out.value = text;
     out.scrollTop = out.scrollHeight;
+    show("aiResultPane", Boolean(text) || Boolean(controller));
+  }
+
+  function openSide() {
+    deps.closeStudy?.();
+    const panel = $("aiPanel");
+    if (!panel) return;
+    isOpen = true;
+    panel.hidden = false;
+    document.body.classList.add("ai-open");
+    deps.onToggle?.(true);
+    panel.focus({ preventScroll: true });
+  }
+
+  function closeSide() {
+    if (!isOpen) return;
+    isOpen = false;
+    const panel = $("aiPanel");
+    if (panel) panel.hidden = true;
+    document.body.classList.remove("ai-open");
+    deps.onToggle?.(false);
+    selectionStash = "";
+    agent.onClose();
   }
 
   function engineLine(result) {
@@ -591,9 +626,12 @@ export function createAiPanel(deps) {
     setBusy(true);
     lastQuestions = null;
     show("aiStudyTheseBtn", false);
+    show("aiResultPane", true);
     writeOutput("");
     setText("aiEngineMsg", "Starting…");
     status("Running AI…");
+    if (action === "questions") $("aiQuestionsDetails")?.setAttribute("open", "");
+    if (action === "ask") $("aiAskDetails")?.setAttribute("open", "");
     let streamed = "";
     try {
       const questionCtx = action === "questions" && deps.questionContext ? await deps.questionContext(text).catch(() => null) : null;
@@ -657,7 +695,7 @@ export function createAiPanel(deps) {
     $("aiChangeEngineBtn")?.addEventListener("click", () => showSetup({ fromChange: true }));
     $("aiRerunSetupBtn")?.addEventListener("click", () => showSetup({ fromChange: true }));
     $("aiSetupContinueBtn")?.addEventListener("click", () => finishSetup().catch((e) => status(e?.message || String(e))));
-    $("aiSetupCancelBtn")?.addEventListener("click", showMain);
+    $("aiSetupCancelBtn")?.addEventListener("click", () => showMain());
     $("aiSetupChoices")?.addEventListener("change", onSetupChoiceChanged);
 
     $("aiEngineSelect")?.addEventListener("change", (e) => {
@@ -712,12 +750,24 @@ export function createAiPanel(deps) {
       renderBuiltin();
     });
 
-    for (const link of document.querySelectorAll("#aiModal a[data-external]")) {
+    for (const link of document.querySelectorAll("#aiPanel a[data-external]")) {
       link.addEventListener("click", (e) => {
         e.preventDefault();
         openExternal(link.href);
       });
     }
+    $("aiSettingsToggleBtn")?.addEventListener("click", () => {
+      if (!cfg().aiSetupDone) return;
+      showMain({ tab: agent.getTab() === "settings" ? "agent" : "settings" });
+    });
+    $("aiCloseBtn")?.addEventListener("click", () => closeSide());
+    $("aiPanel")?.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      if (e.target !== $("aiPanel") && e.target?.closest?.("input, textarea, select, [contenteditable]")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeSide();
+    });
     if (!builtin) {
       show("aiBuiltinFields", false);
       const opt = $("aiEngineSelect")?.querySelector('option[value="builtin"]');
@@ -729,16 +779,25 @@ export function createAiPanel(deps) {
   renderClaude().catch(() => {});
 
   return {
-    open(selection) {
+    /** `opts.tab`: "agent" | "settings" (default: chat). */
+    open(selection, opts = {}) {
       selectionStash = selection || "";
       migrateLegacy();
-      openModal("aiModal");
+      openSide();
       if (!cfg().aiSetupDone) showSetup();
-      else showMain();
+      else showMain({ tab: opts.tab === "tools" ? "agent" : opts.tab });
     },
+    close: closeSide,
+    toggle(selection, opts = {}) {
+      if (isOpen) closeSide();
+      else this.open(selection, opts);
+    },
+    isOpen: () => isOpen,
     onClose() {
-      selectionStash = "";
+      closeSide();
     },
+    /** Agent chat (Wave B1+). Electron host is wired when preload exposes agentRun. */
+    agent,
     run,
     stop,
     isBusy: () => Boolean(controller),

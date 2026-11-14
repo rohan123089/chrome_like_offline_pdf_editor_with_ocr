@@ -19,10 +19,24 @@ import { imageBoxesFromOperatorList, toPageBoxes, drawingBoxesFromOperatorList, 
 const requireCjs = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const { createConnectionStore, permissionError, idFrom, SECRET_RE } = requireCjs("../electron/mcpConnections.cjs");
-const { createMcpFiles, insertMarkdown, resolveAttachmentDir, noteLinks, safeFileStem, replaceSection, outlineOf, fuzzyScore } = requireCjs("../electron/mcpFiles.cjs");
+const {
+  createMcpFiles,
+  insertMarkdown,
+  resolveAttachmentDir,
+  noteLinks,
+  safeFileStem,
+  replaceSection,
+  outlineOf,
+  parseFrontmatter,
+  tagsFromNote,
+  formatObsidianDate,
+  fuzzyScore,
+} = requireCjs("../electron/mcpFiles.cjs");
 const { buildMcpb, buildMcpbManifest, unzipStore, crc32 } = requireCjs("../electron/mcpBundle.cjs");
 const { messagesFrom } = requireCjs("../mcp/stdio-bridge.cjs");
 const { createMcpHost } = requireCjs("../electron/mcpServer.cjs");
+const { listScripts, NPM_SCRIPTS, SCRIPT_DIRS } = requireCjs("../electron/mcpScripts.cjs");
+const { createSnipStage } = requireCjs("../electron/snipStage.cjs");
 const { test, finish, assert, assertEq } = createNodeHarness("ai-access");
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ai-access-"));
@@ -252,15 +266,15 @@ try {
     assert(/can't see any folders/.test(none), "a limit outside the allowed folders grants nothing");
   });
 
-  await test("md_edit keeps CRLF line endings, backs up first, and Undo restores", async () => {
+  await test("md_edit keeps CRLF line endings, saves the old text to .versions first, and Undo restores", async () => {
     const note = path.join(course, "Adrenal.md");
     const before = fs.readFileSync(note, "utf8");
     const res = await files.mdEdit(note, "none yet", "Figure 1", all);
     assertEq(res.replaced, 1);
     const after = fs.readFileSync(note, "utf8");
     assert(after.includes("Figure 1\r\n") && !/[^\r]\n/.test(after), "CRLF kept");
-    const day = fs.readdirSync(backupDir)[0];
-    assert(fs.readdirSync(path.join(backupDir, day)).some((f) => f.endsWith("Adrenal.md")), "backup copy written");
+    assert(res.version && fs.existsSync(res.version) && res.version.includes(`${path.sep}.versions${path.sep}`), "version snapshot written in the vault");
+    assert(!fs.existsSync(backupDir), "the app's backup folder is only a fallback now");
     await files.undo(res.backupId);
     assertEq(fs.readFileSync(note, "utf8"), before, "restored");
     let again = "";
@@ -373,6 +387,48 @@ try {
     assertEq(outlineOf("").headings.length, 0);
   });
 
+  await test("parseFrontmatter, tags, sliceNote, and Obsidian-parity file helpers", async () => {
+    const fmDoc = "---\ntype: topic-note\ntags: [alpha, beta]\nstatus: active\n---\n# T\n\ninline #gamma here\n\n```\n#notatag\n```\n";
+    assertEq(parseFrontmatter(fmDoc).type, "topic-note");
+    assertEq(JSON.stringify(parseFrontmatter(fmDoc).tags), JSON.stringify(["alpha", "beta"]));
+    assertEq(tagsFromNote(fmDoc).sort().join(","), "alpha,beta,gamma");
+    const shaped = path.join(vault, "Topics", "Shape.md");
+    const section = await files.mdRead(shaped, all, { heading: "Part A" });
+    assert(section.slice === "heading" && section.lineStart === 13, JSON.stringify(section));
+    assert(section.text.includes("### Sub") && !section.text.includes("## Part B"), section.text);
+    const block = await files.mdRead(shaped, all, { block: "intro" });
+    assertEq(block.text.trim(), "Para ^intro");
+    assertEq(block.lineStart, 7);
+    assertEq(formatObsidianDate("YYYY-MM-DD", new Date("2026-11-13T12:00:00Z")), "2026-11-13");
+    const tags = await files.listTags(all);
+    assert(tags.tags.some((t) => t.tag === "a" && t.count >= 1), JSON.stringify(tags.tags));
+    const byTag = await files.mdNotesByTag("a", all, { limit: 10 });
+    assert(byTag.notes.some((n) => n.path.endsWith("Shape.md")), JSON.stringify(byTag));
+    const fm = await files.mdGetFrontmatter(shaped, all);
+    assertEq(fm.frontmatter.course, "CSI");
+    write(path.join(course, "Tasks.md"), "- [ ] Finish pharm\n\n* [x] done\n\n1. [ ] numbered\n");
+    const todos = await files.getOpenTodos(all, { limit: 20 });
+    assert(todos.todos.some((t) => t.text.includes("Finish pharm") && t.path.endsWith("Tasks.md")), JSON.stringify(todos));
+    const pngPath = path.join(course, "attachments", "parity.png");
+    fs.mkdirSync(path.dirname(pngPath), { recursive: true });
+    fs.writeFileSync(pngPath, tinyPng());
+    const att = await files.mdReadAttachment(all, { fromNote: path.join(course, "Adrenal.md"), name: "parity.png" });
+    assertEq(att.mime, "image/png");
+    assert(att.data.length > 8, "png bytes");
+    write(path.join(vault, ".obsidian", "daily-notes.json"), JSON.stringify({ format: "YYYY-MM-DD", folder: "Journal" }));
+    const dayFixed = Date.UTC(2026, 10, 13, 15, 0, 0);
+    const clocked = createMcpFiles({
+      getRoots: () => [course],
+      backupDir,
+      now: () => dayFixed,
+    });
+    const daily = await clocked.appendDailyNote("## Evening\n\nLogged.", all);
+    const dailyPath = path.join(vault, "Journal", "2026-11-13.md");
+    assert(fs.existsSync(dailyPath), dailyPath);
+    assert(fs.readFileSync(dailyPath, "utf8").includes("Logged."), "appended");
+    assert(daily.daily && daily.changed, JSON.stringify(daily));
+  });
+
   await test("replaceSection: swaps one section's body, keeps subheadings' end, asks when a heading repeats", () => {
     const doc = "# T\n\n## A\n\nold a\n\n### A1\n\nsub\n\n## B\n\nb\n";
     assertEq(replaceSection(doc, "A", "new a"), "# T\n\n## A\n\nnew a\n\n## B\n\nb\n");
@@ -456,6 +512,99 @@ try {
     assertEq(code, "invalid");
   });
 
+  await test("searchPdfs: aggregates text hits across reachable PDFs", async () => {
+    write(path.join(vault, "Topics", "Extra.pdf"), "%PDF");
+    const searched = [];
+    const res = await files.searchPdfs("cortisol", all, {
+      folder: course,
+      searchPdf: async (abs, q, limit) => {
+        searched.push(abs);
+        if (abs.toLowerCase().endsWith("adrenal lecture.pdf")) return { matches: [{ page: 7, snippet: "morning cortisol peak" }] };
+        return { matches: [] };
+      },
+    });
+    assertEq(res.matches.length, 1);
+    assertEq(res.matches[0].page, 7);
+    assert(/morning cortisol/.test(res.matches[0].snippet), res.matches[0].snippet);
+    assertEq(res.matches[0].name, "Adrenal Lecture.pdf");
+    assert(searched.some((p) => /Adrenal Lecture\.pdf$/i.test(p)), searched.map((p) => path.basename(p)).join(","));
+  });
+
+  await test("file_read and json_get: text/json only, dot paths and pointers, caps", async () => {
+    const cfg = path.join(course, "view-state.json");
+    const big = path.join(course, "big.json");
+    const bin = path.join(course, "data.txt");
+    write(cfg, JSON.stringify({ app: { theme: "dark", zoom: 1.1 }, tags: ["a", "b"] }, null, 2));
+    write(big, JSON.stringify({ payload: "x".repeat(40000) }));
+    fs.writeFileSync(bin, Buffer.from([0x7f, 0x00, 0x01]));
+    const yaml = path.join(vault, "Topics", "prefs.yaml");
+    write(yaml, "key: value\n");
+    const fr = await files.fileRead(cfg, all);
+    assert(fr.text.includes("theme"), fr.text.slice(0, 80));
+    assertEq((await files.fileRead(yaml, all)).text.trim(), "key: value");
+    let code = "";
+    try {
+      await files.fileRead(path.join(course, "Adrenal.md"), all);
+    } catch (e) {
+      code = e.code;
+    }
+    assertEq(code, "invalid", ".md refused");
+    try {
+      await files.fileRead(bin, all);
+    } catch (e) {
+      code = e.code;
+    }
+    assertEq(code, "invalid", "binary refused");
+    const dot = await files.jsonGet(cfg, all, { path: "app.theme" });
+    assertEq(dot.text.trim(), '"dark"');
+    assertEq(dot.type, "string");
+    const ptr = await files.jsonGet(cfg, all, { path: "/tags/1" });
+    assertEq(ptr.text.trim(), '"b"');
+    assertEq((await files.jsonGet(cfg, all, { path: "" })).type, "object");
+    let miss = null;
+    try {
+      await files.jsonGet(cfg, all, { path: "missing.key" });
+    } catch (e) {
+      miss = e;
+    }
+    assertEq(miss?.code, "not_found");
+    const trunc = await files.jsonGet(big, all, { path: "payload", maxChars: 500 });
+    assert(trunc.truncated && trunc.text.length <= 501, JSON.stringify({ len: trunc.text.length, truncated: trunc.truncated }));
+    assert(trunc.value === undefined, "huge string omitted from value");
+  });
+
+  await test("listScripts: allow-listed scripts/ and npm names only", () => {
+    const res = listScripts({ appRoot: ROOT });
+    assert(res.listingOnly && res.runScriptAvailable === false, "discovery only");
+    assertEq(res.allowedDirs.join(","), SCRIPT_DIRS.join(","));
+    assert(res.scripts.some((s) => s.id === "node:scripts/ensure-build.cjs" && s.run === "node scripts/ensure-build.cjs"), JSON.stringify(res.scripts.map((s) => s.id)));
+    assert(res.scripts.some((s) => s.id === "npm:test" && s.kind === "npm"), "npm:test");
+    assert(!res.scripts.some((s) => s.name === "start" || s.id === "npm:start"), "start not allow-listed");
+    assertEq(new Set(res.scripts.filter((s) => s.kind === "npm").map((s) => s.name)).size, NPM_SCRIPTS.size, "npm count matches allow-list");
+    const filtered = listScripts({ appRoot: ROOT, query: "ensure-build", kind: "node" });
+    assertEq(filtered.scripts.length, 1);
+    assertEq(filtered.scripts[0].name, "ensure-build.cjs");
+  });
+
+  await test("vault_check and link helpers: broken files, headings, blocks and backlinks", async () => {
+    const bad = path.join(course, "BadLinks.md");
+    const blk = path.join(vault, "Topics", "Blocks.md");
+    write(bad, "# Bad\n\nSee [[No Such Note]] and [[Adrenal#Not a heading]]\n");
+    write(blk, "Jump to [[^ghost-id]]\n");
+    const check = await files.vaultCheck(all, { limit: 20 });
+    assert(check.brokenCount >= 3, JSON.stringify(check.broken));
+    assert(check.broken.some((b) => b.reason === "missing"), check.broken.map((b) => b.reason).join(","));
+    assert(check.broken.some((b) => b.reason === "missing_heading"), check.broken.map((b) => b.reason).join(","));
+    assert(check.broken.some((b) => b.reason === "missing_block"), check.broken.map((b) => b.reason).join(","));
+    const links = await files.mdLinks(path.join(course, "Adrenal.md"), all);
+    assert(links.links.some((l) => l.ok && /Adrenal Lecture\.pdf/i.test(l.path || "")), JSON.stringify(links.links));
+    write(path.join(course, "LinksToCortisol.md"), "See [[Cortisol]] for context.\n");
+    const bl = await files.mdBacklinks("Cortisol", all);
+    assert(bl.backlinks.some((n) => /LinksToCortisol\.md$/i.test(n.path)), JSON.stringify(bl));
+    const brokenOnly = await files.mdBrokenLinks(all, { limit: 5 });
+    assert(brokenOnly.broken.length >= 1);
+  });
+
   await test("md_find_files: ranked by name like quick open, filtered by kind", async () => {
     assert(fuzzyScore("adr", "Adrenal.md") > 0 && fuzzyScore("xyz", "Adrenal.md") === 0, "fuzzyScore");
     assert(fuzzyScore("adr", "Adrenal.md") > fuzzyScore("adr", "Lecture about adrenal glands.md"), "start of name ranks first");
@@ -515,13 +664,15 @@ try {
   // ---------- bundle ----------
 
   await test("the Claude Desktop bundle: manifest asks for the secret, and the bridge is inside", () => {
-    const m = buildMcpbManifest({ version: "1.4.2", clientId: "ope_cid_abc12345", exePath: "C:\\App\\Offline PDF Editor.exe" });
+    const m = buildMcpbManifest({ version: "1.4.2", clientId: "ope_cid_abc12345", exePath: "C:\\App\\Kula.exe" });
     assertEq(m.manifest_version, "0.2");
     assertEq(m.server.entry_point, "server/stdio-bridge.cjs");
     assertEq(m.user_config.secret.sensitive, true);
     assertEq(m.user_config.client_id.default, "ope_cid_abc12345");
     assertEq(m.server.mcp_config.env.OPE_SECRET, "${user_config.secret}");
-    assertEq(m.server.mcp_config.env.OPE_EXE, "C:\\App\\Offline PDF Editor.exe");
+    assertEq(m.server.mcp_config.env.OPE_EXE, "C:\\App\\Kula.exe");
+    assertEq(m.server.mcp_config.env.ELECTRON_RUN_AS_NODE, "1");
+    assertEq(m.server.mcp_config.command, "C:\\App\\Kula.exe", "packaged bundle runs the bridge through Kula.exe");
     const bridgePath = path.join(ROOT, "mcp", "stdio-bridge.cjs");
     const zip = buildMcpb({ bridgePath, version: "1.4.2", clientId: "ope_cid_abc12345", exePath: "" });
     const entries = unzipStore(zip);
@@ -530,7 +681,9 @@ try {
     assert(bridge.data.equals(fs.readFileSync(bridgePath)), "bridge bytes intact");
     assertEq(bridge.crc >>> 0, crc32(bridge.data) >>> 0, "crc");
     assert(!/ope_sk_[a-z0-9]{6,16}_[A-Za-z0-9_-]{20,}/.test(zip.toString("latin1")), "no secret in the bundle");
-    assertEq(JSON.parse(entries[0].data.toString("utf8")).server.mcp_config.env.OPE_EXE, undefined, "dev build: no exe path");
+    const devManifest = JSON.parse(entries[0].data.toString("utf8"));
+    assertEq(devManifest.server.mcp_config.env.OPE_EXE, undefined, "dev build: no exe path");
+    assertEq(devManifest.server.mcp_config.command, "node", "dev build still uses node");
   });
 
   // ---------- quotes and pictures ----------
@@ -671,17 +824,23 @@ try {
   const pdfPath = path.join(course, "Adrenal Lecture.pdf");
   const calls = [];
   const events = [];
+  const snipStage = createSnipStage({ userDataDir: userData });
   const host = createMcpHost({
     userDataDir: userData,
     exePath: "",
     version: "9.9.9",
     bridgeScript: path.join(ROOT, "mcp", "stdio-bridge.cjs"),
     bridgeExe: process.execPath,
+    snipStage,
     notify: (e) => events.push(e),
     renderer: async (method, params) => {
       calls.push({ method, params });
       if (method === "status") return { activePdf: { path: pdfPath, name: "Adrenal Lecture.pdf", pages: 12, page: 3 }, tabs: [], notes: [] };
       if (method === "pdf.crop") return { png: tinyPng(), preview: tinyPng(), width: 2, height: 2, page: params.page, rect: params.rect, path: pdfPath, name: "Adrenal Lecture.pdf" };
+      if (method === "pdf.search") {
+        const name = path.basename(params.path || pdfPath);
+        return { path: params.path || pdfPath, name, query: params.query, matches: [{ page: 2, snippet: `…${params.query}…` }], more: false };
+      }
       throw new Error(`fake editor: ${method}`);
     },
   });
@@ -723,10 +882,75 @@ try {
     await rpc({ jsonrpc: "2.0", method: "notifications/initialized" }, { session });
     const list = await rpc({ jsonrpc: "2.0", id: 2, method: "tools/list" }, { session });
     const names = list.msgs[0].result.tools.map((t) => t.name);
-    for (const n of ["editor_status", "pdf_highlight", "md_append", "pdf_image_to_note", "link_to_pdf_page", "md_outline", "md_replace_section", "md_grep", "md_find_files"]) assert(names.includes(n), `has ${n}`);
+    for (const n of [
+      "editor_status",
+      "pdf_highlight",
+      "md_append",
+      "pdf_image_to_note",
+      "link_to_pdf_page",
+      "md_outline",
+      "md_replace_section",
+      "md_grep",
+      "md_find_files",
+      "search_pdfs",
+      "vault_check",
+      "md_links",
+      "md_backlinks",
+      "file_read",
+      "json_get",
+      "list_scripts",
+      "snip_list",
+      "snip_get",
+      "snip_to_clipboard",
+      "md_write_many",
+      "journal_list",
+      "changes_since",
+      "pdf_coverage",
+      "md_get_frontmatter",
+      "list_tags",
+      "md_notes_by_tag",
+      "md_read_attachment",
+      "get_open_todos",
+      "append_daily_note",
+    ])
+      assert(names.includes(n), `has ${n}`);
     const st = await rpc({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "editor_status", arguments: {} } }, { session });
-    assert(JSON.parse(st.msgs[0].result.content[0].text).activePdf.pages === 12, "renderer answer passed through");
+    const statusBody = JSON.parse(st.msgs[0].result.content[0].text);
+    assert(statusBody.activePdf.pages === 12, "renderer answer passed through");
+    assertEq(statusBody.latestSnip, null, "no snip yet");
     assertEq(host.store.find(conn.id).clientName, "ai-access-tests", "client name remembered");
+    const scripts = JSON.parse((await rpc({ jsonrpc: "2.0", id: 31, method: "tools/call", params: { name: "list_scripts", arguments: { kind: "npm" } } }, { session })).msgs[0].result.content[0].text);
+    assert(scripts.scripts.some((s) => s.id === "npm:test"), JSON.stringify(scripts.scripts.map((s) => s.id)));
+    assertEq(scripts.runScriptAvailable, false);
+    const staged = snipStage.stage({ buffer: tinyPng(), name: "demo.png", page: 2, pdfName: "Adrenal Lecture.pdf" });
+    const snips = JSON.parse((await rpc({ jsonrpc: "2.0", id: 32, method: "tools/call", params: { name: "snip_list", arguments: {} } }, { session })).msgs[0].result.content[0].text);
+    assert(snips.items.some((it) => it.id === staged.id), JSON.stringify(snips.items));
+    const got = await rpc({ jsonrpc: "2.0", id: 33, method: "tools/call", params: { name: "snip_get", arguments: { id: staged.id } } }, { session });
+    assert(!got.msgs[0].result.isError, JSON.stringify(got.msgs[0].result));
+    assertEq(got.msgs[0].result.content[0].type, "image");
+    const st2 = JSON.parse((await rpc({ jsonrpc: "2.0", id: 34, method: "tools/call", params: { name: "editor_status", arguments: {} } }, { session })).msgs[0].result.content[0].text);
+    assertEq(st2.latestSnip?.id, staged.id);
+    const many = await rpc(
+      {
+        jsonrpc: "2.0",
+        id: 35,
+        method: "tools/call",
+        params: {
+          name: "md_write_many",
+          arguments: {
+            dryRun: true,
+            notes: [
+              { path: path.join(course, "Bulk A.md"), content: "# A\n" },
+              { path: path.join(course, "Bulk B.md"), content: "# B\n" },
+            ],
+          },
+        },
+      },
+      { session },
+    );
+    const manyBody = JSON.parse(many.msgs[0].result.content[0].text);
+    assert(manyBody.dryRun && manyBody.batchId, JSON.stringify(manyBody));
+    assertEq(manyBody.notes?.length, 2);
   });
 
   await test("server: pdf_image_to_note saves the PNG, embeds it with a link back, and is undoable", async () => {
@@ -806,7 +1030,7 @@ try {
     assertEq(host.store.find(conn.id).clientName, "ai-access-tests", "the self-test doesn't count as the app");
     const setup = host.setup(conn.id);
     assert(setup.cursorDeepLink.startsWith("cursor://anysphere.cursor-deeplink/mcp/install?name="), setup.cursorDeepLink);
-    assert(setup.claudeCode.includes(`Bearer ${host.store.reveal(conn.id)}`), "claude code command");
+    assert(setup.claudeCode.includes("--scope user") && setup.claudeCode.includes(host.store.reveal(conn.id)), "claude code command");
     assert(/OPE_SECRET/.test(setup.codexToml), "codex config");
   });
 
@@ -839,7 +1063,7 @@ try {
     const send = (m) => child.stdin.write(`${JSON.stringify(m)}\n`);
     send({ ...initBody, id: 11 });
     const init = await wait(11);
-    assertEq(init.result.serverInfo.name, "offline-pdf-editor");
+    assertEq(init.result.serverInfo.name, "kula");
     send({ jsonrpc: "2.0", method: "notifications/initialized" });
     send({ jsonrpc: "2.0", id: 12, method: "tools/call", params: { name: "md_read", arguments: { path: path.join(vault, "Topics", "Cortisol.md") } } });
     const read = await wait(12);

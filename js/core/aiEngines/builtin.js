@@ -2,7 +2,7 @@ import { abortError } from "../aiPrompts.js";
 
 /**
  * Downloadable built-in models, run by js/workers/aiWorker.js.
- * Desktop: the main process downloads into %APPDATA%/Offline PDF Editor/ai-models and serves
+ * Desktop: the main process downloads into %APPDATA%/Kula/ai-models and serves
  * them over aimodel://. Browser / Android: files go into the Cache API under the same URLs
  * transformers.js looks for, so it finds them offline.
  */

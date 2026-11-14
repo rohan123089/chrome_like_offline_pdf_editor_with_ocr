@@ -25,7 +25,7 @@ _Last updated: 2026-10-04_
 
 <!-- Existing README/setup content goes below this line -->
 
-# Offline PDF Editor
+# Kula
 
 Local / offline PDF editor with annotations, Google Drive sync and OCR, as a Windows desktop app and a native Android tablet app.
 
@@ -52,7 +52,7 @@ Updates install over the top and keep the app's data. It's the native Kotlin app
 1. Download **PDF-Editor-Desktop-Windows-Setup.exe** and run it.
 2. The installer isn't code-signed, so SmartScreen warns the first time: **More info**, then **Run anyway**.
 
-That's for other Windows machines. On your own PC, keep using `Open PDF Editor.bat` / `npm run build:app` (below); installing the Setup there too would add a second copy that competes for `.pdf` files.
+That's for other Windows machines. On your own PC, keep using `Open Kula.bat` / `npm run build:app` (below); installing the Setup there too would add a second copy that competes for `.pdf` files.
 
 The older releases titled **Old web app (retired) 1.0.x** are the retired web-shell APK and no longer have downloads.
 
@@ -65,10 +65,10 @@ cd chrome_like_offline_pdf_editor_with_ocr
 
 ### Easiest on Windows
 
-Double-click **`Open PDF Editor.bat`** — the only launcher. Each run it:
+Double-click **`Open Kula.bat`** — the only launcher. Each run it:
 
 1. `npm install` (first run only)
-2. Rebuilds `dist\win-unpacked\Offline PDF Editor.exe` if any packaged source is newer than the build
+2. Rebuilds `dist\win-unpacked\Kula.exe` if any packaged source is newer than the build
 3. Points the Windows `.pdf` registration at that exe (so double-clicking a PDF opens the newest build)
 4. Launches the exe
 
@@ -103,7 +103,7 @@ You do **not** need a custom host for Drive sync — PDFs live in your Drive fol
 
 | Command | What it does |
 |--------|----------------|
-| `Open PDF Editor.bat` | Install deps if needed, rebuild if stale, register `.pdf`, launch |
+| `Open Kula.bat` | Install deps if needed, rebuild if stale, register `.pdf`, launch |
 | `Start-Web.bat` | Static HTTP server + open browser |
 | `npm run build:app` | Same rebuild + register as the launcher, without opening the app |
 | `npm start` | Electron against current source (dev only; not what `.pdf` opens) |
@@ -114,7 +114,7 @@ You do **not** need a custom host for Drive sync — PDFs live in your Drive fol
 
 ## Google Drive sync
 
-No database: PDFs live in **your** Drive folder `Offline PDF Editor`.
+No database: PDFs live in **your** Drive folder `Kula`.
 
 1. Create a Google OAuth Web Client ID ([docs/cloud-sync-setup.md](docs/cloud-sync-setup.md))
 2. Account → paste Client ID → Connect
@@ -135,7 +135,7 @@ Open, drop, or use **More → Convert → HTML → PDF** with `.html` / `.htm` f
 | Engine | Where it runs | Notes |
 | --- | --- | --- |
 | **Ollama** | This computer | Best private answers. Install from [ollama.com](https://ollama.com/download) and `ollama pull llama3.2`. The desktop app starts Ollama hidden when needed. |
-| **Built-in model** (Smart ≈500 MB, Smarter ≈1 GB) | This device | One-time download, then offline. Uses the graphics card through WebGPU when available, otherwise the processor. Desktop keeps models in `%APPDATA%\Offline PDF Editor\ai-models` and runs them in a separate hidden process, so running out of memory can't close the editor. Needs roughly 1.5 GB (Smart) or 2.5 GB (Smarter) of free RAM. |
+| **Built-in model** (Smart ≈500 MB, Smarter ≈1 GB) | This device | One-time download, then offline. Uses the graphics card through WebGPU when available, otherwise the processor. Desktop keeps models in `%APPDATA%\Kula\ai-models` and runs them in a separate hidden process, so running out of memory can't close the editor. Needs roughly 1.5 GB (Smart) or 2.5 GB (Smarter) of free RAM. |
 | **Online AI** | Google Gemini, OpenAI, Anthropic, OpenRouter, or a custom OpenAI-compatible URL | Bring your own key. Sends document text to that company. It asks once per document, and free Gemini keys let Google use your text, so don't use it for patient or private documents. |
 | **Claude (Claude Code)** | Anthropic, through your Claude account | Desktop only. Hidden until Claude Desktop is connected through **AI Access** (AI Access on, and a Claude Desktop connection that has signed in at least once and hasn't expired) and [Claude Code](https://docs.anthropic.com/en/docs/claude-code) is installed to run it. If that connection goes away, AI Tools switches back to Auto and says why. No API key: the app runs `claude -p` hidden, with its tools and MCP servers turned off, in an empty temp folder, and streams the answer back. Pick Sonnet, Opus or Haiku in AI settings (**Test** checks it works). Sends document text to Anthropic and asks once per document, like Online AI. Used by AI Tools, Study and lecture notes. |
 | **Quick** | This device | Instant, no download. Summaries pick key sentences with TextRank; Ask ranks passages with BM25. |
@@ -152,15 +152,14 @@ Desktop only. **Tools → AI Access** (or the sparkle button on Home) lets an AI
 - **What it can reach:** the folders pinned on Home, folders added in AI Access, and the Obsidian vaults around them, subfolders included. PDFs already open in a tab are also readable. **What AIs can reach** in AI Access lists each folder's top-level folders with a tick to skip any of them for every AI, plus **Skip a deeper folder…**; each connection also has its own **Skip folders…** list. Skipped folders are refused on read, write, search and file lookups.
 - **Tools for notes:** `md_find_files` (by name, ranked like Ctrl+P), `md_search` (words), `md_grep` (exact text or regex, with context lines), `md_outline` (headings, block ids, frontmatter keys), `md_read` (one note or up to 20), `md_edit` / `md_append` / `md_replace_section` (pass the `mtimeMs` from a read as `expectMtime` so a note changed in between isn't overwritten). Paths can be full or relative to an allowed folder. `pdf_list_images` checks one page, a range, or the whole PDF and finds drawn diagrams as well as photos; `pdf_image_to_note` with `mode: "extract"` saves the PNG and returns the embed without changing the note. Searches cover up to 50,000 files and say `truncated` when they stop early; note text is cached until a file changes.
 - **Errors** start with a code the AI can act on: `[not_found]`, `[not_allowed]`, `[stale]`, `[ambiguous]`, `[no_match]`, `[too_large]`, `[invalid]`, `[no_folders]`, `[paused]`, `[permission]`, `[editor]`, `[internal]`.
-- **Safety:** the server only listens on `127.0.0.1` and refuses requests from web pages. Before an AI changes a note, the old version is copied to `%APPDATA%\Offline PDF Editor\mcp-backups`, so nothing is lost. Changes show a toast with **Undo**, and AI highlights go through the normal undo and carry the AI's name as the author. If a note is open with unsaved edits, the change goes through the editor. The dot next to Save shows recent AI activity, and its menu pauses all access.
-- **If the editor is closed:** apps that start a command (Claude Desktop, Codex, ChatGPT's tunnel) open it minimized without taking focus. URL-based apps (Cursor, Claude Code) need it running.
+- **Safety:** the server only listens on `127.0.0.1` and refuses requests from web pages. Before an AI changes a note, the old version is copied to `%APPDATA%\Kula\mcp-backups`, so nothing is lost. Changes show a toast with **Undo**, and AI highlights go through the normal undo and carry the AI's name as the author. If a note is open with unsaved edits, the change goes through the editor. The dot next to Save shows recent AI activity, and its menu pauses all access.
+- **If the editor is closed:** Claude Code, Codex, Cursor, Claude Desktop, and ChatGPT's tunnel start it minimized through the stdio bridge, without taking focus. A client that only has the URL still needs Kula running.
 
 | App | How |
 | --- | --- |
-| Claude Desktop | **Install in Claude Desktop** opens a `.mcpb` extension with the Client ID filled in. Paste the secret, which is already on the clipboard. |
-| Cursor | **Add to Cursor** (deep link), or paste the JSON into `~/.cursor/mcp.json`. |
-| Claude Code | `claude mcp add --transport http pdf-editor http://127.0.0.1:47821/mcp --header "Authorization: Bearer <secret>"` |
-| Codex | Paste the `[mcp_servers.pdf_editor]` block into `~/.codex/config.toml`. |
+| Claude Desktop / Claude Code | **Add to Claude Code** runs `claude mcp add --scope user --transport stdio` for you, for every project. The command is there to copy if you want to run it yourself. The Claude Desktop extension is still under that wizard, folded away. |
+| Cursor | **Add to Cursor** writes `~/.cursor/mcp.json` (other servers in that file stay). Quit Cursor fully and open it again. |
+| Codex | **Add to Codex** runs `codex mcp add` when the Codex CLI is installed, and otherwise writes `~/.codex/config.toml`. Restart Codex. |
 | ChatGPT | OpenAI's Secure MCP Tunnel: run the shown `tunnel-client` commands, then add a Tunnel connector in ChatGPT. |
 | Anything else | Streamable HTTP at `http://127.0.0.1:47821/mcp` with `Authorization: Bearer <secret>`. Stdio clients can run `mcp/stdio-bridge.cjs` with `ELECTRON_RUN_AS_NODE=1` and the app's exe, with `OPE_CLIENT_ID` / `OPE_SECRET` set. |
 
@@ -198,7 +197,7 @@ Study can quiz you on practice questions that already live in your Markdown note
 
 ## Packaging note
 
-`dist/` is not committed and is the only build folder — `Open PDF Editor.bat` creates and refreshes it. After changing source, run the launcher (or `npm run build:app`) so the `.pdf` default picks up the change. To become the Windows default PDF app, pick **Offline PDF Editor** for `.pdf` in Windows Settings (see `docs/default-pdf-opener-notes.md`). The app is also offered for `.md` and `.txt`; Windows only lets you make it their default yourself (Open with → Choose another app → Always). Markdown notes render cleaned up (hard-wrapped AI text rejoined, title lines as headings, `Label:` lead-ins bold), and **Tidy** writes that cleanup into the file so Obsidian shows it too. **AI paragraphs** asks a local model (Ollama or the downloaded built-in model, never an online service) where paragraphs should start; it only moves break points, and the text is checked word-for-word before it's written. Use `npm run dist` if you also want the installer.
+`dist/` is not committed and is the only build folder — `Open Kula.bat` creates and refreshes it. After changing source, run the launcher (or `npm run build:app`) so the `.pdf` default picks up the change. To become the Windows default PDF app, pick **Kula** for `.pdf` in Windows Settings (see `docs/default-pdf-opener-notes.md`). The app is also offered for `.md` and `.txt`; Windows only lets you make it their default yourself (Open with → Choose another app → Always). Markdown notes render cleaned up (hard-wrapped AI text rejoined, title lines as headings, `Label:` lead-ins bold), and **Tidy** writes that cleanup into the file so Obsidian shows it too. **AI format** asks a local model (Ollama or the downloaded built-in model, never an online service) where paragraphs should start and which short labels and key terms to bold. It only moves break points and adds or clears `**` markers, and the text is checked word-for-word before it's written. While you edit a Markdown note, spelling is underlined in red and grammar in blue; right-click a mark to apply a suggestion. Obvious typos are corrected when you type a space. Plain `.txt` notes get the system spellcheck menu and the same autocorrect. Use `npm run dist` if you also want the installer.
 
 ---
 

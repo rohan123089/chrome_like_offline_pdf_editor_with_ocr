@@ -16,26 +16,26 @@ if not exist "%APP_DIR%chrome_like_offline_pdf_editor.html" (
 where py >nul 2>&1
 if %errorlevel% equ 0 (
   echo Starting Python server ^(py^) in a separate window...
-  start "Offline PDF Editor (web server)" cmd /k "cd /d ""%APP_DIR%"" ^&^& py -m http.server %PORT%"
+  start "Kula (web server)" cmd /k "cd /d ""%APP_DIR%"" ^&^& py -m http.server %PORT%"
   goto :openbrowser
 )
 
 where python >nul 2>&1
 if %errorlevel% equ 0 (
   echo Starting Python server ^(python^) in a separate window...
-  start "Offline PDF Editor (web server)" cmd /k "cd /d ""%APP_DIR%"" ^&^& python -m http.server %PORT%"
+  start "Kula (web server)" cmd /k "cd /d ""%APP_DIR%"" ^&^& python -m http.server %PORT%"
   goto :openbrowser
 )
 
 where node >nul 2>&1
 if %errorlevel% equ 0 (
   echo Starting Node server ^(npx serve^) in a separate window...
-  start "Offline PDF Editor (web server)" cmd /k "cd /d ""%APP_DIR%"" ^&^& npx --yes serve -l %PORT% ."
+  start "Kula (web server)" cmd /k "cd /d ""%APP_DIR%"" ^&^& npx --yes serve -l %PORT% ."
   goto :openbrowser
 )
 
 echo No Python ^(py/python^) or Node.js found.
-echo Install Python from python.org or Node from nodejs.org, or use Open PDF Editor.bat ^(desktop app^).
+echo Install Python from python.org or Node from nodejs.org, or use Open Kula.bat ^(desktop app^).
 echo.
 pause
 exit /b 1

@@ -2,7 +2,7 @@
  * Settings → AI Access: let AI apps (Claude, Cursor, Codex, ChatGPT…) use the editor.
  * - One connection per AI app, each with a Client ID + secret, permission switches, optional
  *   folder limits and an expiry. Secrets can be shown again, regenerated, or revoked.
- * - "Connect an AI" walks through setup for each app with copy buttons only.
+ * - "Connect an AI" registers Claude Code, Codex, and Cursor from here. Copy-paste stays as a fallback.
  * - A toolbar dot shows when an AI has been active; its menu pauses all access.
  * - Note changes made by an AI show a toast with Undo (restores the backup).
  */
@@ -15,10 +15,10 @@ const PERMS = [
 ];
 
 const APPS = [
-  { id: "claude-desktop", name: "Claude Desktop", hint: "One-click install" },
-  { id: "cursor", name: "Cursor", hint: "One-click install" },
-  { id: "claude-code", name: "Claude Code", hint: "One command" },
-  { id: "codex", name: "Codex", hint: "Paste into config" },
+  { id: "claude-desktop", name: "Claude Desktop", hint: "Adds Claude Code from here" },
+  { id: "cursor", name: "Cursor", hint: "Writes its config from here" },
+  { id: "claude-code", name: "Claude Code", hint: "Adds it from here" },
+  { id: "codex", name: "Codex", hint: "Adds it from here" },
   { id: "chatgpt", name: "ChatGPT", hint: "Through OpenAI's tunnel" },
   { id: "other", name: "Something else", hint: "URL and key" },
 ];
@@ -117,16 +117,26 @@ export function initAiAccess({ status = () => {}, showUndoToast = () => {} } = {
         : "AI Access is on";
   }
 
+  function hideDotMenu() {
+    if (!dotMenu) return;
+    dotMenu.hidden = true;
+    // Inline display:block (set on open) otherwise beats [hidden] and the menu sticks on screen.
+    dotMenu.style.display = "";
+  }
+
   function toggleDotMenu() {
     if (!dotMenu) {
       dotMenu = h("div", { class: "aiDotMenu appMenu", role: "menu", hidden: true });
       document.body.append(dotMenu);
       document.addEventListener("pointerdown", (e) => {
-        if (!dotMenu.hidden && !dotMenu.contains(e.target) && e.target !== dot) dotMenu.hidden = true;
+        if (!dotMenu.hidden && !dotMenu.contains(e.target) && e.target !== dot) hideDotMenu();
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && dotMenu && !dotMenu.hidden) hideDotMenu();
       });
     }
     if (!dotMenu.hidden) {
-      dotMenu.hidden = true;
+      hideDotMenu();
       return;
     }
     const active = data?.active || [];
@@ -140,7 +150,7 @@ export function initAiAccess({ status = () => {}, showUndoToast = () => {} } = {
           class: "menu-row",
           role: "menuitem",
           onclick: () => {
-            dotMenu.hidden = true;
+            hideDotMenu();
             act(() => api.mcpSetSettings({ paused: !data?.paused }));
           },
         },
@@ -153,7 +163,7 @@ export function initAiAccess({ status = () => {}, showUndoToast = () => {} } = {
           class: "menu-row",
           role: "menuitem",
           onclick: () => {
-            dotMenu.hidden = true;
+            hideDotMenu();
             open();
           },
         },
@@ -161,11 +171,11 @@ export function initAiAccess({ status = () => {}, showUndoToast = () => {} } = {
       ),
     );
     const r = dot.getBoundingClientRect();
-    dotMenu.hidden = false;
     dotMenu.style.position = "fixed";
     dotMenu.style.top = `${r.bottom + 6}px`;
     dotMenu.style.left = `${Math.max(8, Math.min(r.left - 120, window.innerWidth - 260))}px`;
     dotMenu.style.display = "block";
+    dotMenu.hidden = false;
   }
 
   // ---------- panel ----------
@@ -187,7 +197,7 @@ export function initAiAccess({ status = () => {}, showUndoToast = () => {} } = {
         "label",
         { class: "aiRow aiSwitch" },
         h("input", { type: "checkbox", checked: d.enabled, onchange: (e) => act(() => api.mcpSetSettings({ enabled: e.target.checked })) }),
-        h("b", {}, "Let AI apps use the PDF Editor"),
+        h("b", {}, "Let AI apps use Kula"),
       ),
       h("p", { class: "mini" }, line),
       d.enabled
@@ -559,18 +569,21 @@ export function initAiAccess({ status = () => {}, showUndoToast = () => {} } = {
   function render() {
     if (!body) return;
     const d = data || { connections: [] };
+    // replaceChildren(null) becomes the text "null" in Chromium — only pass real nodes.
     body.replaceChildren(
-      error ? h("p", { class: "aiWarn" }, error) : null,
-      wizardOpen ? wizard : null,
-      renderMaster(),
-      section(
-        "Connections",
-        h("p", { class: "mini" }, "Each AI app gets its own key. Turn off what it shouldn't do, or revoke it any time."),
-        h("button", { type: "button", class: "primary", onclick: () => openWizard(null) }, "Connect an AI…"),
-        ...(d.connections || []).map(connectionCard),
-      ),
-      renderFolders(),
-      renderReach(),
+      ...[
+        error ? h("p", { class: "aiWarn" }, error) : null,
+        wizardOpen ? wizard : null,
+        renderMaster(),
+        section(
+          "Connections",
+          h("p", { class: "mini" }, "Each AI app gets its own key. Turn off what it shouldn't do, or revoke it any time."),
+          h("button", { type: "button", class: "primary", onclick: () => openWizard(null) }, "Connect an AI…"),
+          ...(d.connections || []).map(connectionCard),
+        ),
+        renderFolders(),
+        renderReach(),
+      ].filter((n) => n != null && n !== false),
     );
   }
 
@@ -589,40 +602,97 @@ export function initAiAccess({ status = () => {}, showUndoToast = () => {} } = {
     return h("li", { class: "aiStep", "data-step": n }, ...children);
   }
 
+  /** Runs the registration in the main process and shows its result under the button. */
+  function addFromHere(conn, target, label) {
+    const out = h("p", { class: "mini" });
+    const button = h(
+      "button",
+      {
+        type: "button",
+        class: "primary",
+        onclick: () =>
+          act(async () => {
+            button.disabled = true;
+            out.textContent = "Adding…";
+            out.className = "mini";
+            try {
+              const res = await api.mcpSetup(conn.id, target);
+              out.textContent = res.message || (res.ok ? "Added." : "Couldn't add it.");
+              out.className = res.ok ? "aiOk" : "aiWarn";
+            } finally {
+              button.disabled = false;
+            }
+          }),
+      },
+      label,
+    );
+    return [button, out];
+  }
+
   async function wizardSteps(appId, conn) {
     const info = await api.mcpSetup(conn.id, "info");
     const steps = [];
-    if (appId === "claude-desktop") {
+    if (appId === "claude-desktop" || appId === "claude-code") {
       steps.push(
-        step(1, "Click ", h("b", {}, "Install in Claude Desktop"), ". Claude opens an install screen. (Your secret is copied for you.)"),
-        h(
-          "button",
-          {
-            type: "button",
-            class: "primary",
-            onclick: () =>
-              act(async () => {
-                const res = await api.mcpSetup(conn.id, "mcpb");
-                status(res.opened ? "Opened the installer in Claude Desktop. Paste the secret when it asks." : `Couldn't open it (${res.openError}). Use Claude → Settings → Extensions → Install extension, and pick the file.`);
-              }),
-          },
-          "Install in Claude Desktop",
-        ),
-        step(2, "In Claude's screen, the Client ID is filled in. Paste the secret (Ctrl+V) and click Install."),
-        h("p", { class: "mini" }, "If nothing opens: Claude → Settings → Extensions → Advanced → Install extension, then pick the file shown by ", h("button", { type: "button", class: "linkish", onclick: () => api.mcpSetup(conn.id, "showBundle") }, "Show the file"), "."),
-        h("details", {}, h("summary", { class: "mini" }, "Or add it by hand (claude_desktop_config.json)"), codeBlock(info.claudeDesktopJson)),
+        step(1, "Click ", h("b", {}, "Add to Claude Code"), ". Kula registers itself for every project on this computer. Claude Code starts Kula when it needs it."),
+        ...addFromHere(conn, "claude-cli", "Add to Claude Code"),
+        h("p", { class: "mini" }, "Then ask Claude Code what PDF you have open."),
+        h("details", {}, h("summary", { class: "mini" }, "Or run the command yourself"), codeBlock(info.claudeCode)),
       );
+      if (appId === "claude-desktop") {
+        steps.push(
+          h(
+            "details",
+            { open: true },
+            h("summary", { class: "mini" }, "Claude Desktop extension"),
+            h(
+              "p",
+              { class: "mini" },
+              "Use ",
+              h("b", {}, "this same connection"),
+              " (Client ID must match). Fully quit Claude Desktop first (tray icon too), then install. After install: paste the secret, enable the extension, open a chat, ask “What PDF do I have open?”, then Test connection here.",
+            ),
+            h(
+              "p",
+              { class: "mini aiWarn" },
+              "If Claude says “Unable to connect to extension server”: reinstall from this button (runs via Kula.exe / Electron as Node — not Store Node), paste the secret from Show secret on this same connection (not an older Claude Desktop 2 card), enable the extension, keep Kula open once, then fully quit Claude (tray too) and reopen. Ask “What PDF do I have open?” in a chat before Test connection. Revoke stale duplicate connections so Client ID/secret stay matched.",
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                class: "primary",
+                onclick: () =>
+                  act(async () => {
+                    const res = await api.mcpSetup(conn.id, "mcpb");
+                    status(res.opened ? "Opened the installer in Claude Desktop. Paste the secret when it asks." : `Couldn't open it (${res.openError}). Use Claude → Settings → Extensions → Install extension, and pick the file.`);
+                  }),
+              },
+              "Install in Claude Desktop",
+            ),
+            h("p", { class: "mini" }, "If nothing opens: Claude → Settings → Extensions → Advanced → Install extension, then pick the file shown by ", h("button", { type: "button", class: "linkish", onclick: () => api.mcpSetup(conn.id, "showBundle") }, "Show the file"), "."),
+            codeBlock(info.claudeDesktopJson),
+          ),
+        );
+      }
     } else if (appId === "cursor") {
       steps.push(
-        step(1, "Click ", h("b", {}, "Add to Cursor"), " and confirm in Cursor."),
-        h("button", { type: "button", class: "primary", onclick: () => act(() => api.mcpSetup(conn.id, "cursor")) }, "Add to Cursor"),
-        h("p", { class: "mini" }, "Keep the PDF Editor open while Cursor uses it."),
+        step(1, "Click ", h("b", {}, "Add to Cursor"), ". Kula writes its entry into Cursor's config. Quit Cursor completely, then open it again."),
+        ...addFromHere(conn, "cursor-file", "Add to Cursor"),
+        h(
+          "details",
+          {},
+          h("summary", { class: "mini" }, "Or open Cursor's install screen"),
+          h("button", { type: "button", onclick: () => act(() => api.mcpSetup(conn.id, "cursor")) }, "Open in Cursor"),
+        ),
         h("details", {}, h("summary", { class: "mini" }, "Or paste into ~/.cursor/mcp.json"), codeBlock(info.cursorJson)),
       );
-    } else if (appId === "claude-code") {
-      steps.push(step(1, "Run this in a terminal (keep the PDF Editor open):"), codeBlock(info.claudeCode));
     } else if (appId === "codex") {
-      steps.push(step(1, "Add this to ", h("code", {}, "~/.codex/config.toml"), " and restart Codex. It starts the PDF Editor when needed."), codeBlock(info.codexToml));
+      steps.push(
+        step(1, "Click ", h("b", {}, "Add to Codex"), ". Kula registers itself on this computer. Restart Codex afterwards. Codex starts Kula when it needs it."),
+        ...addFromHere(conn, "codex-cli", "Add to Codex"),
+        h("details", {}, h("summary", { class: "mini" }, "Or paste into ~/.codex/config.toml"), codeBlock(info.codexToml)),
+      );
     } else if (appId === "chatgpt") {
       steps.push(
         h("p", { class: "mini" }, "ChatGPT reaches this computer through OpenAI's Secure MCP Tunnel. It needs a ChatGPT plan with developer mode and the tunnel-client program from OpenAI."),
@@ -672,7 +742,7 @@ export function initAiAccess({ status = () => {}, showUndoToast = () => {} } = {
     if (!conn) {
       wizard.replaceChildren(
         h("h3", {}, "Connect an AI"),
-        h("p", { class: "mini" }, "Which app should use the PDF Editor?"),
+        h("p", { class: "mini" }, "Which app should use Kula?"),
         h(
           "div",
           { class: "aiApps" },

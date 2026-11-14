@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>Offline PDF Editor</title>
+<title>Kula</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
 <meta name="theme-color" content="#c67139" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -10,8 +10,8 @@
 <meta name="mobile-web-app-capable" content="yes" />
 <link rel="manifest" href="manifest.webmanifest" />
 <link rel="icon" href="icons/favicon.ico" sizes="any" />
-<link rel="icon" type="image/png" href="icons/favicon.png" />
-<link rel="apple-touch-icon" href="icons/pdf-editor-icon.png" />
+<link rel="icon" type="image/png" href="icons/kula-icon.png" />
+<link rel="apple-touch-icon" href="icons/kula-icon.png" />
 <script src="libs/pdf.min.js"></script>
 <script src="libs/pdf-lib.min.js"></script>
 <script src="libs/fontkit.umd.min.js"></script>
@@ -216,7 +216,7 @@ body.presentation #statusBubble{display:none}
   letter-spacing:.08em;text-transform:uppercase;color:var(--muted);
 }
 /* Home has no document: Edit and Tools go away; View keeps only Dark mode.
-   A note covering Home still needs Split view (and the rest of View). */
+   AI Tools stays — chat/Agent from anywhere. A note covering Home still needs Split view. */
 body.libraryHome .menubar .menubarBtn:is([data-menu="appMenuEdit"],[data-menu="appMenuTools"]),
 body.libraryHome #appMenus :is(#appMenuEdit,#appMenuTools),
 body.libraryHome:not(.note-doc-open) #appMenuView > :not(#darkBtn),
@@ -224,6 +224,8 @@ body.libraryHome .menubarDivider{display:none!important}
 @media (max-width:760px){
   .menubar .menubarBtn[data-menu]{display:none}
   .menubar #menuAllBtn{display:inline-flex}
+  /* Keep AI Tools as a one-click entry even when File/Edit/View collapse into Menu. */
+  .menubar #aiToolsMenubarBtn{display:inline-flex}
 }
 #shapeToolBtn{position:relative}
 #shapeToolBtn .shapeToolIcon{display:inline-flex}
@@ -749,7 +751,7 @@ body.presentation .pageShell{box-shadow:none;border-radius:0;margin:0 auto}
 .docOpsTile.dragging{opacity:.55}
 .docOpsMore{margin-top:12px;border:1px solid var(--color-divider);border-radius:12px;padding:8px 12px}
 .docOpsMore summary{cursor:pointer;font-weight:600;font-size:13px}
-#aiModal [hidden]{display:none !important}
+#aiPanel [hidden]{display:none !important}
 .aiCard h3{margin:4px 0 6px}
 .aiChoiceList{display:flex;flex-direction:column;gap:8px;margin:8px 0}
 .aiChoice{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--color-divider);border-radius:12px;padding:10px;cursor:pointer;background:var(--color-surface)}
@@ -768,6 +770,140 @@ body.presentation .pageShell{box-shadow:none;border-radius:0;margin:0 auto}
 .aiGuide ol{margin:4px 0 4px 18px;padding:0}
 .aiGuide code{word-break:break-all}
 .docOpsMore .panelGrid{margin-top:10px}
+/* AI side chat (Study-like column). Chat first; settings behind the gear. */
+#aiPanel{
+  --ai-w:400px;width:var(--ai-w);min-width:0;min-height:0;display:flex;flex-direction:column;gap:8px;
+  background:var(--color-neutral-100);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);padding:14px;overflow:hidden;outline:none;
+}
+#aiPanel[hidden],body.presentation #aiPanel{display:none!important}
+body.ai-open #workspace{grid-template-columns:minmax(0,auto) 1fr minmax(0,auto)}
+body.ai-open.sidebar-collapsed #workspace{grid-template-columns:0fr 1fr minmax(0,auto)}
+body.ai-open.sidebar-collapsed #aiPanel{margin-left:14px}
+body.ai-open.libraryHome:not(.side-open) #workspace{grid-template-columns:minmax(0,1fr) minmax(0,auto)}
+body.narrow-ui.ai-open #workspace,body.tablet-ui.ai-open #workspace{grid-template-columns:1fr}
+body.narrow-ui #aiPanel,body.tablet-ui #aiPanel{
+  position:fixed;left:0;right:0;bottom:0;width:auto;height:min(70vh,640px);z-index:48;margin:0;
+  border-radius:var(--radius-lg) var(--radius-lg) 0 0;padding-bottom:max(14px,env(safe-area-inset-bottom));
+}
+.aiSideHead{display:flex;align-items:center;gap:6px}
+.aiSideTitles{flex:1;min-width:0}
+.aiSideTitles h2{margin:0;font:700 22px/1.15 var(--font-heading);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.aiStatusDot{width:8px;height:8px;border-radius:50%;background:#3d8b5a;flex:0 0 auto;box-shadow:0 0 0 3px color-mix(in srgb,#3d8b5a 22%,transparent)}
+.aiStatusDot.is-online{background:#3d8b5a}
+.aiStatusDot.is-local{background:#3d8b5a}
+.aiStatusDot.is-warn{background:#c47a2f;box-shadow:0 0 0 3px color-mix(in srgb,#c47a2f 22%,transparent)}
+.aiStatusLabel{font:600 13px/1 var(--font-body);color:var(--muted);letter-spacing:.01em}
+.aiStatusLabel.online{color:#2f6b45}
+#aiSettingsToggleBtn.active{background:var(--color-accent-100);color:var(--color-accent-700)}
+.aiSideMain{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.aiChatView{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px}
+.aiAgentTopWrap{display:flex;flex-direction:column;gap:4px}
+.aiAgentTopWrap .aiAgentTop{display:flex;flex-wrap:wrap;gap:8px;margin:0;align-items:center}
+.aiSelectLabel{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}
+.aiSelectLabel select{max-width:160px;font-size:12px;border-radius:999px;padding:4px 10px;border:1px solid var(--color-divider);background:var(--color-surface)}
+.aiRulesDetails{border:0;padding:0;margin:0}
+.aiRulesDetails>summary{cursor:pointer;list-style:none;font-size:12px;font-weight:600;color:var(--color-accent-700);width:fit-content}
+.aiRulesDetails>summary::-webkit-details-marker{display:none}
+.aiRulesDetails>summary::after{content:" ▾";opacity:.7}
+.aiRulesDetails[open]>summary::after{content:" ▴"}
+.aiAgentBrainstorm{display:flex;align-items:center;gap:6px;margin:6px 0 0}
+.aiAgentChips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:6px}
+.aiAgentRuleChips{display:contents}
+.aiAgentChip{font-size:12px;padding:3px 10px;border-radius:999px;border:1px solid var(--color-divider);background:var(--color-surface);color:var(--color-text);cursor:pointer}
+.aiAgentChip.on{border-color:var(--color-accent-300);background:var(--color-accent-100);color:var(--color-accent-700)}
+.aiAgentTranscript{
+  flex:1;min-height:0;overflow:auto;padding:4px 2px 8px;display:flex;flex-direction:column;gap:12px;
+}
+.aiChatView.is-empty .aiAgentTranscript{display:none}
+.aiChatView:has(#aiResultPane:not([hidden])) .aiHomeActions{display:none!important}
+.aiChatView:has(#aiResultPane:not([hidden])) .aiAgentTranscript{display:flex}
+.aiHomeActions{display:none;flex:1;min-height:0;flex-direction:column;justify-content:center;gap:14px;padding:4px 2px 8px}
+.aiChatView.is-empty .aiHomeActions{display:flex}
+.aiHomeTitle{margin:0;font:400 26px/1.15 var(--font-heading);letter-spacing:-.02em}
+.aiActionGrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.aiActionCard,.aiActionCardShell{
+  display:flex;flex-direction:column;align-items:flex-start;justify-content:space-between;gap:10px;
+  min-height:92px;padding:14px;border:1px solid var(--color-divider);border-radius:18px;
+  background:var(--color-surface);color:inherit;box-shadow:var(--shadow-sm);text-align:left;
+}
+.aiActionCard{cursor:pointer;font:inherit}
+.aiActionCard:hover,.aiActionCardShell:hover{border-color:color-mix(in srgb,var(--color-accent) 45%,var(--color-divider))}
+.aiActionCardHit{
+  all:unset;display:flex;flex-direction:column;align-items:flex-start;gap:10px;cursor:pointer;width:100%;color:inherit;font:inherit
+}
+.aiActionIcon{color:var(--color-accent);display:grid;place-items:start}
+.aiActionLabel{font-size:15px;font-weight:700}
+.aiActionCardAccent{background:var(--color-accent);border-color:var(--color-accent);color:#fff;box-shadow:none}
+.aiActionCardAccent .aiActionIcon{color:#fff}
+.aiActionCardAccent .aiCardSelect,.aiActionCardAccent .aiCardSelectRow select{
+  background:color-mix(in srgb,#fff 16%,transparent);border-color:color-mix(in srgb,#fff 35%,transparent);color:#fff
+}
+.aiActionCardAccent .aiCardSelect option{color:var(--color-text);background:var(--color-surface)}
+.aiCardSelectRow{display:flex;gap:4px;width:100%;flex-wrap:wrap}
+.aiCardSelect{
+  width:100%;max-width:100%;border:1px solid var(--color-divider);border-radius:999px;padding:3px 8px;
+  font:600 11px/1.2 var(--font-body);background:var(--color-neutral-100);color:inherit
+}
+.aiCardSelectHidden{display:none!important}
+.aiAgentMsg{max-width:94%;padding:10px 14px;border-radius:18px;font-size:13.5px;line-height:1.45;white-space:pre-wrap;word-break:break-word}
+.aiAgentMsg.user{
+  align-self:flex-start;background:color-mix(in srgb,var(--color-text) 88%,transparent);color:#fff;
+  border:0;border-radius:18px;font-weight:600
+}
+.aiAgentMsg.agent{align-self:stretch;max-width:100%;background:transparent;border:0;padding:0}
+.aiAgentMsg.system{align-self:center;color:var(--muted);font-size:12px;background:transparent}
+.aiAgentThinking{margin:0 0 8px;border:1px solid var(--color-divider);border-radius:12px;padding:4px 8px;background:var(--color-surface)}
+.aiAgentThinking summary{cursor:pointer;font-size:12px;font-weight:600}
+.aiAgentThinking pre{margin:4px 0;white-space:pre-wrap;font:inherit;font-size:12px;color:var(--muted)}
+.aiPlanCard{
+  background:var(--color-surface);border:1px solid var(--color-divider);border-radius:18px;padding:14px 14px 12px;
+  display:flex;flex-direction:column;gap:0;box-shadow:var(--shadow-sm)
+}
+.aiPlanTitle{font-size:15px;margin:0 0 4px}
+.aiPlanList{list-style:none;margin:0;padding:0}
+.aiPlanList li{padding:10px 0;border-top:1px solid var(--color-divider);font-size:13.5px}
+.aiPlanList li:first-child{border-top:0}
+.aiAgentDiff{margin:8px 0 0;white-space:pre-wrap;font:12px/1.35 ui-monospace,Consolas,monospace;max-height:140px;overflow:auto}
+.aiPlanActions{display:flex;flex-direction:column;gap:8px;margin-top:12px}
+.aiPlanConfirm{width:100%;border-radius:999px;padding:10px 14px;font-weight:700}
+.aiPlanCancel{
+  width:100%;border-radius:999px;padding:9px 14px;font-weight:600;background:var(--color-surface);
+  border:1px solid var(--color-divider);color:inherit;cursor:pointer
+}
+.aiPlanEdit{all:unset;cursor:pointer;font-size:12px;font-weight:600;color:var(--color-accent-700);text-align:center;margin-top:2px}
+.aiPlanState{font-size:12px;color:var(--muted);margin-top:6px}
+.aiAgentPalette{border:1px solid var(--color-divider);border-radius:12px;background:var(--color-surface);max-height:180px;overflow:auto;box-shadow:0 6px 18px rgba(0,0,0,.12)}
+.aiAgentPalette button{display:flex;gap:10px;width:100%;text-align:left;border:0;background:transparent;padding:6px 10px;font-size:13px;color:var(--color-text);cursor:pointer}
+.aiAgentPalette button .hint{color:var(--muted);font-size:12px}
+.aiAgentPalette button.active,.aiAgentPalette button:hover{background:var(--color-accent-100)}
+.aiComposerDock{margin-top:auto}
+.aiComposerBox{
+  border:1px solid var(--color-divider);border-radius:22px;background:var(--color-surface);
+  padding:10px 12px 10px;box-shadow:var(--shadow-sm);display:flex;flex-direction:column;gap:8px
+}
+.aiComposerBox textarea{
+  width:100%;border:0;outline:none;resize:none;min-height:44px;max-height:110px;padding:2px 2px 0;
+  background:transparent;font:15px/1.4 var(--font-body);color:inherit
+}
+.aiComposerMeta{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.aiComposerChip{
+  border:1px solid var(--color-divider);background:var(--color-neutral-100);border-radius:999px;
+  padding:4px 10px;font:600 12px/1.2 var(--font-body);color:inherit;max-width:46%;cursor:pointer
+}
+select.aiComposerChip{appearance:auto;cursor:pointer}
+.aiSendBtn{
+  margin-left:auto;width:36px;height:36px;border:0;border-radius:50%;background:var(--color-accent);color:#fff;
+  display:grid;place-items:center;cursor:pointer;flex:0 0 auto
+}
+.aiSendBtn:hover{filter:brightness(1.05)}
+.aiStopChip{border:1px solid var(--color-divider);border-radius:999px;padding:4px 10px;font-size:12px;cursor:pointer;background:var(--color-surface)}
+.aiResultPane{border:1px solid var(--color-divider);border-radius:16px;background:var(--color-surface);padding:10px;display:flex;flex-direction:column;gap:6px;max-height:34%;min-height:0}
+.aiResultPane #aiOutput{width:100%;min-height:72px;max-height:160px;resize:vertical;border:0;background:transparent;font:13px/1.45 var(--font-body)}
+#aiTabSettings{flex:1;min-height:0;overflow:auto;padding-right:2px}
+#aiTabSettings #aiSettings{margin-top:0;border:0;padding:0}
+#aiTabSettings #aiSettings>summary{display:none}
+#aiPanel #aiSetupView{flex:1;min-height:0;overflow:auto}
+#aiPanel #aiConsentRow{margin:0;font-size:12px}
 /* Doc Ops full-mode */
 #docOpsModal.panelModal{padding:0;align-items:stretch;justify-content:stretch;background:var(--color-bg)}
 #docOpsModal .docOpsShell{width:100%;height:100%;max-height:100vh;border-radius:0;display:grid;grid-template-rows:auto 1fr;padding:0;overflow:hidden;background:var(--color-bg);box-shadow:none}
@@ -1634,20 +1770,35 @@ body.narrow-ui #studyPanel.quizMode .quizRefs,body.tablet-ui #studyPanel.quizMod
 .quizRefsBody{flex:1;min-height:0;overflow:auto;font-size:14px;line-height:1.55;padding-right:4px}
 .quizRefsNote{color:var(--muted);margin:6px 0}
 .quizSources{display:flex;flex-direction:column;gap:4px;border-top:1px solid var(--color-divider);padding:8px 2px 0}
-.quizSourcesRow{display:flex;align-items:center;gap:8px;min-width:0}
+.quizSourcesRow{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;min-width:0}
 .quizSourcesLabel{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
-.quizSourcesActions{margin-left:auto;display:flex;align-items:center;gap:8px;flex:0 0 auto}
-.quizChips{display:flex;gap:6px;flex-wrap:wrap;min-width:0;flex:1}
-.quizChip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--color-divider);background:var(--color-neutral-100);border-radius:999px;padding:2px 4px 2px 10px;font-size:12px;max-width:100%}
+.quizSourcesActions{display:flex;align-items:center;gap:8px;flex:0 0 auto}
+#quizChips{display:flex;gap:6px;flex-wrap:nowrap;min-width:0;align-items:center;overflow:hidden}
+.quizChips{display:flex;gap:6px;flex-wrap:wrap;min-width:0;align-items:center}
+.quizChip{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--color-divider);background:var(--color-neutral-100);border-radius:999px;padding:2px 2px 2px 10px;font-size:12px;max-width:100%;flex:0 0 auto}
 .quizChip button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
-.quizChip .quizChipName{max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 0}
-.quizChip .quizChipCount{opacity:.7}
-.quizChip .quizChipX{opacity:.6;padding:0 6px;border-radius:999px}
-.quizChip .quizChipX:hover{opacity:1;background:color-mix(in srgb,var(--color-accent) 18%,transparent)}
+.quizChip .quizChipName{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 0}
+#quizChips .quizChip .quizChipName{max-width:140px}
+.quizChip .quizChipCount{opacity:.7;flex:0 0 auto}
+.quizChip .quizChipX{opacity:.75;flex:0 0 auto;min-width:28px;min-height:28px;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;font-size:16px;line-height:1}
+.quizChip .quizChipX:hover,.quizChip .quizChipX:focus-visible{opacity:1;background:color-mix(in srgb,var(--color-accent) 18%,transparent)}
 .quizChip.off{opacity:.55}
 .quizChip.off .quizChipName{text-decoration:line-through}
 .quizChip.problem{border-color:#c4462f}
-.quizChip .quizFollow{font-size:11px;border:1px solid var(--color-divider);border-radius:999px;padding:0 6px;opacity:.85}
+.quizChip .quizFollow{font-size:11px;border:1px solid var(--color-divider);border-radius:999px;padding:0 6px;opacity:.85;flex:0 0 auto}
+.quizChipMore{padding:4px 10px;font-weight:600;cursor:pointer;flex:0 0 auto;white-space:nowrap}
+.quizChipMore:hover,.quizChipMore:focus-visible{background:color-mix(in srgb,var(--color-accent) 12%,transparent)}
+.quizPickerDraft{display:flex;flex-direction:column;gap:6px;flex:1;min-width:0;max-width:100%}
+.quizPickerDraftHead{font-weight:600}
+.quizPickerDraftList{list-style:none;margin:0;padding:0;border:1px solid var(--color-divider);border-radius:var(--radius-md);background:var(--color-bg);max-height:160px;overflow:auto}
+.quizPickerDraftRow{display:flex;align-items:center;gap:8px;padding:6px 8px;border-bottom:1px solid var(--color-divider)}
+.quizPickerDraftRow:last-child{border-bottom:0}
+.quizPickerDraftRow.off .quizPickerDraftName{text-decoration:line-through;opacity:.7}
+.quizPickerDraftText{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.quizPickerDraftName{font:inherit;font-weight:600;text-align:left;color:inherit;background:none;border:0;padding:0;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.quizPickerDraftEmpty{padding:8px 10px;color:var(--muted)}
+.quizPickerDraftRow .quizChipX{flex:0 0 auto;min-width:28px;min-height:28px;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;opacity:.75;font:inherit;font-size:16px;line-height:1;color:inherit;background:none;border:0;cursor:pointer}
+.quizPickerDraftRow .quizChipX:hover,.quizPickerDraftRow .quizChipX:focus-visible{opacity:1;background:color-mix(in srgb,var(--color-accent) 18%,transparent)}
 .quizSourcesMsg{display:block;text-align:left;margin:0;padding:0;border:0;background:none;color:var(--muted);font:inherit;font-size:12px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .quizSourcesMsg.open{white-space:pre-wrap}
 .quizSourcesMsg.ok{opacity:.8}
@@ -1694,7 +1845,7 @@ body.dark .quizRefsBody a,body.dark .quizExplain a,body.dark .quizPrompt a,body.
 .quizPickerQuick{display:flex;flex-wrap:wrap;gap:6px}
 .quizPickerFind,.quizPickerRow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .quizPickerSearch,.quizPickerSetName{flex:1;min-width:140px}
-.quizPickerList{list-style:none;margin:0;padding:0;border:1px solid var(--color-divider);border-radius:var(--radius-md);background:var(--color-bg);max-height:240px;overflow:auto}
+.quizPickerList{list-style:none;margin:0;padding:0;border:1px solid var(--color-divider);border-radius:var(--radius-md);background:var(--color-bg);max-height:320px;overflow:auto}
 .quizPickerList li{border-bottom:1px solid var(--color-divider)}
 .quizPickerList li:last-child{border-bottom:0}
 .quizPickerList label{display:flex;align-items:center;gap:8px;padding:6px 10px;cursor:pointer}
@@ -1704,9 +1855,8 @@ body.dark .quizRefsBody a,body.dark .quizExplain a,body.dark .quizPrompt a,body.
 .quizPickerCount{font-size:12px;color:var(--color-accent-700,inherit);white-space:nowrap}
 .quizPickerCount.none{color:var(--muted)}
 .quizPickerHint{margin:0;color:var(--muted)}
-.quizPickerFoot{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 16px;border-top:1px solid var(--color-divider)}
-.quizPickerDraft{display:flex;align-items:center;gap:8px;flex:1;min-width:0;flex-wrap:wrap}
-.quizPickerBtns{display:flex;gap:8px}
+.quizPickerFoot{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;padding:10px 16px;border-top:1px solid var(--color-divider)}
+.quizPickerBtns{display:flex;gap:8px;flex:0 0 auto;align-self:flex-end}
 body.quiz-picker-open{overflow:hidden}
 /* A .md opened in the main window covers the viewer; the PDF underneath stays loaded. */
 body.note-doc-open #empty,body.note-doc-open #pages,body.note-doc-open #board{display:none!important}
@@ -1930,11 +2080,12 @@ body.prefers-reduced-motion #homeContent.homeSlideIn,body.prefers-reduced-motion
 <body>
 <div id="app">
 <div id="toolbar" role="toolbar" aria-label="PDF editor toolbar">
-<img class="appMark" src="icons/favicon.ico" alt="" width="18" height="18" draggable="false"/>
+<img class="appMark" src="icons/kula-icon.png" alt="" width="18" height="18" draggable="false"/>
 <div id="appMenubar" class="menubar" role="menubar" aria-label="Application menu">
   <button type="button" class="menubarBtn" role="menuitem" data-menu="appMenuFile" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenuFile">File</button>
   <button type="button" class="menubarBtn" role="menuitem" data-menu="appMenuEdit" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenuEdit">Edit</button>
   <button type="button" class="menubarBtn" role="menuitem" data-menu="appMenuView" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenuView">View</button>
+  <button type="button" id="aiToolsMenubarBtn" class="menubarBtn" role="menuitem" title="AI side chat — ask, summarize, agent (also under Tools)" aria-label="AI" aria-controls="aiPanel" aria-pressed="false">AI</button>
   <button type="button" class="menubarBtn" role="menuitem" data-menu="appMenuTools" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenuTools">Tools</button>
   <button type="button" id="menuAllBtn" class="menubarBtn" role="menuitem" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenus">Menu <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 10l4 4 4-4"/></svg></button>
 </div>
@@ -2048,6 +2199,7 @@ body.prefers-reduced-motion #homeContent.homeSlideIn,body.prefers-reduced-motion
     <div class="menuSep" role="separator"></div>
     <button type="button" id="ocrPageBtn" class="menu-row" role="menuitem" title="Run OCR on the current visible page"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6h14M12 6v12M8 18h8"/></svg> OCR Page</button>
     <button type="button" id="ocrAllBtn" class="menu-row" role="menuitem" title="Run OCR on every page"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6h14M12 6v12M8 18h8"/></svg> OCR All</button>
+    <button type="button" id="saveSearchablePdfBtn" class="menu-row" role="menuitem" data-needs-doc title="Write a copy with invisible text from OCR word boxes, so other apps can search scanned pages"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6h14M12 6v12M8 18h8"/></svg> Save as searchable PDF</button>
     <div class="menu-row menu-field">
       <label class="mini" for="ocrLangSelect">OCR lang</label>
       <select id="ocrLangSelect" title="Add more .traineddata files under libs/tessdata to unlock languages"><option value="eng" selected>English (eng)</option></select>
@@ -2055,7 +2207,7 @@ body.prefers-reduced-motion #homeContent.homeSlideIn,body.prefers-reduced-motion
     </div>
     <button type="button" id="exportTextMdBtn" class="menu-row" role="menuitem" title="Write the PDF's text (and OCR text) to a Markdown note with page links"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4h8l4 4v12H7z"/><path d="M10 12h6M10 16h4"/></svg> Export text as .md</button>
     <div class="menuSep" role="separator"></div>
-    <button type="button" id="aiBtn" class="menu-row" role="menuitem"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4h8l4 4v12H7z"/><path d="M15 4v4h4"/></svg> AI Assistant</button>
+    <button type="button" id="aiBtn" class="menu-row" role="menuitem" title="Same as AI Tools in the menu bar"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4h8l4 4v12H7z"/><path d="M15 4v4h4"/></svg> AI Tools</button>
     <button type="button" id="studyBtn" class="menu-row" role="menuitem" title="Practice questions from this lecture; progress saves to a Study .md next to the PDF"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8l9-4 9 4-9 4z"/><path d="M7 10v5c3 2 7 2 10 0v-5"/></svg> Study</button>
     <button type="button" id="recorderBtn" class="menu-row" role="menuitem" title="Record a lecture or meeting, transcribe it on this device, and tidy it into notes linked to whatever you have open (Ctrl+Shift+R)" hidden><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg> Record &amp; transcribe</button>
     <div class="menuSep" role="separator"></div>
@@ -2080,7 +2232,7 @@ body.prefers-reduced-motion #homeContent.homeSlideIn,body.prefers-reduced-motion
   </div>
 </div>
 <div id="statusBubble"><div id="status" aria-live="polite">Open a PDF to begin.</div><div id="debugStage" class="mini">Debug stage: booting</div></div>
-<div id="snipMenu" role="dialog" aria-label="Snip" hidden><button type="button" id="snipCopyBtn" class="primary">Copy image</button><button type="button" id="snipSaveBtn">Save PNG</button><button type="button" id="snipNoteBtn" title="Put this picture in the open note, with a link back to this page" hidden>Insert into note</button><button type="button" id="snipCancelBtn">Cancel</button></div>
+<div id="snipMenu" role="dialog" aria-label="Snip" hidden><button type="button" id="snipCopyBtn" class="primary" title="Copy to clipboard and stage a temporary PNG for AI (snip_get)">Copy image</button><button type="button" id="snipSaveBtn" title="Save PNG next to the PDF (also staged for AI)">Save PNG</button><button type="button" id="snipNoteBtn" title="Put this picture in the open note, with a link back to this page" hidden>Insert into note</button><button type="button" id="snipCancelBtn">Cancel</button></div>
 <div id="swatchMenu" class="swatchMenu" role="menu" hidden><button type="button" id="swatchMenuRemoveBtn" role="menuitem">Remove</button></div>
 <div id="colorPickerPop" class="colorPickerPop" role="dialog" aria-labelledby="colorPickerTitle" hidden>
   <b id="colorPickerTitle">Add a color</b>
@@ -2216,7 +2368,7 @@ body.prefers-reduced-motion #homeContent.homeSlideIn,body.prefers-reduced-motion
       <div id="quizChips" class="quizChips" role="list"></div>
       <span class="quizSourcesActions">
         <button type="button" id="quizReloadBtn" class="linkBtn" title="Read the notes again" aria-label="Refresh">↻</button>
-        <button type="button" id="quizChangeBtn" class="studyChip quizChangeBtn" title="Choose where Study pulls its questions from">Change…</button>
+        <button type="button" id="quizChangeBtn" class="studyChip quizChangeBtn" title="See every source, add or remove notes">Change…</button>
       </span>
     </div>
     <button type="button" id="quizSourcesMsg" class="quizSourcesMsg" aria-live="polite" hidden></button>
@@ -2356,6 +2508,131 @@ body.prefers-reduced-motion #homeContent.homeSlideIn,body.prefers-reduced-motion
     </details>
   </div>
   </div>
+</aside>
+<aside id="aiPanel" aria-label="AI" tabindex="-1" hidden>
+  <header class="aiSideHead">
+    <div class="aiSideTitles">
+      <h2>AI <span class="aiStatusDot" aria-hidden="true"></span><span id="aiEngineTag" class="aiStatusLabel">On this device</span></h2>
+      <div class="aiUsingRow mini" hidden><span id="aiUsingLine" class="mini">Using: Quick (no download)</span><span id="aiSendsBadge" class="capabilityTag online" hidden>Sends text online</span><button id="aiChangeEngineBtn" class="aiLinkBtn" type="button">Change</button></div>
+    </div>
+    <button type="button" id="aiSettingsToggleBtn" class="icon-btn" title="AI settings" aria-label="AI settings" aria-pressed="false"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></button>
+    <button type="button" id="aiCloseBtn" class="icon-btn" title="Close AI (Esc)" aria-label="Close AI"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button>
+  </header>
+  <div class="panelRow" id="aiConsentRow"><label><input id="aiConsent" type="checkbox" /> I consent to processing extracted document text.</label></div>
+  <section id="aiSetupView" hidden><p class="mini docOpsHint">Choose how AI Tools answers. You can change this any time under AI settings.</p><div id="aiSetupChoices" class="aiChoiceList" role="radiogroup" aria-label="AI engine"><label class="aiChoice" id="aiChoiceOnline" data-engine="online"><input type="radio" name="aiSetupEngine" value="online" /><span><b id="aiChoiceOnlineTitle">Online AI</b> <span class="capabilityTag online">Sends text online</span><br /><span class="mini">Needs internet and a key (Google Gemini keys are free). Your document's text goes to the company you pick.</span></span></label><label class="aiChoice" id="aiChoiceOllama" data-engine="ollama" hidden><input type="radio" name="aiSetupEngine" value="ollama" /><span><b>Use Ollama</b> <span class="capabilityTag local">Private</span><br /><span class="mini" id="aiChoiceOllamaHint">Already on this computer. Real answers; nothing leaves your PC.</span></span></label><label class="aiChoice" id="aiChoiceSmarter" data-engine="builtin" data-model="smarter" hidden><input type="radio" name="aiSetupEngine" value="builtin-smarter" /><span><b>Smarter built-in model</b> <span class="capabilityTag local">Private</span><br /><span class="mini">One-time download of about 1 GB. Works offline after that.</span></span></label><label class="aiChoice" id="aiChoiceSmart" data-engine="builtin" data-model="smart" hidden><input type="radio" name="aiSetupEngine" value="builtin-smart" /><span><b>Smart built-in model</b> <span class="capabilityTag local">Private</span><br /><span class="mini">One-time download of about 500 MB. Works offline after that.</span></span></label><label class="aiChoice" id="aiChoiceClaude" data-engine="claude" hidden><input type="radio" name="aiSetupEngine" value="claude" /><span><b>Claude</b> <span class="capabilityTag online">Sends text online</span><br /><span class="mini">Uses Claude Code on this computer with your Claude account. No key needed; your document's text goes to Anthropic.</span></span></label><label class="aiChoice" id="aiChoiceBasic" data-engine="basic"><input type="radio" name="aiSetupEngine" value="basic" /><span><b>Quick (no download)</b> <span class="capabilityTag local">Private</span><br /><span class="mini">Instant keyword-based summaries and answers. Simple, but works everywhere.</span></span></label></div><p id="aiSetupHint" class="mini aiHint"></p><div id="aiSetupOnlineSlot"></div><div class="panelRow"><button id="aiSetupContinueBtn" class="primary">Continue</button><button id="aiSetupCancelBtn" hidden>Back</button></div><p class="mini">Continuing means you agree to let AI Tools read the text of documents you use it on.</p></section>
+  <section id="aiMainView" class="aiSideMain">
+    <div id="aiChatView" class="aiChatView is-empty">
+      <div class="aiAgentTopWrap">
+        <div class="panelRow aiAgentTop">
+          <label class="mini aiSelectLabel">Engine <select id="agentEngineSelect" aria-label="Agent engine"></select></label>
+          <label class="mini aiSelectLabel">Model <select id="agentModelSelect" aria-label="Agent model"></select></label>
+        </div>
+        <details class="aiRulesDetails">
+          <summary id="agentRulesSummary">Rules</summary>
+          <div id="agentChips" class="aiAgentChips" aria-label="Rules">
+            <span id="agentRuleChips" class="aiAgentRuleChips"></span>
+          </div>
+          <label class="mini aiAgentBrainstorm" title="Brainstorm: the agent only talks; it can't read or change your files">
+            <input id="agentBrainstormToggle" type="checkbox" /> Brainstorm (tools off)
+          </label>
+        </details>
+      </div>
+      <div id="agentTranscript" class="aiAgentTranscript" role="log" aria-live="polite" aria-label="Agent conversation"></div>
+      <div id="aiHomeActions" class="aiHomeActions">
+        <h3 class="aiHomeTitle">What would you like to do?</h3>
+        <div class="aiActionGrid" aria-label="Quick actions">
+          <button id="aiSummarizeBtn" class="aiActionBtn aiActionCard" type="button">
+            <span class="aiActionIcon"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg></span>
+            <span class="aiActionLabel">Summarize</span>
+          </button>
+          <button id="aiExplainBtn" class="aiActionBtn aiActionCard" type="button">
+            <span class="aiActionIcon"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1.5 1-1.5 2.2"/><path d="M12 17h.01"/></svg></span>
+            <span class="aiActionLabel">Explain</span>
+          </button>
+          <div class="aiActionCard aiActionCardShell">
+            <button id="aiTranslateBtn" class="aiActionBtn aiActionCardHit" type="button">
+              <span class="aiActionIcon"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></span>
+              <span class="aiActionLabel">Translate</span>
+            </button>
+            <select id="aiTargetLang" class="aiCardSelect" aria-label="Translate to" title="Language">
+              <option value="es">Spanish</option>
+              <option value="fr">French</option>
+              <option value="de">German</option>
+              <option value="en">English</option>
+              <option value="pt">Portuguese</option>
+              <option value="it">Italian</option>
+            </select>
+          </div>
+          <div class="aiActionCard aiActionCardShell aiActionCardAccent">
+            <button id="aiGenerateQuestionsBtn" class="aiActionBtn aiActionCardHit primary" type="button">
+              <span class="aiActionIcon"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.4 6.5L21 10l-5 4.2L17.5 21 12 17.5 6.5 21 8 14.2 3 10l6.6-.5z"/></svg></span>
+              <span class="aiActionLabel">Questions</span>
+            </button>
+            <div class="aiCardSelectRow">
+              <select id="aiQuestionCount" class="aiCardSelect" title="How many" aria-label="How many questions">
+                <option value="3">3</option>
+                <option value="5" selected>5</option>
+                <option value="8">8</option>
+                <option value="10">10</option>
+                <option value="15">15</option>
+                <option value="20">20</option>
+                <option value="30">30</option>
+              </select>
+              <select id="aiQuestionTypes" class="aiCardSelect" title="Question type" aria-label="Question type">
+                <option value="mixed">mixed</option>
+                <option value="mcq" selected>multiple choice</option>
+                <option value="flashcard">flashcards</option>
+                <option value="short">short answer</option>
+                <option value="truefalse">true / false</option>
+              </select>
+            </div>
+            <select id="aiQuestionOrder" class="aiCardSelect aiCardSelectHidden" title="Question order" aria-label="Question order" hidden>
+              <option value="1">1st order: recall / define</option>
+              <option value="2">2nd order: compare / explain</option>
+              <option value="3">3rd order: apply / predict</option>
+            </select>
+          </div>
+        </div>
+      </div>
+      <div id="aiResultPane" class="aiResultPane" hidden>
+        <div class="panelRow aiStatusRow">
+          <p id="aiEngineMsg" class="mini" aria-live="polite">Ready.</p>
+          <button id="aiStopBtn" type="button" hidden>Stop</button>
+          <button id="aiStudyTheseBtn" type="button" class="primary" title="Add these questions to this lecture's Study panel and practice them" hidden>Study these</button>
+        </div>
+        <textarea id="aiOutput" aria-label="AI result"></textarea>
+      </div>
+      <div id="aiAskDetails" hidden>
+        <input id="aiQuestionInput" type="text" />
+        <button id="aiAskBtn" class="aiActionBtn" type="button">Ask</button>
+      </div>
+      <div id="agentSlashPalette" class="aiAgentPalette" role="listbox" aria-label="Commands" hidden></div>
+      <div class="aiComposerDock">
+        <div class="aiComposerBox">
+          <textarea id="agentComposer" rows="2" placeholder="Ask anything" aria-label="Message to the agent"></textarea>
+          <div class="aiComposerMeta">
+            <select id="aiScope" class="aiComposerChip" aria-label="Text to use">
+              <option value="document">Whole document</option>
+              <option value="page">Visible page</option>
+              <option value="selection">Selection only</option>
+            </select>
+            <button id="agentGoalChip" class="aiComposerChip aiAgentChip" type="button" title="Set the goal for this session">Goal: none</button>
+            <button id="agentSendBtn" class="aiSendBtn" type="button" title="Send" aria-label="Send"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+            <button id="agentStopBtn" class="aiStopChip" type="button" hidden>Stop</button>
+          </div>
+        </div>
+      </div>
+      <p id="agentStatus" class="mini" aria-live="polite"></p>
+    </div>
+    <div id="aiTabBar" class="aiTabBar" role="tablist" aria-label="AI sections" hidden>
+      <button id="aiTabBtnTools" class="aiTabBtn" type="button" role="tab" aria-selected="false" aria-controls="aiTabTools" data-ai-tab="tools" tabindex="-1">Tools</button>
+      <button id="aiTabBtnAgent" class="aiTabBtn active" type="button" role="tab" aria-selected="true" aria-controls="aiTabAgent" data-ai-tab="agent">Agent</button>
+      <button id="aiTabBtnSettings" class="aiTabBtn" type="button" role="tab" aria-selected="false" aria-controls="aiTabSettings" data-ai-tab="settings" tabindex="-1">Settings</button>
+    </div>
+    <div id="aiTabTools" class="aiTabPanel" role="tabpanel" hidden></div>
+    <div id="aiTabAgent" class="aiTabPanel" role="tabpanel" hidden></div>
+    <div id="aiTabSettings" class="aiTabPanel" role="tabpanel" aria-labelledby="aiTabBtnSettings" hidden><details id="aiSettings" class="docOpsMore aiSettings" open><summary>AI settings</summary><div class="panelRow"><label>Engine <select id="aiEngineSelect"><option value="auto">Auto (best private option on this device)</option><option value="ollama">Ollama (on this computer)</option><option value="builtin">Built-in model</option><option value="online">Online AI</option><option value="claude" hidden disabled>Claude (Claude Code)</option><option value="basic">Quick (no download)</option></select></label></div><fieldset id="aiOllamaFields" class="aiFieldset"><legend>Ollama</legend><div class="panelRow"><span id="aiOllamaStatus" class="mini">Not checked yet.</span><button id="aiOllamaRefreshBtn" type="button">Check again</button></div><div class="panelRow"><label>Model <select id="aiOllamaModelSelect"><option value="">Best available</option></select></label><label>Memory <select id="aiOllamaContextSelect"><option value="4096">Standard (fits 4 GB graphics cards)</option><option value="8192">Long documents (needs 8 GB+ graphics memory)</option></select></label></div><div class="panelRow"><label><input id="aiOllamaAutoStart" type="checkbox" /> Start Ollama automatically when needed</label></div><div class="panelRow" id="aiOllamaPullRow" hidden><span id="aiOllamaRecText" class="mini"></span><button id="aiOllamaPullBtn" type="button">Install</button><progress id="aiOllamaPullProgress" max="100" value="0" hidden></progress><span id="aiOllamaPullMsg" class="mini"></span></div><p id="aiOllamaHelp" class="mini">Ollama is a free app that runs AI privately on your computer. Get it from <a href="https://ollama.com/download" data-external="1">ollama.com/download</a>, then reopen AI Tools.</p><details class="aiRemote"><summary class="mini">Use Ollama running on another computer</summary><div class="panelRow"><label>Address <input id="aiOllamaUrlInput" type="url" placeholder="http://127.0.0.1:11434" style="min-width:220px" /></label><button id="aiOllamaTestBtn" type="button">Test connection</button></div><p id="aiOllamaTestMsg" class="mini"></p><div class="mini aiGuide"><p><b>To use your PC's Ollama from a tablet on the same Wi-Fi:</b></p><ol><li>On the PC, set the Windows environment variable <code>OLLAMA_HOST</code> to <code>0.0.0.0</code>, then quit and reopen Ollama.</li><li>Allow it only on private networks. In an administrator PowerShell: <code>New-NetFirewallRule -DisplayName "Ollama (private)" -Direction Inbound -Protocol TCP -LocalPort 11434 -Action Allow -Profile Private</code></li><li>Enter <code>http://&lt;PC address&gt;:11434</code> above (find the address with <code>ipconfig</code>).</li></ol><p class="aiWarn"><b>Warning:</b> Ollama has no password. With <code>OLLAMA_HOST=0.0.0.0</code>, anyone on the same network can use it, so only do this on your home Wi-Fi and keep the network set to Private, not on dorm, hospital or café Wi-Fi. Works in the Android app, not the browser version.</p></div></details></fieldset><fieldset id="aiBuiltinFields" class="aiFieldset"><legend>Built-in model</legend><div class="panelRow"><select id="aiBuiltinModelSelect"><option value="smart">Smart (about 500 MB)</option><option value="smarter">Smarter (about 1 GB)</option></select><button id="aiBuiltinDownloadBtn" type="button">Download</button><button id="aiBuiltinCancelBtn" type="button" hidden>Cancel</button><button id="aiBuiltinDeleteBtn" type="button">Delete</button></div><div class="panelRow"><progress id="aiBuiltinProgress" max="100" value="0" hidden></progress><span id="aiBuiltinStatus" class="mini">Not downloaded.</span></div></fieldset><fieldset id="aiClaudeFields" class="aiFieldset" hidden><legend>Claude</legend><p class="mini">Runs Claude Code in the background with your Claude account (no API key). It only answers: it can't open or change files. Your document's text goes to Anthropic.</p><div class="panelRow"><label>Model <select id="aiClaudeModelSelect"><option value="">Claude Code's default</option><option value="sonnet">Sonnet</option><option value="opus">Opus</option><option value="haiku">Haiku (fastest)</option></select></label><button id="aiClaudeTestBtn" type="button">Test</button></div><p id="aiClaudeStatus" class="mini" aria-live="polite"></p></fieldset><div id="aiSettingsOnlineSlot"><fieldset id="aiOnlineFields" class="aiFieldset"><legend>Online AI</legend><div class="panelRow"><label>Provider <select id="aiOnlineProviderSelect"><option value="gemini">Google Gemini (suggested, free key)</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic Claude</option><option value="openrouter">OpenRouter</option><option value="custom">Custom (OpenAI-compatible)</option></select></label><button id="aiGetKeyBtn" type="button">Get a free key</button></div><p id="aiOnlineWarning" class="mini aiWarn"></p><div class="panelRow" id="aiOnlineUrlRow" hidden><label>Endpoint URL <input id="aiOnlineUrlInput" type="url" placeholder="https://example.com/v1/chat/completions" style="min-width:260px" /></label></div><div class="panelRow"><label>API key <input id="aiOnlineKeyInput" type="password" autocomplete="off" placeholder="Paste your key" style="min-width:220px" /></label><span id="aiOnlineKeyState" class="mini"></span></div><div class="panelRow"><label>Model <input id="aiOnlineModelInput" type="text" placeholder="default" /></label><button id="aiTestKeyBtn" type="button">Test key</button><button id="aiSaveOnlineBtn" type="button" class="primary">Save</button><button id="aiClearKeyBtn" type="button">Remove key</button></div><p id="aiOnlineTestMsg" class="mini"></p></fieldset></div><div class="panelRow"><button id="aiRerunSetupBtn" type="button">Show the setup screen again</button></div></details></div>
+  </section>
 </aside>
 <aside id="sidePane" class="sidePane" aria-label="Note beside the PDF" tabindex="-1" hidden>
   <div id="sidePaneResizer" class="sidePaneResizer" role="separator" aria-orientation="vertical" aria-label="Resize side pane" tabindex="0"></div>
@@ -2541,8 +2818,8 @@ body.prefers-reduced-motion #homeContent.homeSlideIn,body.prefers-reduced-motion
 </div></div>
 <div id="convertModal" class="panelModal"><div class="panelCard docOpsCard"><h2>Conversion Suite</h2><p class="mini docOpsHint">Image, Markdown, and HTML conversion run fully offline. Office formats need a configured cloud endpoint.</p><div class="panelGrid"><div><h3>PDF → images <span class="capabilityTag local">Offline</span></h3><div class="panelRow"><select id="pdfToImageFormat"><option value="png">PNG</option><option value="jpeg">JPEG</option></select><select id="pdfToImageScale" title="Render scale / quality"><option value="1">1×</option><option value="2" selected>2× (sharp)</option><option value="3">3× (print)</option></select></div><div class="panelRow"><label class="mini">Pages</label><input id="pdfToImageRange" type="text" placeholder="all, or e.g. 1-3,5" style="flex:1;min-width:120px" /></div><button id="pdfToImagesBtn">Convert current PDF</button></div><div><h3>Images → PDF <span class="capabilityTag local">Offline</span></h3><input id="imagesToPdfInput" type="file" accept="image/png,image/jpeg,image/jpg,image/webp" multiple /><p id="imagesToPdfHint" class="mini">No images selected.</p><div class="panelRow"><select id="imagesToPdfPageSize"><option value="original">Original size</option><option value="letter">Fit Letter</option><option value="a4">Fit A4</option></select><label class="mini" style="display:flex;align-items:center;gap:6px"><input id="imagesToPdfSort" type="checkbox" checked /> Sort by name</label></div><div class="panelRow"><button id="imagesToPdfBtn">Build &amp; download</button><button id="imagesToPdfOpenBtn" class="primary">Build &amp; open</button></div></div><div><h3>HTML → PDF <span class="capabilityTag local">Offline</span></h3><input id="htmlToPdfInput" type="file" accept="text/html,.html,.htm" /><p class="mini">Best with self-contained HTML (inline CSS/images). Opens as an editable PDF.</p><div class="panelRow"><select id="htmlToPdfPageSize"><option value="letter" selected>Letter</option><option value="a4">A4</option></select><button id="htmlToPdfBtn">Download PDF</button><button id="htmlToPdfOpenBtn" class="primary">Open in editor</button></div></div><div><h3>Markdown → PDF <span class="capabilityTag local">Offline</span></h3><input id="markdownFileInput" type="file" accept=".md,text/markdown,text/plain" /><textarea id="markdownInput" placeholder="Paste Markdown here…" style="width:100%;min-height:120px;margin-top:8px"></textarea><div class="panelRow"><button id="markdownToPdfBtn">Download PDF</button><button id="markdownToPdfOpenBtn" class="primary">Open in editor</button></div></div><div><h3>Office / cloud convert <span class="capabilityTag online">Cloud</span></h3><input id="cloudConvertInput" type="file" accept=".doc,.docx,.xls,.xlsx,.ppt,.pptx,.csv,.pdf" /><div class="panelRow"><select id="cloudConvertTarget"><option value="pdf">→ PDF</option><option value="docx">→ Word (DOCX)</option><option value="xlsx">→ Excel (XLSX)</option><option value="csv">→ CSV</option><option value="pptx">→ PowerPoint</option></select><button id="cloudConvertBtn">Run conversion</button></div><p id="cloudConvertHint" class="mini">Requires conversionApiUrl + online modules in Account → Advanced.</p></div><div style="grid-column:1 / -1"><h3>Task queue</h3><div id="taskList"></div></div></div><div class="panelRow"><button id="convertCloseBtn">Close</button></div></div></div>
 <div id="securityModal" class="panelModal"><div class="panelCard docOpsCard"><h2>Security &amp; Compression <span class="capabilityTag local">Offline</span></h2><div class="panelGrid"><div><h3>Unlock / open encrypted PDF</h3><input id="openEncryptedInput" type="file" accept="application/pdf" /><div class="panelRow"><input id="unlockPasswordInput" type="password" placeholder="PDF password" style="flex:1;min-width:140px" /><button id="openEncryptedBtn">Open</button></div><p class="mini">Wrong password? Fix it and click Open again. After opening, you can export an unlocked copy.</p><button id="exportUnlockedBtn">Export unlocked copy</button></div><div><h3>Compress</h3><p class="mini">Low = structure rewrite. Medium/High = re-render pages as JPEG (smaller, lossy — text becomes images).</p><div class="panelRow"><select id="compressLevel"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select><button id="compressRunBtn">Compress &amp; Download</button></div><p id="compressResultMsg" class="mini"></p></div><div><h3>Password protect <span class="capabilityTag local">AES-256</span></h3><p id="protectSupportMsg" class="mini"></p><div class="panelRow"><input id="protectUserPassword" type="password" placeholder="User password (to open)" style="flex:1;min-width:140px" /></div><div class="panelRow"><input id="protectOwnerPassword" type="password" placeholder="Owner password (optional)" style="flex:1;min-width:140px" /></div><label class="mini" style="display:flex;align-items:center;gap:6px"><input id="protectAllowCopy" type="checkbox" /> Allow copy</label><label class="mini" style="display:flex;align-items:center;gap:6px"><input id="protectAllowModify" type="checkbox" /> Allow modify</label><button id="protectPdfBtn" class="primary">Protect &amp; Download</button></div><div><h3>Bates numbering</h3><p class="mini">Sequential stamped IDs on every page (e.g. CASE-0001).</p><div class="panelRow"><input id="batesPrefix" type="text" placeholder="Prefix" value="BATES-" style="flex:1;min-width:80px" /><input id="batesSuffix" type="text" placeholder="Suffix" style="flex:1;min-width:60px" /></div><div class="panelRow"><label class="mini">Start</label><input id="batesStart" type="number" min="1" value="1" /><label class="mini">Pad</label><input id="batesPad" type="number" min="0" max="12" value="4" /><select id="batesPosition"><option value="bottom-right">Bottom right</option><option value="bottom-left">Bottom left</option><option value="top-right">Top right</option><option value="top-left">Top left</option></select></div><div class="panelRow"><button id="batesExportBtn">Export</button><button id="batesApplyBtn" class="primary">Apply</button></div></div></div><div class="panelRow"><button id="securityCloseBtn">Close</button></div></div></div>
-<div id="aiModal" class="panelModal"><div class="panelCard docOpsCard aiCard"><h2>AI Tools <span id="aiEngineTag" class="capabilityTag local">On this device</span></h2><section id="aiSetupView" hidden><p class="mini docOpsHint">Choose how AI Tools answers. You can change this any time under AI settings.</p><div id="aiSetupChoices" class="aiChoiceList" role="radiogroup" aria-label="AI engine"><label class="aiChoice" id="aiChoiceOnline" data-engine="online"><input type="radio" name="aiSetupEngine" value="online" /><span><b id="aiChoiceOnlineTitle">Online AI</b> <span class="capabilityTag online">Sends text online</span><br /><span class="mini">Needs internet and a key (Google Gemini keys are free). Your document's text goes to the company you pick.</span></span></label><label class="aiChoice" id="aiChoiceOllama" data-engine="ollama" hidden><input type="radio" name="aiSetupEngine" value="ollama" /><span><b>Use Ollama</b> <span class="capabilityTag local">Private</span><br /><span class="mini" id="aiChoiceOllamaHint">Already on this computer. Real answers; nothing leaves your PC.</span></span></label><label class="aiChoice" id="aiChoiceSmarter" data-engine="builtin" data-model="smarter" hidden><input type="radio" name="aiSetupEngine" value="builtin-smarter" /><span><b>Smarter built-in model</b> <span class="capabilityTag local">Private</span><br /><span class="mini">One-time download of about 1 GB. Works offline after that.</span></span></label><label class="aiChoice" id="aiChoiceSmart" data-engine="builtin" data-model="smart" hidden><input type="radio" name="aiSetupEngine" value="builtin-smart" /><span><b>Smart built-in model</b> <span class="capabilityTag local">Private</span><br /><span class="mini">One-time download of about 500 MB. Works offline after that.</span></span></label><label class="aiChoice" id="aiChoiceClaude" data-engine="claude" hidden><input type="radio" name="aiSetupEngine" value="claude" /><span><b>Claude</b> <span class="capabilityTag online">Sends text online</span><br /><span class="mini">Uses Claude Code on this computer with your Claude account. No key needed; your document's text goes to Anthropic.</span></span></label><label class="aiChoice" id="aiChoiceBasic" data-engine="basic"><input type="radio" name="aiSetupEngine" value="basic" /><span><b>Quick (no download)</b> <span class="capabilityTag local">Private</span><br /><span class="mini">Instant keyword-based summaries and answers. Simple, but works everywhere.</span></span></label></div><p id="aiSetupHint" class="mini aiHint"></p><div id="aiSetupOnlineSlot"></div><div class="panelRow"><button id="aiSetupContinueBtn" class="primary">Continue</button><button id="aiSetupCancelBtn" hidden>Back</button></div><p class="mini">Continuing means you agree to let AI Tools read the text of documents you use it on.</p></section><section id="aiMainView"><div class="panelRow aiUsingRow"><span id="aiUsingLine" class="mini">Using: Quick (no download)</span><span id="aiSendsBadge" class="capabilityTag online" hidden>Sends text online</span><button id="aiChangeEngineBtn" class="aiLinkBtn" type="button">Change</button></div><div class="panelRow" id="aiConsentRow"><label><input id="aiConsent" type="checkbox" /> I consent to processing extracted document text.</label></div><div class="panelRow"><label class="mini">Text to use <select id="aiScope"><option value="document">Whole document</option><option value="page">Visible page</option><option value="selection">Selection only</option></select></label></div><div class="panelGrid"><div><h3>Summarize</h3><button id="aiSummarizeBtn" class="aiActionBtn">Summarize</button></div><div><h3>Explain</h3><button id="aiExplainBtn" class="aiActionBtn">Explain selection / scope</button></div><div><h3>Translate</h3><div class="panelRow"><select id="aiTargetLang"><option value="es">Spanish</option><option value="fr">French</option><option value="de">German</option><option value="en">English</option><option value="pt">Portuguese</option><option value="it">Italian</option></select><button id="aiTranslateBtn" class="aiActionBtn">Translate</button></div></div><div><h3>Ask the document</h3><div class="panelRow"><input id="aiQuestionInput" type="text" placeholder="e.g. What is the due date?" style="flex:1;min-width:160px" /><button id="aiAskBtn" class="primary aiActionBtn">Ask</button></div></div><div style="grid-column:1 / -1"><h3>Generate questions</h3><p class="mini">Study questions with answers and the page each one comes from.</p><div class="panelRow"><select id="aiQuestionOrder" title="Question order"><option value="1">1st order: recall / define</option><option value="2">2nd order: compare / explain</option><option value="3">3rd order: apply / predict</option></select><select id="aiQuestionTypes" title="Question type"><option value="mixed" selected>Mixed</option><option value="mcq">Multiple choice</option><option value="flashcard">Flashcards</option><option value="short">Short answer</option><option value="truefalse">True / false</option></select><select id="aiQuestionCount" title="How many"><option value="3">3</option><option value="5" selected>5</option><option value="8">8</option><option value="10">10</option><option value="15">15</option><option value="20">20</option><option value="30">30</option></select><button id="aiGenerateQuestionsBtn" class="primary aiActionBtn">Generate questions</button></div></div></div><div class="panelRow aiStatusRow"><p id="aiEngineMsg" class="mini" aria-live="polite">Engine: Quick (offline)</p><button id="aiStopBtn" type="button" hidden>Stop</button><button id="aiStudyTheseBtn" type="button" class="primary" title="Add these questions to this lecture's Study panel and practice them" hidden>Study these</button></div><textarea id="aiOutput" style="width:100%;min-height:200px"></textarea><details id="aiSettings" class="docOpsMore aiSettings"><summary>AI settings</summary><div class="panelRow"><label>Engine <select id="aiEngineSelect"><option value="auto">Auto (best private option on this device)</option><option value="ollama">Ollama (on this computer)</option><option value="builtin">Built-in model</option><option value="online">Online AI</option><option value="claude" hidden disabled>Claude (Claude Code)</option><option value="basic">Quick (no download)</option></select></label></div><fieldset id="aiOllamaFields" class="aiFieldset"><legend>Ollama</legend><div class="panelRow"><span id="aiOllamaStatus" class="mini">Not checked yet.</span><button id="aiOllamaRefreshBtn" type="button">Check again</button></div><div class="panelRow"><label>Model <select id="aiOllamaModelSelect"><option value="">Best available</option></select></label><label>Memory <select id="aiOllamaContextSelect"><option value="4096">Standard (fits 4 GB graphics cards)</option><option value="8192">Long documents (needs 8 GB+ graphics memory)</option></select></label></div><div class="panelRow"><label><input id="aiOllamaAutoStart" type="checkbox" /> Start Ollama automatically when needed</label></div><div class="panelRow" id="aiOllamaPullRow" hidden><span id="aiOllamaRecText" class="mini"></span><button id="aiOllamaPullBtn" type="button">Install</button><progress id="aiOllamaPullProgress" max="100" value="0" hidden></progress><span id="aiOllamaPullMsg" class="mini"></span></div><p id="aiOllamaHelp" class="mini">Ollama is a free app that runs AI privately on your computer. Get it from <a href="https://ollama.com/download" data-external="1">ollama.com/download</a>, then reopen AI Tools.</p><details class="aiRemote"><summary class="mini">Use Ollama running on another computer</summary><div class="panelRow"><label>Address <input id="aiOllamaUrlInput" type="url" placeholder="http://127.0.0.1:11434" style="min-width:220px" /></label><button id="aiOllamaTestBtn" type="button">Test connection</button></div><p id="aiOllamaTestMsg" class="mini"></p><div class="mini aiGuide"><p><b>To use your PC's Ollama from a tablet on the same Wi-Fi:</b></p><ol><li>On the PC, set the Windows environment variable <code>OLLAMA_HOST</code> to <code>0.0.0.0</code>, then quit and reopen Ollama.</li><li>Allow it only on private networks. In an administrator PowerShell: <code>New-NetFirewallRule -DisplayName "Ollama (private)" -Direction Inbound -Protocol TCP -LocalPort 11434 -Action Allow -Profile Private</code></li><li>Enter <code>http://&lt;PC address&gt;:11434</code> above (find the address with <code>ipconfig</code>).</li></ol><p class="aiWarn"><b>Warning:</b> Ollama has no password. With <code>OLLAMA_HOST=0.0.0.0</code>, anyone on the same network can use it, so only do this on your home Wi-Fi and keep the network set to Private, not on dorm, hospital or café Wi-Fi. Works in the Android app, not the browser version.</p></div></details></fieldset><fieldset id="aiBuiltinFields" class="aiFieldset"><legend>Built-in model</legend><div class="panelRow"><select id="aiBuiltinModelSelect"><option value="smart">Smart (about 500 MB)</option><option value="smarter">Smarter (about 1 GB)</option></select><button id="aiBuiltinDownloadBtn" type="button">Download</button><button id="aiBuiltinCancelBtn" type="button" hidden>Cancel</button><button id="aiBuiltinDeleteBtn" type="button">Delete</button></div><div class="panelRow"><progress id="aiBuiltinProgress" max="100" value="0" hidden></progress><span id="aiBuiltinStatus" class="mini">Not downloaded.</span></div></fieldset><fieldset id="aiClaudeFields" class="aiFieldset" hidden><legend>Claude</legend><p class="mini">Runs Claude Code in the background with your Claude account (no API key). It only answers: it can't open or change files. Your document's text goes to Anthropic.</p><div class="panelRow"><label>Model <select id="aiClaudeModelSelect"><option value="">Claude Code's default</option><option value="sonnet">Sonnet</option><option value="opus">Opus</option><option value="haiku">Haiku (fastest)</option></select></label><button id="aiClaudeTestBtn" type="button">Test</button></div><p id="aiClaudeStatus" class="mini" aria-live="polite"></p></fieldset><div id="aiSettingsOnlineSlot"><fieldset id="aiOnlineFields" class="aiFieldset"><legend>Online AI</legend><div class="panelRow"><label>Provider <select id="aiOnlineProviderSelect"><option value="gemini">Google Gemini (suggested, free key)</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic Claude</option><option value="openrouter">OpenRouter</option><option value="custom">Custom (OpenAI-compatible)</option></select></label><button id="aiGetKeyBtn" type="button">Get a free key</button></div><p id="aiOnlineWarning" class="mini aiWarn"></p><div class="panelRow" id="aiOnlineUrlRow" hidden><label>Endpoint URL <input id="aiOnlineUrlInput" type="url" placeholder="https://example.com/v1/chat/completions" style="min-width:260px" /></label></div><div class="panelRow"><label>API key <input id="aiOnlineKeyInput" type="password" autocomplete="off" placeholder="Paste your key" style="min-width:220px" /></label><span id="aiOnlineKeyState" class="mini"></span></div><div class="panelRow"><label>Model <input id="aiOnlineModelInput" type="text" placeholder="default" /></label><button id="aiTestKeyBtn" type="button">Test key</button><button id="aiSaveOnlineBtn" type="button" class="primary">Save</button><button id="aiClearKeyBtn" type="button">Remove key</button></div><p id="aiOnlineTestMsg" class="mini"></p></fieldset></div><div class="panelRow"><button id="aiRerunSetupBtn" type="button">Show the setup screen again</button></div></details></section><div class="panelRow"><button id="aiCloseBtn">Close</button></div></div></div>
-<div id="accountModal" class="panelModal"><div class="panelCard"><h2>Cloud Sync — your Google Drive</h2><p class="mini docOpsHint">PDFs stay in <strong>your</strong> Drive (folder: Offline PDF Editor). No database for us to manage. Connect from the desktop app or a browser hosted URL, then open the same account on phone/tablet.</p><p id="accountStatus" class="mini">Not connected.</p><p id="driveHint" class="mini"></p><div class="panelRow"><input id="cfgGoogleClientId" type="text" placeholder="Google OAuth Client ID (from Google Cloud Console)" style="flex:1;min-width:220px" /><button id="saveRuntimeConfigBtn">Save Client ID</button></div><div class="panelRow" id="cfgGoogleClientSecretRow"><input id="cfgGoogleClientSecret" type="password" autocomplete="off" placeholder="Client secret (desktop app — keeps Drive signed in)" style="flex:1;min-width:220px" /></div><div class="panelRow"><button id="googleDriveConnectBtn" class="primary">Connect Google Drive</button><button id="accountSignOutBtn">Disconnect</button><button id="driveRefreshBtn">Refresh list</button></div><div class="panelRow"><button id="cloudSaveBtn" class="primary">Save current PDF to Drive</button><label class="mini" style="display:flex;align-items:center;gap:6px"><input id="driveAutoSave" type="checkbox" /> Auto-save to Drive after edits</label></div><div id="driveFileList" class="docOpsStripWrap" style="margin-top:10px;max-height:240px;overflow:auto;padding:8px"><p class="mini">Connect Drive to see synced PDFs.</p></div><details class="docOpsMore"><summary>Advanced / custom API (optional)</summary><p class="mini">Only needed if you run your own cloud/auth/conversion servers. Drive sync above does not need these.</p><div id="devMockSignInRow" class="panelRow" style="display:none"><input id="accountEmailInput" type="text" placeholder="email@example.com" /><button id="accountSignInBtn">Mock Sign In</button><button id="googleSignInBtn">Google ID Token Sign-In</button></div><div class="panelRow"><input id="cfgCloudApiUrl" type="text" placeholder="cloudApiBaseUrl" style="flex:1" /><input id="cfgConversionApiUrl" type="text" placeholder="conversionApiUrl" style="flex:1" /></div><div class="panelRow"><input id="cfgAiApiUrl" type="text" placeholder="aiApiUrl (OpenAI-compatible chat)" style="flex:1" /></div><div class="panelRow"><input id="cfgAuthApiUrl" type="text" placeholder="authApiUrl" style="flex:1" /><input id="cfgAuthToken" type="text" placeholder="authToken (optional)" style="flex:1" /></div><div class="panelRow"><label class="mini" style="display:flex;align-items:center;gap:6px"><input id="cfgEnableOnlineModules" type="checkbox" /> Enable online API modules</label><button id="serviceHealthBtn">Service Health Check</button><button id="cloudFlushBtn">Flush Offline Queue</button></div><pre id="serviceHealthOutput" class="mini" style="white-space:pre-wrap"></pre></details><div class="panelRow" style="margin-top:12px"><button id="accountCloseBtn">Close</button></div></div></div>
+
+<div id="accountModal" class="panelModal"><div class="panelCard"><h2>Cloud Sync — your Google Drive</h2><p class="mini docOpsHint">PDFs stay in <strong>your</strong> Drive (folder: Kula). No database for us to manage. Connect from the desktop app or a browser hosted URL, then open the same account on phone/tablet.</p><p id="accountStatus" class="mini">Not connected.</p><p id="driveHint" class="mini"></p><div class="panelRow"><input id="cfgGoogleClientId" type="text" placeholder="Google OAuth Client ID (from Google Cloud Console)" style="flex:1;min-width:220px" /><button id="saveRuntimeConfigBtn">Save Client ID</button></div><div class="panelRow" id="cfgGoogleClientSecretRow"><input id="cfgGoogleClientSecret" type="password" autocomplete="off" placeholder="Client secret (desktop app — keeps Drive signed in)" style="flex:1;min-width:220px" /></div><div class="panelRow"><button id="googleDriveConnectBtn" class="primary">Connect Google Drive</button><button id="accountSignOutBtn">Disconnect</button><button id="driveRefreshBtn">Refresh list</button></div><div class="panelRow"><button id="cloudSaveBtn" class="primary">Save current PDF to Drive</button><label class="mini" style="display:flex;align-items:center;gap:6px"><input id="driveAutoSave" type="checkbox" /> Auto-save to Drive after edits</label></div><div id="driveFileList" class="docOpsStripWrap" style="margin-top:10px;max-height:240px;overflow:auto;padding:8px"><p class="mini">Connect Drive to see synced PDFs.</p></div><details class="docOpsMore"><summary>Advanced / custom API (optional)</summary><p class="mini">Only needed if you run your own cloud/auth/conversion servers. Drive sync above does not need these.</p><div id="devMockSignInRow" class="panelRow" style="display:none"><input id="accountEmailInput" type="text" placeholder="email@example.com" /><button id="accountSignInBtn">Mock Sign In</button><button id="googleSignInBtn">Google ID Token Sign-In</button></div><div class="panelRow"><input id="cfgCloudApiUrl" type="text" placeholder="cloudApiBaseUrl" style="flex:1" /><input id="cfgConversionApiUrl" type="text" placeholder="conversionApiUrl" style="flex:1" /></div><div class="panelRow"><input id="cfgAiApiUrl" type="text" placeholder="aiApiUrl (OpenAI-compatible chat)" style="flex:1" /></div><div class="panelRow"><input id="cfgAuthApiUrl" type="text" placeholder="authApiUrl" style="flex:1" /><input id="cfgAuthToken" type="text" placeholder="authToken (optional)" style="flex:1" /></div><div class="panelRow"><label class="mini" style="display:flex;align-items:center;gap:6px"><input id="cfgEnableOnlineModules" type="checkbox" /> Enable online API modules</label><button id="serviceHealthBtn">Service Health Check</button><button id="cloudFlushBtn">Flush Offline Queue</button></div><pre id="serviceHealthOutput" class="mini" style="white-space:pre-wrap"></pre></details><div class="panelRow" style="margin-top:12px"><button id="accountCloseBtn">Close</button></div></div></div>
 <div id="stickerExportModal" class="panelModal"><div class="panelCard" style="width:min(440px,96vw)"><h2>Study stickers</h2><p class="mini docOpsHint">This document has study stickers. Choose how they appear in the exported PDF. Stickers always remain in your project / Drive sidecar for study later.</p><div class="panelRow" style="flex-direction:column;align-items:stretch;gap:10px"><button type="button" id="stickerExportCoversBtn" class="primary">Include covers</button><button type="button" id="stickerExportRevealBtn">Reveal all (no covers)</button><button type="button" id="stickerExportOmitBtn">Omit stickers</button><button type="button" id="stickerExportCancelBtn">Cancel</button></div></div></div>
 <script src="libs/qrcode.min.js"></script>
 <script type="module" src="js/syncPanel.js"></script>

@@ -135,6 +135,16 @@ contextBridge.exposeInMainWorld("electronAPI", {
   clipboardWriteImage(buffer) {
     return ipcRenderer.invoke("clipboard-write-image", buffer);
   },
+  /** Stage a PNG snip for AI (temp file + index). payload: { buffer, name?, page?, pdfName?, pdfPath? }. */
+  snipStage(payload) {
+    return ipcRenderer.invoke("snip-stage", payload || {});
+  },
+  snipList(limit = 20) {
+    return ipcRenderer.invoke("snip-list", { limit });
+  },
+  snipLatest() {
+    return ipcRenderer.invoke("snip-latest");
+  },
   writeNewFileInFolder(rootPath, rel, buffer) {
     return ipcRenderer.invoke("write-new-file-in-folder", { rootPath, rel, buffer });
   },
@@ -368,6 +378,15 @@ contextBridge.exposeInMainWorld("electronAPI", {
       return null;
     }
   },
+  /** Up to five system-spellchecker suggestions for one word. */
+  wordSuggestions(word) {
+    try {
+      if (!webFrame?.getWordSuggestions) return [];
+      return webFrame.getWordSuggestions(String(word || "")).slice(0, 5);
+    } catch {
+      return [];
+    }
+  },
   recorderFolderGet() {
     return ipcRenderer.invoke("recorder-folder-get");
   },
@@ -434,9 +453,32 @@ contextBridge.exposeInMainWorld("electronAPI", {
   transcribeJobCancel(requestId) {
     return ipcRenderer.invoke("transcribe-job-cancel", requestId);
   },
-  /** Shared OCR cache (Organizer's hub) for a PDF the user opened → { sha, hit, pages: { n: text } } or null. */
+  /** Shared OCR cache (Organizer's hub) for a PDF the user opened → { sha, hit, pages, words } or null. */
   ocrCacheRead(filePath) {
     return ipcRenderer.invoke("ocr-cache-read", { filePath });
+  },
+  /** Same lookup by the SHA-256 of bytes the caller already read. */
+  ocrCacheReadSha(sha) {
+    return ipcRenderer.invoke("ocr-cache-read-sha", { sha });
+  },
+  /** Merge OCR pages into the cache for this file. Refuses password-protected PDFs. */
+  ocrCacheWrite(payload) {
+    return ipcRenderer.invoke("ocr-cache-write", payload);
+  },
+  /** Copy OCR onto a saved file, skipping burned or rotated pages. */
+  ocrCacheCarry(payload) {
+    return ipcRenderer.invoke("ocr-cache-carry", payload);
+  },
+  /** Ask Organizer to OCR these PDFs. Null when the hub isn't running. */
+  ocrHubEnqueue(payload) {
+    return ipcRenderer.invoke("ocr-hub-enqueue", payload);
+  },
+  /** Replace the editor's watched folders on the hub. */
+  ocrHubRoots(payload) {
+    return ipcRenderer.invoke("ocr-hub-roots", payload);
+  },
+  ocrHubStatus() {
+    return ipcRenderer.invoke("ocr-hub-status");
   },
   /** Vault dictionary: folders picked in a dialog, scanned for note titles, aliases and terms. */
   vocabStatus() {
@@ -547,6 +589,40 @@ contextBridge.exposeInMainWorld("electronAPI", {
     const handler = (_event, msg) => callback(msg);
     ipcRenderer.on("mcp-event", handler);
     return () => ipcRenderer.removeListener("mcp-event", handler);
+  },
+  /** Agent engines (agentHost.cjs): detect what's installed/signed in. */
+  agentDetect() {
+    return ipcRenderer.invoke("agent-detect");
+  },
+  agentEnsureOllama() {
+    return ipcRenderer.invoke("agent-ensure-ollama");
+  },
+  /** target: "claude-cli" | "cursor-file" | "codex-cli" (also done automatically before an engine's first run). */
+  agentRegister(target, force = false) {
+    return ipcRenderer.invoke("agent-register", { target, force });
+  },
+  /**
+   * Run one agent turn. payload: { engine: "ollama"|"claude"|"cursor"|"codex", prompt, model?, mode?: "read"|"edit",
+   * history?, sessionId?, workspace?, requestId? }. `onEvent` gets { type: "delta"|"tool"|"tool-result"|"status"|"session", ... }.
+   */
+  async agentRun(payload, onEvent) {
+    const requestId = String(payload?.requestId || `agent-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
+    const handler = (_event, msg) => {
+      if (msg?.requestId === requestId) onEvent?.(msg);
+    };
+    ipcRenderer.on("agent-event", handler);
+    try {
+      return await ipcRenderer.invoke("agent-run", { ...payload, requestId });
+    } finally {
+      ipcRenderer.removeListener("agent-event", handler);
+    }
+  },
+  agentCancel(requestId) {
+    return ipcRenderer.invoke("agent-cancel", requestId);
+  },
+  /** Apply a dryRun pending batch from the Agent tab Confirm button. */
+  agentApplyBatch(payload) {
+    return ipcRenderer.invoke("agent-apply-batch", payload || {});
   },
 });
 

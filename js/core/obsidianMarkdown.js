@@ -4,6 +4,8 @@
  */
 
 import { splitFrontmatter, parseFrontmatter } from "../home/homeModel.js";
+import { openImageZoom } from "./imageZoom.js";
+import { setupReadingTable } from "./mdTableColumns.js";
 
 // ---------- parsing (pure) ----------
 
@@ -136,6 +138,42 @@ const AUDIO_EXT = /\.(webm|ogg|m4a|mp3|wav)$/i;
 
 function escapeHtml(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+const COLOR_FN = /^(?:rgba?|hsla?)\(\s*[\d.%\s,/+-]+\)$/i;
+const NAMED_COLOR = /^(?!expression|url|var|calc|env|attr|image|element|color$)[a-z]{3,20}$/i;
+
+function isSafeColor(value) {
+  const v = String(value || "").trim();
+  if (!v || /[\\"'()]/.test(v) && !COLOR_FN.test(v)) return false;
+  if (/^#[0-9a-f]{3,8}$/i.test(v)) return true;
+  if (COLOR_FN.test(v)) return true;
+  return NAMED_COLOR.test(v);
+}
+
+/**
+ * Keeps only text color and background color. Anything else in a style attribute
+ * (position, urls, bindings) is dropped so notes can use `<span style="color:#2e7d32">`.
+ */
+export function safeColorStyle(raw) {
+  const out = [];
+  for (const decl of String(raw || "").split(";")) {
+    const m = /^\s*(color|background-color|background)\s*:\s*(.+?)\s*$/i.exec(decl);
+    if (!m) continue;
+    const value = m[2].replace(/\s*!important\s*$/i, "").trim();
+    if (!isSafeColor(value)) continue;
+    const prop = m[1].toLowerCase() === "background" ? "background-color" : m[1].toLowerCase();
+    out.push(`${prop}: ${value}`);
+  }
+  return out.join("; ");
+}
+
+function sanitizeColorStylesInHtml(html) {
+  return String(html).replace(/\sstyle\s*=\s*(["'])([\s\S]*?)\1/gi, (_all, q, style) => {
+    const decoded = style.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
+    const safe = safeColorStyle(decoded);
+    return safe ? ` style=${q}${escapeHtml(safe)}${q}` : "";
+  });
 }
 
 const CALLOUT_GROUPS = {
@@ -378,6 +416,15 @@ function loadKit() {
     const [{ Marked }, purifyModule] = await libLoader();
     const purify = purifyModule.default || purifyModule;
     if (purify.isSupported) {
+      purify.addHook("uponSanitizeAttribute", (node, data) => {
+        if (data.attrName !== "style") return;
+        const safe = safeColorStyle(data.attrValue);
+        if (!safe) {
+          data.keepAttr = false;
+          return;
+        }
+        data.attrValue = safe;
+      });
       purify.addHook("afterSanitizeAttributes", (node) => {
         if (node.tagName === "IMG" && !/^(https?:|data:image\/)/i.test(node.getAttribute("src") || "")) node.removeAttribute("src");
       });
@@ -440,7 +487,9 @@ export async function renderObsidianHtml(markdown, { breaks = false } = {}) {
       .join("");
     html += `<section class="obsFootnotes"><ol>${items}</ol></section>`;
   }
-  const clean = purify.isSupported ? purify.sanitize(html, { FORBID_TAGS: ["style", "form"], FORBID_ATTR: ["style"] }) : html;
+  const clean = purify.isSupported
+    ? purify.sanitize(sanitizeColorStylesInHtml(html), { FORBID_TAGS: ["style", "form"] })
+    : sanitizeColorStylesInHtml(html);
   return { html: clean, hasMath: state.math, hasMermaid: state.mermaid };
 }
 
@@ -463,6 +512,115 @@ function loadKatex() {
     katexPromise = null;
   });
   return katexPromise;
+}
+
+const zoomBound = new WeakSet();
+
+/** Click a picture in Reading (and Quick Look) to open it large. Editor pictures keep their own drag/resize. */
+function bindNoteImages(container) {
+  if (!container || zoomBound.has(container)) return;
+  zoomBound.add(container);
+  if (!container.classList.contains("cm-rendered")) {
+    for (const img of container.querySelectorAll("img")) {
+      if (!img.closest(".cm-img") && !img.title) img.title = "Click to enlarge";
+    }
+  }
+  container.addEventListener("click", (event) => {
+    const img = event.target?.closest?.("img");
+    if (!img || !container.contains(img) || img.closest(".cm-img, a, .imgZoom")) return;
+    const src = img.currentSrc || img.getAttribute("src") || "";
+    if (!src) return;
+    event.preventDefault();
+    event.stopPropagation();
+    openImageZoom(src, img.alt || "");
+  });
+}
+
+const tablePanes = new WeakMap();
+
+function readingColumnLimit(wrap) {
+  const parent = wrap.parentElement;
+  if (!parent) return 760;
+  const parentW = parent.clientWidth || 0;
+  // The reading column is 760px inside a full-width note. Editor widgets and callouts are already that wide.
+  const capped = parent.classList.contains("noteBody") || (parent.classList.contains("homeQLNoteBody") && !parent.classList.contains("cm-rendered"));
+  return capped ? Math.min(760, parentW) : parentW;
+}
+
+/**
+ * A table that is wider than the reading column breaks out to the pane
+ * (`--pane-w` on the scroller). If it is still wider than that, its own bar scrolls.
+ * The measure is done at zero width so a wide table cannot stretch the pane over the outline.
+ */
+export function layoutWideTables(container) {
+  if (!container?.querySelectorAll) return;
+  const pane = container.closest?.(".noteScroll, .cm-scroller, .homeQLBody") || null;
+  const rows = [];
+  try {
+    for (const table of container.querySelectorAll("table")) {
+      if (table.dataset.colDrag === "1") continue;
+      let wrap = table.parentElement;
+      if (!wrap?.classList.contains("mdTableWrap")) {
+        wrap = document.createElement("div");
+        wrap.className = "mdTableWrap";
+        table.replaceWith(wrap);
+        wrap.append(table);
+      }
+      wrap.style.setProperty("width", "0px");
+      wrap.style.setProperty("max-width", "0px");
+      wrap.style.setProperty("overflow", "hidden");
+      const prev = table.style.width;
+      table.style.width = "max-content";
+      rows.push({ wrap, table, prev, natural: table.scrollWidth });
+    }
+    if (pane) pane.style.setProperty("--pane-w", `${pane.clientWidth}px`);
+  } finally {
+    for (const { wrap, table, prev, natural } of rows) {
+      table.style.width = prev;
+      wrap.style.removeProperty("width");
+      wrap.style.removeProperty("max-width");
+      wrap.style.removeProperty("overflow");
+      setupReadingTable(table);
+      const wideBasis =
+        table.dataset.colsSized === "1" ? parseFloat(table.style.width) || 0 : natural;
+      wrap.classList.toggle("is-wide", wideBasis > readingColumnLimit(wrap) + 8);
+    }
+  }
+}
+
+function watchTablePane(pane, container) {
+  let entry = tablePanes.get(pane);
+  if (!entry) {
+    entry = { scopes: new Set(), raf: 0 };
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(entry.raf);
+      entry.raf = requestAnimationFrame(() => {
+        for (const scope of [...entry.scopes]) {
+          if (!scope.isConnected) entry.scopes.delete(scope);
+          else layoutWideTables(scope);
+        }
+      });
+    });
+    ro.observe(pane);
+    entry.ro = ro;
+    tablePanes.set(pane, entry);
+  }
+  entry.scopes.add(container);
+}
+
+function scheduleWideTables(container) {
+  if (typeof document === "undefined" || !container) return;
+  let tries = 0;
+  const run = () => {
+    if (!container.isConnected) {
+      if (tries++ < 5) requestAnimationFrame(run);
+      return;
+    }
+    layoutWideTables(container);
+    const pane = container.closest(".noteScroll, .cm-scroller, .homeQLBody");
+    if (pane) watchTablePane(pane, container);
+  };
+  requestAnimationFrame(run);
 }
 
 /**
@@ -560,6 +718,8 @@ export async function enhanceObsidian(container, opts = {}) {
     );
   }
   await Promise.all(jobs);
+  bindNoteImages(container);
+  scheduleWideTables(container);
 }
 
 /** Scrolls a rendered note to `Heading` or `^block`; false when it isn't there. */

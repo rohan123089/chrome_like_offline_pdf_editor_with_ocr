@@ -1,5 +1,5 @@
 /* Minimal app-shell service worker. Does not cache user PDFs. */
-const CACHE_NAME = "pdf-editor-shell-v37";
+const CACHE_NAME = "pdf-editor-shell-v48";
 const SHELL_URLS = [
   "./",
   "./chrome_like_offline_pdf_editor.html",
@@ -64,6 +64,9 @@ const SHELL_URLS = [
   "./js/core/aiEngines/claude.js",
   "./js/workers/aiWorker.js",
   "./js/aiPanel.js",
+  "./js/agent/agentPanel.js",
+  "./js/agent/agentModel.js",
+  "./js/agent/electronAgentHost.js",
   "./js/studyPanel.js",
   "./js/quizPanel.js",
   "./js/quizSourcePicker.js",
@@ -77,6 +80,8 @@ const SHELL_URLS = [
   "./js/core/studyMap.js",
   "./js/core/linkFinder.js",
   "./js/core/sharedOcrCache.js",
+  "./js/core/ocrWords.js",
+  "./js/core/searchablePdf.js",
   "./js/core/secondPass.js",
   "./js/core/termFix.js",
   "./js/core/speakers.js",
@@ -89,6 +94,8 @@ const SHELL_URLS = [
   "./js/editor/mdCommands.js",
   "./js/editor/livePreview.js",
   "./js/editor/noteEditor.js",
+  "./js/editor/proof.js",
+  "./js/editor/proofEditor.js",
   "./js/find/findText.js",
   "./js/find/findBar.js",
   "./js/find/pdfFind.js",
@@ -119,6 +126,8 @@ const SHELL_URLS = [
   "./js/core/quizSources.js",
   "./js/core/vaultLinks.js",
   "./js/core/obsidianMarkdown.js",
+  "./js/core/imageZoom.js",
+  "./js/core/mdTableColumns.js",
   "./js/core/mermaidView.js",
   "./js/core/bundlePages.js",
   "./js/core/mdTidy.js",

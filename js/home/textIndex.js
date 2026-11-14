@@ -8,6 +8,7 @@
 import { homeGet, homePut, homeDelete, homeEntries } from "./homeDb.js";
 import * as model from "./homeModel.js";
 import { createRecognizer, renderPageToCanvas } from "../ocr.js";
+import { mergeCachedOcr } from "../core/sharedOcrCache.js";
 
 const MAX_PDF_BYTES = 200 * 1024 * 1024;
 const MAX_PAGES = 2000;
@@ -29,6 +30,12 @@ const cfg = {
   isBusy: () => false,
   /** (root, file) => number — higher is indexed sooner */
   priorityOf: () => 0,
+  /** (root, file) => absolute path, when the desktop API can see the file */
+  pathOf: null,
+  /** () => absolute paths of pinned folders */
+  rootsOf: null,
+  /** window.electronAPI, or null in the browser */
+  sharedOcr: null,
 };
 /** key → meta: { rootId, rel, name, kind, size, mtime, pageCount, v, failed, scanned, sparse, ocrCount, needOcr, terms } */
 const metas = new Map();
@@ -47,6 +54,8 @@ let ocrFlushTimer = 0;
 /** Roots whose files couldn't be read this session (browser folder permission, unplugged drive). */
 const unreadableRoots = new Set();
 const readFailures = new Map();
+let publishedRoots = null;
+let hubReachable = null;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function idle(ms = 0) {
@@ -146,6 +155,7 @@ export async function syncRootText(root, files) {
     progress.total += added;
     pump();
   }
+  publishOcrRoots();
   emit();
 }
 
@@ -226,7 +236,16 @@ async function indexJob(key, { root, file, kind }, { urgent = false } = {}) {
   } catch {
     failed = true;
   }
-  await storeDoc(key, { rootId: root.id, rel: file.rel, name: file.name, kind, size: file.size, mtime: file.mtime || null, pages, pageCount, failed });
+  let sha = "";
+  let cachedOcr = null;
+  if (kind === "pdf" && data && cfg.sharedOcr?.ocrCacheReadSha) {
+    sha = await sha256Bytes(data).catch(() => "");
+    if (sha) {
+      const hit = await cfg.sharedOcr.ocrCacheReadSha(sha).catch(() => null);
+      if (hit?.hit) cachedOcr = hit.pages;
+    }
+  }
+  await storeDoc(key, { rootId: root.id, rel: file.rel, name: file.name, kind, size: file.size, mtime: file.mtime || null, pages, pageCount, failed, sha, cachedOcr });
 }
 
 function pageText(items) {
@@ -289,7 +308,37 @@ function buildMeta(info, record) {
     ocrCount: ocrTexts.length,
     needOcr: sparse.filter((p) => !(p in ocr)).length,
     terms: info.failed ? " " : model.termsOf(record.pages.concat(ocrTexts)),
+    ...(info.sha ? { sha: info.sha } : {}),
   };
+}
+
+export async function sha256Bytes(data) {
+  const u8 = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  const digest = await crypto.subtle.digest("SHA-256", u8);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function ocrHubReachable() {
+  return hubReachable;
+}
+
+export async function probeOcrHub() {
+  if (!cfg.sharedOcr?.ocrHubStatus) {
+    hubReachable = false;
+    return false;
+  }
+  const status = await cfg.sharedOcr.ocrHubStatus().catch(() => null);
+  hubReachable = Boolean(status && (status.mode || status.queuedFiles != null));
+  return hubReachable;
+}
+
+function publishOcrRoots() {
+  if (typeof cfg.rootsOf !== "function" || !cfg.sharedOcr?.ocrHubRoots) return;
+  const roots = [...new Set((cfg.rootsOf() || []).filter((p) => typeof p === "string" && p))];
+  const key = roots.join("\n");
+  if (key === publishedRoots) return;
+  publishedRoots = key;
+  cfg.sharedOcr.ocrHubRoots({ roots }).catch(() => {});
 }
 
 function cacheRecord(key, record) {
@@ -321,12 +370,14 @@ async function writeDoc(key, info, record) {
   return meta;
 }
 
-/** Store fresh text for a file; OCR survives when the file itself didn't change. */
+/** Store fresh text for a file; OCR survives when the file itself didn't change, and a cache hit fills the rest. */
 async function storeDoc(key, info) {
   const prev = metas.get(key);
   let ocr = {};
   if (prev && prev.size === info.size && prev.pageCount === info.pageCount) ocr = (await readRecord(key))?.ocr || {};
-  return writeDoc(key, info, { pages: info.pages, ocr });
+  if (info.cachedOcr) ocr = mergeCachedOcr(ocr, info.cachedOcr);
+  const sha = info.sha || (prev && prev.size === info.size ? prev.sha : "") || "";
+  return writeDoc(key, { ...info, sha }, { pages: info.pages, ocr });
 }
 
 /**
@@ -514,11 +565,20 @@ export async function ocrDocuments(items, { onProgress = () => {}, isCancelled =
     .map(({ root, file }) => ({ root, file, key: keyOf(root.id, file.rel) }))
     .filter((it) => metas.get(it.key)?.needOcr);
   const totalPages = plan.reduce((n, it) => n + metas.get(it.key).needOcr, 0);
+  if (cfg.sharedOcr?.ocrHubEnqueue && typeof cfg.pathOf === "function") {
+    const paths = plan.map((it) => cfg.pathOf(it.root, it.file)).filter(Boolean);
+    const queued = await cfg.sharedOcr.ocrHubEnqueue({ paths, priority: 0 }).catch(() => null);
+    if (queued) {
+      hubReachable = true;
+      return { pagesDone: 0, totalPages, filesDone: 0, cancelled: false, via: "hub", queued: queued.queued };
+    }
+    hubReachable = false;
+  }
   let pagesDone = 0;
   let filesDone = 0;
   paused += 1;
   emit();
-  const recognizer = await createRecognizer(lang);
+  const recognizer = await createRecognizer(lang, { boxes: true });
   try {
     for (const it of plan) {
       if (isCancelled()) break;
@@ -528,12 +588,32 @@ export async function ocrDocuments(items, { onProgress = () => {}, isCancelled =
       const todo = meta.sparse.filter((p) => !(p in record.ocr));
       if (!todo.length) continue;
       const doc = await globalThis.pdfjsLib.getDocument({ data: await cfg.readPdf(it.root, it.file), isEvalSupported: false }).promise;
+      const filePath = typeof cfg.pathOf === "function" ? cfg.pathOf(it.root, it.file) : "";
       try {
         for (const page of todo) {
           if (isCancelled()) break;
           onProgress({ file: it.file, page, pagesDone, totalPages, filesDone, files: plan.length });
+          const pdfPage = await doc.getPage(page);
+          const rotate = ((Number(pdfPage.rotate) || 0) % 360 + 360) % 360;
           const canvas = await renderPageToCanvas(doc, page, 2);
-          record.ocr[page] = await recognizer.recognize(canvas);
+          const found = await recognizer.recognize(canvas, rotate);
+          const text = typeof found === "string" ? found : found?.text || "";
+          record.ocr[page] = text;
+          if (filePath && cfg.sharedOcr?.ocrCacheWrite) {
+            await cfg.sharedOcr.ocrCacheWrite({
+              filePath,
+              pageCount: doc.numPages,
+              pages: {
+                [page]: {
+                  text,
+                  words: found?.words || [],
+                  ...(Array.isArray(found?.blocks) && found.blocks.length ? { blocks: found.blocks } : {}),
+                  engine: found?.engine || "tesseract.js@5",
+                  lang,
+                },
+              },
+            }).catch(() => {});
+          }
           canvas.width = 0;
           canvas.height = 0;
           pagesDone += 1;

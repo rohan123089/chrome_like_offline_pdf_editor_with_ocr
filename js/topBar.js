@@ -1,5 +1,5 @@
 /**
- * The single top bar: File / Edit / View / Tools menus, the floating status bubble,
+ * The single top bar: File / Edit / View / AI Tools / Tools menus, the floating status bubble,
  * and (desktop app) keeping the Windows caption buttons the same colors as the bar.
  */
 

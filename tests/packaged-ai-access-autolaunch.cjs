@@ -13,7 +13,7 @@ const path = require("node:path");
 const { createConnectionStore } = require("../electron/mcpConnections.cjs");
 
 const ROOT = path.join(__dirname, "..");
-const EXE = path.join(ROOT, "dist", "win-unpacked", "Offline PDF Editor.exe");
+const EXE = path.join(ROOT, "dist", "win-unpacked", "Kula.exe");
 const BRIDGE = path.join(ROOT, "dist", "win-unpacked", "resources", "app.asar.unpacked", "mcp", "stdio-bridge.cjs");
 
 async function main() {

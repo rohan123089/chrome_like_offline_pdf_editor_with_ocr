@@ -25,13 +25,15 @@ const { registerRecorderBridge } = require("./recorderBridge.cjs");
 const { registerSharedOcrCache } = require("./sharedOcrCache.cjs");
 const { registerVocabIndex } = require("./vocabIndex.cjs");
 const { registerAiAccess } = require("./aiAccessHost.cjs");
+const { registerAgentHost } = require("./agentHost.cjs");
 const { registerExportBundle } = require("./exportBundle.cjs");
 const { registerImportBundle } = require("./importBundle.cjs");
 
 registerAiModelScheme();
 
-const APP_ID = "com.rohanw.chromepdfeditor";
-const APP_TITLE = "Offline PDF Editor";
+const APP_ID = "com.rohanw.kula";
+const APP_TITLE = "Kula";
+const LEGACY_USER_DATA_NAME = "Offline PDF Editor";
 
 // Must run before ready — otherwise Windows taskbar / Jump Lists show "Electron".
 app.setName(APP_TITLE);
@@ -43,6 +45,31 @@ if (process.platform === "win32") {
 // lock, which is keyed on userData) so they never collide with a copy Rohan has open.
 const E2E_PROFILE = process.env.OPE_E2E_USER_DATA || "";
 if (E2E_PROFILE) app.setPath("userData", E2E_PROFILE);
+
+// Wave 1 rename: copy %APPDATA%\Offline PDF Editor → %APPDATA%\Kula once if the new profile is empty.
+function migrateLegacyUserData() {
+  if (E2E_PROFILE) return;
+  try {
+    const dest = app.getPath("userData");
+    const marker = path.join(dest, ".migrated-from-ope");
+    if (fs.existsSync(marker)) return;
+    const legacy = path.join(path.dirname(dest), LEGACY_USER_DATA_NAME);
+    if (!fs.existsSync(legacy)) {
+      fs.mkdirSync(dest, { recursive: true });
+      fs.writeFileSync(marker, `no-legacy\n${new Date().toISOString()}\n`, "utf8");
+      return;
+    }
+    fs.mkdirSync(dest, { recursive: true });
+    const destEntries = fs.readdirSync(dest).filter((n) => n !== ".migrated-from-ope");
+    if (destEntries.length === 0) {
+      fs.cpSync(legacy, dest, { recursive: true, force: false, errorOnExist: false });
+    }
+    fs.writeFileSync(marker, `from:${legacy}\n${new Date().toISOString()}\n`, "utf8");
+  } catch (err) {
+    console.warn("[kula] userData migrate skipped", err?.message || err);
+  }
+}
+migrateLegacyUserData();
 // A never-shown window gets about one animation frame a second, which makes scroll timing
 // meaningless; the perf bench asks for a real, unfocused window parked off-screen instead.
 const E2E_OFFSCREEN = Boolean(E2E_PROFILE) && process.env.OPE_E2E_OFFSCREEN === "1";
@@ -154,8 +181,15 @@ function createWindow({ background = false } = {}) {
     win.setPosition(-20000, -20000);
     win.showInactive();
   }
-  // Minimizing a window that was never shown puts it on the taskbar without activating it.
-  if (background && !E2E_PROFILE) win.minimize();
+  // Minimize only after the page is ready. Doing it before that closes the window on
+  // Windows, and closing the last window quits the app before AI Access can listen.
+  if (background && !E2E_PROFILE) {
+    win.once("ready-to-show", () => {
+      if (win.isDestroyed()) return;
+      win.showInactive();
+      win.minimize();
+    });
+  }
 
   win.loadFile(path.join(__dirname, "..", "chrome_like_offline_pdf_editor.html"));
 
@@ -191,7 +225,10 @@ function createWindow({ background = false } = {}) {
 
   win.on("close", (event) => {
     const m = metaFor(win);
-    if (!m.ready) return;
+    if (!m.ready) {
+      if (background) event.preventDefault();
+      return;
+    }
     event.preventDefault();
     // A second X / Alt+F4 while the renderer is still saving must not skip the handshake.
     if (m.dirtyCloseResolver) return;
@@ -391,7 +428,7 @@ function startGoogleOAuthLoopback({ clientId, clientSecret, scope, forceConsent 
             if (data.refresh_token) writeGoogleRefreshToken(clientId, data.refresh_token);
             finish(
               { access_token: data.access_token, expires_in: data.expires_in || 3600, scope: data.scope || scope },
-              "Signed in. You can close this tab and return to Offline PDF Editor.",
+              "Signed in. You can close this tab and return to Kula.",
             );
           } catch (err) {
             finish(err, "Sign-in failed. You can close this tab.");
@@ -430,7 +467,7 @@ function startGoogleOAuthLoopback({ clientId, clientSecret, scope, forceConsent 
             reject(new Error(error || "Google Drive authorization returned no access token."));
             return;
           }
-          res.end(`<!doctype html><html><body style="font-family:system-ui;padding:24px"><p>Signed in. You can close this tab and return to Offline PDF Editor.</p></body></html>`);
+          res.end(`<!doctype html><html><body style="font-family:system-ui;padding:24px"><p>Signed in. You can close this tab and return to Kula.</p></body></html>`);
           cleanup();
           resolve({ access_token, expires_in, scope });
           return;
@@ -508,13 +545,14 @@ if (!singleLock) {
 } else {
   app.on("second-instance", (_event, argv) => {
     // An AI app's bridge starting the editor: it's already running, so leave the user's window be.
-    if (argv.includes("--background")) {
+    if (argv.includes("--background") || process.env.OPE_BACKGROUND === "1") {
       if (!mainWindow) createWindow({ background: true });
       return;
     }
     const filePath = extractPdfArg(argv);
     if (filePath) sendOpenPdfPath(filePath);
     if (mainWindow) {
+      if (!mainWindow.isVisible()) mainWindow.show();
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
     }
@@ -538,12 +576,16 @@ function registerLoopbackCapture() {
 }
 
 app.whenReady().then(() => {
+  // A second copy (e.g. an AI app's bridge starting the editor) has already asked to quit.
+  // It must not start AI Access: that would grab another port and overwrite mcp.json with a
+  // pid that is about to exit, leaving the bridge pointed at a dead server.
+  if (!singleLock) return;
   registerAiModels();
   registerAiHost();
   registerLoopbackCapture();
   const fromArgv = extractPdfArg(process.argv);
   if (fromArgv && !pendingOpenPath) pendingOpenPath = fromArgv;
-  createWindow({ background: process.argv.includes("--background") && !fromArgv });
+  createWindow({ background: (process.argv.includes("--background") || process.env.OPE_BACKGROUND === "1") && !fromArgv });
   setTimeout(() => startSyncIfWanted().catch(() => {}), 3000);
   startAiAccess();
 
@@ -596,13 +638,20 @@ const noteFiles = registerNoteFiles({
 });
 registerRecorderBridge({ getMainWindow: () => getEditorWindow(), getNoteWindows: () => noteFiles.windows });
 
+const { createSnipStage } = require("./snipStage.cjs");
+const snipStage = createSnipStage({ userDataDir: app.getPath("userData") });
+snipStage.registerIpc(ipcMain);
+
 const aiAccess = registerAiAccess({
   getMainWindow: () => getEditorWindow(),
   isRendererReady: () => isWindowReady(getEditorWindow()),
   createBackgroundWindow: () => {
     if (!mainWindow) createWindow({ background: true });
   },
+  snipStage,
 });
+
+registerAgentHost({ getHost: () => aiAccess.host });
 
 function startAiAccess() {
   try {
@@ -897,12 +946,12 @@ ipcMain.handle("save-pdf-file", async (_event, { defaultPath, buffer, filePath }
 });
 
 ipcMain.handle("register-as-default-pdf", async () => {
-  // Prefer packaged Offline PDF Editor.exe (not electron.exe from npm start).
+  // Prefer packaged Kula.exe (not electron.exe from npm start).
   const runningBareElectron =
     !app.isPackaged && /electron\.exe$/i.test(process.execPath || "");
   const preferred = app.isPackaged
     ? process.execPath
-    : path.join(__dirname, "..", "dist", "win-unpacked", "Offline PDF Editor.exe");
+    : path.join(__dirname, "..", "dist", "win-unpacked", "Kula.exe");
 
   // Never hand bare electron.exe to the registrar as a preferred target.
   if (runningBareElectron && /electron\.exe$/i.test(preferred || "")) {
@@ -912,7 +961,7 @@ ipcMain.handle("register-as-default-pdf", async () => {
       usingElectron: true,
       wouldUseBareElectron: true,
       message:
-        "Default PDF only works with the built Offline PDF Editor.exe — not bare electron.exe. Launch with Open PDF Editor.bat (it builds the exe), then More → Set as Default PDF again.",
+        "Default PDF only works with the built Kula.exe — not bare electron.exe. Launch with Open Kula.bat (it builds the exe), then More → Set as Default PDF again.",
     };
   }
 
@@ -925,7 +974,7 @@ ipcMain.handle("register-as-default-pdf", async () => {
         warnBareElectron: true,
         usingElectron: true,
         message:
-          `${result.message} You are still on the Electron fallback (npm start) — reopen Offline PDF Editor via Open PDF Editor.bat so the default sticks with the packaged exe.`,
+          `${result.message} You are still on the Electron fallback (npm start) — reopen Kula via Open Kula.bat so the default sticks with the packaged exe.`,
       };
     }
     return result;
@@ -939,7 +988,7 @@ ipcMain.handle("register-as-default-pdf", async () => {
     message:
       result?.message ||
       (runningBareElectron
-        ? "Default PDF only works with the built Offline PDF Editor.exe — not the Electron fallback. Reopen Offline PDF Editor via Open PDF Editor.bat (it builds the exe), then try Set as Default PDF again."
+        ? "Default PDF only works with the built Kula.exe — not the Electron fallback. Reopen Kula via Open Kula.bat (it builds the exe), then try Set as Default PDF again."
         : "Could not register as the default PDF app."),
   };
 });

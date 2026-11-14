@@ -1,3 +1,10 @@
+import { structureFromRecognition } from "./core/ocrWords.js";
+
+export function tesseractEngineName() {
+  const v = String(typeof window !== "undefined" ? window.Tesseract?.version || "" : "");
+  return v.startsWith("7") ? "tesseract.js@7" : "tesseract.js@5";
+}
+
 export async function renderPageToCanvas(pdfDoc, pageNumber, scale = 2) {
   const page = await pdfDoc.getPage(pageNumber);
   const viewport = page.getViewport({ scale });
@@ -26,25 +33,66 @@ function tesseractLocalOptions() {
   };
 }
 
-async function ocrWithTesseract(canvas, onProgress, lang = "eng") {
-  const result = await window.Tesseract.recognize(canvas, lang || "eng", {
+function shaped(data, canvas, rotate) {
+  const s = structureFromRecognition(data, canvas?.width || 0, canvas?.height || 0, rotate);
+  return { text: s.text, words: s.words, blocks: s.blocks, engine: tesseractEngineName() };
+}
+
+async function recognizeData(worker, canvas) {
+  try {
+    return (await worker.recognize(canvas, {}, { blocks: true }))?.data;
+  } catch {
+    return (await worker.recognize(canvas))?.data;
+  }
+}
+
+async function ocrWithTesseract(canvas, onProgress, lang = "eng", rotate = 0) {
+  const opts = {
     ...tesseractLocalOptions(),
     logger: (m) => {
       if (m.status === "recognizing text" && typeof m.progress === "number") {
         onProgress(Math.round(m.progress * 100));
       }
     },
-  });
-  return result?.data?.text || "";
+  };
+  if (typeof window.Tesseract.createWorker === "function") {
+    const worker = await window.Tesseract.createWorker(lang || "eng", 1, opts);
+    try {
+      return shaped(await recognizeData(worker, canvas), canvas, rotate);
+    } finally {
+      await worker.terminate?.().catch?.(() => {});
+    }
+  }
+  const result = await window.Tesseract.recognize(canvas, lang || "eng", opts);
+  return shaped(result?.data, canvas, rotate);
 }
 
 export function ocrAvailable() {
   return typeof window !== "undefined" && ("TextDetector" in window || typeof window.Tesseract !== "undefined");
 }
 
+/**
+ * One page. `boxes` skips the text detector so Tesseract can return word boxes.
+ * @returns {{ text: string, words: unknown[], blocks: object[], engine: string }}
+ */
+export async function recognizeCanvas(canvas, lang = "eng", rotate = 0, { boxes = false, onProgress = () => {} } = {}) {
+  const useDetector = !boxes && "TextDetector" in window && (lang || "eng") === "eng";
+  const hasTesseract = typeof window.Tesseract !== "undefined";
+  if (useDetector) {
+    try {
+      const text = await ocrWithTextDetector(canvas);
+      if (text) return { text: text.trim(), words: [], blocks: [], engine: "textdetector" };
+    } catch {
+      /* fall through */
+    }
+  }
+  if (hasTesseract) return ocrWithTesseract(canvas, onProgress, lang, rotate);
+  return { text: "", words: [], blocks: [], engine: "textdetector" };
+}
+
 /** An OCR engine kept warm across many pages (batch runs over whole folders). */
-export async function createRecognizer(lang = "eng") {
-  const useDetector = "TextDetector" in window && lang === "eng";
+export async function createRecognizer(lang = "eng", { boxes = false } = {}) {
+  const useDetector = !boxes && "TextDetector" in window && lang === "eng";
   const hasTesseract = typeof window.Tesseract !== "undefined";
   let worker = null;
   if (hasTesseract && typeof window.Tesseract.createWorker === "function") {
@@ -55,18 +103,18 @@ export async function createRecognizer(lang = "eng") {
     }
   }
   return {
-    async recognize(canvas) {
-      let text = "";
+    async recognize(canvas, rotate = 0) {
       if (useDetector) {
         try {
-          text = await ocrWithTextDetector(canvas);
+          const text = await ocrWithTextDetector(canvas);
+          if (text) return { text: text.trim(), words: [], blocks: [], engine: "textdetector" };
         } catch {
-          text = "";
+          /* fall through to Tesseract */
         }
       }
-      if (!text && worker) text = (await worker.recognize(canvas))?.data?.text || "";
-      else if (!text && hasTesseract) text = await ocrWithTesseract(canvas, () => {}, lang);
-      return text.trim();
+      if (worker) return shaped(await recognizeData(worker, canvas), canvas, rotate);
+      if (hasTesseract) return ocrWithTesseract(canvas, () => {}, lang, rotate);
+      return { text: "", words: [], blocks: [], engine: "textdetector" };
     },
     async close() {
       const w = worker;
@@ -132,27 +180,22 @@ export function wireOcrButtons({
         }
         const page = pages[i];
         status(`OCR page ${page}/${pdfDoc.numPages}...`);
+        const pdfPage = await pdfDoc.getPage(page);
+        const rotate = ((Number(pdfPage.rotate) || 0) % 360 + 360) % 360;
         const canvas = await renderPageToCanvas(pdfDoc, page, 2);
         if (cancelled) {
           status("OCR cancelled.");
           break;
         }
-        let text = "";
-        if (supportsTextDetector && lang === "eng") {
-          try {
-            text = await ocrWithTextDetector(canvas);
-          } catch {
-            text = "";
-          }
-        }
-        if (!text && supportsTesseract) {
-          text = await ocrWithTesseract(canvas, (p) => status(`OCR page ${page}: ${p}%`), lang);
-        }
+        const found = await recognizeCanvas(canvas, lang, rotate, {
+          boxes: true,
+          onProgress: (p) => status(`OCR page ${page}: ${p}%`),
+        });
         if (cancelled) {
           status("OCR cancelled.");
           break;
         }
-        onOcrResult(page, (text || "").trim());
+        onOcrResult(page, found.text, found.words, found.engine, found.blocks);
       }
       if (!cancelled) status(`OCR completed for ${pages.length} page(s).`);
     } catch (error) {

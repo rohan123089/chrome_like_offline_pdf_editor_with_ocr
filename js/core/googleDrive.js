@@ -14,7 +14,7 @@ const TOKEN_KEY = "chromeLikePdf.drive.token";
 const FOLDER_KEY = "chromeLikePdf.drive.folderId";
 const ACCOUNT_KEY = "chromeLikePdf.account";
 const LINK_MAP_KEY = "chromeLikePdf.drive.links";
-const APP_FOLDER_NAME = "Offline PDF Editor";
+const APP_FOLDER_NAME = "Kula";
 const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email";
 const REFRESH_SKEW_MS = 5 * 60 * 1000;
 
@@ -1101,7 +1101,7 @@ function dataUrlToBlob(dataUrl) {
 }
 
 /**
- * List board folders (those containing board.json) under Offline PDF Editor/Boards.
+ * List board folders (those containing board.json) under Kula/Boards.
  */
 export async function listDriveBoards() {
   const appFolder = await ensureAppFolder();
@@ -1129,7 +1129,7 @@ export async function listDriveBoards() {
 }
 
 /**
- * Save full board bundle under Offline PDF Editor/Boards/<name>/.
+ * Save full board bundle under Kula/Boards/<name>/.
  * @param {object} board — live board state (with pdfBytes / items)
  */
 /** Board column → pdfBytes last uploaded, so autosave only re-sends PDFs that changed. */

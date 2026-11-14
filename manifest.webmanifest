@@ -1,7 +1,7 @@
 {
-  "name": "Offline PDF Editor",
-  "short_name": "PDF Editor",
-  "description": "Offline PDF viewer and editor with annotations, Drive sync, and OCR.",
+  "name": "Kula",
+  "short_name": "Kula",
+  "description": "Kula — offline PDF viewer/editor with annotations, Drive sync, and OCR.",
   "start_url": "./chrome_like_offline_pdf_editor.html",
   "scope": "./",
   "display": "standalone",
@@ -10,13 +10,13 @@
   "theme_color": "#c67139",
   "icons": [
     {
-      "src": "icons/pdf-editor-icon.png",
+      "src": "icons/kula-icon.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "icons/pdf-editor-icon.png",
+      "src": "icons/kula-icon.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"

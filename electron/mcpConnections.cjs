@@ -310,7 +310,7 @@ function createConnectionStore(opts) {
 function permissionError(conn, permission) {
   if (!permission) return "";
   if (conn?.permissions?.[permission]) return "";
-  return `This connection can't do that. Turn on "${PERMISSION_LABELS[permission]}" for "${conn?.name || "this connection"}" in the PDF Editor's Settings → AI Access.`;
+  return `This connection can't do that. Turn on "${PERMISSION_LABELS[permission]}" for "${conn?.name || "this connection"}" in Kula's Settings → AI Access.`;
 }
 
 module.exports = { createConnectionStore, permissionError, idFrom, PERMISSIONS, PERMISSION_LABELS, SECRET_RE };

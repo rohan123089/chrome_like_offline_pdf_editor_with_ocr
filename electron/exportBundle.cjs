@@ -377,7 +377,7 @@ async function writeBundle(plan, destZip, { pages = {}, indexHtml = "", appVersi
     format: BUNDLE_FORMAT,
     version: BUNDLE_VERSION,
     createdAt: new Date().toISOString(),
-    app: { name: "Offline PDF Editor", version: appVersion || "" },
+    app: { name: "Kula", version: appVersion || "" },
     root: plan.root,
     depth: plan.depth,
     files: all.map((f) => ({ bundlePath: f.bundlePath, originalPath: f.originalPath, kind: f.kind, size: f.size, sha256: f.sha256 })),

@@ -8,18 +8,19 @@ const path = require("node:path");
 const { z } = require("zod");
 const { permissionError } = require("./mcpConnections.cjs");
 const { insertMarkdown, safeFileStem, McpFileError, NOTE_EXT } = require("./mcpFiles.cjs");
+const { listScripts } = require("./mcpScripts.cjs");
 
-const INSTRUCTIONS = `You're connected to the user's Offline PDF Editor (a desktop PDF reader/annotator with Obsidian-style Markdown notes).
-- Start with editor_status to see the open PDF, tabs and selection. list_folders shows every folder you can reach (usually a whole Obsidian vault); everything under them is reachable except folders the user chose to skip.
-- Find notes: md_find_files (by file name, like Ctrl+P), md_search (notes about some words), md_grep (every exact line or regex match).
-- Read notes: md_outline first for long notes (headings, block ids, version), then md_read (one path or up to 20 paths).
-- Edit notes: md_replace_section (a heading's whole section), md_edit (exact text), md_append. Pass expectMtime from md_read/md_outline so you never overwrite the user's newer edits.
-- Read PDFs with pdf_read_text: pass pages ("30-65") instead of reading the whole PDF. pdf_search finds words; pdf_render_page shows a page.
-- Highlight by quoting the exact words (pdf_highlight), not by guessing coordinates.
-- Figures: pdf_list_images (whole PDF or a page range; photos and vector drawings), then pdf_image_to_note. mode "extract" only saves the PNG and returns the embed, so you can write your own block around it.
-- Paths: full paths, or relative to one of the list_folders folders. Coordinates are points (1/72 inch) from the page's top-left as shown.
-- Errors start with a code in brackets, like [not_found], [not_allowed], [stale], [ambiguous], [no_match], [too_large].
-- Everything you change can be undone by the user; note edits are backed up first. Prefer small edits over rewriting whole notes.`;
+const INSTRUCTIONS = `You're connected to **Kula** (MCP server name: kula — not the old "pdf-editor" name). Desktop PDF reader/annotator + Obsidian-style Markdown notes on this computer.
+- Start with editor_status (open PDF, selection, latestSnip). list_folders shows reachable roots; respect skips.
+- **Bulk work (important):** For rewriting many notes (≈10+), do NOT call md_edit/md_write once per note. Use md_write_many (full bodies) or md_batch (up to 80 edits) with dryRun → md_apply. Pull PDF text once with pdf_read_text (page range), then rewrite notes from that. For huge mechanical transforms, list_scripts and tell the user a vault/repo script is faster — MCP does not run arbitrary shell.
+- Find notes: md_find_files, md_search, md_grep, list_tags, md_notes_by_tag, get_open_todos. Read: md_outline then md_read (optional heading or ^block slice; one path or many). Tags/frontmatter: md_get_frontmatter. Attachments: md_read_attachment. Daily: append_daily_note. Other files: file_read / json_get (not .md).
+- Small edits: md_replace_section, md_edit, md_append. Always pass expectMtime when you have it. dryRun: true → batchId; md_apply writes.
+- PDFs: pdf_read_text (ocr auto uses the shared OCR cache when a page's text layer is thin; ocr force prefers cache text; ocr off is the text layer only), pdf_search (one file, same ocr modes), search_pdfs (folder search, OCR cache included by default), pdf_render_page, pdf_coverage (pages with no highlight/note link), pdf_highlight (optional meaning: know|skip|tension|confusable).
+- Vault: vault_check (broken links + orphans), md_links / md_backlinks / md_broken_links. History: journal_list / changes_since.
+- Snips: user Copy image stages a PNG — snip_list / snip_get / snip_to_clipboard.
+- Figures: pdf_list_images then pdf_image_to_note (mode extract = PNG only).
+- Paths: full or relative to list_folders. Coordinates: points from page top-left. Errors: [not_found], [not_allowed], [stale], [ambiguous], [no_match], [too_large].
+- Every write is undoable (.versions + .journal). Prefer small patches; use write_many only when the whole note should change.`;
 
 function text(value) {
   return { content: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value, null, 2) }] };
@@ -54,7 +55,7 @@ function samePath(a, b) {
 function registerTools(server, ctx) {
   const conn = () => {
     const c = ctx.store.find(ctx.connectionId);
-    if (!c) throw new ToolError("This connection was removed in the PDF Editor's Settings → AI Access.", "not_allowed");
+    if (!c) throw new ToolError("This connection was removed in Kula's Settings → AI Access.", "not_allowed");
     if (c.expired) throw new ToolError("This connection has expired. Extend it in Settings → AI Access.", "expired");
     return c;
   };
@@ -73,7 +74,7 @@ function registerTools(server, ctx) {
         let c = null;
         try {
           c = conn();
-          if (ctx.isPaused()) throw new ToolError("AI access is paused in the PDF Editor. Ask the user to resume it (toolbar → AI dot → Resume).", "paused");
+          if (ctx.isPaused()) throw new ToolError("AI access is paused in Kula. Ask the user to resume it (toolbar → AI dot → Resume).", "paused");
           for (const p of [permission, ...extra]) {
             const msg = permissionError(c, p);
             if (msg) throw new ToolError(msg, "permission");
@@ -130,17 +131,108 @@ function registerTools(server, ctx) {
     return "";
   }
 
+  /** Journal line for an annotation change (no file is written; PDFs get no .md). */
+  const journalPdf = (c, tool, abs, res, summary, detail) => ctx.files.journalPdf?.(res?.path || abs, { actor: actorOf(c), tool, summary, detail }).catch(() => null);
+
   const pdfArg = z.string().optional().describe("Full path of the PDF (or relative to a list_folders folder). Leave out to use the PDF open in the editor.");
   const pageArg = z.number().int().min(1).describe("Page number, starting at 1.");
   const noteArg = (what = "the note") => z.string().describe(`Full path of ${what}, or relative to one of the list_folders folders (e.g. "Medical School/CSI/Adrenal.md").`);
+  const fileArg = (what = "the file") => z.string().describe(`Full path of ${what}, or relative to one of the list_folders folders.`);
   const versionArg = z.number().optional().describe("mtimeMs from md_read / md_outline: refuses with [stale] if the note changed since.");
+  const folderArg = z.string().optional().describe("Only look inside this folder (full path or relative to a list_folders folder). Leave out for everything reachable.");
 
   // ---------- the editor ----------
 
   tool(
     "editor_status",
-    { title: "What's open", description: "The PDF open in the editor (path, page count, current page), other open tabs, open notes, and the text the user has selected.", permission: "read", readOnly: true },
-    async () => text(await rendererCall("status")),
+    { title: "What's open", description: "The PDF open in the editor (path, page count, current page), other open tabs, open notes, the text the user has selected, and the latest staged snip (if any).", permission: "read", readOnly: true },
+    async () => {
+      const status = await rendererCall("status");
+      const latest = ctx.snipStage?.latest?.() || null;
+      return text({
+        ...status,
+        latestSnip: latest
+          ? { id: latest.id, name: latest.name, page: latest.page, pdfName: latest.pdfName, at: latest.at, bytes: latest.bytes }
+          : null,
+      });
+    },
+  );
+
+  function needSnips() {
+    if (!ctx.snipStage) throw new ToolError("Snip staging isn't available in this build.", "internal");
+    return ctx.snipStage;
+  }
+
+  tool(
+    "snip_list",
+    {
+      title: "Staged snips",
+      description:
+        "Recent page snips the user copied in Kula (temporary PNGs for AI). Use snip_get with an id to see the image. Snips expire after a day.",
+      permission: "read",
+      readOnly: true,
+      input: { limit: z.number().int().min(1).max(40).optional() },
+    },
+    async ({ limit }) => text(needSnips().list({ limit })),
+  );
+
+  tool(
+    "snip_get",
+    {
+      title: "Look at a staged snip",
+      description: "Returns the PNG for a staged snip (id from snip_list or editor_status.latestSnip). Leave id empty for the most recent.",
+      permission: "read",
+      readOnly: true,
+      input: { id: z.string().optional().describe("Snip id; omit for the latest.") },
+    },
+    async ({ id }) => {
+      const stage = needSnips();
+      const item = id ? stage.get(id) : (() => {
+        const latest = stage.latest();
+        if (!latest) throw new ToolError("No staged snip yet. Ask the user to snip a region and choose Copy image.", "not_found");
+        return stage.get(latest.id);
+      })();
+      return {
+        result: {
+          content: [
+            { type: "image", data: b64(item.data), mimeType: "image/png" },
+            {
+              type: "text",
+              text: JSON.stringify(
+                { id: item.id, name: item.name, page: item.page, pdfName: item.pdfName, pdfPath: item.pdfPath, at: item.at, bytes: item.bytes },
+                null,
+                2,
+              ),
+            },
+          ],
+        },
+        summary: `snip ${item.id}${item.page ? ` p. ${item.page}` : ""}`,
+      };
+    },
+  );
+
+  tool(
+    "snip_to_clipboard",
+    {
+      title: "Copy snip to clipboard",
+      description: "Puts a staged snip PNG on the system clipboard so the user (or another app) can paste it. Omit id for the latest snip.",
+      permission: "read",
+      readOnly: true,
+      input: { id: z.string().optional() },
+    },
+    async ({ id }) => {
+      const { clipboard, nativeImage } = require("electron");
+      const stage = needSnips();
+      const item = id ? stage.get(id) : (() => {
+        const latest = stage.latest();
+        if (!latest) throw new ToolError("No staged snip yet.", "not_found");
+        return stage.get(latest.id);
+      })();
+      const image = nativeImage.createFromBuffer(item.data);
+      if (image.isEmpty()) throw new ToolError("That snip couldn't be read as an image.", "invalid");
+      clipboard.writeImage(image);
+      return { result: text({ ok: true, id: item.id, name: item.name }), summary: `copied snip ${item.id} to clipboard` };
+    },
   );
 
   tool(
@@ -153,6 +245,25 @@ function registerTools(server, ctx) {
       readOnly: true,
     },
     async (_a, c) => text(await ctx.files.describeRoots(c)),
+  );
+
+  tool(
+    "list_scripts",
+    {
+      title: "Allow-listed Kula scripts",
+      description:
+        "Inventory of safe Kula repo scripts: files under scripts/ and selected package.json npm scripts, with a suggested run command. Read-only discovery — MCP does not execute these (run_script is not available). Use when the user asks how to test, sync vendored libs, or rebuild the app.",
+      permission: "read",
+      readOnly: true,
+      input: {
+        query: z.string().optional().describe("Filter by id, name, or description (case-insensitive substring)."),
+        kind: z.enum(["all", "npm", "node"]).optional().describe("Default all: npm = package.json allow-list only; node = scripts/ files only."),
+      },
+    },
+    async ({ query, kind }) => {
+      if (!ctx.appRoot) throw new ToolError("Script inventory is not configured for this server.", "internal");
+      return text(listScripts({ appRoot: ctx.appRoot, query, kind: kind || "all" }));
+    },
   );
 
   tool(
@@ -170,25 +281,68 @@ function registerTools(server, ctx) {
     {
       title: "Read PDF text",
       description:
-        'The text of a PDF\'s pages, with each page\'s size in points. Pass `pages` (e.g. "30-65" or "1-3, 7") to read just part of a long deck; don\'t read the whole PDF to get a few pages. Long results come back in parts: call again from `nextPage`.',
+        'The text of a PDF\'s pages, with each page\'s size in points. Pass `pages` (e.g. "30-65" or "1-3, 7") to read just part of a long deck; don\'t read the whole PDF to get a few pages. Long results come back in parts: call again from `nextPage`. `ocr` defaults to auto: a page with almost no text layer is filled from the shared OCR cache, and a miss is sent to the background hub. force prefers cache text; off is the text layer only.',
       permission: "read",
       readOnly: true,
-      input: { path: pdfArg, pages: z.string().optional().describe('Page range like "30-65" or "1-3, 7". Use this instead of reading the whole PDF. Leave out for all pages.'), maxChars: z.number().int().min(1000).max(200000).optional() },
+      input: {
+        path: pdfArg,
+        pages: z.string().optional().describe('Page range like "30-65" or "1-3, 7". Use this instead of reading the whole PDF. Leave out for all pages.'),
+        maxChars: z.number().int().min(1000).max(200000).optional(),
+        ocr: z.enum(["auto", "force", "off"]).optional().describe('auto (default): cache text when the text layer is thin. force: prefer cache text. off: text layer only.'),
+      },
     },
-    async ({ path: p, pages, maxChars }, c) => {
+    async ({ path: p, pages, maxChars, ocr }, c) => {
       const abs = await pdfTarget(c, p);
-      const res = await rendererCall("pdf.text", { path: abs, pages: pages || "", maxChars });
+      const res = await rendererCall("pdf.text", { path: abs, pages: pages || "", maxChars, ocr: ocr || "auto" });
       return { result: text(res), summary: `read ${res.name}${pages ? ` p. ${pages}` : ""}` };
     },
   );
 
   tool(
     "pdf_search",
-    { title: "Search a PDF", description: "Find words in a PDF (ignores case and accents). Returns pages with a snippet around each match.", permission: "read", readOnly: true, input: { query: z.string(), path: pdfArg, limit: z.number().int().min(1).max(100).optional() } },
-    async ({ query, path: p, limit }, c) => {
-      const abs = await pdfTarget(c, p);
-      return text(await rendererCall("pdf.search", { path: abs, query, limit }));
+    {
+      title: "Search a PDF",
+      description: "Find words in a PDF (ignores case and accents), including shared-cache OCR when a page's own text is thin. Returns pages with a snippet around each match. `ocr: off` searches the text layer only.",
+      permission: "read",
+      readOnly: true,
+      input: {
+        query: z.string(),
+        path: pdfArg,
+        limit: z.number().int().min(1).max(100).optional(),
+        ocr: z.enum(["auto", "force", "off"]).optional().describe("auto (default) includes cache OCR on thin pages. off searches the text layer only."),
+      },
     },
+    async ({ query, path: p, limit, ocr }, c) => {
+      const abs = await pdfTarget(c, p);
+      return text(await rendererCall("pdf.search", { path: abs, query, limit, ocr: ocr || "auto" }));
+    },
+  );
+
+  tool(
+    "search_pdfs",
+    {
+      title: "Search PDFs",
+      description:
+        "Find words in every reachable PDF. Thin text layers are filled from the shared OCR cache (ocr auto). Returns path, deck folder, page and a snippet per match. Use pdf_search for one file; use this across a folder or vault. Kula must be running.",
+      permission: "read",
+      readOnly: true,
+      input: {
+        query: z.string().min(1),
+        folder: folderArg,
+        limit: z.number().int().min(1).max(50).optional().describe("Most matches total (default 30)."),
+        perPdf: z.number().int().min(1).max(20).optional().describe("Matches kept per PDF (default 5)."),
+        ocr: z.enum(["auto", "force", "off"]).optional().describe("auto (default) includes cache OCR on thin pages. off searches text layers only."),
+      },
+    },
+    async ({ query, folder, limit, perPdf, ocr }, c) =>
+      text(
+        await ctx.files.searchPdfs(query, c, {
+          folder,
+          limit,
+          perPdf,
+          searchPdf: (abs, q, lim) => rendererCall("pdf.search", { path: abs, query: q, limit: lim, ocr: ocr || "auto" }),
+        }),
+      ),
   );
 
   tool(
@@ -240,12 +394,14 @@ function registerTools(server, ctx) {
 
   // ---------- annotating ----------
 
+  const MEANING_COLORS = { know: "#22c55e", skip: "#9ca3af", tension: "#f59e0b", confusable: "#a855f7" };
+
   tool(
     "pdf_highlight",
     {
       title: "Highlight text",
       description:
-        "Highlight a passage by quoting its exact words (copy them from pdf_read_text). If the words appear more than once you'll be asked which; pass page/occurrence or all. Optional comment adds a note beside it. Opens the PDF in the editor if needed.",
+        "Highlight a passage by quoting its exact words (copy them from pdf_read_text). Optional meaning (know|skip|tension|confusable) sets a study color and is stored on the mark. Optional comment adds a sticky note. Opens the PDF if needed.",
       permission: "annotate",
       input: {
         quote: z.string().min(1),
@@ -253,15 +409,67 @@ function registerTools(server, ctx) {
         page: z.number().int().min(1).optional(),
         occurrence: z.number().int().min(1).optional().describe("Which match on that page (1 = first)."),
         all: z.boolean().optional(),
-        color: z.string().optional().describe("yellow, green, blue, pink, orange, red, purple, or #rrggbb."),
+        color: z.string().optional().describe("yellow, green, blue, pink, orange, red, purple, or #rrggbb. Overridden by meaning when set."),
+        meaning: z.enum(["know", "skip", "tension", "confusable"]).optional().describe("Study tag; picks a color if color is omitted."),
         style: z.enum(["highlight", "underline", "strikeout", "squiggly"]).optional(),
         comment: z.string().optional(),
       },
     },
     async (args, c) => {
       const abs = await pdfTarget(c, args.path);
-      const res = await rendererCall("pdf.highlight", { ...args, path: abs, actor: c.name });
+      const meaning = args.meaning && MEANING_COLORS[args.meaning] ? args.meaning : "";
+      const color = args.color || (meaning ? MEANING_COLORS[meaning] : "");
+      const res = await rendererCall("pdf.highlight", { ...args, path: abs, color, meaning, actor: c.name });
+      await journalPdf(c, "pdf_highlight", abs, res, `highlighted on p. ${res.pages.join(", ")}`, { ids: res.ids, pages: res.pages, meaning: meaning || undefined });
       return { result: text(res), summary: `highlighted on p. ${res.pages.join(", ")}` };
+    },
+  );
+
+  tool(
+    "pdf_coverage",
+    {
+      title: "PDF coverage gaps",
+      description:
+        "Pages in a PDF that have no highlight/markup and no note wikilink to that page — the lost-information list. Use after studying a deck.",
+      permission: "read",
+      readOnly: true,
+      input: { path: pdfArg },
+    },
+    async ({ path: p }, c) => {
+      const abs = await pdfTarget(c, p);
+      const [ann, meta] = await Promise.all([
+        rendererCall("pdf.annotations", { path: abs, page: 0 }),
+        rendererCall("pdf.text", { path: abs, pages: "1", maxChars: 8 }),
+      ]);
+      const pages = Number(meta?.pageCount) || 0;
+      const marked = new Set();
+      for (const a of ann.annotations || []) {
+        const pg = Number(a.page) || 0;
+        if (pg) marked.add(pg);
+      }
+      const links = await ctx.files.notesLinkingToPdf(abs, c, { limit: 200 });
+      const linkedNotes = links.notes || [];
+      const linked = new Set();
+      for (const n of linkedNotes) for (const pg of n.pages || []) if (pg) linked.add(Number(pg));
+      const uncovered = [];
+      let highlightedPages = 0;
+      let linkedPages = 0;
+      for (let i = 1; i <= pages; i += 1) {
+        const hasMark = marked.has(i);
+        const hasNote = linked.has(i);
+        if (hasMark) highlightedPages += 1;
+        if (hasNote) linkedPages += 1;
+        if (!hasMark && !hasNote) uncovered.push(i);
+      }
+      return text({
+        path: abs,
+        pageCount: pages,
+        highlightedPages,
+        linkedPages,
+        uncoveredCount: uncovered.length,
+        uncovered,
+        truncated: linkedNotes.length >= 200,
+      });
     },
   );
 
@@ -276,6 +484,7 @@ function registerTools(server, ctx) {
     async (args, c) => {
       const abs = await pdfTarget(c, args.path);
       const res = await rendererCall("pdf.note", { ...args, path: abs, actor: c.name });
+      await journalPdf(c, "pdf_add_note", abs, res, `added a note on p. ${res.page}`, { id: res.id, page: res.page });
       return { result: text(res), summary: `added a note on p. ${res.page}` };
     },
   );
@@ -291,6 +500,7 @@ function registerTools(server, ctx) {
     async (args, c) => {
       const abs = await pdfTarget(c, args.path);
       const res = await rendererCall("pdf.textBox", { ...args, path: abs, actor: c.name });
+      await journalPdf(c, "pdf_add_text", abs, res, `added text on p. ${res.page}`, { id: res.id, page: res.page });
       return { result: text(res), summary: `added text on p. ${res.page}` };
     },
   );
@@ -316,6 +526,7 @@ function registerTools(server, ctx) {
     async (args, c) => {
       const abs = await pdfTarget(c, args.path);
       const res = await rendererCall("pdf.shape", { ...args, path: abs, actor: c.name });
+      await journalPdf(c, "pdf_add_shape", abs, res, `drew a ${args.shape} on p. ${res.page}`, { id: res.id, page: res.page });
       return { result: text(res), summary: `drew a ${args.shape} on p. ${res.page}` };
     },
   );
@@ -331,6 +542,7 @@ function registerTools(server, ctx) {
     async (args, c) => {
       const abs = await pdfTarget(c, args.path);
       const res = await rendererCall("pdf.update", { ...args, path: abs, actor: c.name });
+      await journalPdf(c, "pdf_update_annotation", abs, res, `edited an annotation`, { id: args.id });
       return { result: text(res), summary: "edited an annotation" };
     },
   );
@@ -341,6 +553,7 @@ function registerTools(server, ctx) {
     async (args, c) => {
       const abs = await pdfTarget(c, args.path);
       const res = await rendererCall("pdf.remove", { ...args, path: abs, actor: c.name });
+      await journalPdf(c, "pdf_remove_annotation", abs, res, `removed an annotation`, { id: args.id });
       return { result: text(res), summary: "removed an annotation" };
     },
   );
@@ -355,8 +568,6 @@ function registerTools(server, ctx) {
   );
 
   // ---------- notes ----------
-
-  const folderArg = z.string().optional().describe("Only look inside this folder (full path or relative to a list_folders folder). Leave out for everything reachable.");
 
   tool(
     "md_list",
@@ -405,6 +616,55 @@ function registerTools(server, ctx) {
   );
 
   tool(
+    "vault_check",
+    {
+      title: "Check vault links",
+      description:
+        "Scan reachable notes for broken wikilinks and bad heading or block-id targets (missing file, missing heading, missing ^id). Returns counts and a list of problems. Orphans and ledger checks are not included yet.",
+      permission: "read",
+      readOnly: true,
+      input: { folder: folderArg, limit: z.number().int().min(1).max(200).optional().describe("Most broken links to return (default 100).") },
+    },
+    async ({ folder, limit }, c) => text(await ctx.files.vaultCheck(c, { folder, limit })),
+  );
+
+  tool(
+    "md_links",
+    {
+      title: "Links in a note",
+      description: "Every wikilink and Markdown link in one note, with whether it resolves (file, heading, block id, or external URL).",
+      permission: "read",
+      readOnly: true,
+      input: { path: noteArg() },
+    },
+    async ({ path: p }, c) => text(await ctx.files.mdLinks(p, c)),
+  );
+
+  tool(
+    "md_backlinks",
+    {
+      title: "Backlinks",
+      description: "Notes that link to a note or PDF (by path or by file name like \"Cortisol\").",
+      permission: "read",
+      readOnly: true,
+      input: { target: z.string().min(1).describe("Full path or note/PDF file name (without .md)."), folder: folderArg, limit: z.number().int().min(1).max(200).optional() },
+    },
+    async ({ target, folder, limit }, c) => text(await ctx.files.mdBacklinks(target, c, { folder, limit })),
+  );
+
+  tool(
+    "md_broken_links",
+    {
+      title: "Broken links",
+      description: "Unreachable wikilinks and bad heading/block targets across reachable notes (same checks as vault_check, without the summary).",
+      permission: "read",
+      readOnly: true,
+      input: { folder: folderArg, limit: z.number().int().min(1).max(200).optional() },
+    },
+    async ({ folder, limit }, c) => text(await ctx.files.mdBrokenLinks(c, { folder, limit })),
+  );
+
+  tool(
     "md_outline",
     {
       title: "A note's outline",
@@ -423,29 +683,200 @@ function registerTools(server, ctx) {
     "md_read",
     {
       title: "Read notes",
-      description: "A note's text, or several notes at once (paths, up to 20). If the user has unsaved edits in the editor, you get those. Each note comes with mtimeMs: pass it as expectMtime when you edit.",
+      description:
+        "A note's text, or several notes at once (paths, up to 20). Optional heading or block (^id) returns only that section with lineStart/lineEnd (single path only). If the user has unsaved edits in the editor, you get those. Each note comes with mtimeMs: pass it as expectMtime when you edit.",
       permission: "read",
       readOnly: true,
-      input: { path: noteArg().optional(), paths: z.array(z.string()).max(20).optional().describe("Several notes in one call; each failing path gets its own error.") },
+      input: {
+        path: noteArg().optional(),
+        paths: z.array(z.string()).max(20).optional().describe("Several notes in one call; each failing path gets its own error."),
+        heading: z.string().optional().describe("Return only this heading's section (with or without #s)."),
+        block: z.string().optional().describe("Return only the line with this ^block id."),
+        occurrence: z.number().int().min(1).optional().describe("Which duplicate heading (1 = first)."),
+      },
     },
-    async ({ path: p, paths }, c) => {
+    async ({ path: p, paths, heading, block, occurrence }, c) => {
       if (paths?.length) {
+        if (heading || block) throw new ToolError("heading and block work only with a single path, not paths.");
         const res = await ctx.files.mdReadMany(p ? [p, ...paths] : paths, c);
         return { result: text(res), summary: `read ${res.notes.length} notes` };
       }
       if (!p) throw new ToolError("Give a path (or paths).");
-      const res = await ctx.files.mdRead(p, c);
+      const res = await ctx.files.mdRead(p, c, { heading, block, occurrence });
+      const bit = heading ? ` § ${heading}` : block ? ` ^${String(block).replace(/^\^/, "")}` : "";
+      return { result: text(res), summary: `read ${path.basename(res.path)}${bit}` };
+    },
+  );
+
+  tool(
+    "md_get_frontmatter",
+    {
+      title: "Note frontmatter",
+      description: "Parsed YAML-ish frontmatter as JSON plus all tags on the note (frontmatter tags: and inline #tags).",
+      permission: "read",
+      readOnly: true,
+      input: { path: noteArg() },
+    },
+    async ({ path: p }, c) => {
+      const res = await ctx.files.mdGetFrontmatter(p, c);
+      return { result: text(res), summary: `frontmatter ${path.basename(res.path)}` };
+    },
+  );
+
+  tool(
+    "list_tags",
+    {
+      title: "Vault tags",
+      description: "Tag counts from frontmatter tags: and inline #tags across reachable notes (code fences skipped).",
+      permission: "read",
+      readOnly: true,
+      input: { folder: folderArg },
+    },
+    async ({ folder }, c) => text(await ctx.files.listTags(c, { folder })),
+  );
+
+  tool(
+    "md_notes_by_tag",
+    {
+      title: "Notes by tag",
+      description: "Notes that carry a tag (frontmatter or inline). Tag may be with or without #; subtags match prefix.",
+      permission: "read",
+      readOnly: true,
+      input: {
+        tag: z.string().min(1).describe("Tag name, e.g. pharmacology or type/topic."),
+        folder: folderArg,
+        limit: z.number().int().min(1).max(200).optional(),
+      },
+    },
+    async ({ tag, folder, limit }, c) => text(await ctx.files.mdNotesByTag(tag, c, { folder, limit })),
+  );
+
+  tool(
+    "md_read_attachment",
+    {
+      title: "Read an image attachment",
+      description:
+        "Returns a png/jpeg/webp/gif as an MCP image (cap 8 MB). Give path, or fromNote + name (wikilink/embed file name). Resolves Obsidian attachment folders.",
+      permission: "read",
+      readOnly: true,
+      input: {
+        path: z.string().optional().describe("Full or vault-relative path to the image."),
+        fromNote: noteArg("the note the image belongs to").optional(),
+        name: z.string().optional().describe('File or wikilink name, e.g. "fig.png" or "![[fig.png]]".'),
+      },
+    },
+    async ({ path: filePath, fromNote, name }, c) => {
+      const res = await ctx.files.mdReadAttachment(c, { path: filePath, fromNote, name });
+      return {
+        result: {
+          content: [
+            { type: "image", data: b64(res.data), mimeType: res.mime },
+            { type: "text", text: JSON.stringify({ path: res.path, mime: res.mime, bytes: res.bytes }, null, 2) },
+          ],
+        },
+        summary: `read image ${path.basename(res.path)}`,
+      };
+    },
+  );
+
+  tool(
+    "get_open_todos",
+    {
+      title: "Open tasks",
+      description: "Unchecked task lines (- [ ] / * [ ]) in reachable notes, with path, line number and text.",
+      permission: "read",
+      readOnly: true,
+      input: { folder: folderArg, limit: z.number().int().min(1).max(500).optional() },
+    },
+    async ({ folder, limit }, c) => text(await ctx.files.getOpenTodos(c, { folder, limit })),
+  );
+
+  tool(
+    "append_daily_note",
+    {
+      title: "Append to today's daily note",
+      description:
+        "Find or create today's daily note using .obsidian/daily-notes.json when present (format + folder), else Daily notes/YYYY-MM-DD.md under the vault. Appends Markdown; journaled like md_append.",
+      permission: "write",
+      input: { text: z.string().min(1), folder: folderArg },
+    },
+    async ({ text: body, folder }, c) => noteChanged(c, await ctx.files.appendDailyNote(body, c, { folder }), "appended to daily"),
+  );
+
+  tool(
+    "file_read",
+    {
+      title: "Read a text file",
+      description:
+        "Read a non-Markdown text file under the allowed folders: .json, .yaml, .yml, .toml, .csv, .txt, .canvas, .xml, and similar. Binary files and .md notes are refused (use md_read for notes). Cap 2 MB.",
+      permission: "read",
+      readOnly: true,
+      input: { path: fileArg("the file") },
+    },
+    async ({ path: p }, c) => {
+      const res = await ctx.files.fileRead(p, c);
       return { result: text(res), summary: `read ${path.basename(res.path)}` };
     },
   );
 
+  tool(
+    "json_get",
+    {
+      title: "Read part of a JSON file",
+      description:
+        'Read one value from a .json file without returning the whole document. `query` is a dot path (e.g. "settings.theme") or JSON Pointer (e.g. "/items/0/name"). Empty query returns the root. Large values come back truncated in `text` with `truncated: true`.',
+      permission: "read",
+      readOnly: true,
+      input: {
+        path: fileArg("the .json file"),
+        query: z.string().optional().describe('Dot path or JSON Pointer. Leave out for the root object.'),
+        maxChars: z.number().int().min(500).max(200000).optional().describe("Max characters in the returned text (default 32000)."),
+      },
+    },
+    async ({ path: p, query, maxChars }, c) => {
+      const res = await ctx.files.jsonGet(p, c, { path: query, maxChars });
+      return { result: text(res), summary: `json ${path.basename(res.path)} ${res.query}` };
+    },
+  );
+
+  /** Who made a change, for .versions and the journal: the connection's name and id. */
+  const actorOf = (c) => c.engine || (c.id ? `${c.name || "agent"} (${c.id})` : c.name || "agent");
+
+  const dryRunArg = z.boolean().optional().describe("true: change nothing, return a diff and a pending batchId; apply it with md_apply.");
+
   function noteChanged(c, res, verb, extra = {}) {
-    if (!res.changed) return { result: text({ path: res.path, changed: false, mtimeMs: res.mtimeMs, ...extra }), summary: `left ${path.basename(res.path)} unchanged` };
     const name = path.basename(res.path);
+    if (res.dryRun) {
+      return {
+        result: text({ path: res.path, dryRun: true, changed: res.changed, created: res.created, batchId: res.batchId, diff: res.diff, mtimeMs: res.mtimeMs, ...extra, next: res.changed ? "Nothing was written. Call md_apply with this batchId to apply it." : "No change." }),
+        summary: res.changed ? `previewed ${verb} ${name}` : `left ${name} unchanged`,
+      };
+    }
+    if (!res.changed) return { result: text({ path: res.path, changed: false, mtimeMs: res.mtimeMs, ...extra }), summary: `left ${name} unchanged` };
     ctx.notify({ type: "note-changed", actor: c.name, message: `${verb} ${name}`, backupId: res.backupId, path: res.path });
     return {
-      result: text({ path: res.path, created: res.created, changed: true, mtimeMs: res.mtimeMs, ...extra }),
+      result: text({ path: res.path, created: res.created, changed: true, mtimeMs: res.mtimeMs, batchId: res.batchId, ...extra }),
       summary: `${verb} ${name}`,
+      undo: { kind: "note", backupId: res.backupId },
+    };
+  }
+
+  /** Result of a batch (md_batch, or md_apply of a pending one): one toast and one Undo for all of it. */
+  function batchChanged(c, res, verb) {
+    const names = res.notes.filter((n) => n.changed).map((n) => path.basename(n.path));
+    if (res.dryRun) {
+      const notes = res.notes.map((n) => ({ path: n.path, created: n.created, changed: n.changed, diff: n.diff }));
+      return {
+        result: text({ dryRun: true, changed: res.changed, batchId: res.batchId, notes, next: res.changed ? "Nothing was written. Call md_apply with this batchId to apply it." : "No change." }),
+        summary: res.changed ? `previewed ${verb} ${names.length} note(s)` : "left notes unchanged",
+      };
+    }
+    if (!res.changed) return { result: text({ batchId: res.batchId, changed: false }), summary: "left notes unchanged" };
+    const message = `${verb} ${names.length === 1 ? names[0] : `${names.length} notes`}`;
+    ctx.notify({ type: "note-changed", actor: c.name, message, backupId: res.backupId, path: res.notes.find((n) => n.changed)?.path || "" });
+    return {
+      result: text({ batchId: res.batchId, changed: true, notes: res.notes.map((n) => ({ path: n.path, created: n.created, changed: n.changed, mtimeMs: n.mtimeMs })), ...(res.edits ? { edits: res.edits } : {}) }),
+      summary: message,
       undo: { kind: "note", backupId: res.backupId },
     };
   }
@@ -456,10 +887,10 @@ function registerTools(server, ctx) {
       title: "Write a note",
       description: "Create a note, or replace a note's whole text. The old version is backed up first. Prefer md_replace_section, md_edit or md_append for changes to existing notes. Returns the full path and new mtimeMs.",
       permission: "write",
-      input: { path: noteArg("the note (ending in .md)"), content: z.string(), expectMtime: versionArg },
+      input: { path: noteArg("the note (ending in .md)"), content: z.string(), expectMtime: versionArg, dryRun: dryRunArg },
     },
-    async ({ path: p, content, expectMtime }, c) => {
-      const res = await ctx.files.mdWrite(p, content, c, { expectMtime });
+    async ({ path: p, content, expectMtime, dryRun }, c) => {
+      const res = await ctx.files.mdWrite(p, content, c, { expectMtime, dryRun, actor: actorOf(c) });
       return noteChanged(c, res, res.created ? "created" : "rewrote");
     },
   );
@@ -470,10 +901,10 @@ function registerTools(server, ctx) {
       title: "Edit a note",
       description: "Replace exact text in a note (copy `find` from md_read). Fails with [no_match] if the text isn't there or [ambiguous] if it appears more than once (unless all: true). Returns the full path and new mtimeMs.",
       permission: "write",
-      input: { path: noteArg(), find: z.string().min(1), replace: z.string(), all: z.boolean().optional(), expectMtime: versionArg },
+      input: { path: noteArg(), find: z.string().min(1), replace: z.string(), all: z.boolean().optional(), expectMtime: versionArg, dryRun: dryRunArg },
     },
-    async ({ path: p, find, replace, all, expectMtime }, c) => {
-      const res = await ctx.files.mdEdit(p, find, replace, c, { all, expectMtime });
+    async ({ path: p, find, replace, all, expectMtime, dryRun }, c) => {
+      const res = await ctx.files.mdEdit(p, find, replace, c, { all, expectMtime, dryRun, actor: actorOf(c) });
       return noteChanged(c, res, "edited", { replaced: res.replaced });
     },
   );
@@ -491,9 +922,10 @@ function registerTools(server, ctx) {
         text: z.string().describe("The new section body (Markdown). Empty clears the section."),
         occurrence: z.number().int().min(1).optional().describe("Which one, if the same heading appears more than once (1 = first)."),
         expectMtime: versionArg,
+        dryRun: dryRunArg,
       },
     },
-    async ({ path: p, heading, text: body, occurrence, expectMtime }, c) => noteChanged(c, await ctx.files.mdReplaceSection(p, heading, body, c, { occurrence, expectMtime }), "replaced a section in"),
+    async ({ path: p, heading, text: body, occurrence, expectMtime, dryRun }, c) => noteChanged(c, await ctx.files.mdReplaceSection(p, heading, body, c, { occurrence, expectMtime, dryRun, actor: actorOf(c) }), "replaced a section in"),
   );
 
   tool(
@@ -502,9 +934,104 @@ function registerTools(server, ctx) {
       title: "Add to a note",
       description: "Add Markdown at the end of a note, at the start (after frontmatter), or at the end of a heading's section. Creates the note if it doesn't exist (unless a heading is given). Returns the full path and new mtimeMs.",
       permission: "write",
-      input: { path: noteArg(), text: z.string().min(1), heading: z.string().optional().describe("Add at the end of this heading's section."), atStart: z.boolean().optional(), expectMtime: versionArg },
+      input: { path: noteArg(), text: z.string().min(1), heading: z.string().optional().describe("Add at the end of this heading's section."), atStart: z.boolean().optional(), expectMtime: versionArg, dryRun: dryRunArg },
     },
-    async ({ path: p, text: body, heading, atStart, expectMtime }, c) => noteChanged(c, await ctx.files.mdAppend(p, body, c, { heading, atStart, expectMtime }), "added to"),
+    async ({ path: p, text: body, heading, atStart, expectMtime, dryRun }, c) => noteChanged(c, await ctx.files.mdAppend(p, body, c, { heading, atStart, expectMtime, dryRun, actor: actorOf(c) }), "added to"),
+  );
+
+  const batchEdit = z.object({
+    op: z.enum(["write", "edit", "append", "replace_section"]),
+    path: noteArg(),
+    content: z.string().optional().describe("write: the whole note."),
+    find: z.string().optional().describe("edit: exact text to replace."),
+    replace: z.string().optional().describe("edit: the new text."),
+    all: z.boolean().optional().describe("edit: replace every match."),
+    text: z.string().optional().describe("append / replace_section: the Markdown to add, or the new section body."),
+    heading: z.string().optional().describe("append: add at the end of this section. replace_section: which section."),
+    atStart: z.boolean().optional().describe("append: at the start, after frontmatter."),
+    occurrence: z.number().int().min(1).optional(),
+    expectMtime: versionArg,
+  });
+
+  tool(
+    "md_batch",
+    {
+      title: "Several note edits at once",
+      description:
+        "Several note edits (write / edit / append / replace_section, in one or more notes) as one change with one batchId: all or nothing, one Undo. Up to 80 edits. For rewriting many whole notes prefer md_write_many. dryRun: true → diffs + batchId; md_apply writes.",
+      permission: "write",
+      input: { edits: z.array(batchEdit).min(1).max(80), dryRun: dryRunArg },
+    },
+    async ({ edits, dryRun }, c) => batchChanged(c, await ctx.files.mdBatch(edits, c, { dryRun, actor: actorOf(c) }), "changed"),
+  );
+
+  tool(
+    "md_write_many",
+    {
+      title: "Rewrite many notes at once",
+      description:
+        "Replace the full text of many notes in one batch (up to 80). Use for study rewrites when you already have the content — much faster than N× md_write. dryRun: true first when unsure; then md_apply. Prefer md_batch for small patches.",
+      permission: "write",
+      input: {
+        notes: z
+          .array(
+            z.object({
+              path: noteArg(),
+              content: z.string().describe("Full new Markdown body."),
+              expectMtime: versionArg,
+            }),
+          )
+          .min(1)
+          .max(80),
+        dryRun: dryRunArg,
+      },
+    },
+    async ({ notes, dryRun }, c) => batchChanged(c, await ctx.files.mdWriteMany(notes, c, { dryRun, actor: actorOf(c) }), "rewrote"),
+  );
+
+  tool(
+    "journal_list",
+    {
+      title: "AI change journal",
+      description: "Recent lines from the vault .journal (MCP/Agent applies on this device). Filter with since (ISO time) or pathContains.",
+      permission: "read",
+      readOnly: true,
+      input: {
+        folder: folderArg,
+        since: z.string().optional().describe("ISO timestamp; only entries at or after this time."),
+        pathContains: z.string().optional(),
+        limit: z.number().int().min(1).max(500).optional(),
+      },
+    },
+    async ({ folder, since, pathContains, limit }, c) => text(await ctx.files.journalList(c, { folder, since, pathContains, limit })),
+  );
+
+  tool(
+    "changes_since",
+    {
+      title: "Changes since a time",
+      description: "Same as journal_list with since required — what MCP/Agent changed after that moment.",
+      permission: "read",
+      readOnly: true,
+      input: {
+        since: z.string().min(1).describe("ISO timestamp."),
+        folder: folderArg,
+        pathContains: z.string().optional(),
+        limit: z.number().int().min(1).max(500).optional(),
+      },
+    },
+    async ({ since, folder, pathContains, limit }, c) => text(await ctx.files.journalList(c, { folder, since, pathContains, limit })),
+  );
+
+  tool(
+    "md_apply",
+    {
+      title: "Apply a previewed change",
+      description: "Write a change you previewed with dryRun: true (pass its batchId). Refuses with [stale] if a note changed since the preview, and [not_found] if the preview expired (after 15 minutes) or was already applied.",
+      permission: "write",
+      input: { batchId: z.string().min(1) },
+    },
+    async ({ batchId }, c) => batchChanged(c, await ctx.files.applyPending(batchId, c, { actor: actorOf(c) }), "applied a change to"),
   );
 
   tool(
@@ -606,7 +1133,7 @@ function registerTools(server, ctx) {
       }
       let res;
       try {
-        res = await ctx.files.updateNote(noteAbs, (doc) => insertMarkdown(doc, block, args.heading ? { at: "afterHeading", heading: args.heading } : "end"), { create: true });
+        res = await ctx.files.updateNote(noteAbs, (doc) => insertMarkdown(doc, block, args.heading ? { at: "afterHeading", heading: args.heading } : "end"), { create: true, actor: actorOf(c), tool: "pdf_image_to_note", conn: c });
       } catch (error) {
         await ctx.files.setAside(att.path).catch(() => {});
         throw error;
