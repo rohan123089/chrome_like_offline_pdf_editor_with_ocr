@@ -25,7 +25,7 @@ import { addInvisibleOcrText } from "./core/searchablePdf.js";
 import { createNoteSurfaces } from "./noteSurfaces.js";
 import { createFindBar } from "./find/findBar.js";
 import { createPdfFind } from "./find/pdfFind.js";
-import { createDocTabs } from "./docTabs.js";
+import { createDocTabs, tabKey } from "./docTabs.js";
 import { initTopBar, flashStatus } from "./topBar.js";
 import { initEditBar, placeNearBar } from "./editBar.js";
 import { printPages, renderPagesForPrint } from "./core/printPdf.js";
@@ -107,6 +107,7 @@ import {
   movedPath,
   retargetRecentPaths,
   forgetRecentPath,
+  recentFingerprintForClosedTab,
 } from "./core/recentPdfs.js";
 import { openPhoneDrawSession, closePhoneDrawSession, getImageDataUrl, copyPhoneDrawUrl } from "./phoneCompanion.js";
 import { wireOcrButtons, renderPageToCanvas, recognizeCanvas } from "./ocr.js";
@@ -450,7 +451,69 @@ const docTabs = createDocTabs({
   openNote: (tab) => openNoteTab(tab),
   closeNote: () => noteSurfaces.closeDoc(),
   isCovered: () => state.libraryVisible,
+  onClosed: (tab) => rememberClosedTab(tab),
+  listHomeRecent: () => listRecentPdfs(),
+  openHomeRecent: (item) => {
+    openRecentPdf(item).catch((error) => handleError(error, "Could not reopen recent PDF."));
+  },
 });
+
+/** Closed tabs land in the same Recents list Home uses (`chromeLikePdf.recentPdfs`). */
+function rememberClosedTab(tab) {
+  if (!tab || tab.kind === "note") return;
+  if (!tab.docId && !tab.sourcePath && !tab.fileHandleKey) return;
+  const recent = listRecentPdfs();
+  const fingerprint = recentFingerprintForClosedTab(tab, recent);
+  if (!fingerprint) return;
+  const match = recent.find(
+    (item) =>
+      item.fingerprint === fingerprint ||
+      (tab.docId && (item.docId === tab.docId || item.fingerprint === tab.docId)) ||
+      (tab.sourcePath && item.sourcePath && samePath(item.sourcePath, tab.sourcePath)) ||
+      (tab.fileHandleKey && item.fileHandleKey === tab.fileHandleKey),
+  );
+  upsertRecentPdf({
+    fingerprint,
+    docId: tab.docId || match?.docId || "",
+    sourcePath: tab.sourcePath || match?.sourcePath || "",
+    fileHandleKey: tab.fileHandleKey || match?.fileHandleKey || "",
+    pdfName: tab.name || match?.pdfName || "Untitled.pdf",
+  });
+  if ($("recentTab")?.classList.contains("active")) renderRecentSidebarList();
+  homeBrowser?.render?.();
+}
+
+/** Focus an already-open tab instead of reloading it. Returns true when handled. */
+async function focusExistingTab(info) {
+  const key = tabKey(info || {});
+  if (!key) return false;
+  const tab = docTabs.findByKey(key);
+  if (!tab) return false;
+  hideDriveLibraryView();
+  showSidebarTab("thumbs");
+  if (tab.id === docTabs.shownId) {
+    status(`${tab.name} is already open.`);
+    return true;
+  }
+  // Wait out a short busy window so callers do not fall through into a duplicate open.
+  for (let i = 0; i < 12 && docTabs.busy; i += 1) {
+    if (docTabs.openingId === tab.id) {
+      status(`${tab.name} is already open.`);
+      return true;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  if (docTabs.busy) {
+    if (docTabs.openingId === tab.id) {
+      status(`${tab.name} is already open.`);
+      return true;
+    }
+    return false;
+  }
+  const ok = await docTabs.activate(tab.id);
+  if (ok) status(`${tab.name} is already open.`);
+  return ok;
+}
 /** Browser notes opened from a file handle have no path; each handle gets a stable tab id. */
 const noteHandleIds = new WeakMap();
 let nextNoteHandleId = 1;
@@ -6404,6 +6467,12 @@ function showHomePreviewOnFirstPage(url) {
 
 async function openHomeFile(root, file, { page = 0, query = "" } = {}) {
   const target = await getOpenTarget(root, file.rel);
+  if (target.kind === "electron" && target.absPath) {
+    if (await focusExistingTab({ sourcePath: target.absPath })) {
+      if (page || query) revealSearchHit(page, query);
+      return;
+    }
+  }
   if (target.kind === "electron") {
     await openDocumentFromElectronRead(target.read, target.absPath);
   } else {
@@ -7138,7 +7207,7 @@ async function openFromDiskLocation({ sourcePath = "", fileHandleKey = "", inter
       if (readPerm !== "granted") return { opened: false, needsClick: true, handle, name: handle.name };
     }
     const file = await handle.getFile();
-    await openPdfFromFile(file, "", { fileHandle: handle, sourcePath: "", rotation });
+    await openPdfFromFile(file, "", { fileHandle: handle, sourcePath: "", fileHandleKey, rotation });
     if (perm !== "granted") {
       state.fileHandleWritable = false;
       renderSaveStatus({ status: "unlinked", message: `Click to re-enable saving to ${handle.name}.` });
@@ -7160,6 +7229,15 @@ async function locateMissingFile(item) {
 
 async function openRecentPdf(item) {
   if (!item?.fingerprint) return;
+  if (
+    await focusExistingTab({
+      sourcePath: item.sourcePath || "",
+      fileHandleKey: item.fileHandleKey || "",
+      docId: item.docId || item.fingerprint || "",
+    })
+  ) {
+    return;
+  }
   if (item.fingerprint === state.pdfFingerprint && state.pdfDoc) {
     status(`${item.pdfName} is already open.`);
     hideDriveLibraryView();
@@ -8532,11 +8610,11 @@ async function exportForSigning() {
   }
 }
 
-async function openPdfFromFile(file, password = "", { fileHandle = null, sourcePath = "", rotation = 0 } = {}) {
+async function openPdfFromFile(file, password = "", { fileHandle = null, sourcePath = "", fileHandleKey = "", rotation = 0 } = {}) {
   setDebugStage("openPdfFromFile:entry");
   const arrayBuffer = await file.arrayBuffer();
   setDebugStage(`openPdfFromFile:bytes:${arrayBuffer?.byteLength || 0}`);
-  await openPdfFromArrayBuffer(file.name, arrayBuffer, password, { fileHandle, sourcePath, rotation });
+  await openPdfFromArrayBuffer(file.name, arrayBuffer, password, { fileHandle, sourcePath, fileHandleKey, rotation });
 }
 
 function isHtmlFile(fileOrName) {
@@ -8573,6 +8651,10 @@ async function openPdfPathAt(pdfPath, page = 0) {
   }
   try {
     noteSurfaces.closeDoc();
+    if (await focusExistingTab({ sourcePath: pdfPath })) {
+      if (page && state.pdfDoc && page <= state.pdfDoc.numPages) scrollToPage(page, true);
+      return;
+    }
     if (!(state.pdfDoc && samePath(pdfPath, state.pdfSourcePath))) {
       const read = await window.electronAPI.readPdfFile(pdfPath);
       await openDocumentFromElectronRead(read, pdfPath);
@@ -8681,7 +8763,7 @@ async function openPdfFromArrayBuffer(
   fileName,
   arrayBuffer,
   password = "",
-  { fileHandle = null, sourcePath = "", fileMtime = 0, fileSize = 0, readOnly = false, docIdHint = "", reload = false, fitMode = "", rotation = 0 } = {},
+  { fileHandle = null, sourcePath = "", fileHandleKey = "", fileMtime = 0, fileSize = 0, readOnly = false, docIdHint = "", reload = false, fitMode = "", rotation = 0 } = {},
 ) {
   const landView = reload ? null : nextOpenView;
   nextOpenView = null;
@@ -8692,16 +8774,40 @@ async function openPdfFromArrayBuffer(
     await exitBoardMode({ clearSession: false });
   }
   if (!reload) noteSurfaces.closeDoc();
-  if (!reload && sourcePath && state.pdfDoc && samePath(sourcePath, state.pdfSourcePath)) {
-    hideDriveLibraryView();
-    status(`${state.pdfName} is already open.`);
-    return;
+  if (!reload) {
+    const openKey = tabKey({ sourcePath, fileHandleKey, docId: docIdHint || "" });
+    const existing = openKey ? docTabs.findByKey(openKey) : null;
+    if (sourcePath && state.pdfDoc && samePath(sourcePath, state.pdfSourcePath)) {
+      hideDriveLibraryView();
+      status(`${state.pdfName} is already open.`);
+      return;
+    }
+    if (!sourcePath && fileHandleKey && state.pdfDoc && fileHandleKey === state.fileHandleKey) {
+      hideDriveLibraryView();
+      status(`${state.pdfName} is already open.`);
+      return;
+    }
+    // activate→openTab for this tab: continue into the open (do not re-enter focusExistingTab).
+    if (existing && docTabs.openingId === existing.id) {
+      /* fall through */
+    } else if (existing) {
+      // Second open of a file already in a tab: focus it; never open a duplicate if focus fails.
+      if (await focusExistingTab({ sourcePath, fileHandleKey, docId: docIdHint || "" })) return;
+      hideDriveLibraryView();
+      status(`${existing.name} is already open.`);
+      return;
+    }
   }
   const openTimer = perfTimer("open");
   perfOpenStarted(perfClassifyVisiblePages);
+  const leavingKey = !reload && currentTabInfo() ? tabKey(currentTabInfo()) : "";
+  const leavingDirty = Boolean(currentTabInfo()?.dirty);
   if (!reload) await docTabs.noteLeaving();
   // The current document's edits land in its own file before anything is replaced.
-  if (!reload) await flushDocumentSave();
+  let leftFlush = null;
+  if (!reload) leftFlush = await flushDocumentSave();
+  if (leavingKey && leftFlush && leftFlush.ok !== false) docTabs.setTabDirty(leavingKey, false);
+  else if (leavingKey && leavingDirty && leftFlush && leftFlush.ok === false) docTabs.setTabDirty(leavingKey, true);
   openTimer.lap("flushPrevious");
   const gen = ++openGeneration;
   const stale = () => gen !== openGeneration;
@@ -8882,7 +8988,10 @@ async function openDocTab(tab) {
       const res = await openFromDiskLocation({ sourcePath: tab.sourcePath, fileHandleKey: tab.fileHandleKey, interactive: true });
       if (res.missing) return res;
     } else if (tab.handle) {
-      await openPdfFromFile(await tab.handle.getFile(), "", { fileHandle: tab.handle });
+      await openPdfFromFile(await tab.handle.getFile(), "", {
+        fileHandle: tab.handle,
+        fileHandleKey: tab.fileHandleKey || "",
+      });
     } else if (tab.bytes) {
       await openPdfFromArrayBuffer(tab.name, toArrayBuffer(tab.bytes).slice(0), "", { docIdHint: tab.docId });
     }

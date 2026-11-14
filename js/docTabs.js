@@ -6,9 +6,16 @@
  * Switching saves the current file first (openPdfFromArrayBuffer flushes), then opens the other.
  * Markdown / text notes get tabs too (`kind: "note"`). A note shows over the loaded PDF without
  * unloading it, so "loaded PDF" (activeId) and "shown note" (noteId) are tracked separately.
+ *
+ * When the strip is full, unpinned inactive tabs collapse into a Recent menu (pinned never
+ * collapse). Closed tabs notify `onClosed` so the host can land them in the shared Recents list.
  */
 
 const STORE_KEY = "pdfEditor.tabs";
+/** Approximate tab chip width for overflow planning (matches CSS max/typical). */
+const TAB_SLOT_PX = 148;
+/** Width reserved for the Recent overflow control when needed. */
+const RECENT_BTN_PX = 78;
 
 export function tabKey({ sourcePath = "", fileHandleKey = "", docId = "" } = {}) {
   if (sourcePath) return `path:${String(sourcePath).replace(/\//g, "\\").toLowerCase()}`;
@@ -33,6 +40,45 @@ export function neighbourAfterClose(tabs, index) {
   return tabs[index + 1] || tabs[index - 1] || null;
 }
 
+/**
+ * Which tabs stay on the strip vs collapse into Recent. Overflow only when count exceeds
+ * maxSlots; pinned and the shown tab never collapse.
+ * @param {Array<{ id: string, pinned?: boolean }>} tabs
+ * @param {{ shownId?: string|null, maxSlots?: number }} opts
+ */
+export function planStripTabs(tabs, { shownId = null, maxSlots = Infinity } = {}) {
+  const list = Array.isArray(tabs) ? tabs : [];
+  if (!list.length) return { visible: [], overflow: [] };
+  const slots = Number.isFinite(maxSlots) ? Math.max(1, Math.floor(maxSlots)) : list.length;
+  if (list.length <= slots) return { visible: list.slice(), overflow: [] };
+
+  const must = new Set();
+  for (const t of list) {
+    if (t?.pinned) must.add(t.id);
+  }
+  if (shownId) must.add(shownId);
+
+  const mustTabs = list.filter((t) => must.has(t.id));
+  const optional = list.filter((t) => !must.has(t.id));
+  const room = Math.max(0, slots - mustTabs.length);
+  const keptOptional = optional.slice(0, room);
+  const overflow = optional.slice(room);
+  const visIds = new Set([...mustTabs, ...keptOptional].map((t) => t.id));
+  return {
+    visible: list.filter((t) => visIds.has(t.id)),
+    overflow,
+  };
+}
+
+/** How many tab chips fit in the bar (leaving room for a Recent button when overflowing). */
+export function maxSlotsForWidth(widthPx, tabCount, { tabPx = TAB_SLOT_PX, recentPx = RECENT_BTN_PX } = {}) {
+  const w = Math.max(0, Number(widthPx) || 0);
+  if (tabCount <= 0) return 0;
+  const allFit = Math.floor(w / tabPx);
+  if (tabCount <= allFit) return tabCount;
+  return Math.max(1, Math.floor(Math.max(0, w - recentPx) / tabPx));
+}
+
 let nextId = 1;
 
 function makeTab(info) {
@@ -49,6 +95,9 @@ function makeTab(info) {
     view: null,
     /** The pages in view when it was left (`captureView`), shown at once when it comes back. */
     snapshot: null,
+    pinned: Boolean(info.pinned),
+    dirty: Boolean(info.dirty),
+    lastActiveAt: Number(info.lastActiveAt) || 0,
   };
 }
 
@@ -73,6 +122,9 @@ const SNAPSHOT_TABS = 3;
  *   openNote?: (tab) => Promise<{ opened: boolean }>,
  *   closeNote?: () => Promise<boolean>,
  *   isCovered?: () => boolean,
+ *   onClosed?: (tab: object) => void,
+ *   listHomeRecent?: () => Array<{ fingerprint?: string, docId?: string, sourcePath?: string, fileHandleKey?: string, pdfName?: string }>,
+ *   openHomeRecent?: (item: object) => void,
  * }} deps
  */
 export function createDocTabs(deps) {
@@ -81,6 +133,9 @@ export function createDocTabs(deps) {
   const storage = deps.storage || globalThis.localStorage;
   const onChange = deps.onChange || (() => {});
   const captureView = deps.captureView || (() => null);
+  const onClosed = deps.onClosed || (() => {});
+  const listHomeRecent = deps.listHomeRecent || (() => []);
+  const openHomeRecent = deps.openHomeRecent || (() => {});
   let tabs = [];
   let activeId = null;
   /** A note is on screen (over the loaded PDF, or Home); noteId is its tab, null if it has none. */
@@ -91,8 +146,11 @@ export function createDocTabs(deps) {
   let busy = false;
   let snapshotSeq = 0;
   let hoverTimer = 0;
+  let menuEl = null;
+  let resizeObserver = null;
 
   const byId = (id) => tabs.find((t) => t.id === id) || null;
+  const byKey = (key) => (key ? tabs.find((t) => t.key === key) || null : null);
   const active = () => byId(activeId);
   /** The tab whose document is on screen. */
   const shownId = () => (noteOpen ? noteId : current() ? activeId : null);
@@ -102,7 +160,14 @@ export function createDocTabs(deps) {
     try {
       const saved = tabs
         .filter((t) => t.sourcePath || t.fileHandleKey)
-        .map(({ kind, key, name, sourcePath, fileHandleKey }) => ({ kind, key, name, sourcePath, fileHandleKey }));
+        .map(({ kind, key, name, sourcePath, fileHandleKey, pinned }) => ({
+          kind,
+          key,
+          name,
+          sourcePath,
+          fileHandleKey,
+          pinned: Boolean(pinned),
+        }));
       storage?.setItem(STORE_KEY, JSON.stringify({ tabs: saved, activeKey: shown()?.key || "" }));
     } catch {
       /* private mode / quota */
@@ -118,44 +183,164 @@ export function createDocTabs(deps) {
     }
   }
 
+  function hideRecentMenu() {
+    menuEl?.remove();
+    menuEl = null;
+  }
+
+  function tabIsDirty(tab, cur, onScreen) {
+    if (tab.id === onScreen) return Boolean(cur?.dirty);
+    return Boolean(tab.dirty);
+  }
+
+  function buildTabEl(tab, { isActive, dirty }) {
+    const el = document.createElement("div");
+    el.className = `docTab${isActive ? " active" : ""}${tab.pinned ? " pinned" : ""}`;
+    el.dataset.tabId = tab.id;
+    el.setAttribute("role", "tab");
+    el.setAttribute("aria-selected", isActive ? "true" : "false");
+    el.tabIndex = isActive ? 0 : -1;
+    el.title = tab.sourcePath || (tab.fileHandleKey ? tab.name : `${tab.name} (not linked to a file)`);
+    const name = document.createElement("span");
+    name.className = "docTabName";
+    name.textContent = tab.name;
+    const dot = document.createElement("span");
+    dot.className = "docTabDot";
+    dot.title = "Unsaved changes";
+    dot.hidden = !dirty;
+    const close = document.createElement("span");
+    close.className = "docTabClose";
+    close.dataset.tabClose = tab.id;
+    close.setAttribute("role", "button");
+    close.setAttribute("aria-label", `Close ${tab.name}`);
+    close.title = "Close tab (Ctrl+W)";
+    close.innerHTML =
+      '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>';
+    el.append(name, dot, close);
+    return el;
+  }
+
+  function openRecentMenu(anchor, overflowTabs) {
+    hideRecentMenu();
+    const menu = document.createElement("div");
+    menu.className = "tabRecentMenu";
+    menu.setAttribute("role", "menu");
+    menuEl = menu;
+
+    const addHead = (text) => {
+      const h = document.createElement("div");
+      h.className = "tabRecentHead";
+      h.textContent = text;
+      menu.append(h);
+    };
+    const addRow = (label, { title = "", onClick, danger = false } = {}) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `tabRecentItem${danger ? " danger" : ""}`;
+      btn.setAttribute("role", "menuitem");
+      btn.textContent = label;
+      if (title) btn.title = title;
+      btn.addEventListener("click", () => {
+        hideRecentMenu();
+        onClick?.();
+      });
+      menu.append(btn);
+    };
+
+    if (overflowTabs.length) {
+      addHead("Open (overflow)");
+      for (const tab of overflowTabs) {
+        addRow(tab.name, {
+          title: tab.sourcePath || tab.name,
+          onClick: () => activate(tab.id),
+        });
+      }
+    }
+
+    const openKeys = new Set(tabs.map((t) => t.key).filter(Boolean));
+    const openPaths = new Set(tabs.map((t) => String(t.sourcePath || "").replace(/\//g, "\\").toLowerCase()).filter(Boolean));
+    const home = (listHomeRecent() || []).filter((item) => {
+      if (!item) return false;
+      const key = tabKey({
+        sourcePath: item.sourcePath || "",
+        fileHandleKey: item.fileHandleKey || "",
+        docId: item.docId || item.fingerprint || "",
+      });
+      if (key && openKeys.has(key)) return false;
+      const p = String(item.sourcePath || "").replace(/\//g, "\\").toLowerCase();
+      if (p && openPaths.has(p)) return false;
+      return Boolean(item.pdfName || item.sourcePath);
+    }).slice(0, 12);
+
+    if (home.length) {
+      addHead("Home Recent");
+      for (const item of home) {
+        addRow(item.pdfName || item.sourcePath || "PDF", {
+          title: item.sourcePath || item.pdfName || "",
+          onClick: () => openHomeRecent(item),
+        });
+      }
+    }
+
+    if (!overflowTabs.length && !home.length) {
+      addHead("Nothing in Recent yet");
+    }
+
+    document.body.append(menu);
+    const r = anchor.getBoundingClientRect();
+    const mw = Math.min(320, Math.max(200, menu.offsetWidth || 220));
+    let left = r.left;
+    let top = r.bottom + 4;
+    if (left + mw > window.innerWidth - 8) left = Math.max(8, window.innerWidth - mw - 8);
+    if (top + menu.offsetHeight > window.innerHeight - 8) top = Math.max(8, r.top - menu.offsetHeight - 4);
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+  }
+
   function render() {
     const cur = current();
     const onScreen = deps.isCovered?.() ? null : shownId();
     const showBar = tabs.length >= 2 || (tabs.length === 1 && !onScreen);
     bar.hidden = !showBar;
     if (!showBar) {
+      hideRecentMenu();
       bar.replaceChildren();
       onChange();
       return;
     }
+
+    const width = bar.clientWidth || bar.parentElement?.clientWidth || 0;
+    const slots = maxSlotsForWidth(width || tabs.length * TAB_SLOT_PX, tabs.length);
+    const { visible, overflow } = planStripTabs(tabs, { shownId: onScreen, maxSlots: slots });
+
     const frag = document.createDocumentFragment();
-    for (const tab of tabs) {
-      const isActive = tab.id === onScreen;
-      const el = document.createElement("div");
-      el.className = `docTab${isActive ? " active" : ""}`;
-      el.dataset.tabId = tab.id;
-      el.setAttribute("role", "tab");
-      el.setAttribute("aria-selected", isActive ? "true" : "false");
-      el.tabIndex = isActive ? 0 : -1;
-      el.title = tab.sourcePath || (tab.fileHandleKey ? tab.name : `${tab.name} (not linked to a file)`);
-      const name = document.createElement("span");
-      name.className = "docTabName";
-      name.textContent = tab.name;
-      const dot = document.createElement("span");
-      dot.className = "docTabDot";
-      dot.title = "Unsaved changes";
-      dot.hidden = !(tab.id === activeId && cur?.dirty);
-      const close = document.createElement("span");
-      close.className = "docTabClose";
-      close.dataset.tabClose = tab.id;
-      close.setAttribute("role", "button");
-      close.setAttribute("aria-label", `Close ${tab.name}`);
-      close.title = "Close tab (Ctrl+W)";
-      close.innerHTML =
-        '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>';
-      el.append(name, dot, close);
-      frag.append(el);
+    for (const tab of visible) {
+      frag.append(
+        buildTabEl(tab, {
+          isActive: tab.id === onScreen,
+          dirty: tabIsDirty(tab, cur, onScreen),
+        }),
+      );
     }
+
+    // Recent control only when the strip is full (overflow). Menu also lists Home Recent.
+    if (overflow.length) {
+      const recentBtn = document.createElement("button");
+      recentBtn.type = "button";
+      recentBtn.className = "tabRecentBtn";
+      recentBtn.id = "tabRecentBtn";
+      recentBtn.setAttribute("aria-haspopup", "menu");
+      recentBtn.setAttribute("aria-expanded", menuEl ? "true" : "false");
+      recentBtn.title = `${overflow.length} more open · also Home Recent`;
+      recentBtn.textContent = `Recent (${overflow.length})`;
+      recentBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        if (menuEl) hideRecentMenu();
+        else openRecentMenu(recentBtn, overflow);
+      });
+      frag.append(recentBtn);
+    }
+
     bar.replaceChildren(frag);
     bar.querySelector(".docTab.active")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     onChange();
@@ -169,6 +354,8 @@ export function createDocTabs(deps) {
     const tab = active()?.key === key ? active() : tabs.find((t) => t.key === key);
     if (!tab) return;
     tab.view = { page: cur.page, zoom: cur.zoom, fitMode: cur.fitMode };
+    tab.dirty = Boolean(cur.dirty);
+    tab.lastActiveAt = Date.now();
     try {
       tab.snapshot = captureView() || null;
     } catch {
@@ -207,6 +394,8 @@ export function createDocTabs(deps) {
       fileHandleKey: info.fileHandleKey || "",
       docId: info.docId || tab.docId,
       handle: info.handle || null,
+      dirty: Boolean(info.dirty ?? current()?.dirty),
+      lastActiveAt: Date.now(),
     });
     if (info.sourcePath || info.fileHandleKey) tab.bytes = null;
     activeId = tab.id;
@@ -241,6 +430,7 @@ export function createDocTabs(deps) {
       sourcePath: info.sourcePath || "",
       docId: info.docId || "",
       handle: info.handle || null,
+      lastActiveAt: Date.now(),
     });
     noteId = tab.id;
     persist();
@@ -252,7 +442,7 @@ export function createDocTabs(deps) {
     const tab = byId(noteId);
     noteOpen = false;
     noteId = null;
-    if (dismissed && tab) remove(tab);
+    if (dismissed && tab) remove(tab, { notify: true });
     render();
   }
 
@@ -291,7 +481,7 @@ export function createDocTabs(deps) {
       const res = await openTab(tab);
       if (res?.opened) return true;
       if (res?.missing) {
-        if (confirmFn(`${tab.name} isn't at ${tab.sourcePath} anymore. Remove its tab?`)) remove(tab);
+        if (confirmFn(`${tab.name} isn't at ${tab.sourcePath} anymore. Remove its tab?`)) remove(tab, { notify: true });
       } else {
         status(`Couldn't open ${tab.name}.`);
       }
@@ -306,11 +496,18 @@ export function createDocTabs(deps) {
     }
   }
 
-  function remove(tab) {
+  function remove(tab, { notify = false } = {}) {
     tabs = tabs.filter((t) => t !== tab);
     if (activeId === tab.id) activeId = null;
     if (noteId === tab.id) noteId = null;
     persist();
+    if (notify) {
+      try {
+        onClosed(tab);
+      } catch (error) {
+        console.warn("Tabs: onClosed failed", error);
+      }
+    }
   }
 
   async function close(id = shownId()) {
@@ -321,7 +518,7 @@ export function createDocTabs(deps) {
       const index = tabs.indexOf(tab);
       const next = isShown ? neighbourAfterClose(tabs, index) : null;
       if (isShown && !(await deps.closeNote?.())) return false;
-      remove(tab);
+      remove(tab, { notify: true });
       if (isShown && next) await activate(next.id);
       render();
       return true;
@@ -340,7 +537,7 @@ export function createDocTabs(deps) {
     }
     const index = tabs.indexOf(tab);
     const next = isActive ? neighbourAfterClose(tabs, index) : null;
-    remove(tab);
+    remove(tab, { notify: true });
     if (isActive) {
       // The note on screen stays; only the PDF under it goes.
       if (noteOpen) {
@@ -368,8 +565,33 @@ export function createDocTabs(deps) {
 
   /** The loaded PDF's unsaved state changed: only its dot is touched, no redraw. */
   function setDirty(dirty) {
-    const dot = activeId && current() ? bar.querySelector(`.docTab[data-tab-id="${activeId}"] .docTabDot`) : null;
+    const tab = activeId && current() ? byId(activeId) : null;
+    if (tab) tab.dirty = Boolean(dirty);
+    const dot = tab ? bar.querySelector(`.docTab[data-tab-id="${activeId}"] .docTabDot`) : null;
     if (dot) dot.hidden = !dirty;
+  }
+
+  /** After a flush on leave: clear dirty on that tab when the save landed. */
+  function setTabDirty(key, dirty) {
+    const tab = byKey(key);
+    if (!tab) return;
+    tab.dirty = Boolean(dirty);
+    const dot = bar.querySelector(`.docTab[data-tab-id="${tab.id}"] .docTabDot`);
+    if (dot) dot.hidden = !tab.dirty;
+  }
+
+  function setPinned(id, pinned) {
+    const tab = byId(id);
+    if (!tab) return;
+    tab.pinned = Boolean(pinned);
+    persist();
+    render();
+  }
+
+  function togglePinned(id) {
+    const tab = byId(id);
+    if (!tab) return;
+    setPinned(id, !tab.pinned);
   }
 
   /** The active document now lives in another file (Save As): its tab follows it. */
@@ -412,14 +634,22 @@ export function createDocTabs(deps) {
   function pathsDeleted(isGone) {
     const hits = inactiveUnder((p) => (isGone(p) ? p : null));
     if (!hits.length) return;
-    tabs = tabs.filter((t) => !hits.some(([hit]) => hit === t));
+    const removed = hits.map(([t]) => t);
+    tabs = tabs.filter((t) => !removed.includes(t));
+    for (const tab of removed) {
+      try {
+        onClosed(tab);
+      } catch {
+        /* ignore */
+      }
+    }
     persist();
     render();
   }
 
   /** Tabs from the last run that are still on disk come back as inactive tabs. */
   function restore() {
-    const saved = readSaved().map((s) => makeTab({ ...s, key: tabKey(s) }));
+    const saved = readSaved().map((s) => makeTab({ ...s, key: tabKey(s), pinned: Boolean(s.pinned) }));
     if (!saved.length) return;
     tabs = mergeTabs(tabs, saved);
     persist();
@@ -435,6 +665,40 @@ export function createDocTabs(deps) {
     }
     const el = event.target.closest(".docTab");
     if (el) activate(el.dataset.tabId);
+  });
+  bar.addEventListener("contextmenu", (event) => {
+    const el = event.target.closest(".docTab");
+    if (!el) return;
+    event.preventDefault();
+    const tab = byId(el.dataset.tabId);
+    if (!tab) return;
+    hideRecentMenu();
+    const menu = document.createElement("div");
+    menu.className = "tabRecentMenu";
+    menu.setAttribute("role", "menu");
+    menuEl = menu;
+    const pin = document.createElement("button");
+    pin.type = "button";
+    pin.className = "tabRecentItem";
+    pin.setAttribute("role", "menuitem");
+    pin.textContent = tab.pinned ? "Unpin tab" : "Pin tab";
+    pin.addEventListener("click", () => {
+      hideRecentMenu();
+      togglePinned(tab.id);
+    });
+    const closeItem = document.createElement("button");
+    closeItem.type = "button";
+    closeItem.className = "tabRecentItem";
+    closeItem.setAttribute("role", "menuitem");
+    closeItem.textContent = "Close tab";
+    closeItem.addEventListener("click", () => {
+      hideRecentMenu();
+      close(tab.id);
+    });
+    menu.append(pin, closeItem);
+    document.body.append(menu);
+    menu.style.left = `${Math.min(event.clientX, window.innerWidth - 180)}px`;
+    menu.style.top = `${Math.min(event.clientY, window.innerHeight - 80)}px`;
   });
   // A pointer resting on another tab: start reading its file, so the click opens it sooner.
   bar.addEventListener("pointerover", (event) => {
@@ -462,6 +726,24 @@ export function createDocTabs(deps) {
     }
   });
 
+  document.addEventListener("pointerdown", (event) => {
+    if (!menuEl) return;
+    if (menuEl.contains(event.target) || event.target.closest?.("#tabRecentBtn") || event.target.closest?.(".docTab")) return;
+    hideRecentMenu();
+  });
+  window.addEventListener("blur", hideRecentMenu);
+  window.addEventListener("resize", () => {
+    hideRecentMenu();
+    if (!bar.hidden) render();
+  });
+
+  if (typeof ResizeObserver !== "undefined") {
+    resizeObserver = new ResizeObserver(() => {
+      if (!bar.hidden) render();
+    });
+    resizeObserver.observe(bar);
+  }
+
   return {
     noteLeaving,
     noteOpened,
@@ -472,10 +754,14 @@ export function createDocTabs(deps) {
     cycle,
     restore,
     setDirty,
+    setTabDirty,
+    setPinned,
+    togglePinned,
     retarget,
     pathsMoved,
     pathsDeleted,
     refresh: render,
+    findByKey: byKey,
     list: () => tabs.map((t) => ({ ...t, active: t.id === shownId() })),
     get(id) {
       return byId(id);
@@ -490,6 +776,14 @@ export function createDocTabs(deps) {
     /** The tab on screen: the shown note's, else the loaded PDF's. */
     get shownId() {
       return shownId();
+    },
+    /** True while activate/openNote is in flight (blocks a second activate). */
+    get busy() {
+      return busy;
+    },
+    /** Tab id currently being opened via activate (null when idle). */
+    get openingId() {
+      return pendingId || pendingNoteId;
     },
   };
 }
