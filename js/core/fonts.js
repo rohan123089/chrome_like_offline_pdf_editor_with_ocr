@@ -418,10 +418,11 @@ function formatFromName(fileName) {
 }
 
 /**
- * Normalize folder entries into { name, data?|url?|file? }.
+ * Normalize folder entries into { name, data?|url?|file?|path? }.
  * Accepts File objects, path strings (with a reader), or plain descriptors.
+ * Prefers a full `path` when the descriptor has one.
  * @param {Iterable<any>} files
- * @returns {{ name: string, file?: File, data?: ArrayBuffer|Uint8Array|Blob, url?: string }[]}
+ * @returns {{ name: string, file?: File, data?: ArrayBuffer|Uint8Array|Blob, url?: string, path?: string, id?: string, family?: string, weight?: number|string, variable?: boolean }[]}
  */
 export function normalizeFontFolderEntries(files) {
   const out = [];
@@ -435,19 +436,51 @@ export function normalizeFontFolderEntries(files) {
     }
     if (typeof item === "string") {
       if (!isFontFileName(item)) continue;
-      out.push({ name: item.replace(/^.*[\\/]/, ""), url: item });
+      out.push({
+        name: item.replace(/^.*[\\/]/, ""),
+        path: item,
+        url: item,
+      });
       continue;
     }
-    const name = item.name || item.fileName || item.path || "";
+    const fullPath = item.path || null;
+    const name = item.name || item.fileName || fullPath || "";
     if (!isFontFileName(name)) continue;
     out.push({
       name: String(name).replace(/^.*[\\/]/, ""),
+      path: fullPath ? String(fullPath) : undefined,
       file: item.file,
       data: item.data || item.buffer || item.bytes,
       url: item.url || item.href,
+      id: item.id,
+      family: item.family,
+      weight: item.weight,
+      variable: item.variable,
     });
   }
   return out;
+}
+
+function entryMergeKey(entry) {
+  return String(entry?.name || "").toLowerCase();
+}
+
+/**
+ * Resolve a filesystem path for opts.readFile. Prefer full path when present.
+ * @param {any} raw
+ * @returns {string|null}
+ */
+function pathForReadFile(raw) {
+  if (typeof File !== "undefined" && raw instanceof File) return null;
+  if (typeof raw === "string") return raw;
+  if (!raw || typeof raw !== "object") return null;
+  if (raw.path) return String(raw.path);
+  // Descriptor that is path-only (no in-memory payload / File)
+  if (!raw.file && !raw.data && !raw.buffer && !raw.bytes && !raw.url && !raw.href) {
+    const candidate = raw.name || raw.fileName;
+    if (candidate && /[\\/]/.test(String(candidate))) return String(candidate);
+  }
+  return null;
 }
 
 async function bytesFromEntry(entry) {
@@ -489,8 +522,8 @@ export async function registerCustomFont(entry, opts = {}) {
   }
   const id = entry.id || customIdFromFileName(name);
   const family = entry.family || familyNameFromFileName(name);
-  const weight = entry.weight ?? "100 900";
-  const variable = entry.variable ?? typeof weight === "string";
+  const weight = entry.weight !== undefined && entry.weight !== null ? entry.weight : 400;
+  const variable = entry.variable !== undefined && entry.variable !== null ? Boolean(entry.variable) : false;
   const registerFace = opts.registerFace !== false;
   const doc = opts.document !== undefined ? opts.document : typeof document !== "undefined" ? document : null;
 
@@ -570,36 +603,70 @@ export async function loadCustomFontFolder(files, opts = {}) {
   const loaded = [];
   const skipped = [];
   const errors = [];
+  const fileList = [...(files || [])];
 
-  let entries = normalizeFontFolderEntries(files);
+  // Start from File / descriptor normalization, then MERGE path reads (do not replace).
+  const byKey = new Map();
+  for (const entry of normalizeFontFolderEntries(fileList)) {
+    byKey.set(entryMergeKey(entry), entry);
+  }
+
   if (opts.readFile) {
-    const enriched = [];
-    for (const raw of files || []) {
-      const path = typeof raw === "string" ? raw : raw?.path || raw?.name;
-      if (!path || !isFontFileName(path)) {
-        if (path) skipped.push(String(path));
+    for (const raw of fileList) {
+      const fullPath = pathForReadFile(raw);
+      if (!fullPath) continue;
+      if (!isFontFileName(fullPath)) {
+        skipped.push(String(fullPath));
         continue;
       }
+      const base = String(fullPath).replace(/^.*[\\/]/, "");
       try {
-        const data = await opts.readFile(path);
-        enriched.push({ name: String(path).replace(/^.*[\\/]/, ""), data });
+        const data = await opts.readFile(fullPath);
+        const prev = byKey.get(base.toLowerCase()) || {};
+        byKey.set(base.toLowerCase(), {
+          ...prev,
+          name: base,
+          path: fullPath,
+          data,
+        });
       } catch (err) {
-        errors.push({ name: String(path), message: err?.message || String(err) });
+        errors.push({ name: String(fullPath), message: err?.message || String(err) });
       }
     }
-    if (enriched.length) entries = enriched;
   }
+
+  const entries = [...byKey.values()];
+  const claimedIds = new Set([
+    ...BUNDLED_FONTS.map((f) => f.id),
+    ...customFonts.keys(),
+  ]);
 
   for (const entry of entries) {
     if (!isFontFileName(entry.name)) {
       skipped.push(entry.name);
       continue;
     }
+    let id = entry.id || customIdFromFileName(entry.name);
+    if (claimedIds.has(id)) {
+      // Suffix instead of silently overwriting; report the collision.
+      let n = 2;
+      let candidate = `${id}-${n}`;
+      while (claimedIds.has(candidate)) {
+        n += 1;
+        candidate = `${id}-${n}`;
+      }
+      errors.push({
+        name: entry.path || entry.name,
+        message: `id collision: ${id} → ${candidate}`,
+      });
+      id = candidate;
+    }
     try {
-      const record = await registerCustomFont(entry, opts);
+      const record = await registerCustomFont({ ...entry, id }, opts);
+      claimedIds.add(record.id);
       loaded.push(record);
     } catch (err) {
-      errors.push({ name: entry.name, message: err?.message || String(err) });
+      errors.push({ name: entry.path || entry.name, message: err?.message || String(err) });
     }
   }
   return { loaded, skipped, errors };

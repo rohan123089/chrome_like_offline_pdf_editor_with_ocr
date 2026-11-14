@@ -133,6 +133,30 @@ await test("file-name helpers recognize fonts and build ids", () => {
   assertEq(norm[0].name, "keep.woff2");
 });
 
+await test("BUNDLED_FONTS ids and faces match fonts/manifest.json", () => {
+  const manifestPath = path.join(ROOT, "fonts", "manifest.json");
+  assert(fs.existsSync(manifestPath), "fonts/manifest.json missing");
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  assertEq(manifest.length, BUNDLED_FONTS.length, "manifest length vs BUNDLED_FONTS");
+  const byId = new Map(manifest.map((e) => [e.id, e]));
+  for (const font of BUNDLED_FONTS) {
+    const m = byId.get(font.id);
+    assert(m, `manifest missing id ${font.id}`);
+    assertEq(m.family, font.family, `${font.id} family`);
+    assertEq(Boolean(m.variable), Boolean(font.variable), `${font.id} variable`);
+    assertEq(m.group, font.group, `${font.id} group`);
+    const mFaces = (m.faces || []).map((f) => f.file).sort();
+    const rFaces = (font.faces || []).map((f) => f.file).sort();
+    assertEq(JSON.stringify(rFaces), JSON.stringify(mFaces), `${font.id} face files`);
+  }
+  for (const m of manifest) {
+    assert(
+      BUNDLED_FONTS.some((f) => f.id === m.id),
+      `registry missing manifest id ${m.id}`,
+    );
+  }
+});
+
 await test("custom folder loading registers fonts without touching bundled list", async () => {
   clearCustomFonts();
   const payload = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7]);
@@ -145,6 +169,8 @@ await test("custom folder loading registers fonts without touching bundled list"
   );
   assertEq(result.loaded.length, 1, "Lecture-Serif should load; md skipped by normalize");
   assertEq(result.loaded[0].id, "custom-lecture-serif");
+  assertEq(result.loaded[0].weight ?? result.loaded[0].faces[0].weight, 400);
+  assertEq(result.loaded[0].variable, false);
   assertEq(listCustomFonts().length, 1);
   assertEq(listBundledFonts().length, 18);
   assertEq(listFonts({ group: "custom" }).length, 1);
@@ -163,7 +189,72 @@ await test("custom folder loading registers fonts without touching bundled list"
   assertEq(listCustomFonts().length, 0);
 });
 
-await test("registerCustomFont overwrites same id", async () => {
+await test("readFile merges with File entries instead of replacing them", async () => {
+  clearCustomFonts();
+  const payload = new Uint8Array([1, 2, 3, 4]);
+  const FakeFile = class {
+    constructor(name, data) {
+      this.name = name;
+      this._data = data;
+    }
+    async arrayBuffer() {
+      return this._data.buffer.slice(
+        this._data.byteOffset,
+        this._data.byteOffset + this._data.byteLength,
+      );
+    }
+  };
+  // Without a real browser File, pass a descriptor with .file-like + a path for readFile.
+  const mixed = [
+    { name: "FromFile.woff2", data: payload },
+    "D:\\Fonts\\FromPath.ttf",
+  ];
+  const result = await loadCustomFontFolder(mixed, {
+    registerFace: false,
+    document: null,
+    readFile: async (p) => {
+      assert(/FromPath\.ttf$/i.test(p), `expected full path, got ${p}`);
+      return payload;
+    },
+  });
+  const ids = result.loaded.map((f) => f.id).sort();
+  assert(ids.includes("custom-fromfile"), `missing FromFile: ${ids}`);
+  assert(ids.includes("custom-frompath"), `missing FromPath: ${ids}`);
+  assertEq(result.loaded.length, 2);
+  void FakeFile;
+  clearCustomFonts();
+});
+
+await test("folder load suffixes colliding ids instead of silent overwrite", async () => {
+  clearCustomFonts();
+  const payload = new Uint8Array([9]);
+  const first = await loadCustomFontFolder([{ name: "Dup.woff2", data: payload }], {
+    registerFace: false,
+    document: null,
+  });
+  assertEq(first.loaded[0].id, "custom-dup");
+  const second = await loadCustomFontFolder(
+    [
+      { name: "Dup.woff2", data: payload, family: "Dup Two" },
+      { name: "lecture-serif.otf", data: payload }, // distinct file → distinct id
+    ],
+    { registerFace: false, document: null },
+  );
+  assert(
+    second.loaded.some((f) => f.id === "custom-dup-2"),
+    `expected custom-dup-2, got ${second.loaded.map((f) => f.id)}`,
+  );
+  assert(
+    second.errors.some((e) => /id collision: custom-dup → custom-dup-2/.test(e.message)),
+    "collision should be reported in errors",
+  );
+  assertEq(listCustomFonts().length, 3);
+  assertEq(getFont("custom-dup").family, "Dup"); // first kept
+  assertEq(getFont("custom-dup-2").family, "Dup Two");
+  clearCustomFonts();
+});
+
+await test("explicit registerCustomFont may overwrite same id", async () => {
   clearCustomFonts();
   await registerCustomFont(
     { name: "Dup.woff2", data: new Uint8Array([9]), family: "Dup One" },
@@ -175,6 +266,23 @@ await test("registerCustomFont overwrites same id", async () => {
   );
   assertEq(listCustomFonts().length, 1);
   assertEq(getFont("custom-dup").family, "Dup Two");
+  clearCustomFonts();
+});
+
+await test("custom defaults are weight 400 and not variable", async () => {
+  clearCustomFonts();
+  const entry = await registerCustomFont(
+    { name: "Plain.woff2", data: new Uint8Array([1]) },
+    { registerFace: false, document: null },
+  );
+  assertEq(entry.variable, false);
+  assertEq(entry.faces[0].weight, 400);
+  const ranged = await registerCustomFont(
+    { name: "Var.woff2", data: new Uint8Array([1]), weight: "200 800", variable: true },
+    { registerFace: false, document: null },
+  );
+  assertEq(ranged.variable, true);
+  assertEq(ranged.faces[0].weight, "200 800");
   clearCustomFonts();
 });
 

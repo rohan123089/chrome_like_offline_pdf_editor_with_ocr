@@ -1,10 +1,11 @@
 /* Minimal app-shell service worker. Does not cache user PDFs. */
-const CACHE_NAME = "pdf-editor-shell-v48";
+const CACHE_NAME = "pdf-editor-shell-v49";
 const SHELL_URLS = [
   "./",
   "./chrome_like_offline_pdf_editor.html",
   "./theme.css",
   "./note.css",
+  "./fonts.css",
   "./note.html",
   "./manifest.webmanifest",
   "./phone-draw.html",
@@ -62,6 +63,7 @@ const SHELL_URLS = [
   "./js/core/aiEngines/online.js",
   "./js/core/aiEngines/builtin.js",
   "./js/core/aiEngines/claude.js",
+  "./js/core/fonts.js",
   "./js/workers/aiWorker.js",
   "./js/aiPanel.js",
   "./js/agent/agentPanel.js",
@@ -215,6 +217,10 @@ function isShellRequest(url) {
     path.endsWith(".html") ||
     path.endsWith(".js") ||
     path.endsWith(".css") ||
+    path.endsWith(".woff2") ||
+    path.endsWith(".woff") ||
+    path.endsWith(".ttf") ||
+    path.endsWith(".otf") ||
     path.endsWith(".webmanifest") ||
     path.endsWith(".png") ||
     path.endsWith(".ico") ||
@@ -222,7 +228,8 @@ function isShellRequest(url) {
     path.endsWith("/") ||
     path.includes("/js/") ||
     path.includes("/libs/") ||
-    path.includes("/icons/")
+    path.includes("/icons/") ||
+    path.includes("/fonts/")
   );
 }
 

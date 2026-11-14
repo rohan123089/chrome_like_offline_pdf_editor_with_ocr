@@ -17,12 +17,13 @@ const FILES = [
   "note.html",
   "theme.css",
   "note.css",
+  "fonts.css",
   "manifest.webmanifest",
   "sw.js",
   ".nojekyll",
 ];
 
-const DIRS = ["js", "libs", "icons"];
+const DIRS = ["js", "libs", "icons", "fonts"];
 
 /** Root-level files the service worker precaches; a page that needs them offline needs them in www/ too. */
 function precachedRootFiles() {

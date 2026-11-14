@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Download OFL-licensed woff2 fonts + license files into fonts/.
 
+Rebundle: python scripts/bundle-ofl-fonts.py && python scripts/generate-fonts-css.py
+
 Primary sources:
   - Font binaries: fonts.gstatic.com via the official Google Fonts CSS API
     (User-Agent that requests woff2). OpenDyslexic via Fontsource npm CDN
