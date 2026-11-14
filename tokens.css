@@ -1,0 +1,125 @@
+/* Design tokens — D1 extract of the current look (no visual change). */
+/* Layer 1 raw palette lives only here; feature CSS uses semantic / component vars. */
+:root{
+  /* Current chrome palette (was theme.css) */
+  --color-bg:#f5ead8;--color-surface:#ebddc5;--color-text:#201e1d;--color-accent:#c67139;--color-accent-2:#7a8a5e;
+  --color-divider:color-mix(in srgb,#201e1d 16%,transparent);
+  --color-neutral-50:#fcfaf6;--color-neutral-100:#f9f4ed;--color-neutral-200:#eee7db;--color-neutral-300:#dcd3c4;--color-neutral-400:#c0b6a5;
+  --color-neutral-500:#a19786;--color-neutral-600:#82796a;--color-neutral-700:#645c50;--color-neutral-800:#474238;--color-neutral-900:#2e2b25;
+  --color-accent-100:#fff2eb;--color-accent-200:#ffe1d0;--color-accent-300:#ffc6a5;--color-accent-400:#f6a06b;
+  --color-accent-500:#d67f48;--color-accent-600:#b2622d;--color-accent-700:#8c491a;--color-accent-800:#643312;--color-accent-900:#402310;
+  --color-accent-2-100:#f0fae1;--color-accent-2-200:#e1eecc;--color-accent-2-300:#ccdbb2;--color-accent-2-500:#8fa073;--color-accent-2-600:#728157;
+  --font-heading:"Caprasimo",system-ui,sans-serif;--font-body:"Figtree",system-ui,sans-serif;--font-mono:ui-monospace,Consolas,"Cascadia Mono",monospace;
+  --font-ui:var(--font-body);--font-read:var(--font-body);
+  --radius-sm:8px;--radius-md:16px;--radius-lg:28px;
+  --r-sm:3px;--r-md:6px;--r-lg:10px;--r-pill:999px;
+  --s-1:4px;--s-2:8px;--s-3:12px;--s-4:16px;--s-5:24px;--s-6:32px;--s-7:48px;--s-8:64px;
+  --dur-fast:120ms;--dur-base:200ms;--dur-slow:320ms;
+  --ease-out:cubic-bezier(.2,.8,.2,1);--ease-in-out:cubic-bezier(.4,0,.2,1);
+  --shadow-sm:0 1px 2px color-mix(in srgb,#2e2b25 14%,transparent);
+  --shadow-md:0 3px 10px color-mix(in srgb,#2e2b25 16%,transparent);
+  --shadow-lg:0 12px 32px color-mix(in srgb,#2e2b25 22%,transparent);
+  /* Semantic aliases */
+  --bg:var(--color-bg);--panel:var(--color-neutral-100);--surface:var(--color-surface);--surface-2:var(--color-neutral-100);
+  --ink:var(--color-text);--muted:var(--color-neutral-600);--faint:var(--color-neutral-500);
+  --line:var(--color-divider);--line-strong:var(--color-neutral-300);
+  --border:var(--color-divider);--blue:var(--color-accent);--blue2:var(--color-accent-200);
+  --accent:var(--color-accent);--accent-ink:var(--color-bg);
+  --danger:#b42318;--ok:#2f6b3b;--warn:#d97706;
+  --note:#fff2c7;--note-dark:#4a3d12;--shadow:var(--shadow-lg);--side:280px;--viewer-flex:1fr;
+  /* Highlight defaults (fixed across themes later) */
+  --hl-yellow:#fde58a;--hl-green:#9fd49a;--hl-pink:#f9a8d4;--hl-blue:#7cb3ff;
+  /* D1 parity tokens for former raw hex in feature CSS */
+  --color-amber-400:#f5c542;
+  --color-amber-500:#d9a43a;
+  --color-amber-550:#d8912a;
+  --color-amber-callout:#c2951c;
+  --color-amber-ink:#7a6520;
+  --color-amber-orange:#f6a03c;
+  --color-black:#000000;
+  --color-blue-500:#3a78d4;
+  --color-blue-600:#2563eb;
+  --color-blue-callout:#4a7ab8;
+  --color-cream-50:#fffaf1;
+  --color-dark-surface:#3a362f;
+  --color-gray-500:#868e96;
+  --color-gray-666:#666666;
+  --color-gray-mid:#8a8a8a;
+  --color-green-500:#2f9e5b;
+  --color-green-600-alt:#3d8b5a;
+  --color-green-600:#16a34a;
+  --color-green-800:#2f6b45;
+  --color-green-900:#2f5a2b;
+  --color-green-callout:#3f9a4a;
+  --color-green-olive:#4f8a4a;
+  --color-ink-111827:#111827;
+  --color-ink-111:#111111;
+  --color-ink-141414:#141414;
+  --color-ink-1d1a17:#1d1a17;
+  --color-ink-2b2723:#2b2723;
+  --color-orange-200:#fed7aa;
+  --color-orange-50:#fff7ed;
+  --color-orange-600:#d9480f;
+  --color-orange-800:#9a3412;
+  --color-orange-brown:#b5631c;
+  --color-orange-callout:#d6772a;
+  --color-orange-wood:#c47a2f;
+  --color-proof-grammar:#2f6fdb;
+  --color-proof-spell-dark:#f07178;
+  --color-proof-spell:#d23b3b;
+  --color-purple-300:#c084fc;
+  --color-purple-500:#a855f7;
+  --color-purple-600:#8e4ec6;
+  --color-purple-callout:#8255b8;
+  --color-purple-soft:#b597e0;
+  --color-red-200:#fecaca;
+  --color-red-300:#fca5a5;
+  --color-red-500:#ef4444;
+  --color-red-50:#fef2f2;
+  --color-red-600:#dc2626;
+  --color-red-700-alt:#c62828;
+  --color-red-700:#b91c1c;
+  --color-red-brick:#c2413a;
+  --color-red-coral:#d0453b;
+  --color-red-deep:#c0392b;
+  --color-red-mist:#f2a19a;
+  --color-red-peach:#f1a899;
+  --color-red-soft:#e5484d;
+  --color-rose-300:#fda4af;
+  --color-rose-800:#9f1239;
+  --color-rust:#8c2c1b;
+  --color-slate-200:#d7dce3;
+  --color-slate-400:#9aa3af;
+  --color-slate-600:#5b6472;
+  --color-teal-600:#3b8f6b;
+  --color-teal-callout:#2f9a9a;
+  --color-teal-green:#2f9a7a;
+  --color-terracotta:#c4462f;
+  --color-violet-500:#8b5cf6;
+  --color-white:#ffffff;
+  --color-zinc-100:#f4f4f5;
+  --color-zinc-400:#a1a1aa;
+  --color-zinc-800:#323238;
+  --color-zinc-900:#26262a;
+}
+body.dark{
+  --color-bg:#2e2b25;--color-surface:#3a362f;--color-text:#f5ead8;--color-divider:color-mix(in srgb,#f5ead8 18%,transparent);
+  --color-neutral-100:#3a362f;--color-neutral-200:#474238;--color-neutral-300:#645c50;
+  --panel:#3a362f;--surface:#3a362f;--surface-2:#474238;--ink:#f5ead8;
+  --muted:#c0b6a5;--faint:#a19786;--border:var(--color-divider);--line:var(--color-divider);
+  --blue2:#643312;--note:#4a3d12;--shadow:0 12px 32px rgba(0,0,0,.45);
+}
+
+/* Comfort writing-surface vars (match current note chrome until Comfort applies). */
+:root{
+  --comfort-page:var(--color-neutral-100);
+  --comfort-ink:var(--color-text);
+  --comfort-line-height:1.65;
+  --comfort-font-size:15px;
+  --comfort-font-writing:var(--font-body);
+  --comfort-font-app:var(--font-body);
+  --comfort-font-mono:var(--font-mono);
+  --comfort-brightness:1;
+  --comfort-pdf-tint:none;
+}
+

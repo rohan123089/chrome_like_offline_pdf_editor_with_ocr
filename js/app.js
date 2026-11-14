@@ -177,6 +177,7 @@ import { handleMcp } from "./mcp/rendererInvoke.js";
 import { initAiAccess } from "./mcp/aiAccessPanel.js";
 import { resolvePerfBudgets } from "./core/perfBudgets.js";
 import { perfEnabled, perfTimer, perfOpenStarted, perfWatchScroll, perfRecord } from "./core/perfTrace.js";
+import { createComfortUi, createCommandPalette } from "./comfortUi.js";
 import { peekBoardSessionMeta, loadBoardSession, markLastSessionLibrary } from "./board/boardSession.js";
 import { readClipboardPayload } from "./board/clipboard.js";
 import { initHome } from "./home/homeController.js";
@@ -9292,10 +9293,28 @@ const PANEL_MODAL_IDS = [
   "accountModal",
   "compareModal",
   "watermarkModal",
+  "comfortModal",
   "shareDriveModal",
   "stickerExportModal",
   "phoneDrawModal",
 ];
+
+const comfortUi = createComfortUi({ openModal, closeModal, status });
+const cmdPalette = createCommandPalette({
+  commands: [
+    {
+      id: "comfort",
+      label: "Comfort",
+      keywords: "font writing size spacing page color dim eye notes",
+      run: () => comfortUi.open(),
+    },
+  ],
+});
+comfortUi.initFromStorage();
+$("comfortMenuBtn")?.addEventListener("click", () => {
+  setMoreMenuOpen(false);
+  comfortUi.open();
+});
 
 /** Close the first visible panel modal. Returns true if one was closed. */
 function closeTopPanelModal() {
@@ -10040,7 +10059,17 @@ $("sidebarToggle")?.addEventListener("click", (e) => {
 });
 $("sidebarBackdrop")?.addEventListener("click", () => setSidebarOpen(false));
 document.addEventListener("keydown", (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "p") {
+    event.preventDefault();
+    if (!event.repeat) cmdPalette.show();
+    return;
+  }
   if (event.key !== "Escape") return;
+  if (cmdPalette.isOpen()) {
+    event.preventDefault();
+    cmdPalette.hide();
+    return;
+  }
   if (document.body.classList.contains("presentation")) {
     event.preventDefault();
     exitPresentation();
