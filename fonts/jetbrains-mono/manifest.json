@@ -1,0 +1,23 @@
+{
+  "id": "jetbrains-mono",
+  "family": "JetBrains Mono",
+  "group": "mono",
+  "variable": true,
+  "license": "OFL-1.1",
+  "axes": {
+    "wght": {
+      "min": 100,
+      "max": 800
+    }
+  },
+  "faces": [
+    {
+      "file": "jetbrains-mono-variable.woff2",
+      "weight": "100 800",
+      "style": "normal",
+      "variable": true
+    }
+  ],
+  "cssFamily": "JetBrains Mono",
+  "sample": "The quick brown fox reads a lecture note."
+}

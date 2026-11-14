@@ -1,0 +1,23 @@
+{
+  "id": "crimson-pro",
+  "family": "Crimson Pro",
+  "group": "serif",
+  "variable": true,
+  "license": "OFL-1.1",
+  "axes": {
+    "wght": {
+      "min": 200,
+      "max": 900
+    }
+  },
+  "faces": [
+    {
+      "file": "crimson-pro-variable.woff2",
+      "weight": "200 900",
+      "style": "normal",
+      "variable": true
+    }
+  ],
+  "cssFamily": "Crimson Pro",
+  "sample": "The quick brown fox reads a lecture note."
+}

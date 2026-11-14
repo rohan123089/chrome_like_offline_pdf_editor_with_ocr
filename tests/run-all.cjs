@@ -67,6 +67,7 @@ const NODE_SUITES = [
   { name: "claude-engine", file: "tests/claude-engine-tests.mjs" },
   { name: "export-bundle", file: "tests/export-bundle-tests.mjs" },
   { name: "import-bundle", file: "tests/import-bundle-tests.mjs" },
+  { name: "fonts", file: "tests/fonts-tests.mjs" },
 ];
 
 const SUITES = [
@@ -74,6 +75,7 @@ const SUITES = [
   { name: "ui-button-sweep", path: "/tests/ui-button-sweep-tests.html", timeoutMs: 120000 },
   { name: "reliability", path: "/tests/reliability-tests.html", timeoutMs: 30000 },
   { name: "core-modules", path: "/tests/core-modules-tests.html", timeoutMs: 30000 },
+  { name: "fonts", path: "/tests/fonts-tests.html", timeoutMs: 30000 },
   { name: "viewer-ux", path: "/tests/viewer-ux-tests.html", timeoutMs: 30000 },
   { name: "sticker-redact", path: "/tests/sticker-redact-tests.html", timeoutMs: 30000 },
   { name: "text-edit", path: "/tests/text-edit-tests.html", timeoutMs: 90000 },
@@ -93,6 +95,10 @@ const MIME = {
   ".svg": "image/svg+xml",
   ".wasm": "application/wasm",
   ".map": "application/json",
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
+  ".ttf": "font/ttf",
+  ".otf": "font/otf",
 };
 
 function contentType(filePath) {

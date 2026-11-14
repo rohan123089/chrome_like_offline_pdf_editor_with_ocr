@@ -1,0 +1,23 @@
+{
+  "id": "ibm-plex-sans",
+  "family": "IBM Plex Sans",
+  "group": "sans",
+  "variable": true,
+  "license": "OFL-1.1",
+  "axes": {
+    "wght": {
+      "min": 100,
+      "max": 700
+    }
+  },
+  "faces": [
+    {
+      "file": "ibm-plex-sans-variable.woff2",
+      "weight": "100 700",
+      "style": "normal",
+      "variable": true
+    }
+  ],
+  "cssFamily": "IBM Plex Sans",
+  "sample": "The quick brown fox reads a lecture note."
+}

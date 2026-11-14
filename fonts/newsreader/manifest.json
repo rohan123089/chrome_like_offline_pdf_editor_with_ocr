@@ -1,0 +1,23 @@
+{
+  "id": "newsreader",
+  "family": "Newsreader",
+  "group": "serif",
+  "variable": true,
+  "license": "OFL-1.1",
+  "axes": {
+    "wght": {
+      "min": 200,
+      "max": 800
+    }
+  },
+  "faces": [
+    {
+      "file": "newsreader-variable.woff2",
+      "weight": "200 800",
+      "style": "normal",
+      "variable": true
+    }
+  ],
+  "cssFamily": "Newsreader",
+  "sample": "The quick brown fox reads a lecture note."
+}

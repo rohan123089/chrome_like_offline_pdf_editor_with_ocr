@@ -1,0 +1,24 @@
+{
+  "id": "opendyslexic",
+  "family": "OpenDyslexic",
+  "group": "reading-aid",
+  "variable": false,
+  "license": "OFL-1.1",
+  "axes": null,
+  "faces": [
+    {
+      "file": "opendyslexic-400.woff2",
+      "weight": 400,
+      "style": "normal",
+      "variable": false
+    },
+    {
+      "file": "opendyslexic-700.woff2",
+      "weight": 700,
+      "style": "normal",
+      "variable": false
+    }
+  ],
+  "cssFamily": "OpenDyslexic",
+  "sample": "The quick brown fox reads a lecture note."
+}

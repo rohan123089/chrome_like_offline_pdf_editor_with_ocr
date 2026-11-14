@@ -1,0 +1,23 @@
+{
+  "id": "source-sans-3",
+  "family": "Source Sans 3",
+  "group": "sans",
+  "variable": true,
+  "license": "OFL-1.1",
+  "axes": {
+    "wght": {
+      "min": 200,
+      "max": 900
+    }
+  },
+  "faces": [
+    {
+      "file": "source-sans-3-variable.woff2",
+      "weight": "200 900",
+      "style": "normal",
+      "variable": true
+    }
+  ],
+  "cssFamily": "Source Sans 3",
+  "sample": "The quick brown fox reads a lecture note."
+}

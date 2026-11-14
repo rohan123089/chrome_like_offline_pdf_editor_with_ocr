@@ -1,0 +1,24 @@
+{
+  "id": "atkinson-hyperlegible",
+  "family": "Atkinson Hyperlegible",
+  "group": "sans",
+  "variable": false,
+  "license": "OFL-1.1",
+  "axes": null,
+  "faces": [
+    {
+      "file": "atkinson-hyperlegible-400.woff2",
+      "weight": 400,
+      "style": "normal",
+      "variable": false
+    },
+    {
+      "file": "atkinson-hyperlegible-700.woff2",
+      "weight": 700,
+      "style": "normal",
+      "variable": false
+    }
+  ],
+  "cssFamily": "Atkinson Hyperlegible",
+  "sample": "The quick brown fox reads a lecture note."
+}

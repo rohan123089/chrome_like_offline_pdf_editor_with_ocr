@@ -1,0 +1,23 @@
+{
+  "id": "lora",
+  "family": "Lora",
+  "group": "serif",
+  "variable": true,
+  "license": "OFL-1.1",
+  "axes": {
+    "wght": {
+      "min": 400,
+      "max": 700
+    }
+  },
+  "faces": [
+    {
+      "file": "lora-variable.woff2",
+      "weight": "400 700",
+      "style": "normal",
+      "variable": true
+    }
+  ],
+  "cssFamily": "Lora",
+  "sample": "The quick brown fox reads a lecture note."
+}
