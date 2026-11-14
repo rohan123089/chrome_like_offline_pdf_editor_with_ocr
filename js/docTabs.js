@@ -777,5 +777,13 @@ export function createDocTabs(deps) {
     get shownId() {
       return shownId();
     },
+    /** True while activate/openNote is in flight (blocks a second activate). */
+    get busy() {
+      return busy;
+    },
+    /** Tab id currently being opened via activate (null when idle). */
+    get openingId() {
+      return pendingId || pendingNoteId;
+    },
   };
 }

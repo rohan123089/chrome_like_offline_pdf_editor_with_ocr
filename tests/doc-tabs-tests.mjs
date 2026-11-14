@@ -11,6 +11,7 @@ import {
   planStripTabs,
   maxSlotsForWidth,
 } from "../js/docTabs.js";
+import { recentFingerprintForClosedTab } from "../js/core/recentPdfs.js";
 
 const { test, finish, assert, assertEq } = createNodeHarness("doc-tabs");
 
@@ -83,6 +84,42 @@ await test("maxSlotsForWidth reserves room for Recent when overflowing", () => {
   const tight = maxSlotsForWidth(300, 5, { tabPx: 148, recentPx: 78 });
   assert(tight < 5, "fewer slots when strip is short");
   assert(tight >= 1, "at least one slot");
+});
+
+await test("closed tab without docId still gets a Recent fingerprint from path", () => {
+  const fp = recentFingerprintForClosedTab(
+    { sourcePath: "C:/Lectures/Cardio.pdf", name: "Cardio.pdf" },
+    [],
+  );
+  assertEq(fp, "path:c:\\lectures\\cardio.pdf");
+});
+
+await test("closed tab without docId reuses matching Home Recent fingerprint", () => {
+  const recent = [
+    {
+      fingerprint: "doc-stable-1",
+      docId: "doc-stable-1",
+      sourcePath: "C:\\Lectures\\Cardio.pdf",
+      pdfName: "Cardio.pdf",
+    },
+  ];
+  const fp = recentFingerprintForClosedTab({ sourcePath: "C:/Lectures/Cardio.pdf" }, recent);
+  assertEq(fp, "doc-stable-1");
+});
+
+await test("closed tab without docId can key off fileHandleKey", () => {
+  assertEq(recentFingerprintForClosedTab({ fileHandleKey: "h42" }, []), "handle:h42");
+  assertEq(
+    recentFingerprintForClosedTab({ fileHandleKey: "h42" }, [{ fingerprint: "prev", fileHandleKey: "h42" }]),
+    "prev",
+  );
+});
+
+await test("path open key matches tabKey used for focusExistingTab", () => {
+  // openPdfPathAt / focusExistingTab use sourcePath → same key as restored inactive tabs.
+  const path = "D:/Vault/Notes/scan.pdf";
+  assertEq(tabKey({ sourcePath: path }), "path:d:\\vault\\notes\\scan.pdf");
+  assertEq(tabKey({ sourcePath: path, docId: "ignored-when-path" }), "path:d:\\vault\\notes\\scan.pdf");
 });
 
 await finish();

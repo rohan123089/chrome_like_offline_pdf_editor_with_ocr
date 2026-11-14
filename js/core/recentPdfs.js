@@ -119,6 +119,31 @@ function pathKey(p) {
   return String(p || "").replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
 }
 
+/**
+ * Fingerprint for a closed tab landing in Home Recent. Restored-but-never-activated tabs
+ * may only have sourcePath / fileHandleKey — match an existing recent row, else use path/handle.
+ * @param {{ docId?: string, sourcePath?: string, fileHandleKey?: string }} tab
+ * @param {ReturnType<typeof listRecentPdfs>} [recent]
+ */
+export function recentFingerprintForClosedTab(tab, recent = listRecentPdfs()) {
+  if (!tab) return "";
+  const list = Array.isArray(recent) ? recent : [];
+  if (tab.docId) {
+    const hit = list.find((item) => item.docId === tab.docId || item.fingerprint === tab.docId);
+    return hit?.fingerprint || tab.docId;
+  }
+  if (tab.sourcePath) {
+    const p = pathKey(tab.sourcePath);
+    const hit = list.find((item) => pathKey(item.sourcePath) === p);
+    return hit?.fingerprint || `path:${p}`;
+  }
+  if (tab.fileHandleKey) {
+    const hit = list.find((item) => item.fileHandleKey === tab.fileHandleKey);
+    return hit?.fingerprint || `handle:${tab.fileHandleKey}`;
+  }
+  return "";
+}
+
 /** `sourcePath` is `from` or inside it → the same place under `to`; else null. */
 export function movedPath(sourcePath, from, to) {
   const s = pathKey(sourcePath);

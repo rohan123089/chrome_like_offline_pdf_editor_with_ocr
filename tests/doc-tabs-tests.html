@@ -23,6 +23,7 @@
       maxSlotsForWidth,
       createDocTabs,
     } from "../js/docTabs.js";
+    import { recentFingerprintForClosedTab } from "../js/core/recentPdfs.js";
 
     const log = document.getElementById("log");
     let passed = 0;
@@ -75,6 +76,25 @@
     test("maxSlotsForWidth", () => {
       assertEq(maxSlotsForWidth(800, 3, { tabPx: 148, recentPx: 78 }), 3);
       assert(maxSlotsForWidth(300, 5, { tabPx: 148, recentPx: 78 }) < 5);
+    });
+
+    test("closed tab without docId fingerprints from path/handle", () => {
+      assertEq(
+        recentFingerprintForClosedTab({ sourcePath: "C:/Lectures/Cardio.pdf" }, []),
+        "path:c:\\lectures\\cardio.pdf",
+      );
+      assertEq(
+        recentFingerprintForClosedTab(
+          { sourcePath: "C:/Lectures/Cardio.pdf" },
+          [{ fingerprint: "doc-1", sourcePath: "C:\\Lectures\\Cardio.pdf" }],
+        ),
+        "doc-1",
+      );
+      assertEq(recentFingerprintForClosedTab({ fileHandleKey: "h9" }, []), "handle:h9");
+    });
+
+    test("path open key matches focusExistingTab tabKey", () => {
+      assertEq(tabKey({ sourcePath: "D:/Vault/scan.pdf" }), "path:d:\\vault\\scan.pdf");
     });
 
     async function testAsync(name, fn) {
