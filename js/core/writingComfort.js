@@ -1,0 +1,460 @@
+/**
+ * Writing / eye-comfort prefs — Standard / Comfort / Dim presets, per-surface
+ * memory (note | pdf | app), and CSS-variable apply helpers.
+ *
+ * Not wired into the UI. Consumers (Session 2A+): note Word surface, palette
+ * "Comfort", later PDF page tint. Fonts resolve through js/core/fonts.js.
+ */
+
+import { cssStackFor, getFont, listFonts } from "./fonts.js";
+
+export const STORAGE_KEY = "kula.writingComfort.v1";
+
+/** @typedef {'note'|'pdf'|'app'} ComfortSurface */
+/** @typedef {'standard'|'comfort'|'dim'|'custom'} ComfortPresetId */
+
+/**
+ * @typedef {object} ComfortPresetDefaults
+ * @property {Exclude<ComfortPresetId,'custom'>} id
+ * @property {string} pageColor
+ * @property {string} textColor
+ * @property {number} lineHeight
+ * @property {number} brightness  1 = full; dim lowers overall brightness
+ * @property {string|null} pdfTint  null | 'warm' | 'grey' | 'dim'
+ */
+
+/**
+ * @typedef {object} ComfortPrefs
+ * @property {ComfortPresetId} preset
+ * @property {string} fontId        Writing / Word body font id
+ * @property {string} appFontId     App chrome font id
+ * @property {string} monoFontId    Source / mono font id
+ * @property {number} fontSizePx
+ * @property {number} lineHeight
+ * @property {string} pageColor
+ * @property {string} textColor
+ * @property {number} brightness
+ * @property {string|null} pdfTint
+ */
+
+export const SURFACES = Object.freeze(/** @type {const} */ (["note", "pdf", "app"]));
+
+/** Named presets. Comfort = softer ink, warmer page, ~1.65 line height; Dim = lower brightness. */
+export const PRESETS = Object.freeze({
+  standard: Object.freeze(/** @type {ComfortPresetDefaults} */ ({
+    id: "standard",
+    pageColor: "#FFFFFF",
+    textColor: "#1F1B16",
+    lineHeight: 1.5,
+    brightness: 1,
+    pdfTint: null,
+  })),
+  comfort: Object.freeze(/** @type {ComfortPresetDefaults} */ ({
+    id: "comfort",
+    pageColor: "#F6F1E7",
+    textColor: "#2B2620",
+    lineHeight: 1.65,
+    brightness: 1,
+    pdfTint: "warm",
+  })),
+  dim: Object.freeze(/** @type {ComfortPresetDefaults} */ ({
+    id: "dim",
+    pageColor: "#E8E2D6",
+    textColor: "#2B2620",
+    lineHeight: 1.6,
+    brightness: 0.85,
+    pdfTint: "dim",
+  })),
+});
+
+const PRESET_IDS = new Set(Object.keys(PRESETS));
+const SURFACE_SET = new Set(SURFACES);
+
+/** Theme-A–aligned defaults when no prefs are stored. */
+export const DEFAULT_FONT_IDS = Object.freeze({
+  fontId: "source-serif-4",
+  appFontId: "ibm-plex-sans",
+  monoFontId: "ibm-plex-mono",
+});
+
+const FONT_SIZE_MIN = 10;
+const FONT_SIZE_MAX = 32;
+const LINE_HEIGHT_MIN = 1.2;
+const LINE_HEIGHT_MAX = 2.4;
+const BRIGHTNESS_MIN = 0.5;
+const BRIGHTNESS_MAX = 1;
+const PDF_TINTS = new Set([null, "warm", "grey", "dim"]);
+
+const HEX_RE = /^#[0-9a-f]{6}$/i;
+
+/** @type {Map<ComfortSurface, ComfortPrefs>|null} */
+let cache = null;
+
+function defaultStorage() {
+  if (typeof globalThis !== "undefined" && globalThis.localStorage) {
+    return globalThis.localStorage;
+  }
+  return null;
+}
+
+/**
+ * @param {string} value
+ * @param {string} fallback
+ */
+export function normalizeHex(value, fallback = "#1F1B16") {
+  let s = String(value || "").trim().toLowerCase();
+  if (!s) return fallback;
+  if (!s.startsWith("#")) s = `#${s}`;
+  if (/^#[0-9a-f]{3}$/.test(s)) {
+    s = `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`;
+  }
+  return HEX_RE.test(s) ? s : fallback;
+}
+
+/**
+ * @param {unknown} n
+ * @param {number} lo
+ * @param {number} hi
+ * @param {number} fallback
+ */
+function clampNum(n, lo, hi, fallback) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return fallback;
+  return Math.min(hi, Math.max(lo, Math.round(v * 1000) / 1000));
+}
+
+/**
+ * @param {string|null|undefined} id
+ * @param {string} fallback
+ */
+function resolveFontId(id, fallback) {
+  const key = String(id || "").trim();
+  if (key && getFont(key)) return key;
+  return fallback;
+}
+
+/**
+ * Baseline prefs for a surface (Standard preset + default font trio).
+ * @param {ComfortSurface|string} [surface]
+ * @returns {ComfortPrefs}
+ */
+export function defaultComfort(surface = "note") {
+  void surface;
+  const base = PRESETS.standard;
+  return {
+    preset: "standard",
+    fontId: DEFAULT_FONT_IDS.fontId,
+    appFontId: DEFAULT_FONT_IDS.appFontId,
+    monoFontId: DEFAULT_FONT_IDS.monoFontId,
+    fontSizePx: 16,
+    lineHeight: base.lineHeight,
+    pageColor: base.pageColor,
+    textColor: base.textColor,
+    brightness: base.brightness,
+    pdfTint: base.pdfTint,
+  };
+}
+
+/**
+ * Expand a named preset onto a prefs object (fonts / size kept unless overridden).
+ * @param {Exclude<ComfortPresetId,'custom'>|string} presetId
+ * @param {Partial<ComfortPrefs>} [base]
+ * @returns {ComfortPrefs}
+ */
+export function prefsFromPreset(presetId, base = {}) {
+  const id = PRESET_IDS.has(String(presetId)) ? String(presetId) : "standard";
+  const p = PRESETS[id];
+  const d = defaultComfort();
+  // Named preset owns page/ink/spacing/brightness/tint; fonts/size come from base.
+  return normalizeComfort({
+    ...d,
+    ...base,
+    preset: id,
+    pageColor: p.pageColor,
+    textColor: p.textColor,
+    lineHeight: p.lineHeight,
+    brightness: p.brightness,
+    pdfTint: p.pdfTint,
+  });
+}
+
+/**
+ * @param {unknown} raw
+ * @returns {ComfortPrefs}
+ */
+export function normalizeComfort(raw) {
+  const d = defaultComfort();
+  const o = raw && typeof raw === "object" ? /** @type {Record<string, unknown>} */ (raw) : {};
+
+  let preset = String(o.preset || d.preset);
+  if (preset !== "custom" && !PRESET_IDS.has(preset)) preset = d.preset;
+
+  const fontId = resolveFontId(/** @type {string} */ (o.fontId), d.fontId);
+  const appFontId = resolveFontId(/** @type {string} */ (o.appFontId), d.appFontId);
+  const monoFontId = resolveFontId(/** @type {string} */ (o.monoFontId), d.monoFontId);
+
+  let pdfTint = o.pdfTint === undefined ? d.pdfTint : o.pdfTint;
+  if (pdfTint === "" || pdfTint === "none" || pdfTint === false) pdfTint = null;
+  if (typeof pdfTint === "string") pdfTint = pdfTint.toLowerCase();
+  if (!PDF_TINTS.has(pdfTint)) pdfTint = d.pdfTint;
+
+  return {
+    preset: /** @type {ComfortPresetId} */ (preset),
+    fontId,
+    appFontId,
+    monoFontId,
+    fontSizePx: clampNum(o.fontSizePx, FONT_SIZE_MIN, FONT_SIZE_MAX, d.fontSizePx),
+    lineHeight: clampNum(o.lineHeight, LINE_HEIGHT_MIN, LINE_HEIGHT_MAX, d.lineHeight),
+    pageColor: normalizeHex(/** @type {string} */ (o.pageColor), d.pageColor),
+    textColor: normalizeHex(/** @type {string} */ (o.textColor), d.textColor),
+    brightness: clampNum(o.brightness, BRIGHTNESS_MIN, BRIGHTNESS_MAX, d.brightness),
+    pdfTint: /** @type {string|null} */ (pdfTint),
+  };
+}
+
+/**
+ * @param {unknown} surface
+ * @returns {ComfortSurface}
+ */
+export function normalizeSurface(surface) {
+  const s = String(surface || "note").toLowerCase();
+  return SURFACE_SET.has(s) ? /** @type {ComfortSurface} */ (s) : "note";
+}
+
+/**
+ * CSS font-family stack for a registry id (bundled or custom).
+ * @param {string} fontId
+ * @returns {string}
+ */
+export function resolveFontStack(fontId) {
+  return cssStackFor(fontId);
+}
+
+/**
+ * Re-export for Comfort UI pickers — same catalog as fonts.js.
+ * @param {{ group?: string|null }} [opts]
+ */
+export function listComfortFonts(opts) {
+  return listFonts(opts);
+}
+
+/**
+ * @param {string} id
+ */
+export function getComfortFont(id) {
+  return getFont(id);
+}
+
+/**
+ * @param {Storage|null|undefined} storage
+ * @returns {Record<ComfortSurface, ComfortPrefs>}
+ */
+function emptyStore() {
+  return {
+    note: defaultComfort("note"),
+    pdf: defaultComfort("pdf"),
+    app: defaultComfort("app"),
+  };
+}
+
+/**
+ * @param {Storage|null|undefined} storage
+ * @returns {Map<ComfortSurface, ComfortPrefs>}
+ */
+function loadAll(storage) {
+  const store = storage === undefined ? defaultStorage() : storage;
+  const out = emptyStore();
+  if (!store || typeof store.getItem !== "function") {
+    return new Map(/** @type {[ComfortSurface, ComfortPrefs][]} */ (Object.entries(out)));
+  }
+  try {
+    const raw = store.getItem(STORAGE_KEY);
+    if (!raw) {
+      return new Map(/** @type {[ComfortSurface, ComfortPrefs][]} */ (Object.entries(out)));
+    }
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") {
+      return new Map(/** @type {[ComfortSurface, ComfortPrefs][]} */ (Object.entries(out)));
+    }
+    for (const surface of SURFACES) {
+      if (parsed[surface] != null) {
+        out[surface] = normalizeComfort(parsed[surface]);
+      }
+    }
+  } catch {
+    /* fall through to defaults */
+  }
+  return new Map(/** @type {[ComfortSurface, ComfortPrefs][]} */ (Object.entries(out)));
+}
+
+/**
+ * @param {Map<ComfortSurface, ComfortPrefs>} map
+ * @param {Storage|null|undefined} storage
+ */
+function persistAll(map, storage) {
+  const store = storage === undefined ? defaultStorage() : storage;
+  if (!store || typeof store.setItem !== "function") return false;
+  const payload = {};
+  for (const surface of SURFACES) {
+    payload[surface] = map.get(surface) || defaultComfort(surface);
+  }
+  try {
+    store.setItem(STORAGE_KEY, JSON.stringify(payload));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * @param {Storage|null|undefined} [storage]
+ */
+function ensureCache(storage) {
+  if (storage !== undefined) {
+    return loadAll(storage);
+  }
+  if (!cache) cache = loadAll(undefined);
+  return cache;
+}
+
+/** Drop in-memory cache (tests / after external storage writes). */
+export function clearComfortCache() {
+  cache = null;
+}
+
+/**
+ * @param {ComfortSurface|string} surface
+ * @param {Storage|null|undefined} [storage]
+ * @returns {ComfortPrefs}
+ */
+export function getComfort(surface, storage) {
+  const s = normalizeSurface(surface);
+  const map = ensureCache(storage);
+  return { ...(map.get(s) || defaultComfort(s)) };
+}
+
+/**
+ * Merge a partial update. Passing `preset` (standard|comfort|dim) expands that
+ * preset's page/ink/spacing/brightness/tint, then applies any other fields.
+ * @param {ComfortSurface|string} surface
+ * @param {Partial<ComfortPrefs>} partial
+ * @param {Storage|null|undefined} [storage]
+ * @returns {ComfortPrefs}
+ */
+export function setComfort(surface, partial, storage) {
+  const s = normalizeSurface(surface);
+  const map = ensureCache(storage);
+  const current = map.get(s) || defaultComfort(s);
+  const patch = partial && typeof partial === "object" ? { ...partial } : {};
+
+  let next;
+  if (patch.preset != null && PRESET_IDS.has(String(patch.preset))) {
+    const presetId = /** @type {Exclude<ComfortPresetId,'custom'>} */ (String(patch.preset));
+    const { preset: _p, ...rest } = patch;
+    // Expand the named preset, then let any other explicit fields win.
+    next = normalizeComfort({
+      ...prefsFromPreset(presetId, current),
+      ...rest,
+      preset: presetId,
+    });
+  } else {
+    next = normalizeComfort({ ...current, ...patch });
+    // Custom color/spacing edits without a named preset → mark custom when visuals diverge.
+    if (patch.preset === "custom" || (patch.preset == null && looksCustom(next))) {
+      next = { ...next, preset: "custom" };
+    }
+  }
+
+  map.set(s, next);
+  if (storage === undefined) cache = map;
+  persistAll(map, storage);
+  return { ...next };
+}
+
+/**
+ * @param {ComfortPrefs} prefs
+ */
+function looksCustom(prefs) {
+  if (!PRESET_IDS.has(prefs.preset) && prefs.preset !== "custom") return true;
+  if (prefs.preset === "custom") return true;
+  const p = PRESETS[prefs.preset];
+  if (!p) return true;
+  return (
+    prefs.pageColor.toLowerCase() !== p.pageColor.toLowerCase() ||
+    prefs.textColor.toLowerCase() !== p.textColor.toLowerCase() ||
+    Math.abs(prefs.lineHeight - p.lineHeight) > 0.001 ||
+    Math.abs(prefs.brightness - p.brightness) > 0.001 ||
+    prefs.pdfTint !== p.pdfTint
+  );
+}
+
+/**
+ * Restore a surface to Standard defaults (and persist).
+ * @param {ComfortSurface|string} surface
+ * @param {Storage|null|undefined} [storage]
+ * @returns {ComfortPrefs}
+ */
+export function resetComfort(surface, storage) {
+  const s = normalizeSurface(surface);
+  const map = ensureCache(storage);
+  const next = defaultComfort(s);
+  map.set(s, next);
+  if (storage === undefined) cache = map;
+  persistAll(map, storage);
+  return { ...next };
+}
+
+/**
+ * Apply comfort as data attributes + CSS variables on an element or documentElement.
+ * Does not touch global theme tokens ownership (tokens.css / 2A).
+ *
+ * Variables:
+ *   --comfort-page, --comfort-ink, --comfort-line-height, --comfort-font-size,
+ *   --comfort-font-writing, --comfort-font-app, --comfort-font-mono,
+ *   --comfort-brightness, --comfort-pdf-tint
+ * Attrs: data-comfort-preset, data-comfort-pdf-tint
+ *
+ * @param {Element|{style?: CSSStyleDeclaration, setAttribute?: Function}|null|undefined} elOrRoot
+ * @param {ComfortPrefs|Partial<ComfortPrefs>|null|undefined} comfort
+ * @returns {ComfortPrefs}
+ */
+export function applyComfortCssVars(elOrRoot, comfort) {
+  const prefs = normalizeComfort(comfort);
+  const el =
+    elOrRoot ||
+    (typeof document !== "undefined" ? document.documentElement : null);
+  if (!el || typeof el.setAttribute !== "function" || !el.style?.setProperty) {
+    return prefs;
+  }
+
+  el.setAttribute("data-comfort-preset", prefs.preset);
+  if (prefs.pdfTint) el.setAttribute("data-comfort-pdf-tint", prefs.pdfTint);
+  else el.removeAttribute("data-comfort-pdf-tint");
+
+  const style = el.style;
+  style.setProperty("--comfort-page", prefs.pageColor);
+  style.setProperty("--comfort-ink", prefs.textColor);
+  style.setProperty("--comfort-line-height", String(prefs.lineHeight));
+  style.setProperty("--comfort-font-size", `${prefs.fontSizePx}px`);
+  style.setProperty("--comfort-font-writing", resolveFontStack(prefs.fontId));
+  style.setProperty("--comfort-font-app", resolveFontStack(prefs.appFontId));
+  style.setProperty("--comfort-font-mono", resolveFontStack(prefs.monoFontId));
+  style.setProperty("--comfort-brightness", String(prefs.brightness));
+  style.setProperty("--comfort-pdf-tint", prefs.pdfTint || "none");
+
+  return prefs;
+}
+
+/**
+ * Snapshot of all surfaces (for diagnostics / export).
+ * @param {Storage|null|undefined} [storage]
+ */
+export function getAllComfort(storage) {
+  const map = ensureCache(storage);
+  /** @type {Record<string, ComfortPrefs>} */
+  const out = {};
+  for (const surface of SURFACES) {
+    out[surface] = { ...(map.get(surface) || defaultComfort(surface)) };
+  }
+  return out;
+}

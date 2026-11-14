@@ -69,6 +69,7 @@ const NODE_SUITES = [
   { name: "export-bundle", file: "tests/export-bundle-tests.mjs" },
   { name: "import-bundle", file: "tests/import-bundle-tests.mjs" },
   { name: "fonts", file: "tests/fonts-tests.mjs" },
+  { name: "writing-comfort", file: "tests/writing-comfort-tests.mjs" },
 ];
 
 const SUITES = [
@@ -77,6 +78,7 @@ const SUITES = [
   { name: "reliability", path: "/tests/reliability-tests.html", timeoutMs: 30000 },
   { name: "core-modules", path: "/tests/core-modules-tests.html", timeoutMs: 30000 },
   { name: "fonts", path: "/tests/fonts-tests.html", timeoutMs: 30000 },
+  { name: "writing-comfort", path: "/tests/writing-comfort-tests.html", timeoutMs: 30000 },
   { name: "viewer-ux", path: "/tests/viewer-ux-tests.html", timeoutMs: 30000 },
   { name: "doc-tabs-html", path: "/tests/doc-tabs-tests.html", timeoutMs: 30000 },
   { name: "sticker-redact", path: "/tests/sticker-redact-tests.html", timeoutMs: 30000 },
