@@ -59,4 +59,20 @@ await test("main HTML and note.html link tokens.css", () => {
   assert(read("note.html").includes('href="tokens.css"'));
 });
 
+await test("every var(--color-*) in note/chrome CSS is declared in tokens.css", () => {
+  const tokens = read("tokens.css");
+  const declared = new Set([...tokens.matchAll(/--([a-z0-9-]+)\s*:/gi)].map((m) => m[1]));
+  const sources = [
+    read("note.css"),
+    styleBodies(read("chrome_like_offline_pdf_editor.html")),
+    styleBodies(read("note.html")),
+  ].join("\n");
+  const missing = new Set();
+  for (const m of sources.matchAll(/var\(--(color-[a-z0-9-]+)(?:,[^)]*)?\)/gi)) {
+    if (!declared.has(m[1])) missing.add(m[1]);
+  }
+  assertEq([...missing].sort().join(","), "", `undefined color tokens: ${[...missing].join(", ")}`);
+  assert(declared.has("color-find-hit"), "missing --color-find-hit alias");
+});
+
 finish();

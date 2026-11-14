@@ -101,6 +101,14 @@
   --color-zinc-400:#a1a1aa;
   --color-zinc-800:#323238;
   --color-zinc-900:#26262a;
+  /* Aliases for names rewritten by D1 extract that map to tokens above (Bugbot 2026-11-13) */
+  --color-find-hit:var(--hl-yellow);
+  --color-amber-600:var(--warn);
+  --color-pink-300:var(--hl-pink);
+  --color-proof-grammar-dark:var(--hl-blue);
+  --color-green-mint:var(--hl-green);
+  --color-border:var(--border);
+  --color-text-muted:var(--muted);
 }
 body.dark{
   --color-bg:#2e2b25;--color-surface:#3a362f;--color-text:#f5ead8;--color-divider:color-mix(in srgb,#f5ead8 18%,transparent);
