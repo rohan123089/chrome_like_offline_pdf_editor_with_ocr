@@ -144,6 +144,37 @@ export function recentFingerprintForClosedTab(tab, recent = listRecentPdfs()) {
   return "";
 }
 
+/**
+ * Build the Home Recent upsert payload for a closed tab (PDF or note).
+ * Notes and PDFs both land in the unified Recents list when they have a path/handle/docId.
+ * @param {{ kind?: string, name?: string, docId?: string, sourcePath?: string, fileHandleKey?: string }} tab
+ * @param {ReturnType<typeof listRecentPdfs>} [recent]
+ * @returns {null | { fingerprint: string, docId: string, sourcePath: string, fileHandleKey: string, pdfName: string }}
+ */
+export function recentEntryForClosedTab(tab, recent = listRecentPdfs()) {
+  if (!tab) return null;
+  if (!tab.docId && !tab.sourcePath && !tab.fileHandleKey) return null;
+  const list = Array.isArray(recent) ? recent : [];
+  const fingerprint = recentFingerprintForClosedTab(tab, list);
+  if (!fingerprint) return null;
+  const same = (a, b) => pathKey(a) === pathKey(b);
+  const match = list.find(
+    (item) =>
+      item.fingerprint === fingerprint ||
+      (tab.docId && (item.docId === tab.docId || item.fingerprint === tab.docId)) ||
+      (tab.sourcePath && item.sourcePath && same(item.sourcePath, tab.sourcePath)) ||
+      (tab.fileHandleKey && item.fileHandleKey === tab.fileHandleKey),
+  );
+  const fallbackName = tab.kind === "note" ? "Untitled.md" : "Untitled.pdf";
+  return {
+    fingerprint,
+    docId: tab.docId || match?.docId || "",
+    sourcePath: tab.sourcePath || match?.sourcePath || "",
+    fileHandleKey: tab.fileHandleKey || match?.fileHandleKey || "",
+    pdfName: tab.name || match?.pdfName || fallbackName,
+  };
+}
+
 /** `sourcePath` is `from` or inside it → the same place under `to`; else null. */
 export function movedPath(sourcePath, from, to) {
   const s = pathKey(sourcePath);

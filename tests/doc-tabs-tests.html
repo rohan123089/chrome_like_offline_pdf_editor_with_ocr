@@ -12,7 +12,7 @@
 </head>
 <body>
   <h1>Doc tabs</h1>
-  <p>Overflow → Recent, pinned never collapse, tab keys. Also runnable via <code>node tests/doc-tabs-tests.mjs</code>.</p>
+  <p>Overflow → More, Recents stable, pinned never collapse. Also runnable via <code>node tests/doc-tabs-tests.mjs</code>.</p>
   <div id="log"></div>
   <script type="module">
     import {
@@ -23,7 +23,7 @@
       maxSlotsForWidth,
       createDocTabs,
     } from "../js/docTabs.js";
-    import { recentFingerprintForClosedTab } from "../js/core/recentPdfs.js";
+    import { recentFingerprintForClosedTab, recentEntryForClosedTab } from "../js/core/recentPdfs.js";
 
     const log = document.getElementById("log");
     let passed = 0;
@@ -74,8 +74,18 @@
     });
 
     test("maxSlotsForWidth", () => {
-      assertEq(maxSlotsForWidth(800, 3, { tabPx: 148, recentPx: 78 }), 3);
-      assert(maxSlotsForWidth(300, 5, { tabPx: 148, recentPx: 78 }) < 5);
+      assertEq(maxSlotsForWidth(800, 3, { tabPx: 132, recentPx: 72, morePx: 72 }), 3);
+      assert(maxSlotsForWidth(300, 5, { tabPx: 132, recentPx: 72, morePx: 72 }) < 5);
+    });
+
+    test("overflow only when count > slots", () => {
+      const slots = maxSlotsForWidth(520, 2, { tabPx: 132, recentPx: 72, morePx: 72 });
+      assertEq(slots, 2);
+      const { overflow } = planStripTabs(
+        [{ id: "pdf" }, { id: "note" }],
+        { shownId: "note", maxSlots: slots },
+      );
+      assertEq(overflow.length, 0);
     });
 
     test("closed tab without docId fingerprints from path/handle", () => {
@@ -91,6 +101,16 @@
         "doc-1",
       );
       assertEq(recentFingerprintForClosedTab({ fileHandleKey: "h9" }, []), "handle:h9");
+    });
+
+    test("rememberClosed note lands in Recents entry", () => {
+      const note = recentEntryForClosedTab(
+        { kind: "note", name: "Lecture.md", sourcePath: "C:/Vault/Lecture.md" },
+        [],
+      );
+      assert(note);
+      assertEq(note.pdfName, "Lecture.md");
+      assertEq(recentEntryForClosedTab({ kind: "note", name: "Scratch.md" }, []), null);
     });
 
     test("path open key matches focusExistingTab tabKey", () => {

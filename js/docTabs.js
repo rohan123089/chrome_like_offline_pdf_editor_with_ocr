@@ -7,15 +7,16 @@
  * Markdown / text notes get tabs too (`kind: "note"`). A note shows over the loaded PDF without
  * unloading it, so "loaded PDF" (activeId) and "shown note" (noteId) are tracked separately.
  *
- * When the strip is full, unpinned inactive tabs collapse into a Recent menu (pinned never
- * collapse). Closed tabs notify `onClosed` so the host can land them in the shared Recents list.
+ * When the strip is full, unpinned inactive tabs collapse under a More menu (pinned never
+ * collapse). A stable Recents control lists Home Recents even when nothing overflows. Closed
+ * tabs notify `onClosed` so the host can land them in the shared Recents list.
  */
 
 const STORE_KEY = "pdfEditor.tabs";
-/** Approximate tab chip width for overflow planning (matches CSS max/typical). */
-const TAB_SLOT_PX = 148;
-/** Width reserved for the Recent overflow control when needed. */
-const RECENT_BTN_PX = 78;
+/** Approximate tab chip width for overflow planning (typical short name; CSS max is 220). */
+const TAB_SLOT_PX = 132;
+/** Width reserved for the More / Recents strip controls. */
+const STRIP_BTN_PX = 72;
 
 export function tabKey({ sourcePath = "", fileHandleKey = "", docId = "" } = {}) {
   if (sourcePath) return `path:${String(sourcePath).replace(/\//g, "\\").toLowerCase()}`;
@@ -70,13 +71,50 @@ export function planStripTabs(tabs, { shownId = null, maxSlots = Infinity } = {}
   };
 }
 
-/** How many tab chips fit in the bar (leaving room for a Recent button when overflowing). */
-export function maxSlotsForWidth(widthPx, tabCount, { tabPx = TAB_SLOT_PX, recentPx = RECENT_BTN_PX } = {}) {
+/**
+ * How many tab chips fit in the bar.
+ * Always reserves room for the stable Recents control; when tabs would still overflow,
+ * also reserves room for the More control. Overflow only when count exceeds that capacity.
+ */
+export function maxSlotsForWidth(
+  widthPx,
+  tabCount,
+  { tabPx = TAB_SLOT_PX, recentPx = STRIP_BTN_PX, morePx = STRIP_BTN_PX } = {},
+) {
   const w = Math.max(0, Number(widthPx) || 0);
   if (tabCount <= 0) return 0;
-  const allFit = Math.floor(w / tabPx);
-  if (tabCount <= allFit) return tabCount;
-  return Math.max(1, Math.floor(Math.max(0, w - recentPx) / tabPx));
+  const withRecents = Math.floor(Math.max(0, w - recentPx) / tabPx);
+  if (tabCount <= withRecents) return tabCount;
+  return Math.max(1, Math.floor(Math.max(0, w - recentPx - morePx) / tabPx));
+}
+
+/**
+ * Available width for tab chips. `#tabBar` is often content-sized (`flex: 0 1 auto`), so
+ * `clientWidth` underestimates how many tabs can fit — prefer the parent's share (max-width).
+ * @param {HTMLElement} bar
+ */
+export function availableStripWidth(bar) {
+  if (!bar) return 0;
+  const self = bar.clientWidth || 0;
+  const parent = bar.parentElement;
+  if (!parent) return self;
+  const parentW = parent.clientWidth || 0;
+  if (!parentW) return self;
+  let cap = parentW;
+  try {
+    const cs = globalThis.getComputedStyle?.(bar);
+    const maxW = cs?.maxWidth;
+    if (maxW && maxW !== "none") {
+      if (String(maxW).endsWith("%")) cap = parentW * (parseFloat(maxW) / 100);
+      else {
+        const px = parseFloat(maxW);
+        if (Number.isFinite(px)) cap = px;
+      }
+    }
+  } catch {
+    /* jsdom / no computed style */
+  }
+  return Math.max(self, Math.floor(cap)) || self;
 }
 
 let nextId = 1;
@@ -248,7 +286,7 @@ export function createDocTabs(deps) {
     };
 
     if (overflowTabs.length) {
-      addHead("Open (overflow)");
+      addHead("Open (more)");
       for (const tab of overflowTabs) {
         addRow(tab.name, {
           title: tab.sourcePath || tab.name,
@@ -273,9 +311,9 @@ export function createDocTabs(deps) {
     }).slice(0, 12);
 
     if (home.length) {
-      addHead("Home Recent");
+      addHead("Recents");
       for (const item of home) {
-        addRow(item.pdfName || item.sourcePath || "PDF", {
+        addRow(item.pdfName || item.sourcePath || "File", {
           title: item.sourcePath || item.pdfName || "",
           onClick: () => openHomeRecent(item),
         });
@@ -283,7 +321,7 @@ export function createDocTabs(deps) {
     }
 
     if (!overflowTabs.length && !home.length) {
-      addHead("Nothing in Recent yet");
+      addHead("Nothing in Recents yet");
     }
 
     document.body.append(menu);
@@ -309,8 +347,8 @@ export function createDocTabs(deps) {
       return;
     }
 
-    const width = bar.clientWidth || bar.parentElement?.clientWidth || 0;
-    const slots = maxSlotsForWidth(width || tabs.length * TAB_SLOT_PX, tabs.length);
+    const width = availableStripWidth(bar) || tabs.length * TAB_SLOT_PX;
+    const slots = maxSlotsForWidth(width, tabs.length);
     const { visible, overflow } = planStripTabs(tabs, { shownId: onScreen, maxSlots: slots });
 
     const frag = document.createDocumentFragment();
@@ -323,23 +361,42 @@ export function createDocTabs(deps) {
       );
     }
 
-    // Recent control only when the strip is full (overflow). Menu also lists Home Recent.
+    const openMenu = (anchor) => {
+      if (menuEl) hideRecentMenu();
+      else openRecentMenu(anchor, overflow);
+    };
+
+    // Overflow only when count exceeds slots — labeled More, not Recents.
     if (overflow.length) {
-      const recentBtn = document.createElement("button");
-      recentBtn.type = "button";
-      recentBtn.className = "tabRecentBtn";
-      recentBtn.id = "tabRecentBtn";
-      recentBtn.setAttribute("aria-haspopup", "menu");
-      recentBtn.setAttribute("aria-expanded", menuEl ? "true" : "false");
-      recentBtn.title = `${overflow.length} more open · also Home Recent`;
-      recentBtn.textContent = `Recent (${overflow.length})`;
-      recentBtn.addEventListener("click", (event) => {
+      const moreBtn = document.createElement("button");
+      moreBtn.type = "button";
+      moreBtn.className = "tabRecentBtn";
+      moreBtn.id = "tabMoreBtn";
+      moreBtn.setAttribute("aria-haspopup", "menu");
+      moreBtn.setAttribute("aria-expanded", menuEl ? "true" : "false");
+      moreBtn.title = `${overflow.length} more open tab${overflow.length === 1 ? "" : "s"}`;
+      moreBtn.textContent = `More (${overflow.length})`;
+      moreBtn.addEventListener("click", (event) => {
         event.stopPropagation();
-        if (menuEl) hideRecentMenu();
-        else openRecentMenu(recentBtn, overflow);
+        openMenu(moreBtn);
       });
-      frag.append(recentBtn);
+      frag.append(moreBtn);
     }
+
+    // Stable Recents entry — always present while the strip is shown.
+    const recentsBtn = document.createElement("button");
+    recentsBtn.type = "button";
+    recentsBtn.className = "tabRecentBtn";
+    recentsBtn.id = "tabRecentsBtn";
+    recentsBtn.setAttribute("aria-haspopup", "menu");
+    recentsBtn.setAttribute("aria-expanded", menuEl ? "true" : "false");
+    recentsBtn.title = "Recents — closed notes and PDFs";
+    recentsBtn.textContent = "Recents";
+    recentsBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openMenu(recentsBtn);
+    });
+    frag.append(recentsBtn);
 
     bar.replaceChildren(frag);
     bar.querySelector(".docTab.active")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
@@ -728,7 +785,15 @@ export function createDocTabs(deps) {
 
   document.addEventListener("pointerdown", (event) => {
     if (!menuEl) return;
-    if (menuEl.contains(event.target) || event.target.closest?.("#tabRecentBtn") || event.target.closest?.(".docTab")) return;
+    if (
+      menuEl.contains(event.target) ||
+      event.target.closest?.("#tabMoreBtn") ||
+      event.target.closest?.("#tabRecentsBtn") ||
+      event.target.closest?.("#tabRecentBtn") ||
+      event.target.closest?.(".docTab")
+    ) {
+      return;
+    }
     hideRecentMenu();
   });
   window.addEventListener("blur", hideRecentMenu);

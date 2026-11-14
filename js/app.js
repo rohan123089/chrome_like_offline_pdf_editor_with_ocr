@@ -107,7 +107,7 @@ import {
   movedPath,
   retargetRecentPaths,
   forgetRecentPath,
-  recentFingerprintForClosedTab,
+  recentEntryForClosedTab,
 } from "./core/recentPdfs.js";
 import { openPhoneDrawSession, closePhoneDrawSession, getImageDataUrl, copyPhoneDrawUrl } from "./phoneCompanion.js";
 import { wireOcrButtons, renderPageToCanvas, recognizeCanvas } from "./ocr.js";
@@ -459,27 +459,11 @@ const docTabs = createDocTabs({
   },
 });
 
-/** Closed tabs land in the same Recents list Home uses (`chromeLikePdf.recentPdfs`). */
+/** Closed tabs (notes and PDFs) land in the same Recents list Home uses (`chromeLikePdf.recentPdfs`). */
 function rememberClosedTab(tab) {
-  if (!tab || tab.kind === "note") return;
-  if (!tab.docId && !tab.sourcePath && !tab.fileHandleKey) return;
-  const recent = listRecentPdfs();
-  const fingerprint = recentFingerprintForClosedTab(tab, recent);
-  if (!fingerprint) return;
-  const match = recent.find(
-    (item) =>
-      item.fingerprint === fingerprint ||
-      (tab.docId && (item.docId === tab.docId || item.fingerprint === tab.docId)) ||
-      (tab.sourcePath && item.sourcePath && samePath(item.sourcePath, tab.sourcePath)) ||
-      (tab.fileHandleKey && item.fileHandleKey === tab.fileHandleKey),
-  );
-  upsertRecentPdf({
-    fingerprint,
-    docId: tab.docId || match?.docId || "",
-    sourcePath: tab.sourcePath || match?.sourcePath || "",
-    fileHandleKey: tab.fileHandleKey || match?.fileHandleKey || "",
-    pdfName: tab.name || match?.pdfName || "Untitled.pdf",
-  });
+  const entry = recentEntryForClosedTab(tab, listRecentPdfs());
+  if (!entry) return;
+  upsertRecentPdf(entry);
   if ($("recentTab")?.classList.contains("active")) renderRecentSidebarList();
   homeBrowser?.render?.();
 }
