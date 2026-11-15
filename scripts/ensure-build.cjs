@@ -56,17 +56,66 @@ function isStale() {
   return buildInputs().some((input) => newestMtime(input) > built);
 }
 
-function isAppRunning() {
-  if (process.platform !== "win32") return false;
+/**
+ * Kula.exe is also the Node host for AI Access MCP bridges (`… stdio-bridge.cjs`).
+ * Those must not block "close the editor" waits, and may briefly be paused so
+ * electron-builder can replace app.asar — Claude Desktop reconnects them.
+ */
+function listKulaProcesses() {
+  const empty = { ui: [], bridges: [] };
+  if (process.platform !== "win32") return empty;
   try {
-    const out = execFileSync("tasklist", ["/FI", `IMAGENAME eq ${EXE_NAME}`, "/NH"], {
+    const ps = [
+      `$rows = Get-CimInstance Win32_Process -Filter "Name='${EXE_NAME}'" | Select-Object ProcessId, CommandLine`,
+      `if (-not $rows) { '[]' } elseif ($rows -is [Array]) { $rows | ConvertTo-Json -Compress } else { @($rows) | ConvertTo-Json -Compress }`,
+    ].join("; ");
+    const out = execFileSync("powershell.exe", ["-NoProfile", "-Command", ps], {
       encoding: "utf8",
       windowsHide: true,
-    });
-    return out.toLowerCase().includes(EXE_NAME.toLowerCase());
+    }).trim();
+    const raw = JSON.parse(out || "[]");
+    const rows = Array.isArray(raw) ? raw : raw ? [raw] : [];
+    const ui = [];
+    const bridges = [];
+    for (const row of rows) {
+      const pid = Number(row.ProcessId);
+      if (!Number.isFinite(pid) || pid <= 0) continue;
+      const cmd = String(row.CommandLine || "");
+      if (/stdio-bridge/i.test(cmd)) bridges.push(pid);
+      else ui.push(pid);
+    }
+    return { ui, bridges };
   } catch {
-    return false;
+    try {
+      const out = execFileSync("tasklist", ["/FI", `IMAGENAME eq ${EXE_NAME}`, "/NH"], {
+        encoding: "utf8",
+        windowsHide: true,
+      });
+      if (out.toLowerCase().includes(EXE_NAME.toLowerCase())) return { ui: [0], bridges: [] };
+    } catch {
+      /* ignore */
+    }
+    return empty;
   }
+}
+
+function isUiAppRunning() {
+  return listKulaProcesses().ui.length > 0;
+}
+
+function stopBridgeProcesses(pids) {
+  if (!pids.length) return;
+  console.log(
+    `Pausing ${pids.length} AI Access MCP bridge process(es) so the install can update (Claude reconnects them; the bridge itself is unchanged).`,
+  );
+  for (const pid of pids) {
+    try {
+      execFileSync("taskkill", ["/PID", String(pid), "/F"], { windowsHide: true, stdio: "ignore" });
+    } catch {
+      /* already gone */
+    }
+  }
+  sleep(800);
 }
 
 function sleep(ms) {
@@ -90,11 +139,13 @@ function registeredCommand(progId) {
 }
 
 function build() {
-  if (isAppRunning()) {
+  if (isUiAppRunning()) {
     console.log("Kula is open with an older build.");
     console.log("Close it and the update will continue automatically...");
-    while (isAppRunning()) sleep(1000);
+    while (isUiAppRunning()) sleep(1000);
   }
+  const { bridges } = listKulaProcesses();
+  if (bridges.length) stopBridgeProcesses(bridges);
   console.log("Building Kula (about a minute)...");
   const result = spawnSync("npx electron-builder --win --dir", {
     cwd: ROOT,

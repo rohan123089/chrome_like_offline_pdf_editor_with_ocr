@@ -22,6 +22,7 @@
     "sync:katex": "node scripts/sync-katex.cjs",
     "sync:codemirror": "node scripts/sync-codemirror.cjs",
     "sync:mermaid": "node scripts/sync-mermaid.cjs",
+    "sync:sqlite-wasm": "node scripts/sync-sqlite-wasm.cjs",
     "sync:markdown": "node -e \"const fs=require('fs');for(const [s,d] of [['node_modules/marked/lib/marked.esm.js','libs/marked.esm.js'],['node_modules/dompurify/dist/purify.es.mjs','libs/purify.es.js']])fs.writeFileSync(d,fs.readFileSync(s,'utf8').replace(/\\n\\/\\/# sourceMappingURL=.*\\s*$/,'\\n'));console.log('synced libs/marked + libs/purify');\""
   },
   "keywords": [],
@@ -129,6 +130,8 @@
     "@embedpdf/pdfium": "^2.15.0",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "@pdfsmaller/pdf-encrypt": "^1.0.2",
+    "@sqlite.org/sqlite-wasm": "^3.54.1-build1",
+    "mammoth": "^1.13.0",
     "ts-ebml": "^3.0.2",
     "zod": "^4.6.5"
   }
