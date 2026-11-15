@@ -39,6 +39,8 @@ export function getRuntimeConfig() {
     whisperDraftModel: pick("whisperDraftModel", "tiny.en"),
     tidyStyle: pick("tidyStyle", "lecture"),
     tidyCustomPrompt: pick("tidyCustomPrompt", ""),
+    /** Home search box answers with vault-index Ask (S5) instead of only listing hits. */
+    homeAskMode: Boolean(pick("homeAskMode", false)),
   };
 
   function pick(key, fallback) {
