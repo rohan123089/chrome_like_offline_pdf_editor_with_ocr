@@ -1,0 +1,129 @@
+/**
+ * Bottom doc-chrome nav model / chapters / drag (Node).
+ * Run: node tests/doc-chrome-nav-tests.mjs
+ */
+import { createNodeHarness } from "./node-harness.mjs";
+import {
+  chapterPaneFromNoteLinks,
+  chapterPaneFromOutline,
+  chapterPaneFromPages,
+  outlineParentFocusId,
+} from "../js/core/docChromeNavChapters.js";
+import {
+  DOC_CHROME_DRAG_MIME,
+  parseDocChromeDrag,
+  serializeDocChromeDrag,
+} from "../js/core/docChromeNavDrag.js";
+import { buildDocChromeNavModel } from "../js/core/docChromeNavModel.js";
+import { filterRecentsForSheet } from "../js/core/docChromeNavRecents.js";
+import { tabKey } from "../js/docTabs.js";
+
+const { test, finish, assert, assertEq } = createNodeHarness("doc-chrome-nav");
+
+await test("filterRecentsForSheet skips open keys and paths", () => {
+  const open = [
+    { key: tabKey({ sourcePath: "C:\\a\\one.pdf" }), sourcePath: "C:\\a\\one.pdf" },
+    { key: tabKey({ sourcePath: "notes/week.md" }), sourcePath: "notes/week.md" },
+  ];
+  const recent = [
+    { sourcePath: "C:/a/one.pdf", pdfName: "one.pdf" },
+    { sourcePath: "C:\\a\\two.pdf", pdfName: "two.pdf" },
+    { sourcePath: "notes\\week.md", pdfName: "week.md" },
+    { sourcePath: "notes/other.md", pdfName: "other.md" },
+    { fingerprint: "x", pdfName: "" },
+  ];
+  const out = filterRecentsForSheet(recent, open, { limit: 12 });
+  assertEq(out.map((r) => r.pdfName).join("|"), "two.pdf|other.md");
+});
+
+await test("chapterPaneFromOutline drills parents and children", () => {
+  const tree = [
+    {
+      id: "a",
+      title: "Ch 1",
+      page: 1,
+      items: [
+        { id: "a1", title: "1.1", page: 2, items: [] },
+        { id: "a2", title: "1.2", page: 5, items: [{ id: "a2a", title: "deep", page: 6, items: [] }] },
+      ],
+    },
+    { id: "b", title: "Ch 2", page: 10, items: [] },
+  ];
+  const top = chapterPaneFromOutline(tree, null);
+  assertEq(top.mode, "pdf-outline");
+  assertEq(top.children.map((c) => c.id).join("|"), "a|b");
+  assert(top.children[0].hasChildren);
+
+  const mid = chapterPaneFromOutline(tree, "a");
+  assertEq(mid.breadcrumb.map((c) => c.id).join("|"), "a");
+  assertEq(mid.children.map((c) => c.id).join("|"), "a1|a2");
+  assertEq(outlineParentFocusId(tree, "a2"), "a");
+  assertEq(outlineParentFocusId(tree, "a"), null);
+});
+
+await test("chapterPaneFromPages builds a page rail", () => {
+  const pane = chapterPaneFromPages(3, 2);
+  assertEq(pane.mode, "pages");
+  assertEq(pane.children.length, 3);
+  assertEq(pane.currentId, "page:2");
+});
+
+await test("chapterPaneFromNoteLinks lists parent then kids", () => {
+  const pane = chapterPaneFromNoteLinks({
+    parent: { path: "Course/Index.md", name: "Index" },
+    kids: [
+      { path: "Course/L1.md", name: "L1" },
+      { path: "Course/L2.md", name: "L2" },
+    ],
+    currentPath: "Course/L1.md",
+  });
+  assertEq(pane.mode, "note-links");
+  assertEq(pane.children[0].kind, "parent");
+  assertEq(pane.currentId, "note:Course/L1.md");
+  assertEq(pane.children.length, 3);
+});
+
+await test("buildDocChromeNavModel picks chapter mode from surface", () => {
+  const pdf = buildDocChromeNavModel({
+    surface: "pdf",
+    openTabs: [{ id: "t1", name: "a.pdf", kind: "pdf", key: "path:a.pdf", active: true }],
+    outlineItems: [{ id: "x", title: "Intro", page: 1, items: [] }],
+    recents: [{ sourcePath: "b.pdf", pdfName: "b.pdf" }],
+  });
+  assertEq(pdf.chapter.mode, "pdf-outline");
+  assertEq(pdf.recents[0].pdfName, "b.pdf");
+
+  const pages = buildDocChromeNavModel({
+    surface: "pdf",
+    pageCount: 2,
+    currentPage: 1,
+    outlineItems: [],
+  });
+  assertEq(pages.chapter.mode, "pages");
+
+  const note = buildDocChromeNavModel({
+    surface: "note",
+    noteKids: [{ path: "a.md", name: "A" }],
+    noteCurrentPath: "a.md",
+  });
+  assertEq(note.chapter.mode, "note-links");
+});
+
+await test("drag payload round-trip", () => {
+  const raw = serializeDocChromeDrag({
+    kind: "tab",
+    tabId: "t9",
+    name: "Lecture.pdf",
+    sourcePath: "C:\\L.pdf",
+    page: 4,
+  });
+  const back = parseDocChromeDrag(raw);
+  assertEq(back.kind, "tab");
+  assertEq(back.tabId, "t9");
+  assertEq(back.page, 4);
+  assert(DOC_CHROME_DRAG_MIME.includes("kula"));
+  assertEq(parseDocChromeDrag("{nope"), null);
+  assertEq(parseDocChromeDrag(JSON.stringify({ kind: "nope" })), null);
+});
+
+finish();
