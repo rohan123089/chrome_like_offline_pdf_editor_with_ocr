@@ -18,6 +18,7 @@ import { parseMarkdownMeta, splitFrontmatter } from "./home/homeModel.js";
 import { createCodeMirrorFind, createDomFind, createTextareaFind } from "./find/noteFind.js";
 import { registerLiveNoteView } from "./mcp/rendererInvoke.js";
 import { insertLineAfterHeading as insertLineAfterHeadingText } from "./core/recorderAnchor.js";
+import { listHeadings, nextHeading, prevHeading } from "./core/headingNav.js";
 import { blockSeconds, createNotePlayer, wireStamps } from "./notePlayer.js";
 
 const WATCH_MS = 2000;
@@ -25,6 +26,8 @@ const HISTORY_MAX = 50;
 const AUTOSAVE_MS = 1000;
 const LEVEL_KEY = "noteEditor.level";
 const MD_MODE_KEY = "noteView.mdMode";
+const MODE_BY_PATH_KEY = "noteView.modeByPath.v1";
+const MODE_BY_PATH_MAX = 200;
 const TXT_FONT_KEY = "noteView.txtFont";
 const OUTLINE_HIDDEN_KEY = "noteView.outlineHidden";
 
@@ -53,6 +56,41 @@ function remember(key, value) {
   }
 }
 
+function pathModeKey(p) {
+  return String(p || "")
+    .replace(/\//g, "\\")
+    .replace(/\\+$/, "")
+    .toLowerCase();
+}
+
+function loadModeByPath() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(MODE_BY_PATH_KEY) || "{}");
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Last Reading/Live/Word/Source for this file (survives switching notes/tabs). */
+function recallPathMode(notePath) {
+  if (!notePath) return null;
+  const mode = loadModeByPath()[pathModeKey(notePath)];
+  if (mode === "preview" || mode === "edit" || isMdLevel(mode)) return mode;
+  return null;
+}
+
+function rememberPathMode(notePath, mode) {
+  if (!notePath || !(mode === "preview" || mode === "edit" || isMdLevel(mode))) return;
+  const map = loadModeByPath();
+  map[pathModeKey(notePath)] = mode;
+  const keys = Object.keys(map);
+  if (keys.length > MODE_BY_PATH_MAX) {
+    for (const key of keys.slice(0, keys.length - MODE_BY_PATH_MAX)) delete map[key];
+  }
+  remember(MODE_BY_PATH_KEY, JSON.stringify(map));
+}
+
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -68,7 +106,11 @@ export function baseName(p) {
 }
 
 export function isPlainTextName(name) {
-  return /\.txt$/i.test(String(name || ""));
+  return /\.(txt|json|ya?ml|toml|csv)$/i.test(String(name || ""));
+}
+
+export function isHtmlName(name) {
+  return /\.html?$/i.test(String(name || ""));
 }
 
 /**
@@ -108,6 +150,7 @@ export function showSaveState({ pill, modeSwitch = null, fontBtn = null, tidyBtn
   pill.dataset.state = state;
   pill.title = s.error || s.lock || "";
   const mdWritable = s.editable && s.kind === "md" && s.canWrite;
+  const htmlWritable = s.editable && s.kind === "html" && s.canWrite;
   const mdEditing = mdWritable && isMdLevel(s.mode);
   if (tidyBtn) tidyBtn.hidden = !mdEditing;
   if (aiBtn) {
@@ -121,8 +164,15 @@ export function showSaveState({ pill, modeSwitch = null, fontBtn = null, tidyBtn
       : "AI format: a local model regroups paragraphs and bolds labels and key terms. Every word stays as written.";
   }
   if (modeSwitch) {
-    modeSwitch.hidden = !mdWritable;
-    for (const btn of modeSwitch.querySelectorAll("[data-mode]")) btn.setAttribute("aria-pressed", String(btn.dataset.mode === s.mode));
+    modeSwitch.hidden = !(mdWritable || htmlWritable);
+    for (const btn of modeSwitch.querySelectorAll("[data-mode]")) {
+      const m = btn.dataset.mode;
+      if (s.kind === "html" && (m === "live" || m === "word")) btn.hidden = true;
+      else btn.hidden = false;
+      let pressed = m === s.mode;
+      if (s.kind === "html" && m === "source") pressed = s.mode === "edit";
+      btn.setAttribute("aria-pressed", String(pressed));
+    }
   }
   if (fontBtn) {
     fontBtn.hidden = s.kind !== "txt";
@@ -211,6 +261,8 @@ function applyScrollRatio(node, ratio) {
  *   onContentChange?: () => void,                   // what's on screen changed (re-run Find)
  *   onOpenPdf?: (pdfPath: string, page: number) => void,
  *   onOpenInNewWindow?: (notePath: string, subpath: string) => void,
+ *   onNavigateToNote?: (info: { fromPath: string, toPath: string }) => void,
+ *   onModeChange?: (mode: string) => void,
  *   openExternal?: (url: string) => void,
  *   status?: (message: string) => void,
  * }} opts
@@ -319,6 +371,7 @@ export function createNoteView(opts) {
     root.classList.toggle("editing", mode !== "preview");
     root.classList.toggle("mdEditing", isMdLevel(mode));
     root.classList.toggle("txtNote", current.kind === "txt");
+    root.classList.toggle("htmlNote", current.kind === "html");
     root.classList.toggle("txtMono", txtFont === "mono");
   }
 
@@ -334,6 +387,7 @@ export function createNoteView(opts) {
 
   function titleOf() {
     if (current.kind === "txt") return current.name;
+    if (current.kind === "html") return current.name.replace(/\.html?$/i, "");
     return parseMarkdownMeta(current.text, current.name).title || current.name.replace(/\.(md|markdown)$/i, "");
   }
 
@@ -533,6 +587,16 @@ export function createNoteView(opts) {
       opts.onContentChange?.();
       return;
     }
+    if (current.kind === "html") {
+      revokeUrls();
+      body.replaceChildren(el("iframe", { class: "noteHtmlPreview", sandbox: "allow-scripts allow-forms", srcdoc: text }));
+      tagsEl.hidden = true;
+      buildOutline();
+      opts.onTitle?.(titleOf(), current.path);
+      scroller.scrollTop = keepScroll ? top : 0;
+      opts.onContentChange?.();
+      return;
+    }
     const meta = parseMarkdownMeta(text, current.name);
     const { html } = await renderObsidianHtml(tidyMarkdown(splitFrontmatter(text).body).text, { breaks: true });
     if (my !== token) return;
@@ -599,6 +663,10 @@ export function createNoteView(opts) {
           hooks: editorHooks,
           onChange: (text) => onEdit(text),
           onFollow: followFromEditor,
+          listNoteNames: () => opts.listNoteNames?.() ?? [],
+          onSplitHeading: opts.onSplitHeading
+            ? (headingOffset) => opts.onSplitHeading({ view, headingOffset })
+            : null,
         });
         mdToolbarHost.replaceChildren(mdEditor.toolbar);
         return mdEditor;
@@ -616,6 +684,62 @@ export function createNoteView(opts) {
     if (at < 0) return false;
     mdEditor.revealPos(at);
     return true;
+  }
+
+  function matchingPreviewHeading(heading, headings = listHeadings(current.text)) {
+    const wanted = headingKey(heading.text);
+    const occurrence = headings.slice(0, headings.indexOf(heading) + 1).filter((h) => h.level === heading.level && headingKey(h.text) === wanted).length;
+    let seen = 0;
+    for (const entry of outlineEntries(body)) {
+      if (entry.level !== heading.level || headingKey(entry.text) !== wanted) continue;
+      seen += 1;
+      if (seen === occurrence) return entry;
+    }
+    return null;
+  }
+
+  /** Markdown offset represented by the heading nearest the top of Reading mode. */
+  function previewCaretOffset(headings) {
+    const entries = outlineEntries(body).filter((entry) => entry.level <= 3);
+    if (!entries.length) return 0;
+    const top = scroller.getBoundingClientRect().top;
+    const entry = entries.find((item) => item.node.getBoundingClientRect().top >= top - 2) || entries[entries.length - 1];
+    const wanted = headingKey(entry.text);
+    const occurrence = entries.slice(0, entries.indexOf(entry) + 1).filter((item) => item.level === entry.level && headingKey(item.text) === wanted).length;
+    let seen = 0;
+    for (const heading of headings) {
+      if (heading.level !== entry.level || headingKey(heading.text) !== wanted) continue;
+      seen += 1;
+      if (seen === occurrence) return heading.offset;
+    }
+    return headings[Math.min(entries.indexOf(entry), headings.length - 1)]?.offset || 0;
+  }
+
+  /** Move to the next/previous h1–h3 from the caret or Reading scroll position. */
+  function navigateHeading(direction) {
+    const headings = current.kind === "md" ? listHeadings(current.text) : [];
+    const caret =
+      current.kind !== "md"
+        ? 0
+        : isMdLevel(mode) && mdEditor
+          ? mdEditor.view.state.selection.main.from
+          : mode === "edit"
+            ? textarea.selectionStart
+            : previewCaretOffset(headings);
+    const result = direction === "prev" ? prevHeading(headings, caret) : nextHeading(headings, caret);
+    if (!result.ok) {
+      status(result.message);
+      return result;
+    }
+    if (mode === "preview") {
+      const entry = matchingPreviewHeading(result.heading, headings);
+      if (entry) entry.node.scrollIntoView({ block: "start" });
+      else scrollToSubpath(body, result.heading.text);
+      requestMarkCurrent();
+    } else if (isMdLevel(mode) && mdEditor) {
+      mdEditor.revealPos(result.heading.offset);
+    }
+    return result;
   }
 
   function followFromEditor(link, newWindow) {
@@ -639,7 +763,7 @@ export function createNoteView(opts) {
     let lock = "";
     if (truncated) lock = "This file is over 2 MB. Only the start is shown, and editing is off.";
     else if (text.includes("\uFFFD")) lock = "This file isn't UTF-8 text, so editing is off to keep it intact.";
-    const kind = isPlainTextName(name) ? "txt" : "md";
+    const kind = isHtmlName(name) ? "html" : isPlainTextName(name) ? "txt" : "md";
     const writer = path ? Boolean(api.writeTextFile) : true;
     current = { path, name, kind, text, eol: /\r\n/.test(raw) ? "\r\n" : "\n", mtime, handle, lock, canWrite: editable && !lock && writer };
     dirty = false;
@@ -649,7 +773,7 @@ export function createNoteView(opts) {
     conflictEl.hidden = true;
     notice.hidden = !lock;
     notice.textContent = lock;
-    textarea.value = kind === "txt" ? text : "";
+    textarea.value = kind === "txt" || kind === "html" ? text : "";
     textarea.readOnly = !current.canWrite;
     textarea.scrollTop = 0;
     textFind.clear();
@@ -662,7 +786,14 @@ export function createNoteView(opts) {
     const my = ++modeToken;
     let want = "preview";
     if (current.kind === "txt" && current.canWrite) want = "edit";
-    else if (current.kind === "md" && current.canWrite && recall(MD_MODE_KEY, "preview") === "edit") want = editLevel;
+    else if (current.kind === "html" && current.canWrite) {
+      const forPath = recallPathMode(current.path);
+      if (forPath === "edit" || forPath === "preview") want = forPath;
+    } else if (current.kind === "md" && current.canWrite) {
+      const forPath = recallPathMode(current.path);
+      if (forPath) want = forPath;
+      else if (recall(MD_MODE_KEY, "preview") === "edit") want = editLevel;
+    }
     if (isMdLevel(want)) {
       try {
         await ensureMdEditor();
@@ -673,7 +804,9 @@ export function createNoteView(opts) {
       if (my !== modeToken) return;
     }
     mode = want;
+    if ((current.kind === "md" || current.kind === "html") && current.path) rememberPathMode(current.path, mode);
     applyRootClasses();
+    opts.onModeChange?.(mode);
     if (mode === "preview") {
       await render(current.text, { subpath });
     } else {
@@ -745,9 +878,14 @@ export function createNoteView(opts) {
    */
   async function setMode(next) {
     if (!editable) return;
+    if (current.kind === "html") {
+      if (next === "source") next = "edit";
+      if (next === "live" || next === "word") return;
+    }
     if (next === "edit" && current.kind === "md") next = editLevel;
     if (next === mode) return;
-    if (current.kind === "txt" ? next !== "edit" && next !== "preview" : next === "edit") return;
+    const textLike = current.kind === "txt" || current.kind === "html";
+    if (textLike ? next !== "edit" && next !== "preview" : next === "edit") return;
     if (next === "preview" && current.kind === "txt" && current.canWrite) return;
     if (next !== "preview" && !current.canWrite) {
       status(current.lock || "This note can't be edited here.");
@@ -768,8 +906,14 @@ export function createNoteView(opts) {
       if (my !== modeToken) return;
     }
     mode = next;
-    if (current.kind === "md") remember(MD_MODE_KEY, isMdLevel(mode) ? "edit" : "preview");
+    if (current.kind === "md") {
+      remember(MD_MODE_KEY, isMdLevel(mode) ? "edit" : "preview");
+      rememberPathMode(current.path, mode);
+    } else if (current.kind === "html") {
+      rememberPathMode(current.path, mode);
+    }
     applyRootClasses();
+    opts.onModeChange?.(mode);
     if (mode === "edit") {
       if (textarea.value !== current.text) textarea.value = current.text;
       applyScrollRatio(textarea, ratio);
@@ -1089,7 +1233,10 @@ export function createNoteView(opts) {
       return;
     }
     if (hit.path === current.path) revealHere(subpath);
-    else await open(hit.path, subpath).catch((error) => status(error?.message || String(error)));
+    else {
+      if (current.path) opts.onNavigateToNote?.({ fromPath: current.path, toPath: hit.path });
+      await open(hit.path, subpath).catch((error) => status(error?.message || String(error)));
+    }
   }
 
   function onClick(event) {
@@ -1289,6 +1436,7 @@ export function createNoteView(opts) {
     aiParagraphs,
     toggleMode,
     toggleTxtFont,
+    navigateHeading,
     reload: () => (current.path ? open(current.path, "", { push: false }) : Promise.resolve(false)),
     focus: () => {
       if (isMdLevel(mode) && mdEditor) mdEditor.focus();
@@ -1338,6 +1486,9 @@ export function createNoteView(opts) {
     /** The CodeMirror editor once it has loaded (tests). */
     get mdEditor() {
       return mdEditor;
+    },
+    invalidateWikilinkNames() {
+      mdEditor?.invalidateWikilinkNames?.();
     },
     destroy() {
       destroyed = true;

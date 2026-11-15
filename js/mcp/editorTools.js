@@ -119,6 +119,33 @@ function summarizeAnnotation(a) {
  * }} ctx
  */
 export function installEditorTools(ctx) {
+  handleMcp("vault.findEvidence", async ({ query, folder = "", limit = 8, mode = "evidence" }) => {
+    const { vaultRetrieve, vaultIndexStats } = await import("../study/librarian/indexBridge.js");
+    const stats = await vaultIndexStats();
+    const result = await vaultRetrieve(String(query || ""), {
+      mode: mode === "exact" ? "exact" : "evidence",
+      limit: Math.min(20, Math.max(1, Number(limit) || 8)),
+      folder: folder ? String(folder) : null,
+      aiFacing: true,
+    });
+    if (result.mode === "evidence") {
+      return { mode: "evidence", blocks: result.blocks || [], stats };
+    }
+    return {
+      mode: "exact",
+      hits: (result.hits || []).map((h) => ({
+        id: h.id,
+        path: h.path,
+        page: h.page,
+        heading: h.heading,
+        text: h.text,
+        score: h.score,
+        snippet: h.snippet,
+      })),
+      stats,
+    };
+  });
+
   const api = window.electronAPI || {};
   const { state } = ctx;
   /** path key → { doc, bytes, name, path, at } */

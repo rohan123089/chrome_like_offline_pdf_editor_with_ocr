@@ -73,8 +73,18 @@ import { configureTextIndex, syncRootText, searchText, scannedDocs, ocrDocuments
 import { createQuestionMaker } from "./questionMaker.js";
 import { notePages } from "../core/questionSet.js";
 import { ocrAvailable } from "../ocr.js";
+import { isHomeAskMode, setHomeAskMode, runHomeAsk, citationActions } from "./homeAsk.js";
 import { readSourceTag } from "../core/driveSourceTag.js";
 import { canUseBundles, exportNoteBundle, importNoteBundle } from "./bundleActions.js";
+import {
+  blankNoteText,
+  listNoteTemplates,
+  mergeVaultTemplates,
+  noteFilenameStem,
+  parseTemplateFile,
+  planNoteText,
+  templateBody,
+} from "./newNote.js";
 
 const UI_KEY = "chromeLikePdf.home.ui";
 const STYLES_KEY = "chromeLikePdf.home.folderStyles";
@@ -144,8 +154,10 @@ function inTextField(target) {
  *   beforeFileOps?: (paths: string[]) => Promise<void>,
  *   fileMoved?: (move: { fromPath: string, toPath: string, isDir: boolean, toRoot: object, toRel: string, handle?: object }) => void,
  *   fileDeleted?: (gone: { path: string, isDir: boolean }) => void,
+ *   onVaultFilesChanged?: () => void,
  * }} hooks
  *   `beforeFileOps` saves open documents under those paths before Home moves or deletes them.
+ *   `onVaultFilesChanged` fires after a scan/remerge so note `[[` autocomplete can drop its name cache.
  */
 export function initHome(hooks) {
   const $ = (id) => document.getElementById(id);
@@ -155,6 +167,7 @@ export function initHome(hooks) {
   const addFolderBtn = $("homeAddFolderBtn");
   const titleEl = $("homeTitle");
   const searchEl = $("homeSearch");
+  const askToggle = $("homeAskToggle");
   const pathRow = $("homePathRow");
   const pathBar = $("homePathBar");
   const upBtn = $("homeUpBtn");
@@ -213,6 +226,10 @@ export function initHome(hooks) {
   let lastContentSig = "";
   let statsRev = 0;
   let styleRev = 0;
+  let askBusy = false;
+  let askController = null;
+  /** @type {{ question: string, answer: string, citations: object[], meta: string, found: boolean }|null} */
+  let askCard = null;
 
   /* ---------- folder colors ---------- */
 
@@ -303,6 +320,11 @@ export function initHome(hooks) {
     entry.cloudCount = merged.cloudCount;
     entry.rev = (entry.rev || 0) + 1;
     flatFiles.delete(root.id);
+    try {
+      hooks.onVaultFilesChanged?.();
+    } catch {
+      /* host cache invalidation is best-effort */
+    }
   }
 
   /** Cheap fingerprint of what a scan found (names, sizes, dates), to skip no-op re-renders. */
@@ -857,7 +879,7 @@ export function initHome(hooks) {
 
   function chooseQuickItem(item, { toBoard }) {
     if (item.type === "recent") {
-      hooks.openRecent(item.recent).catch((error) => hooks.handleError(error, "Could not reopen recent PDF."));
+      hooks.openRecent(item.recent).catch((error) => hooks.handleError(error, "Could not reopen recent file."));
       return;
     }
     const root = getRoot(item.rootId);
@@ -946,14 +968,14 @@ export function initHome(hooks) {
   }
 
   /** Asks for a name in a small dialog (window.prompt is unavailable in the desktop app). */
-  function askNoteName(folderLabel) {
+  function askNoteName(folderLabel, kind = "note") {
     return new Promise((resolve) => {
       const shade = document.createElement("div");
       shade.style.cssText = "position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center";
       const box = document.createElement("form");
       box.style.cssText = "background:var(--color-surface,#fff);color:inherit;border-radius:12px;padding:18px;width:min(380px,90vw);box-shadow:0 10px 40px rgba(0,0,0,.3);display:grid;gap:10px";
       const title = document.createElement("div");
-      title.textContent = `New note in ${folderLabel}`;
+      title.textContent = `New ${kind} in ${folderLabel}`;
       title.style.fontWeight = "600";
       const input = document.createElement("input");
       input.type = "text";
@@ -983,29 +1005,165 @@ export function initHome(hooks) {
     });
   }
 
-  /** Creates an empty .md note in the folder being browsed and opens it. */
-  async function newNote() {
+  /** Vault `_templates/*.md` files across pinned folders (best-effort; empty when none scanned). */
+  async function loadVaultTemplates() {
+    const out = [];
+    for (const root of listRoots()) {
+      for (const file of allFilesOf(root)) {
+        if (file.cloud || !/\.md$/i.test(file.name || "")) continue;
+        const rel = String(file.rel || "").replace(/\\/g, "/");
+        if (!/(^|\/)_templates\//i.test(`/${rel}`)) continue;
+        try {
+          const { text } = await readRootText(root, file.rel);
+          out.push(parseTemplateFile(file.name, text));
+        } catch {
+          /* skip unreadable template */
+        }
+      }
+    }
+    return out;
+  }
+
+  /** App templates with vault `_templates/` overlay (same id → vault wins body/label). */
+  async function resolvedNoteTemplates() {
+    const vault = await loadVaultTemplates();
+    return mergeVaultTemplates(listNoteTemplates(), vault);
+  }
+
+  /** Pick one of the merged note templates. Resolves to the template id, or null. */
+  async function askNoteTemplate() {
+    const templates = await resolvedNoteTemplates();
+    return new Promise((resolve) => {
+      const shade = document.createElement("div");
+      shade.style.cssText = "position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center";
+      const box = document.createElement("form");
+      box.style.cssText = "background:var(--color-surface,#fff);color:inherit;border-radius:12px;padding:18px;width:min(420px,90vw);box-shadow:0 10px 40px rgba(0,0,0,.3);display:grid;gap:10px";
+      const title = document.createElement("div");
+      title.textContent = "New from template";
+      title.style.fontWeight = "600";
+      const select = document.createElement("select");
+      select.style.cssText = "padding:8px;border:1px solid var(--color-divider,#ccc);border-radius:8px;font:inherit;background:var(--color-surface,#fff);color:inherit";
+      for (const template of templates) {
+        const option = document.createElement("option");
+        option.value = template.id;
+        option.textContent = template.description
+          ? `${template.label} — ${template.description}`
+          : template.label;
+        select.append(option);
+      }
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;gap:8px;justify-content:flex-end";
+      const cancel = Object.assign(document.createElement("button"), { type: "button", textContent: "Cancel" });
+      const next = Object.assign(document.createElement("button"), { type: "submit", textContent: "Next" });
+      row.append(cancel, next);
+      box.append(title, select, row);
+      shade.append(box);
+      const done = (value) => {
+        shade.remove();
+        resolve(value);
+      };
+      cancel.addEventListener("click", () => done(null));
+      shade.addEventListener("mousedown", (event) => event.target === shade && done(null));
+      box.addEventListener("keydown", (event) => event.key === "Escape" && done(null));
+      box.addEventListener("submit", (event) => {
+        event.preventDefault();
+        done(select.value);
+      });
+      document.body.append(shade);
+      select.focus();
+    });
+  }
+
+  function currentNoteDestination() {
     const root = currentRoot();
     if (!root) {
       hooks.status("Open one of your folders on Home first, then create the note there.");
-      return;
+      return null;
     }
     const folder = currentLocation(root) || "";
-    const raw = await askNoteName(folder ? `${root.name}/${folder}` : root.name);
+    return { root, folder, label: folder ? `${root.name}/${folder}` : root.name };
+  }
+
+  async function createNamedNote({ templateId = "", kind = "note", destination = null, templateBodyText = "" } = {}) {
+    const target = destination || currentNoteDestination();
+    if (!target) return;
+    const { root, folder, label } = target;
+    const raw = await askNoteName(label, kind);
     if (raw == null) return;
-    const stem = raw.trim().replace(/\.md$/i, "").replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim();
+    const stem = noteFilenameStem(raw);
     if (!stem) {
       hooks.status("Give the note a name.");
       return;
     }
     try {
-      const made = await saveNewNote(root, `${folder ? `${folder}/` : ""}${stem}.md`, "");
+      let text = blankNoteText();
+      if (templateBodyText) {
+        text = String(templateBodyText).replace(/\{\{title\}\}/gi, raw);
+      } else if (templateId) {
+        text = templateId === "plan" ? planNoteText({ title: raw }) : templateBody(templateId, { title: raw });
+      }
+      const made = await saveNewNote(root, `${folder ? `${folder}/` : ""}${stem}.md`, text);
       await ensureTree(root, { force: true }).catch(() => {});
       const file = findFile(trees.get(root.id), made.rel) || { name: made.name, rel: made.rel, size: 0 };
       openLocal(root, file);
     } catch (error) {
       hooks.handleError(error, "Couldn't create the note.");
     }
+  }
+
+  /** Creates a minimally typed .md note in the folder being browsed and opens it. */
+  async function newNote() {
+    return createNamedNote();
+  }
+
+  async function newPlan() {
+    return createNamedNote({ templateId: "plan", kind: "plan" });
+  }
+
+  async function newFromTemplate() {
+    const destination = currentNoteDestination();
+    if (!destination) return;
+    const templates = await resolvedNoteTemplates();
+    const templateId = await askNoteTemplate();
+    if (!templateId) return;
+    const template = templates.find(({ id }) => id === templateId);
+    return createNamedNote({
+      templateId: template?.body ? "" : templateId,
+      templateBodyText: template?.body || "",
+      kind: template?.label.toLowerCase() || "note",
+      destination,
+    });
+  }
+
+  /** Basenames of scanned `.md` notes (no extension) for `[[` autocomplete. */
+  function listNoteNames() {
+    const names = [];
+    const seen = new Set();
+    for (const root of listRoots()) {
+      for (const file of allFilesOf(root)) {
+        if (file.cloud || !/\.md$/i.test(file.name || "")) continue;
+        const stem = String(file.name).replace(/\.md$/i, "");
+        if (!stem || seen.has(stem.toLowerCase())) continue;
+        seen.add(stem.toLowerCase());
+        names.push(stem);
+      }
+    }
+    return names;
+  }
+
+  /**
+   * Write a new note next to `besideRel` (same folder) without opening the name dialog.
+   * @returns {Promise<{ root: object, rel: string, name: string, absPath: string }|null>}
+   */
+  async function saveSiblingNote(rootId, besideRel, stem, text) {
+    const root = getRoot(rootId);
+    if (!root) return null;
+    const parent = model.parentRel(besideRel);
+    const rel = `${parent ? `${parent}/` : ""}${noteFilenameStem(stem) || "Untitled"}.md`;
+    const made = await saveNewNote(root, rel, text);
+    await ensureTree(root, { force: true }).catch(() => {});
+    const absPath = absPathFor(root, made.rel);
+    return { root, rel: made.rel, name: made.name, absPath };
   }
 
   const questionMaker = createQuestionMaker({
@@ -1171,6 +1329,31 @@ export function initHome(hooks) {
     pathOf: (root, file) => absPathFor(root, file.rel),
     rootsOf: () => listRoots().filter((r) => r.kind === "electron" && r.path).map((r) => r.path),
     sharedOcr: typeof window !== "undefined" ? window.electronAPI : null,
+    // S5 vault paragraph index (Librarian). Dynamic import keeps sqlite-wasm off the critical path.
+    onIndexed: (doc) => {
+      import("../study/librarian/indexBridge.js")
+        .then(({ enqueueVaultIngest }) => {
+          const root = listRoots().find((r) => r.id === doc.rootId);
+          const abs = (root && absPathFor(root, doc.rel)) || `${doc.rootId}|${doc.rel}`;
+          const privacy = /personal documents/i.test(abs) ? "ai-ok-local" : "open";
+          return enqueueVaultIngest(
+            {
+              path: abs,
+              title: doc.name,
+              kind: doc.kind === "md" ? "md" : "pdf",
+              privacy,
+              size: doc.size,
+              mtime: doc.mtime,
+              sha: doc.sha,
+              page_count: doc.pageCount,
+            },
+            doc.kind === "md"
+              ? { markdown: (doc.pages || []).join("\n\n"), force: false }
+              : { pages: doc.pages || [], ocr: doc.ocr || {}, force: false },
+          );
+        })
+        .catch(() => {});
+    },
   });
   probeOcrHub().then((up) => { if (up) refreshScanHint(); }).catch(() => {});
 
@@ -1412,6 +1595,126 @@ export function initHome(hooks) {
     return p.total ? `reading text ${Math.min(p.done + 1, p.total)}/${p.total}` : "reading text…";
   }
 
+  function syncAskToggle() {
+    if (!askToggle) return;
+    const on = isHomeAskMode();
+    askToggle.setAttribute("aria-pressed", on ? "true" : "false");
+    askToggle.title = on
+      ? "Ask mode on — Enter answers from indexed notes and PDFs"
+      : "Ask mode — answer from indexed notes and PDFs (Enter)";
+    searchEl.placeholder = on
+      ? currentRoot()
+        ? `Ask in ${currentRoot().name}`
+        : "Ask your vault"
+      : currentRoot()
+        ? `Search ${currentRoot().name}`
+        : "Search";
+  }
+
+  function askFolderPrefix() {
+    const root = currentRoot();
+    if (!root) return null;
+    const abs = absPathFor(root, currentLocation(root) || "");
+    return abs || null;
+  }
+
+  function openAskCitation(cite) {
+    if (!cite?.path) return;
+    const roots = listRoots();
+    for (const root of roots) {
+      const base = absPathFor(root, "") || "";
+      if (!base) continue;
+      const norm = (p) => String(p).replace(/\//g, "\\").toLowerCase();
+      if (!norm(cite.path).startsWith(norm(base).replace(/\\$/, ""))) continue;
+      let rel = cite.path.slice(base.length).replace(/^[/\\]/, "").replace(/\\/g, "/");
+      const file = findFile(trees.get(root.id), rel);
+      if (file) {
+        openHit(root, file, cite.page || 0, cite.quote || "");
+        return;
+      }
+    }
+    hooks.status?.(`Couldn't open ${cite.label || cite.path}`);
+  }
+
+  function renderAskCard() {
+    if (!askCard) return null;
+    const cites = citationActions(askCard.citations);
+    return el(
+      "section",
+      { class: `homeAskCard${askBusy ? " busy" : ""}`, "aria-live": "polite" },
+      el("h3", { text: askCard.found === false ? "Not found" : "Answer" }),
+      el("p", { class: "homeAskBody", text: askCard.answer || (askBusy ? "Thinking…" : "") }),
+      askCard.meta ? el("div", { class: "homeAskMeta", text: askCard.meta }) : null,
+      cites.length
+        ? el(
+            "div",
+            { class: "homeAskCites" },
+            ...cites.map((c) =>
+              el("button", {
+                type: "button",
+                class: "homeAskCite",
+                text: c.label,
+                title: c.quote || c.path,
+                onclick: () => openAskCitation(c),
+              }),
+            ),
+          )
+        : null,
+    );
+  }
+
+  async function runAskFromSearch() {
+    if (!hooks.ai) {
+      hooks.status?.("AI isn't available here.");
+      return;
+    }
+    const question = searchEl.value.trim();
+    if (!question) {
+      hooks.status?.("Type a question, then press Enter.");
+      return;
+    }
+    askController?.abort();
+    askController = new AbortController();
+    askBusy = true;
+    askCard = { question, answer: "Searching your index…", citations: [], meta: "", found: true };
+    renderContent();
+    try {
+      const run = (fn) => (hooks.runTask ? hooks.runTask("home-ask", fn) : fn(() => {}));
+      const result = await run(async (update) => {
+        update?.({ progress: 10, message: "Asking…" });
+        return runHomeAsk({
+          question,
+          folder: askFolderPrefix(),
+          ai: hooks.ai,
+          signal: askController.signal,
+          onStep: (s) => {
+            const msg = s.detail ? `${s.step}: ${s.detail}` : s.step;
+            if (askCard) askCard.answer = msg;
+            const card = content.querySelector(".homeAskCard .homeAskBody");
+            if (card) card.textContent = msg;
+            update?.({ message: msg });
+          },
+        });
+      });
+      if (!result.ok) {
+        askCard = { question, answer: result.error || "Ask failed.", citations: [], meta: "", found: false };
+      } else {
+        askCard = {
+          question,
+          answer: result.answer || (result.found ? "" : "Not found in the vault index."),
+          citations: result.citations || [],
+          meta: [result.engineLabel, result.note].filter(Boolean).join(" · "),
+          found: result.found !== false,
+        };
+      }
+    } catch (err) {
+      askCard = { question, answer: err?.message || String(err), citations: [], meta: "", found: false };
+    } finally {
+      askBusy = false;
+      renderContent();
+    }
+  }
+
   /* ---------- places ---------- */
 
   function placeLabel(place) {
@@ -1648,7 +1951,7 @@ export function initHome(hooks) {
   function renderHeader() {
     const label = placeLabel(ui.place);
     titleEl.textContent = label;
-    searchEl.placeholder = currentRoot() ? `Search ${label}` : `Search ${label.toLowerCase()}`;
+    syncAskToggle();
     const drive = hooks.getDriveState();
     if (syncBtn) {
       syncBtn.classList.toggle("connected", drive.connected);
@@ -2068,7 +2371,7 @@ export function initHome(hooks) {
     const roots = listRoots();
     if (!items.length && !roots.length && !q) {
       parts.push(
-        messageCard("Your PDFs, organized the way your folders already are", "Add a folder from this device to browse it here, nested exactly as it is on disk. Recently opened files also show up here.", [
+        messageCard("Your files, organized the way your folders already are", "Add a folder from this device to browse it here, nested exactly as it is on disk. Recently opened PDFs and notes also show up here.", [
           canPickFolders() ? actionButton("Add a folder", () => addFolder(), true) : null,
           actionButton("Open a file", () => hooks.openFilePicker(), !canPickFolders()),
         ].filter(Boolean)),
@@ -2093,7 +2396,7 @@ export function initHome(hooks) {
             title: model.displayName(item.pdfName || "Untitled.pdf"),
             meta: when,
             badges,
-            onClick: () => hooks.openRecent(item).catch((error) => hooks.handleError(error, "Could not reopen recent PDF.")),
+            onClick: () => hooks.openRecent(item).catch((error) => hooks.handleError(error, "Could not reopen recent file.")),
           });
         }),
       ),
@@ -2328,6 +2631,8 @@ export function initHome(hooks) {
     } else {
       parts = recentContent();
     }
+    const askEl = renderAskCard();
+    if (askEl) parts = [askEl, ...(parts || [])];
     const focused = document.activeElement;
     const focusedRel = focused && content.contains(focused) ? focused.dataset?.rel : null;
     reconcileChildren(content, parts);
@@ -2569,10 +2874,17 @@ export function initHome(hooks) {
       else if (entry?.scanning) text = `${countText(entry.tree)} · checking for changes…`;
       else if (entry?.tree) text = `${countText(entry.tree)} in ${root.name} · updated ${model.formatWhen(entry.scannedAt).toLowerCase()}`;
       const extra = batchOcr ? batchOcr.text : indexStatusText();
-      statusLine.replaceChildren(
-        [text, extra].filter(Boolean).join(" · "),
-        ...(batchOcr && !batchOcr.cancelled ? [el("button", { type: "button", class: "homeStatusBtn", text: "Stop", onclick: () => stopBatchOcr() })] : []),
-      );
+      const bits = [text, extra].filter(Boolean);
+      const stopBtn = batchOcr && !batchOcr.cancelled ? [el("button", { type: "button", class: "homeStatusBtn", text: "Stop", onclick: () => stopBatchOcr() })] : [];
+      statusLine.replaceChildren(bits.join(" · "), ...stopBtn);
+      import("../study/librarian/indexBridge.js")
+        .then(({ vaultIndexStats }) => vaultIndexStats())
+        .then((st) => {
+          if (!statusLine.isConnected || !st || !(st.chunks > 0 || st.documents > 0)) return;
+          const label = `vault index ${st.documents} docs · ${st.chunks} paragraphs`;
+          statusLine.replaceChildren([...bits, label].filter(Boolean).join(" · "), ...stopBtn);
+        })
+        .catch(() => {});
       return;
     }
     if (ui.place === "drive") {
@@ -3448,8 +3760,21 @@ export function initHome(hooks) {
     if (event.key === "Escape" && searchEl.value) {
       event.preventDefault();
       setQuery("");
+      askCard = null;
+      renderContent();
+      return;
+    }
+    if (event.key === "Enter" && isHomeAskMode()) {
+      event.preventDefault();
+      runAskFromSearch();
     }
   });
+  askToggle?.addEventListener("click", () => {
+    setHomeAskMode(!isHomeAskMode());
+    syncAskToggle();
+    hooks.status?.(isHomeAskMode() ? "Ask mode on — type a question and press Enter." : "Ask mode off.");
+  });
+  syncAskToggle();
 
   addFolderBtn.addEventListener("click", () => addFolder());
   placesToggle?.addEventListener("click", () => setPlacesOpen(!rootEl.classList.contains("placesOpen")));
@@ -3460,7 +3785,9 @@ export function initHome(hooks) {
       { label: "Open a file…", icon: "doc", onClick: () => hooks.openFilePicker() },
       canPickFolders() ? { label: "Add a folder to Home…", icon: "folder", onClick: () => addFolder() } : null,
       { label: "New board", icon: "board", onClick: () => hooks.newBoard() },
-      { label: "New note (.md)", icon: "doc", onClick: () => newNote() },
+      { label: "New blank note", icon: "doc", onClick: () => newNote() },
+      { label: "New plan", icon: "doc", onClick: () => newPlan() },
+      { label: "New from template…", icon: "doc", onClick: () => newFromTemplate() },
       hooks.ai ? { label: "Make questions from files…", icon: "sparkle", onClick: () => openQuestionMaker([]) } : null,
       hooks.studyNotes ? { label: "Study from notes…", icon: "sparkle", title: "Quiz yourself on practice questions that are already in your notes", onClick: () => hooks.studyNotes([]) } : null,
       canUseBundles() ? { divider: true } : null,
@@ -3560,10 +3887,26 @@ export function initHome(hooks) {
     openQuestionMaker,
     quizFiles,
     newNote,
+    newPlan,
+    newFromTemplate,
+    listNoteNames,
+    saveSiblingNote,
     /** The pinned folder (and subfolder) being browsed, or null on Recent / Drive / Boards. */
     currentFolder() {
       const root = currentRoot();
       return root ? { root, rel: currentLocation(root) || "" } : null;
+    },
+    /**
+     * Navigable files in the same folder as `rel` ({ name, rel }), for next/prev.
+     * Uses the last Home scan; empty when the root isn't cached yet.
+     */
+    siblingFiles(rootId, rel) {
+      const root = getRoot(rootId);
+      if (!root || !rel) return [];
+      const parent = model.parentRel(rel);
+      return allFilesOf(root)
+        .filter((f) => !f.cloud && model.parentRel(f.rel) === parent)
+        .map((f) => ({ name: f.name, rel: f.rel }));
     },
     rescanCurrent() {
       const root = currentRoot();

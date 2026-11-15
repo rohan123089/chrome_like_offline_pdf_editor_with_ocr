@@ -129,12 +129,13 @@ body.dark .noteOutlineRow.is-current .noteOutlineItem,body.dark .noteOutlineItem
 .noteView.outlineHidden .noteOutlineHead{padding:12px 6px 6px}
 .noteView.outlineHidden :is(.noteOutlineLabel,.noteOutlineFold,.noteOutlineList){display:none}
 .noteScroll{overflow-x:clip;overflow-y:auto;min-height:0;min-width:0;outline:none}
-/* Tables size to their columns. Ones wider than the 760px column break out up to the pane (--pane-w). */
+/* Tables size to their columns. Ones wider than the 760px column break out, centered in the pane. */
 .obsMd .mdTableWrap{width:fit-content;max-width:100%;margin:0 0 .9em;overflow-x:auto;box-sizing:border-box}
 .obsMd .mdTableWrap table{margin:0;width:max-content;max-width:none}
 :is(.noteScroll,.homeQLBody,.cm-scroller) .obsMd .mdTableWrap.is-wide{
   max-width:calc(var(--pane-w) - 24px);
-  margin:0 0 .9em;margin-left:calc(50% - var(--pane-w) / 2 + 12px);
+  margin:0 0 .9em;
+  position:relative;left:50%;translate:-50% 0;
   overflow-x:auto;scrollbar-width:thin;background:var(--color-neutral-100)
 }
 .homeQLBody .mdTableWrap.is-wide{box-shadow:0 0 0 1px var(--color-divider)}
@@ -197,6 +198,8 @@ body.dark .noteEditorBackdrop mark.current{background:var(--color-orange-brown)}
 .noteView.txtNote.txtMono .noteEditorText,.noteView.txtNote.txtMono .noteEditorBackdrop{
   padding-left:max(24px,calc((100% - 82ch) / 2));padding-right:max(24px,calc((100% - 82ch) / 2))
 }
+.noteView.htmlNote .noteBody{padding:0}
+.noteHtmlPreview{border:0;width:100%;height:100%;min-height:70vh;background:#fff;display:block}
 :is(#noteBar,#noteDoc,.sidePane) .noteFontBtn[aria-pressed="true"]{font-family:ui-monospace,Consolas,monospace}
 
 /* Reading | Live | Word | Source (noteView wireNoteHeader) */
@@ -240,6 +243,40 @@ body.dark :is(#noteBar,#noteDoc,.sidePane) .noteModeSwitch .noteModeBtn[aria-pre
 .noteToolSep{width:1px;height:18px;background:var(--color-divider);margin:0 5px}
 
 .noteCmHost{position:relative;flex:1;min-height:0}
+.noteSelectionToolbar{
+  position:absolute;z-index:70;display:flex;align-items:center;gap:2px;box-sizing:border-box;
+  padding:4px;border:1px solid var(--color-divider);border-radius:10px;
+  background:var(--color-neutral-100);color:var(--color-text);box-shadow:var(--shadow-md)
+}
+.noteSelectionToolbar[hidden]{display:none}
+.noteSelectionTool{
+  all:unset;box-sizing:border-box;min-width:28px;height:28px;padding:0 7px;border-radius:7px;
+  font:600 13px/28px var(--font-body);text-align:center;color:var(--color-text);cursor:pointer;white-space:nowrap
+}
+.noteSelectionTool:hover{background:var(--color-neutral-200)}
+.noteSelectionTool:focus-visible{outline:2px solid var(--color-accent-500);outline-offset:-2px}
+.noteSelectionTool-italic{font-style:italic;font-family:Georgia,serif}
+.noteSelectionTool-highlight{background:color-mix(in srgb,var(--color-find-hit) 70%,transparent)}
+.noteSelectionTool-link{font-size:12px}
+.noteSelectionTool-heading{min-width:32px}
+.noteSelectionToolSep{width:1px;height:18px;margin:0 2px;background:var(--color-divider)}
+.noteSlashPalette{
+  position:absolute;z-index:75;box-sizing:border-box;width:min(360px,calc(100% - 12px));max-height:300px;overflow-y:auto;
+  padding:5px;border:1px solid var(--color-divider);border-radius:11px;
+  background:var(--color-neutral-100);color:var(--color-text);box-shadow:var(--shadow-lg)
+}
+.noteSlashPalette[hidden]{display:none}
+.noteSlashItem{
+  display:grid;grid-template-columns:74px minmax(0,1fr);grid-template-areas:"name label" "name hint";
+  width:100%;box-sizing:border-box;margin:0;padding:7px 9px;border:0;border-radius:8px;
+  background:transparent;color:inherit;text-align:left;cursor:pointer;font-family:var(--font-body)
+}
+.noteSlashItem:hover,.noteSlashItem.active{background:var(--color-neutral-200)}
+.noteSlashItem:focus-visible{outline:2px solid var(--color-accent-500);outline-offset:-2px}
+.noteSlashName{grid-area:name;align-self:center;font:600 13px ui-monospace,Consolas,monospace;color:var(--color-accent-700)}
+body.dark .noteSlashName{color:var(--color-accent-300)}
+.noteSlashLabel{grid-area:label;font:600 13px/1.25 var(--font-body)}
+.noteSlashHint{grid-area:hint;margin-top:2px;color:var(--muted);font:11.5px/1.25 var(--font-body);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .noteCmHost .cm-editor{
   height:100%;
   background:var(--comfort-page,var(--color-neutral-100));

@@ -893,6 +893,7 @@ try {
       "md_grep",
       "md_find_files",
       "search_pdfs",
+      "find_evidence",
       "vault_check",
       "md_links",
       "md_backlinks",

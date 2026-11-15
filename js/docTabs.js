@@ -10,6 +10,9 @@
  * When the strip is full, unpinned inactive tabs collapse under a More menu (pinned never
  * collapse). A stable Recents control lists Home Recents even when nothing overflows. Closed
  * tabs notify `onClosed` so the host can land them in the shared Recents list.
+ *
+ * Pass `ui: "sheet"` to keep all tab state (open/switch/close/pin/restore/snapshots) but
+ * skip painting chips into `#tabBar` — the bottom doc-chrome sheet shows them instead.
  */
 
 const STORE_KEY = "pdfEditor.tabs";
@@ -161,17 +164,21 @@ const SNAPSHOT_TABS = 3;
  *   closeNote?: () => Promise<boolean>,
  *   isCovered?: () => boolean,
  *   onClosed?: (tab: object) => void,
+ *   onBytesChanged?: (id: string) => void,
  *   listHomeRecent?: () => Array<{ fingerprint?: string, docId?: string, sourcePath?: string, fileHandleKey?: string, pdfName?: string }>,
  *   openHomeRecent?: (item: object) => void,
+ *   ui?: "strip"|"sheet",
  * }} deps
  */
 export function createDocTabs(deps) {
+  const sheetUi = deps.ui === "sheet";
   const { bar, current, snapshotBytes, openTab, showActive, closeDocument, flush, status } = deps;
   const confirmFn = deps.confirm || ((m) => window.confirm(m));
   const storage = deps.storage || globalThis.localStorage;
   const onChange = deps.onChange || (() => {});
   const captureView = deps.captureView || (() => null);
   const onClosed = deps.onClosed || (() => {});
+  const onBytesChanged = deps.onBytesChanged || (() => {});
   const listHomeRecent = deps.listHomeRecent || (() => []);
   const openHomeRecent = deps.openHomeRecent || (() => {});
   let tabs = [];
@@ -336,6 +343,17 @@ export function createDocTabs(deps) {
   }
 
   function render() {
+    // Sheet UI: keep every tab open in memory; the bottom chrome paints them.
+    if (sheetUi) {
+      hideRecentMenu();
+      if (bar) {
+        bar.hidden = true;
+        bar.replaceChildren();
+      }
+      onChange();
+      return;
+    }
+
     const cur = current();
     const onScreen = deps.isCovered?.() ? null : shownId();
     const showBar = tabs.length >= 2 || (tabs.length === 1 && !onScreen);
@@ -426,6 +444,7 @@ export function createDocTabs(deps) {
     if (!cur.hasFile) {
       try {
         tab.bytes = await snapshotBytes();
+        onBytesChanged(tab.id);
       } catch (error) {
         console.warn("Tabs: couldn't keep this document's edits in memory", error);
       }
@@ -799,10 +818,10 @@ export function createDocTabs(deps) {
   window.addEventListener("blur", hideRecentMenu);
   window.addEventListener("resize", () => {
     hideRecentMenu();
-    if (!bar.hidden) render();
+    if (!sheetUi && !bar.hidden) render();
   });
 
-  if (typeof ResizeObserver !== "undefined") {
+  if (!sheetUi && typeof ResizeObserver !== "undefined" && bar) {
     resizeObserver = new ResizeObserver(() => {
       if (!bar.hidden) render();
     });

@@ -261,7 +261,19 @@ export function createStudyPanel(deps) {
     show("studyOpenFileBtn", Boolean(d && store.nextToPdf && deps.openStudyFile && d.questions.length));
     const links = d?.links;
     const hub = links?.hub ? ` · ${links.hub.label}` : "";
-    setText("studySub", vault ? `Linked to your Obsidian vault${hub}` : "");
+    const baseSub = vault ? `Linked to your Obsidian vault${hub}` : "";
+    setText("studySub", baseSub);
+    import("./study/librarian/indexBridge.js")
+      .then(({ vaultIndexStats }) => vaultIndexStats())
+      .then((st) => {
+        if (!$("studySub") || !st) return;
+        const ready =
+          st.chunks > 0
+            ? `Vault index ready · ${st.documents} docs · ${st.chunks} paragraphs`
+            : "Vault index empty — open folders on Home to prepare paragraphs";
+        setText("studySub", [baseSub, ready].filter(Boolean).join(" · "));
+      })
+      .catch(() => {});
     for (const chip of document.querySelectorAll("#studyModes [data-mode]")) {
       const m = chip.dataset.mode;
       const n = m === "due" ? s.due : m === "missed" ? s.missed : m === "new" ? s.new : s.total;

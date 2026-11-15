@@ -15,6 +15,8 @@ import {
   insertCallout,
   insertLink,
   insertWikilink,
+  demoteHeading,
+  promoteHeading,
   setHeading,
   toggleCode,
   toggleList,
@@ -146,6 +148,16 @@ try {
     assertEq(run(setHeading, "## Ti|tle", 2), "Ti|tle");
     assertEq(run(setHeading, "### Ti|tle", 1), "# Ti|tle");
     assertEq(run(setHeading, "# Ti|tle", 0), "Ti|tle");
+  });
+
+  await test("promote and demote headings by one ATX level", () => {
+    assertEq(run(promoteHeading, "Ti|tle"), "# Ti|tle");
+    assertEq(run(promoteHeading, "## Ti|tle"), "### Ti|tle");
+    assertEq(run(promoteHeading, "###### Ti|tle"), null);
+    assertEq(run(demoteHeading, "#### Ti|tle"), "### Ti|tle");
+    assertEq(run(demoteHeading, "# Ti|tle"), null);
+    assertEq(run(demoteHeading, "Ti|tle"), null);
+    assertEq(run(promoteHeading, "[[[## one\n### two]]]"), "[[[### one\n#### two]]]");
   });
 
   await test("lists, tasks and quotes on several lines", () => {

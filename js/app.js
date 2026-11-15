@@ -26,6 +26,7 @@ import { createNoteSurfaces } from "./noteSurfaces.js";
 import { createFindBar } from "./find/findBar.js";
 import { createPdfFind } from "./find/pdfFind.js";
 import { createDocTabs, tabKey } from "./docTabs.js";
+import { createDocChromeNavPanel } from "./docChromeNavPanel.js";
 import { initTopBar, flashStatus } from "./topBar.js";
 import { initEditBar, placeNearBar } from "./editBar.js";
 import { printPages, renderPagesForPrint } from "./core/printPdf.js";
@@ -178,6 +179,22 @@ import { initAiAccess } from "./mcp/aiAccessPanel.js";
 import { resolvePerfBudgets } from "./core/perfBudgets.js";
 import { perfEnabled, perfTimer, perfOpenStarted, perfWatchScroll, perfRecord } from "./core/perfTrace.js";
 import { createComfortUi, createCommandPalette } from "./comfortUi.js";
+import {
+  canFocus as canUseFocusMode,
+  isOn as isFocusModeOn,
+  set as setFocusModeState,
+  toggle as toggleFocusModeState,
+} from "./core/focusMode.js";
+import { nextFile, prevFile } from "./core/folderNav.js";
+import { FOLDER_NAV_PALETTE_COMMANDS } from "./core/folderNavCommands.js";
+import { HEADING_NAV_PALETTE_COMMANDS } from "./core/headingNavCommands.js";
+import { DOC_CHROME_NAV_PALETTE_COMMANDS } from "./core/docChromeNavCommands.js";
+import { BINDER_NAV_PALETTE_COMMANDS } from "./core/binderNavCommands.js";
+import { parseBinderFrontmatter, stepBinderChapter } from "./core/binderNav.js";
+import { splitHeadingNote } from "./core/splitHeadingNote.js";
+import { pathKey as notePathKey, resolveLinkListItems, stepLinkList } from "./core/linkListNav.js";
+import { collapseSegments, pathSegments } from "./home/homeModel.js";
+import { loadUserDictionary, userDictFromStorage } from "./editor/proof.js";
 import { peekBoardSessionMeta, loadBoardSession, markLastSessionLibrary } from "./board/boardSession.js";
 import { readClipboardPayload } from "./board/clipboard.js";
 import { initHome } from "./home/homeController.js";
@@ -253,7 +270,7 @@ import {
   planOpenRecenter,
   resolveOutlineDestPage,
 } from "./viewerCore/index.js";
-import { cloneOutline, normalizeOutline, outlineFromPdfJs, remapBookmarkPages } from "./core/outlineTree.js";
+import { cloneOutline, findBookmark, normalizeOutline, outlineFromPdfJs, remapBookmarkPages } from "./core/outlineTree.js";
 import { createOutlineEditor } from "./outlineEditor.js";
 
 const SIDEBAR_PREF_KEY = "pdfEditor.sidebarOpen";
@@ -384,6 +401,19 @@ const statusEl = $("status");
 let splitView = null;
 /** Recorder & transcripts (desktop); created once the AI panel exists. */
 let recorderPanel = null;
+/** Ordered note list from the .md you opened via a wikilink (not folder A–Z). */
+let noteLinkNav = /** @type {{ sourcePath: string, items: { path: string, name: string }[] }|null} */ (null);
+let noteLinkNavPendingSource = /** @type {string|null} */ (null);
+let noteLinkNavGen = 0;
+/** Binder index + ordered chapters for the open note (`binder:` frontmatter or `type: binder`). */
+let noteBinderNav = /** @type {{ indexPath: string, indexName: string, chapters: { path: string, name: string }[] }|null} */ (null);
+let noteBinderNavGen = 0;
+const PROOF_USER_DICT_KEY = "chromeLikePdf.proof.userWords";
+try {
+  loadUserDictionary(userDictFromStorage(localStorage.getItem(PROOF_USER_DICT_KEY)));
+} catch {
+  /* private mode */
+}
 const noteSurfaces = createNoteSurfaces({
   $,
   api: window.electronAPI || {},
@@ -396,12 +426,41 @@ const noteSurfaces = createNoteSurfaces({
   },
   onDocShown: (info) => {
     docTabs.noteShown(noteTabInfo(info), { navigated: info.navigated });
+    recordRecentOpenPath(info?.path, info?.name);
+    if (noteLinkNavPendingSource) {
+      // Wikilink click: the note you left becomes the parent list (kid → promote).
+      const source = noteLinkNavPendingSource;
+      noteLinkNavPendingSource = null;
+      rebuildNoteLinkNav(source).catch(() => {});
+    } else if (!info.navigated) {
+      // Fresh open from Home/tabs — not next/prev or Backspace within a list.
+      noteLinkNav = null;
+    }
+    rebuildNoteBinderNav(info?.path).catch(() => {});
+    updateNoteDocCrumb(info?.path || "");
+    comfortUi?.reapply?.();
     notifyQuizScreen();
+    syncDocFolderNav();
   },
   onDocClosed: ({ dismissed } = {}) => {
     findBar.closeIf("note");
     docTabs.noteHidden({ dismissed });
+    if (dismissed) {
+      noteLinkNav = null;
+      noteBinderNav = null;
+    }
+    updateNoteDocCrumb("");
+    if (document.body.classList.contains("libraryHome") && isFocusModeOn()) {
+      setFocusEnabled(false, { announce: false });
+    }
     notifyQuizScreen();
+    syncDocFolderNav();
+  },
+  onDocNavigate: ({ fromPath }) => {
+    noteLinkNavPendingSource = fromPath || null;
+  },
+  onNoteModeChange: () => {
+    comfortUi?.reapply?.();
   },
   onSideContentChange: () => {
     if (findBar.owner === "side") findBar.swap(noteSurfaces.findProvider("side"));
@@ -416,6 +475,9 @@ const noteSurfaces = createNoteSurfaces({
     notifyQuizScreen();
   },
   onRetidy: window.electronAPI?.whisperStatus ? (view) => recorderPanel?.retidy(view) : null,
+  listNoteNames: () => homeBrowser?.listNoteNames?.() || [],
+  onSplitHeading: (info) => splitHeadingToSiblingNote(info).catch((error) => handleError(error, "Couldn't split the heading.")),
+  onDocTitle: ({ path }) => updateNoteDocCrumb(path || ""),
 });
 const findBar = createFindBar({
   root: $("findBar"),
@@ -434,8 +496,11 @@ const pdfFind = createPdfFind({
   getOcrText: (page) => state.pageTextCache.find((p) => p.page === page)?.ocrText || "",
   scrollToPage: (page) => scrollToPage(page),
 });
+/** Bottom sheet paints open tabs; docTabs still keeps every file open for fast switch. */
+let docChromeNav = null;
 const docTabs = createDocTabs({
   bar: $("tabBar"),
+  ui: "sheet",
   current: () => currentTabInfo(),
   snapshotBytes: () => buildCurrentFileBytes(),
   openTab: (tab) => openDocTab(tab),
@@ -446,16 +511,20 @@ const docTabs = createDocTabs({
   closeDocument: () => closeActiveDocument(),
   flush: () => flushDocumentSave(),
   status: (message) => status(message),
-  onChange: () => splitView?.sourcesChanged(),
+  onChange: () => {
+    splitView?.sourcesChanged();
+    docChromeNav?.refresh();
+  },
   captureView: () => captureViewSnapshot(),
   prefetch: (tab) => prefetchTabFile(tab),
   openNote: (tab) => openNoteTab(tab),
+  onBytesChanged: (id) => splitView?.reloadIfSource(id),
   closeNote: () => noteSurfaces.closeDoc(),
   isCovered: () => state.libraryVisible,
   onClosed: (tab) => rememberClosedTab(tab),
   listHomeRecent: () => listRecentPdfs(),
   openHomeRecent: (item) => {
-    openRecentPdf(item).catch((error) => handleError(error, "Could not reopen recent PDF."));
+    openRecentPdf(item).catch((error) => handleError(error, "Could not reopen recent file."));
   },
 });
 
@@ -3653,6 +3722,21 @@ function beginPageStructureChange() {
   viewerBackend?.pause?.();
 }
 
+function startPageEditDrain() {
+  const running = drainPageEdits();
+  pageEdits.running = running;
+  void running.then(
+    (changed) => {
+      if (pageEdits.running !== running) return;
+      pageEdits.running = null;
+      if (changed) void splitView?.reloadIfSource(docTabs.activeId);
+    },
+    () => {
+      if (pageEdits.running === running) pageEdits.running = null;
+    },
+  );
+}
+
 /**
  * Apply one page edit. `build(numPages)` returns the plan for the pages as currently shown.
  * `undoLabel` shows "<label> · Undo" (the edit waits for earlier rewrites so Undo has exact bytes).
@@ -3685,11 +3769,7 @@ async function applyPageEdit(build, { undoLabel = "", done = "" } = {}) {
   syncActiveThumb();
   refreshDocOpsIfOpen();
   pageEdits.plan = pageEdits.plan ? composePlans(pageEdits.plan, plan) : plan;
-  if (!pageEdits.running) {
-    pageEdits.running = drainPageEdits().finally(() => {
-      pageEdits.running = null;
-    });
-  }
+  if (!pageEdits.running) startPageEditDrain();
   if (undoSnap) showUndoToast(undoLabel, () => restorePageState(undoSnap));
   else if (done) status(done);
   return true;
@@ -3714,9 +3794,11 @@ async function drainPageEdits() {
       await swapInPageBytes(gen);
       if (gen !== openGeneration) return;
     } while (pageEdits.plan);
+    return true;
   } catch (error) {
     if (gen !== openGeneration) return;
     await revertPageEdits(error);
+    return false;
   }
 }
 
@@ -3829,9 +3911,7 @@ async function restorePageState(snap) {
   if (loc) forgetDocumentText(loc.root.id, loc.rel).catch(() => {});
   pageEdits.plan = null;
   pageEdits.snapshot = null;
-  pageEdits.running = drainPageEdits().finally(() => {
-    pageEdits.running = null;
-  });
+  startPageEditDrain();
   status("Page change undone.");
 }
 
@@ -4757,7 +4837,8 @@ document.addEventListener("focusin", () => {
 /** The open .md note a snip goes into: the one last typed in, else the side note, else the note tab. */
 function snipTargetNote() {
   const usable = (which) => {
-    const openWhich = which === "side" ? noteSurfaces.isSideOpen() : which === "split" ? noteSurfaces.isSplitOpen() : noteSurfaces.isDocOpen();
+    const openWhich =
+      which === "side" ? noteSurfaces.isSideOpen() : which === "split" ? noteSurfaces.isSplitNoteOpen() : noteSurfaces.isDocOpen();
     const v = noteSurfaces.view(which);
     return openWhich && v?.path && /\.(md|markdown)$/i.test(v.path) ? v : null;
   };
@@ -5843,6 +5924,7 @@ function syncSidebarEdgeChrome() {
   const showEdge =
     !document.body.classList.contains("libraryHome")
     && !document.body.classList.contains("presentation")
+    && !isFocusModeOn()
     && !isSidebarCurrentlyOpen()
     && isDrawerSidebarMode();
   document.body.classList.toggle("sidebar-edge-visible", showEdge);
@@ -5930,6 +6012,32 @@ function toggleSidebar() {
   setSidebarOpen(!isSidebarCurrentlyOpen());
 }
 
+function setFocusEnabled(enabled, { announce = true } = {}) {
+  if (enabled && !canUseFocusMode()) {
+    if (announce) status("Focus mode is available when a PDF, board, or note is open.");
+    return false;
+  }
+  const wasOn = isFocusModeOn();
+  const isNowOn = setFocusModeState(enabled);
+  syncSidebarEdgeChrome();
+  if (wasOn !== isNowOn) scheduleViewerLayoutSync();
+  if (announce) status(isNowOn ? "Focus mode on. Press F8 or Esc to exit." : "Focus mode off.");
+  return isNowOn;
+}
+
+function toggleFocusEnabled() {
+  if (!isFocusModeOn() && !canUseFocusMode()) {
+    status("Focus mode is available when a PDF, board, or note is open.");
+    return false;
+  }
+  const wasOn = isFocusModeOn();
+  const isNowOn = toggleFocusModeState();
+  syncSidebarEdgeChrome();
+  if (wasOn !== isNowOn) scheduleViewerLayoutSync();
+  status(isNowOn ? "Focus mode on. Press F8 or Esc to exit." : "Focus mode off.");
+  return isNowOn;
+}
+
 function exitPresentation() {
   const wasPresent = document.body.classList.contains("presentation");
   document.body.classList.remove("presentation");
@@ -5972,7 +6080,8 @@ function wireSidebarEdgeGestures() {
 
   const drawerOk = () => isDrawerSidebarMode()
     && !document.body.classList.contains("libraryHome")
-    && !document.body.classList.contains("presentation");
+    && !document.body.classList.contains("presentation")
+    && !isFocusModeOn();
 
   const measureWidth = () => {
     const rect = sidebar.getBoundingClientRect();
@@ -6272,6 +6381,9 @@ function syncLibrarySidebarVisibility() {
     isBoardMode: isBoardMode(),
   });
   document.body.classList.toggle("libraryHome", hide);
+  if (hide && !document.body.classList.contains("note-doc-open") && isFocusModeOn()) {
+    setFocusEnabled(false, { announce: false });
+  }
   syncDocChrome();
   if (hide) setSidebarOpen(false, { persist: false });
   else syncSidebarEdgeChrome();
@@ -6292,6 +6404,7 @@ function showDriveLibraryView({ refresh = true, keepNote = false } = {}) {
   docTabs.refresh();
   if (refresh && isDriveConnected()) refreshDriveLibraryViews({ quiet: true }).catch(() => {});
   status("Home");
+  syncDocFolderNav();
 }
 
 function hideDriveLibraryView() {
@@ -6303,6 +6416,7 @@ function hideDriveLibraryView() {
   applySidebarForDocumentSurface();
   scheduleViewerLayoutSync();
   docTabs.refresh();
+  syncDocFolderNav();
 }
 
 async function continueFromLibrary() {
@@ -6528,6 +6642,464 @@ function currentHomeLocation() {
   return null;
 }
 
+/** Absolute path of the active note or PDF (for next/prev sibling nav). */
+function currentOpenAbsPath() {
+  if (noteSurfaces.isDocOpen()) {
+    const path = noteSurfaces.view("doc")?.path;
+    if (path) return path;
+  }
+  return state.pdfSourcePath || "";
+}
+
+/** Active note or PDF path inside a pinned Home folder (for next/prev sibling nav). */
+function currentNavLocation() {
+  const abs = currentOpenAbsPath();
+  if (abs) {
+    const match = matchSourcePath(abs);
+    if (match?.root && match.rel) return match;
+  }
+  return currentHomeLocation();
+}
+
+function toOsPath(p) {
+  const s = String(p || "");
+  if (/^[A-Za-z]:\//.test(s)) return s.replace(/\//g, "\\");
+  return s;
+}
+
+async function openFolderSibling(root, file) {
+  if (/\.(md|markdown|txt)$/i.test(file.name || "")) {
+    const abs = absPathFor(root, file.rel);
+    if (abs && window.electronAPI?.readTextFile) {
+      await noteSurfaces.openDoc(abs);
+      return;
+    }
+    status("Notes open in the desktop app.");
+    return;
+  }
+  await openHomeFile(root, file);
+}
+
+async function openAbsSibling(absPath, name) {
+  if (isNoteFile(name || absPath)) {
+    if (!window.electronAPI?.readTextFile) {
+      status("Notes open in the desktop app.");
+      return;
+    }
+    await noteSurfaces.openDoc(absPath);
+    return;
+  }
+  if (!window.electronAPI?.readPdfFile) {
+    status("Opening files needs the desktop app.");
+    return;
+  }
+  const read = await window.electronAPI.readPdfFile(absPath);
+  await openDocumentFromElectronRead(read, absPath);
+}
+
+function noteBaseName(p) {
+  return String(p || "").split(/[\\/]/).pop() || String(p || "");
+}
+
+/** Note-header path crumb (root › … › folder); title stays on `#noteDocTitle`. */
+function updateNoteDocCrumb(absPath) {
+  const crumb = $("noteDocCrumb");
+  if (!crumb) return;
+  crumb.replaceChildren();
+  if (!absPath) {
+    crumb.hidden = true;
+    return;
+  }
+  const hit = matchSourcePath(absPath);
+  if (!hit?.root) {
+    crumb.hidden = true;
+    return;
+  }
+  const parentRel = String(hit.rel || "").includes("/")
+    ? String(hit.rel).replace(/\/[^/]+$/, "")
+    : "";
+  const segs = pathSegments(hit.root.name, parentRel);
+  if (segs.length <= 1 && !parentRel) {
+    // Still show the vault root so the bar isn't empty for top-level notes.
+  }
+  const parts = collapseSegments(segs, 3);
+  for (let i = 0; i < parts.length; i += 1) {
+    if (i) crumb.append(Object.assign(document.createElement("span"), { className: "noteDocCrumbSep", textContent: "/" }));
+    const part = parts[i];
+    if (part.type === "ellipsis") {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "noteDocCrumbEllipsis";
+      btn.textContent = "…";
+      btn.title = (part.hidden || []).map((s) => s.name).join(" / ");
+      crumb.append(btn);
+      continue;
+    }
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "noteDocCrumbSeg";
+    btn.textContent = part.name;
+    btn.title = part.rel ? `${hit.root.name}/${part.rel}` : hit.root.name;
+    btn.addEventListener("click", () => {
+      showDriveLibraryView({ refresh: false });
+      homeBrowser?.render?.();
+    });
+    crumb.append(btn);
+  }
+  crumb.hidden = false;
+}
+
+async function rebuildNoteBinderNav(notePath) {
+  const path = String(notePath || "");
+  if (!path || !window.electronAPI?.readTextFile) {
+    noteBinderNav = null;
+    docChromeNav?.refresh();
+    return null;
+  }
+  const gen = ++noteBinderNavGen;
+  try {
+    const read = await window.electronAPI.readTextFile(path);
+    if (gen !== noteBinderNavGen) return null;
+    const text = read?.text || "";
+    const { binderTarget, isBinderType } = parseBinderFrontmatter(text);
+    const resolve = (from, target) => window.electronAPI.resolveNoteLink(from, target);
+
+    let indexPath = "";
+    let indexText = "";
+    if (isBinderType) {
+      indexPath = path;
+      indexText = text;
+    } else if (binderTarget) {
+      const resolved = await resolve(path, binderTarget).catch(() => null);
+      indexPath = resolved?.path || "";
+      if (!indexPath) {
+        noteBinderNav = null;
+        docChromeNav?.refresh();
+        return null;
+      }
+      const indexRead = await window.electronAPI.readTextFile(indexPath);
+      if (gen !== noteBinderNavGen) return null;
+      indexText = indexRead?.text || "";
+    } else {
+      noteBinderNav = null;
+      docChromeNav?.refresh();
+      return null;
+    }
+
+    const chapters = await resolveLinkListItems(indexPath, indexText, resolve);
+    if (gen !== noteBinderNavGen) return null;
+    noteBinderNav = {
+      indexPath,
+      indexName: noteBaseName(indexPath).replace(/\.md$/i, ""),
+      chapters,
+    };
+    docChromeNav?.refresh();
+    return noteBinderNav;
+  } catch {
+    if (gen === noteBinderNavGen) noteBinderNav = null;
+    docChromeNav?.refresh();
+    return null;
+  }
+}
+
+async function navigateBinderChapter(direction) {
+  if (!noteBinderNav?.chapters?.length) {
+    status("This note isn't in a binder.");
+    return;
+  }
+  const abs = currentOpenAbsPath();
+  if (!abs) return;
+  const step = stepBinderChapter(noteBinderNav.chapters, abs, direction, {
+    indexPath: noteBinderNav.indexPath,
+  });
+  if (!step.ok) {
+    status(step.message);
+    return;
+  }
+  await noteSurfaces.openDoc(step.file.path, "", { navigated: true });
+  syncDocFolderNav();
+}
+
+async function splitHeadingToSiblingNote({ view, headingOffset } = {}) {
+  if (!view?.path || !view.canWrite) {
+    status("Open a writable note first.");
+    return;
+  }
+  const plan = splitHeadingNote(view.liveText?.() || "", headingOffset);
+  if (!plan) {
+    status("Put the caret on a heading to split it into a new note.");
+    return;
+  }
+  const hit = matchSourcePath(view.path);
+  if (!hit?.root || !homeBrowser?.saveSiblingNote) {
+    status("That note isn't in a pinned Home folder.");
+    return;
+  }
+  const childBody = plan.sectionBody.startsWith("#")
+    ? plan.sectionBody
+    : `# ${plan.title}\n\n${plan.sectionBody}`;
+  const made = await homeBrowser.saveSiblingNote(hit.root.id, hit.rel, plan.suggestedStem || plan.title, childBody);
+  if (!made) {
+    status("Couldn't create the child note.");
+    return;
+  }
+  await view.applyExternalText(plan.before);
+  status(`Split into “${made.name}”.`);
+  docChromeNav?.refresh();
+}
+
+async function rebuildNoteLinkNav(sourcePath) {
+  const source = String(sourcePath || "").trim();
+  if (!source || !window.electronAPI?.readTextFile || !window.electronAPI?.resolveNoteLink) {
+    noteLinkNav = null;
+    return null;
+  }
+  const gen = ++noteLinkNavGen;
+  noteLinkNav = { sourcePath: source, items: [] };
+  try {
+    const read = await window.electronAPI.readTextFile(source);
+    if (gen !== noteLinkNavGen) return null;
+    const items = await resolveLinkListItems(source, read?.text || "", (from, target) =>
+      window.electronAPI.resolveNoteLink(from, target),
+    );
+    if (gen !== noteLinkNavGen) return null;
+    noteLinkNav = { sourcePath: source, items };
+    syncDocFolderNav();
+    return noteLinkNav;
+  } catch {
+    if (gen === noteLinkNavGen) noteLinkNav = null;
+    return null;
+  }
+}
+
+/**
+ * List same-folder navigable siblings. Prefer Home scan (matches Home order);
+ * fall back to a direct disk listing so next/prev works even before a rescan.
+ */
+async function listFolderSiblingEntries(absPath) {
+  const hit = absPath ? matchSourcePath(absPath) : null;
+  if (hit?.root && homeBrowser?.siblingFiles) {
+    let files = homeBrowser.siblingFiles(hit.root.id, hit.rel);
+    if (!files.length) {
+      const scan = homeBrowser.rescanRoot(hit.root.id);
+      if (scan) await scan.catch(() => {});
+      files = homeBrowser.siblingFiles(hit.root.id, hit.rel);
+    }
+    if (files.length) {
+      return { mode: "home", root: hit.root, current: hit.rel, files };
+    }
+  }
+  if (absPath && window.electronAPI?.listSiblingDocs) {
+    const disk = await window.electronAPI.listSiblingDocs(absPath).catch(() => []);
+    const files = (disk || []).map((f) => ({
+      name: f.name,
+      rel: String(f.path || "").replace(/\\/g, "/"),
+    }));
+    if (files.length) {
+      return { mode: "disk", root: null, current: String(absPath).replace(/\\/g, "/"), files };
+    }
+  }
+  return { mode: "none", root: null, current: "", files: [] };
+}
+
+/** True when `abs` is the parent note or one of its ordered link kids. */
+function pathInNoteLinkNav(abs) {
+  if (!noteLinkNav?.sourcePath || !abs) return false;
+  const key = notePathKey(abs);
+  if (key === notePathKey(noteLinkNav.sourcePath)) return true;
+  return (noteLinkNav.items || []).some((item) => notePathKey(item.path) === key);
+}
+
+/** Palette + chrome: next/prev in the opened-from note's link list, else same-folder siblings. */
+async function navigateFolderSibling(direction) {
+  const abs = currentOpenAbsPath();
+  if (!abs) {
+    status("Open a file from a folder first.");
+    return;
+  }
+
+  // Notes: follow the ordered [[wikilinks]] in the parent note (document order), never A–Z.
+  if (noteSurfaces.isDocOpen() && isNoteFile(abs)) {
+    if (!noteLinkNav?.items?.length && noteLinkNav?.sourcePath) {
+      await rebuildNoteLinkNav(noteLinkNav.sourcePath);
+    }
+    if (noteLinkNav?.items?.length && pathInNoteLinkNav(abs)) {
+      const step = stepLinkList(noteLinkNav.items, abs, direction, { sourcePath: noteLinkNav.sourcePath });
+      if (!step.ok) {
+        status(step.message);
+        syncDocFolderNav();
+        return;
+      }
+      // Keep the same parent list across every next/prev (openDoc used to clear it).
+      await noteSurfaces.openDoc(step.file.path, "", { navigated: true });
+      syncDocFolderNav();
+      return;
+    }
+  }
+
+  const listed = await listFolderSiblingEntries(abs);
+  if (!listed.files.length) {
+    status("No navigable files in this folder.");
+    return;
+  }
+  const result = direction === "next" ? nextFile(listed.files, listed.current) : prevFile(listed.files, listed.current);
+  if (!result.ok) {
+    status(result.message);
+    syncDocFolderNav();
+    return;
+  }
+  if (listed.mode === "home" && listed.root) {
+    await openFolderSibling(listed.root, { name: result.file.name, rel: result.file.path });
+  } else {
+    await openAbsSibling(toOsPath(result.file.path), result.file.name);
+  }
+  syncDocFolderNav();
+}
+
+/**
+ * Backspace (Reading): kid → parent note → Home/menu.
+ * Does nothing while typing in Live/Word/Source.
+ */
+async function navigateNoteHierarchyBack() {
+  if (!noteSurfaces.isDocOpen()) return false;
+  const abs = currentOpenAbsPath();
+  if (!abs) return false;
+
+  if (noteLinkNav?.sourcePath && pathInNoteLinkNav(abs)) {
+    const onParent = notePathKey(abs) === notePathKey(noteLinkNav.sourcePath);
+    if (!onParent) {
+      await noteSurfaces.openDoc(noteLinkNav.sourcePath, "", { navigated: true });
+      syncDocFolderNav();
+      return true;
+    }
+  }
+
+  noteLinkNav = null;
+  noteLinkNavPendingSource = null;
+  if (docTabs.shownId) docTabs.close();
+  else await noteSurfaces.closeDoc({ dismiss: true });
+  syncDocFolderNav();
+  return true;
+}
+
+function stepVisiblePage(delta) {
+  if (!state.pdfDoc || noteSurfaces.isDocOpen()) return;
+  const cur = Number(getVisiblePage()) || 1;
+  const next = Math.min(state.pdfDoc.numPages, Math.max(1, cur + delta));
+  if (next === cur) return;
+  scrollToPage(next);
+  syncDocFolderNav();
+}
+
+let docFolderNavPageTimer = 0;
+let docFolderNavListGen = 0;
+
+/** Keep the floating strip centered over the viewer pane. */
+function placeDocFolderNav() {
+  const nav = $("docFolderNav");
+  const host = $("viewer");
+  if (!nav || nav.hidden || !host) return;
+  const rect = host.getBoundingClientRect();
+  if (rect.width < 40 || rect.height < 40) return;
+  nav.style.left = `${Math.round(rect.left + rect.width / 2)}px`;
+  nav.style.bottom = `${Math.max(12, Math.round(window.innerHeight - rect.bottom + 16))}px`;
+}
+
+/** Faint page + folder-file controls at the bottom of the viewer. */
+async function syncDocFolderNav() {
+  const nav = $("docFolderNav");
+  if (!nav) return;
+  const abs = currentOpenAbsPath();
+  const noteOpen = noteSurfaces.isDocOpen();
+  // Notes open over Home without clearing libraryVisible — still show the strip.
+  const pdfOpen = Boolean(state.pdfDoc) && !state.libraryVisible;
+  if (isBoardMode() || (!noteOpen && !pdfOpen) || !abs) {
+    nav.hidden = true;
+    return;
+  }
+  nav.hidden = false;
+  placeDocFolderNav();
+  const pageLabel = $("docFolderNavPage");
+  const prevPageBtn = $("prevPageBtn");
+  const nextPageBtn = $("nextPageBtn");
+  const prevFileBtn = $("prevFileBtn");
+  const nextFileBtn = $("nextFileBtn");
+  const showPages = pdfOpen && !noteOpen;
+  if (pageLabel) {
+    if (showPages) {
+      const cur = Number(getVisiblePage()) || 1;
+      const total = state.pdfDoc?.numPages || 1;
+      pageLabel.textContent = `${cur} / ${total}`;
+    } else {
+      pageLabel.textContent = "";
+    }
+  }
+  if (prevPageBtn) prevPageBtn.disabled = !showPages || (Number(getVisiblePage()) || 1) <= 1;
+  if (nextPageBtn) {
+    const cur = Number(getVisiblePage()) || 1;
+    nextPageBtn.disabled = !showPages || cur >= (state.pdfDoc?.numPages || 1);
+  }
+  const gen = ++docFolderNavListGen;
+  let canPrev = false;
+  let canNext = false;
+  try {
+    if (noteOpen && noteLinkNav?.items?.length && pathInNoteLinkNav(abs)) {
+      canPrev = stepLinkList(noteLinkNav.items, abs, "prev", { sourcePath: noteLinkNav.sourcePath }).ok;
+      canNext = stepLinkList(noteLinkNav.items, abs, "next", { sourcePath: noteLinkNav.sourcePath }).ok;
+    }
+    if (!canPrev && !canNext) {
+      const listed = await listFolderSiblingEntries(abs);
+      if (gen !== docFolderNavListGen) return;
+      if (listed.files.length) {
+        canPrev = prevFile(listed.files, listed.current).ok;
+        canNext = nextFile(listed.files, listed.current).ok;
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  if (gen !== docFolderNavListGen) return;
+  const linkMode = Boolean(noteOpen && noteLinkNav?.items?.length);
+  if (prevFileBtn) {
+    prevFileBtn.disabled = !canPrev;
+    prevFileBtn.title = linkMode ? "Previous note in the list you opened from" : "Previous file in folder";
+  }
+  if (nextFileBtn) {
+    nextFileBtn.disabled = !canNext;
+    nextFileBtn.title = linkMode ? "Next note in the list you opened from" : "Next file in folder";
+  }
+}
+
+function scheduleDocFolderNavPageSync() {
+  window.clearTimeout(docFolderNavPageTimer);
+  docFolderNavPageTimer = window.setTimeout(() => {
+    const nav = $("docFolderNav");
+    if (!nav || nav.hidden || noteSurfaces.isDocOpen() || !state.pdfDoc) return;
+    const pageLabel = $("docFolderNavPage");
+    const cur = Number(getVisiblePage()) || 1;
+    const total = state.pdfDoc.numPages || 1;
+    if (pageLabel) pageLabel.textContent = `${cur} / ${total}`;
+    const prevPageBtn = $("prevPageBtn");
+    const nextPageBtn = $("nextPageBtn");
+    if (prevPageBtn) prevPageBtn.disabled = cur <= 1;
+    if (nextPageBtn) nextPageBtn.disabled = cur >= total;
+    placeDocFolderNav();
+  }, 80);
+}
+
+function wireDocFolderNav() {
+  $("prevFileBtn")?.addEventListener("click", () => {
+    navigateFolderSibling("prev").catch((error) => handleError(error, "Couldn't open the previous file."));
+  });
+  $("nextFileBtn")?.addEventListener("click", () => {
+    navigateFolderSibling("next").catch((error) => handleError(error, "Couldn't open the next file."));
+  });
+  $("prevPageBtn")?.addEventListener("click", () => stepVisiblePage(-1));
+  $("nextPageBtn")?.addEventListener("click", () => stepVisiblePage(1));
+  window.addEventListener("resize", () => placeDocFolderNav(), { passive: true });
+  viewer?.addEventListener("scroll", () => scheduleDocFolderNavPageSync(), { passive: true });
+}
+
 function ocrPageCount() {
   return (state.pageTextCache || []).filter((p) => String(p.ocrText || "").trim()).length;
 }
@@ -6721,6 +7293,7 @@ function initHomeBrowser() {
     beforeFileOps: beforeHomeFileOps,
     fileMoved: onHomeFileMoved,
     fileDeleted: onHomeFileDeleted,
+    onVaultFilesChanged: () => noteSurfaces.invalidateWikilinkNames(),
   });
   loadDriveLibraryCache().catch(() => {});
 }
@@ -7087,6 +7660,25 @@ function currentRecentMeta({ edited = false } = {}) {
   };
 }
 
+/** Notes (and any path-backed non-PDF) land in the same Recents list as PDFs on open. */
+function recordRecentOpenPath(sourcePath, name) {
+  const path = String(sourcePath || "").trim();
+  if (!path) return;
+  const fileName = name || path.split(/[\\/]/).pop() || "Untitled";
+  const key = path.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+  const existing = listRecentPdfs().find((item) => String(item.sourcePath || "").replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase() === key);
+  upsertRecentPdf({
+    fingerprint: existing?.fingerprint || `path:${key}`,
+    docId: existing?.docId || "",
+    sourcePath: path,
+    fileHandleKey: existing?.fileHandleKey || "",
+    pdfName: fileName,
+    cached: false,
+  });
+  if ($("recentTab")?.classList.contains("active")) renderRecentSidebarList();
+  homeBrowser?.render?.();
+}
+
 async function cacheRecentPdfBytes(fingerprint, bytes) {
   if (!fingerprint || !bytes) return;
   const toEvict = fingerprintsToEvictFromCache(fingerprint);
@@ -7123,7 +7715,7 @@ function renderRecentSidebarList() {
   const items = listRecentPdfs();
   list.innerHTML = "";
   if (!items.length) {
-    list.innerHTML = `<p id="recentSidebarEmpty" class="mini">Recently opened or edited PDFs will show up here.</p>`;
+    list.innerHTML = `<p id="recentSidebarEmpty" class="mini">Recently opened files will show up here.</p>`;
     return;
   }
   for (const item of items) {
@@ -7140,7 +7732,7 @@ function renderRecentSidebarList() {
     row.querySelector(".driveSideName").textContent = item.pdfName || "Untitled.pdf";
     row.querySelector(".driveSideMeta").textContent = bits.join(" · ") || "Recent";
     row.onclick = () => {
-      openRecentPdf(item).catch((error) => handleError(error, "Could not reopen recent PDF."));
+      openRecentPdf(item).catch((error) => handleError(error, "Could not reopen recent file."));
     };
     list.append(row);
   }
@@ -7174,6 +7766,12 @@ async function takePrefetchedRead(sourcePath, st) {
 }
 
 async function openFromDiskLocation({ sourcePath = "", fileHandleKey = "", interactive = true, rotation = 0 } = {}) {
+  if (sourcePath && isNoteFile(sourcePath) && window.electronAPI?.readTextFile) {
+    const st = window.electronAPI.statFile ? await window.electronAPI.statFile(sourcePath).catch(() => null) : null;
+    if (st && st.exists === false) return { opened: false, missing: true };
+    await noteSurfaces.openDoc(sourcePath);
+    return { opened: noteSurfaces.isDocOpen() };
+  }
   if (sourcePath && window.electronAPI?.readPdfFile) {
     const st = window.electronAPI.statFile ? await window.electronAPI.statFile(sourcePath).catch(() => null) : null;
     if (st && st.exists === false) return { opened: false, missing: true };
@@ -7223,10 +7821,25 @@ async function openRecentPdf(item) {
   ) {
     return;
   }
-  if (item.fingerprint === state.pdfFingerprint && state.pdfDoc) {
+  if (item.fingerprint === state.pdfFingerprint && state.pdfDoc && !isNoteFile(item.sourcePath || item.pdfName || "")) {
     status(`${item.pdfName} is already open.`);
     hideDriveLibraryView();
     showSidebarTab("thumbs");
+    return;
+  }
+
+  // Notes reopen in the note view (not through the PDF reader).
+  if (item.sourcePath && isNoteFile(item.sourcePath || item.pdfName || "")) {
+    try {
+      const res = await openFromDiskLocation({ sourcePath: item.sourcePath });
+      if (res.opened) {
+        hideDriveLibraryView();
+        return;
+      }
+      if (res.missing) status(`${item.pdfName} isn't at that path anymore.`);
+    } catch (error) {
+      handleError(error, "Could not reopen recent note.");
+    }
     return;
   }
 
@@ -8622,10 +9235,10 @@ function isPdfFile(fileOrName) {
   return type.includes("pdf") || /\.pdf$/i.test(name);
 }
 
-/** Markdown or plain text: opens in the note viewer/editor. */
+/** Markdown, plain text, JSON, YAML, TOML, or HTML: opens in the note viewer/editor (HTML = sandboxed preview). */
 function isNoteFile(fileOrName) {
   const name = typeof fileOrName === "string" ? fileOrName : String(fileOrName?.name || "");
-  return /\.(md|markdown|txt)$/i.test(name);
+  return /\.(md|markdown|txt|json|ya?ml|toml|csv|html|htm)$/i.test(name);
 }
 
 /** Open a PDF by path (a link in a note, the pop-out window) and jump to a page. */
@@ -8673,6 +9286,35 @@ async function openHtmlAsPdf(file) {
   status(`Converted HTML to PDF and opened “${htmlNameToPdfName(file.name)}”.`);
 }
 
+/** Palette: convert the open HTML note (or a picked .html) to a PDF tab. */
+async function convertOpenHtmlToPdf() {
+  const note = activeNote();
+  const view = note ? noteSurfaces.view(note) : null;
+  if (view?.kind === "html") {
+    const html = view.liveText?.() ?? "";
+    const name = (view.path || view.title || "document").replace(/^.*[\\/]/, "");
+    const fileName = /\.html?$/i.test(name) ? name : `${name || "document"}.html`;
+    const bytes = await runTask("htmlToPdf", async (update) =>
+      htmlToPdf(html, {
+        title: String(fileName).replace(/\.html?$/i, "") || "HTML document",
+        pageSize: "letter",
+        onProgress: ({ progress, message }) => update({ progress, message }),
+      }),
+    );
+    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    const buf = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+    await openPdfFromArrayBuffer(htmlNameToPdfName(fileName), buf);
+    status(`Converted HTML to PDF and opened “${htmlNameToPdfName(fileName)}”.`);
+    return;
+  }
+  const file = $("htmlToPdfInput")?.files?.[0];
+  if (file) {
+    await openHtmlAsPdf(file);
+    return;
+  }
+  status("Open an .html file first, or use Tools → HTML to PDF.");
+}
+
 async function openDocumentFromFile(file, password = "", { fileHandle = null, sourcePath = "" } = {}) {
   if (!file) return;
   if (isNoteFile(file)) {
@@ -8681,17 +9323,11 @@ async function openDocumentFromFile(file, password = "", { fileHandle = null, so
     else await noteSurfaces.openDocText(await file.text(), file.name, { handle: fileHandle });
     return;
   }
-  if (isHtmlFile(file)) {
-    setDebugStage("openDocumentFromFile:html");
-    // HTML converts to a new PDF — no writable handle for the original HTML.
-    await openHtmlAsPdf(file);
-    return;
-  }
   if (isPdfFile(file)) {
     await openPdfFromFile(file, password, { fileHandle, sourcePath });
     return;
   }
-  throw new Error("Unsupported file type. Open a PDF, Markdown, text or HTML file.");
+  throw new Error("Unsupported file type. Open a PDF, Markdown, text, JSON or HTML file.");
 }
 
 async function openDocumentFromElectronRead(read, sourcePath = "", { reload = false, rotation = 0 } = {}) {
@@ -8699,24 +9335,13 @@ async function openDocumentFromElectronRead(read, sourcePath = "", { reload = fa
   const fileName = read.fileName || "Opened.pdf";
   const bytes = new Uint8Array(read.buffer);
   const kind = read.kind || (isHtmlFile(fileName) ? "html" : isNoteFile(fileName) ? "md" : "pdf");
-  if (kind === "md" || kind === "txt") {
-    await noteSurfaces.openDoc(read.path || sourcePath);
-    return;
-  }
-  if (kind === "html" || isHtmlFile(fileName)) {
-    const html = new TextDecoder("utf-8").decode(bytes);
-    const title = fileName.replace(/\.html?$/i, "") || "HTML document";
-    const pdfBytes = await runTask("htmlToPdf", async (update) =>
-      htmlToPdf(html, {
-        title,
-        pageSize: "letter",
-        onProgress: ({ progress, message }) => update({ progress, message }),
-      }),
-    );
-    const u8 = pdfBytes instanceof Uint8Array ? pdfBytes : new Uint8Array(pdfBytes);
-    const buf = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
-    await openPdfFromArrayBuffer(htmlNameToPdfName(fileName), buf);
-    status(`Converted HTML to PDF and opened “${htmlNameToPdfName(fileName)}”.`);
+  if (kind === "md" || kind === "txt" || kind === "html" || isNoteFile(fileName)) {
+    const notePath = read.path || sourcePath;
+    if (notePath && window.electronAPI?.readTextFile) await noteSurfaces.openDoc(notePath);
+    else {
+      const text = new TextDecoder("utf-8").decode(bytes);
+      await noteSurfaces.openDocText(text, fileName);
+    }
     return;
   }
   await openPdfFromArrayBuffer(
@@ -9287,14 +9912,81 @@ const comfortUi = createComfortUi({ openModal, closeModal, status });
 const cmdPalette = createCommandPalette({
   commands: [
     {
+      id: "new-blank-note",
+      label: "New blank note",
+      keywords: "new create markdown md home current folder",
+      run: () => homeBrowser?.newNote(),
+    },
+    {
+      id: "new-plan",
+      label: "New plan",
+      keywords: "new create plan build order project draft markdown",
+      run: () => homeBrowser?.newPlan(),
+    },
+    {
+      id: "new-from-template",
+      label: "New from template…",
+      keywords: "new create template capture class-note project goal rule log transcript plan",
+      run: () => homeBrowser?.newFromTemplate(),
+    },
+    {
       id: "comfort",
       label: "Comfort",
       keywords: "font writing size spacing page color dim eye notes",
       run: () => comfortUi.open(),
     },
+    {
+      id: "focus-mode",
+      label: "Focus mode",
+      keywords: "focus distraction free hide chrome toolbar sidebar docks F8",
+      run: () => toggleFocusEnabled(),
+    },
+    {
+      id: "convert-html-to-pdf",
+      label: "Convert HTML to PDF",
+      keywords: "html htm convert pdf export print",
+      run: () => convertOpenHtmlToPdf().catch((error) => handleError(error, "Couldn't convert HTML to PDF.")),
+    },
+    ...FOLDER_NAV_PALETTE_COMMANDS.map((cmd) => ({
+      id: cmd.id,
+      label: cmd.title,
+      keywords: [...cmd.keywords, cmd.category, cmd.action].join(" "),
+      run: () => {
+        navigateFolderSibling(cmd.action).catch((error) => handleError(error, "Couldn't open the next file."));
+      },
+    })),
+    ...HEADING_NAV_PALETTE_COMMANDS.map((cmd) => ({
+      id: cmd.id,
+      label: cmd.title,
+      keywords: [...cmd.keywords, cmd.category, cmd.action].join(" "),
+      run: () => navigateActiveHeading(cmd.action),
+    })),
+    ...DOC_CHROME_NAV_PALETTE_COMMANDS.map((cmd) => ({
+      id: cmd.id,
+      label: cmd.title,
+      keywords: "tabs recents chapters documents panel open split Ctrl+Shift+O",
+      run: () => docChromeNav?.toggle(),
+    })),
+    ...BINDER_NAV_PALETTE_COMMANDS.map((cmd) => ({
+      id: cmd.id,
+      label: cmd.title,
+      keywords: [...cmd.keywords, cmd.category, cmd.action].join(" "),
+      when: () => {
+        if (!noteBinderNav?.chapters?.length || !noteSurfaces.isDocOpen()) return false;
+        const abs = currentOpenAbsPath();
+        if (!abs) return false;
+        return stepBinderChapter(noteBinderNav.chapters, abs, cmd.action, {
+          indexPath: noteBinderNav.indexPath,
+        }).ok;
+      },
+      run: () => {
+        navigateBinderChapter(cmd.action).catch((error) => handleError(error, "Couldn't open the binder chapter."));
+      },
+    })),
   ],
 });
 comfortUi.initFromStorage();
+wireDocFolderNav();
 $("comfortMenuBtn")?.addEventListener("click", () => {
   setMoreMenuOpen(false);
   comfortUi.open();
@@ -10043,6 +10735,11 @@ $("sidebarToggle")?.addEventListener("click", (e) => {
 });
 $("sidebarBackdrop")?.addEventListener("click", () => setSidebarOpen(false));
 document.addEventListener("keydown", (event) => {
+  if (event.key === "F8" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+    event.preventDefault();
+    if (!event.repeat) toggleFocusEnabled();
+    return;
+  }
   if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "p") {
     event.preventDefault();
     if (!event.repeat) cmdPalette.show();
@@ -10068,6 +10765,11 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     setMoreMenuOpen(false);
     aiPanel.close();
+    return;
+  }
+  if (isFocusModeOn()) {
+    event.preventDefault();
+    setFocusEnabled(false);
     return;
   }
   setMoreMenuOpen(false);
@@ -10867,7 +11569,8 @@ function quizScreenItems() {
   const label = { doc: "Note", side: "Side pane", split: "Split view" };
   const items = [];
   for (const which of order) {
-    const open = which === "doc" ? noteSurfaces.isDocOpen() : which === "side" ? noteSurfaces.isSideOpen() : noteSurfaces.isSplitOpen();
+    const open =
+      which === "doc" ? noteSurfaces.isDocOpen() : which === "side" ? noteSurfaces.isSideOpen() : noteSurfaces.isSplitNoteOpen();
     const view = open ? noteSurfaces.view(which) : null;
     if (!view) continue;
     const path = view.path || "";
@@ -11085,12 +11788,12 @@ let recorderLastNote = null;
 $("noteDoc")?.addEventListener("focusin", () => (recorderLastNote = "doc"));
 $("sidePane")?.addEventListener("focusin", () => (recorderLastNote = "side"));
 $("splitPane")?.addEventListener("focusin", () => {
-  if (noteSurfaces.isSplitOpen()) recorderLastNote = "split";
+  if (noteSurfaces.isSplitNoteOpen()) recorderLastNote = "split";
 });
 
 function recorderNoteView(which) {
   const open =
-    which === "doc" ? noteSurfaces.isDocOpen() : which === "split" ? noteSurfaces.isSplitOpen() : noteSurfaces.isSideOpen();
+    which === "doc" ? noteSurfaces.isDocOpen() : which === "split" ? noteSurfaces.isSplitNoteOpen() : noteSurfaces.isSideOpen();
   const view = open ? noteSurfaces.view(which) : null;
   if (!view?.path || !/\.(md|markdown)$/i.test(view.path) || !view.canWrite || isTranscriptNote(view.liveText())) return null;
   return view;
@@ -11198,6 +11901,10 @@ recorderPanel = createRecorderPanel({
 window.electronAPI?.onRecorderRequest?.((msg) => recorderPanel.request(msg));
 // Ctrl+Shift+R arrives from main (it never reaches the page as a key), so it works on Home and in notes too.
 window.electronAPI?.onRecorderHotkey?.(() => recorderPanel.supported && recorderPanel.toggle());
+// S5: pause vault paragraph ingest while recording / refining.
+import("./study/librarian/indexBridge.js")
+  .then(({ wireRecorderPause }) => wireRecorderPause(() => recorderPanel?.phase || "idle"))
+  .catch(() => {});
 $("studyCloseBtn").onclick = () => studyPanel.close();
 $("studyGenerateBtn").onclick = studyAction(() => studyPanel.generate(), "Couldn't generate questions.");
 $("studyStopBtn").onclick = () => studyPanel.stop();
@@ -11785,7 +12492,22 @@ function activeNote() {
     if (findBar.owner === "split") return "split";
     if (findBar.owner === "note") return "doc";
   }
-  return noteSurfaces.isDocOpen() ? "doc" : noteSurfaces.isSplitOpen() ? "split" : null;
+  return noteSurfaces.isDocOpen() ? "doc" : noteSurfaces.isSplitNoteOpen() ? "split" : null;
+}
+
+function navigateActiveHeading(direction) {
+  const note = activeNote();
+  const noteView = note ? noteSurfaces.view(note) : null;
+  if (!noteView || noteView.kind !== "md") {
+    status("Open a Markdown note first.");
+    return null;
+  }
+  try {
+    return noteSurfaces.navigateHeading(note, direction);
+  } catch (error) {
+    handleError(error, `Couldn't move to the ${direction === "prev" ? "previous" : "next"} heading.`);
+    return null;
+  }
 }
 
 /** Ctrl+F: find in the note on screen, else in the open PDF. False when there's nothing to search. */
@@ -11807,6 +12529,19 @@ function openFindBar() {
 document.addEventListener("keydown", (event) => {
   const mod = (event.ctrlKey || event.metaKey) && !event.altKey;
   const key = event.key.toLowerCase();
+  if (
+    event.ctrlKey &&
+    event.altKey &&
+    !event.metaKey &&
+    !event.shiftKey &&
+    (event.key === "ArrowDown" || event.key === "ArrowUp")
+  ) {
+    const note = activeNote();
+    if (!note || (isTypingTarget(document.activeElement) && !noteSurfaces.focusedNote())) return;
+    event.preventDefault();
+    if (!event.repeat) navigateActiveHeading(event.key === "ArrowDown" ? "next" : "prev");
+    return;
+  }
   if (mod && key === "f" && !event.shiftKey) {
     // On Home with no note open, Home's own search box takes Ctrl+F.
     if (openFindBar() || !state.libraryVisible) event.preventDefault();
@@ -11842,6 +12577,21 @@ document.addEventListener("keydown", (event) => {
   if (mod && key === "e" && !event.shiftKey && activeNote()) {
     event.preventDefault();
     noteSurfaces.toggleEdit(activeNote());
+    return;
+  }
+  // Note hierarchy: Backspace climbs kid → parent → menu (Reading only; never while typing).
+  if (
+    event.key === "Backspace" &&
+    !mod &&
+    !event.altKey &&
+    !event.shiftKey &&
+    noteSurfaces.isDocOpen() &&
+    !isTypingTarget(document.activeElement)
+  ) {
+    event.preventDefault();
+    if (!event.repeat) {
+      navigateNoteHierarchyBack().catch((error) => handleError(error, "Couldn't go back."));
+    }
     return;
   }
   // Home or a note covers the document; undo and delete must not act on it unseen.
@@ -12314,16 +13064,8 @@ async function pickSplitFile() {
     if (isNoteFile(filePath) && api.readTextFile) {
       return splitNoteSource(filePath.split(/[\\/]/).pop() || "Note.md", { path: filePath });
     }
-    if (isHtmlFile(filePath)) {
-      const read = await api.readPdfFile(filePath);
-      const html = new TextDecoder("utf-8").decode(new Uint8Array(read.buffer));
-      const title = (read.fileName || "HTML").replace(/\.html?$/i, "") || "HTML document";
-      const pdfBytes = await htmlToPdf(html, { title, pageSize: "letter" });
-      const u8 = pdfBytes instanceof Uint8Array ? pdfBytes : new Uint8Array(pdfBytes);
-      return { name: htmlNameToPdfName(read.fileName || title), bytes: u8 };
-    }
     if (!isPdfFile(filePath)) {
-      status("Choose a PDF, Markdown, text or HTML file to show beside this one.");
+      status("Choose a PDF, Markdown, text, JSON or HTML file to show beside this one.");
       return null;
     }
     const read = await api.readPdfFile(filePath);
@@ -12332,7 +13074,7 @@ async function pickSplitFile() {
   const file = await new Promise((resolve) => {
     const input = Object.assign(document.createElement("input"), {
       type: "file",
-      accept: "application/pdf,.pdf,text/markdown,.md,.markdown,text/plain,.txt,text/html,.html,.htm",
+      accept: "application/pdf,.pdf,text/markdown,.md,.markdown,text/plain,.txt,application/json,.json,text/yaml,.yaml,.yml,application/toml,.toml,text/csv,.csv,text/html,.html,.htm",
     });
     input.addEventListener("change", () => resolve(input.files?.[0] || null), { once: true });
     input.addEventListener("cancel", () => resolve(null), { once: true });
@@ -12340,13 +13082,6 @@ async function pickSplitFile() {
   });
   if (!file) return null;
   if (isNoteFile(file)) return splitNoteSource(file.name, { text: await file.text() });
-  if (isHtmlFile(file)) {
-    const html = await file.text();
-    const title = String(file.name || "").replace(/\.html?$/i, "") || "HTML document";
-    const pdfBytes = await htmlToPdf(html, { title, pageSize: "letter" });
-    const u8 = pdfBytes instanceof Uint8Array ? pdfBytes : new Uint8Array(pdfBytes);
-    return { name: htmlNameToPdfName(file.name), bytes: u8 };
-  }
   return { name: file.name, bytes: await file.arrayBuffer() };
 }
 
@@ -12379,6 +13114,7 @@ splitView = createSplitView({
   loadSource: loadSplitSource,
   pickFile: pickSplitFile,
   getMainAnchor: mainScrollAnchor,
+  getMainPageCount: displayPageCount,
   scrollMainTo: scrollMainToAnchor,
   renderMainPage: renderSavedPageCanvas,
   openNote: async (src) => {
@@ -12394,6 +13130,195 @@ splitView = createSplitView({
   status: (message) => status(message),
 });
 viewer.addEventListener("scroll", () => splitView.onMainScroll(), { passive: true });
+
+function docChromeNavSnapshot() {
+  const tabs = docTabs.list().map((t) => ({
+    id: t.id,
+    name: t.name,
+    kind: t.kind === "note" ? "note" : "pdf",
+    key: t.key,
+    sourcePath: t.sourcePath || "",
+    active: t.active,
+    dirty: Boolean(t.dirty),
+    pinned: Boolean(t.pinned),
+  }));
+  const noteOpen = noteSurfaces.isDocOpen();
+  const surface = noteOpen ? "note" : state.pdfDoc && !state.libraryVisible ? "pdf" : "none";
+  const noteParent =
+    noteLinkNav?.sourcePath
+      ? {
+          path: noteLinkNav.sourcePath,
+          name: noteLinkNav.sourcePath.split(/[\\/]/).pop() || noteLinkNav.sourcePath,
+        }
+      : null;
+  return {
+    openTabs: tabs,
+    shownId: docTabs.shownId,
+    recents: listRecentPdfs(),
+    surface,
+    outlineItems: surface === "pdf" ? currentOutlineItems() : [],
+    pageCount: surface === "pdf" ? displayPageCount() : 0,
+    currentPage: surface === "pdf" ? getVisiblePage() : 1,
+    noteParent,
+    noteKids: noteLinkNav?.items || [],
+    noteCurrentPath: noteOpen ? currentOpenAbsPath() || "" : "",
+    binder: noteBinderNav
+      ? {
+          indexPath: noteBinderNav.indexPath,
+          indexName: noteBinderNav.indexName,
+          chapters: noteBinderNav.chapters,
+        }
+      : null,
+    continueTarget: homeContinueTarget(),
+  };
+}
+
+function paintDocChromeTabPreview(el, tab) {
+  el.replaceChildren();
+  if (tab.kind === "note") {
+    el.textContent = "MD";
+    return;
+  }
+  if (tab.id === docTabs.activeId && state.pdfDoc) {
+    const bmp = takeCachedThumb(thumbCacheKey(1));
+    if (bmp) {
+      const canvas = document.createElement("canvas");
+      canvas.width = bmp.width;
+      canvas.height = bmp.height;
+      canvas.getContext("2d").drawImage(bmp, 0, 0);
+      el.append(canvas);
+      return;
+    }
+  }
+  el.textContent = "PDF";
+}
+
+async function ensureTabForChromePath(sourcePath, name = "") {
+  if (!sourcePath) return null;
+  const key = tabKey({ sourcePath });
+  const existing = docTabs.findByKey(key);
+  if (existing) return existing;
+  try {
+    const res = await openFromDiskLocation({ sourcePath });
+    if (!res?.opened) return null;
+    return docTabs.findByKey(key) || docTabs.list().find((t) => t.sourcePath && tabKey({ sourcePath: t.sourcePath }) === key) || null;
+  } catch (error) {
+    handleError(error, `Could not open ${name || sourcePath}`);
+    return null;
+  }
+}
+
+async function dropDocChromeIntoSplit(payload) {
+  if (!payload) return;
+  if (isBoardMode() || (!noteSurfaces.isDocOpen() && (!state.pdfDoc || state.libraryVisible))) {
+    status("Open a document first, then drop another beside it.");
+    return;
+  }
+  let tabId = payload.tabId || "";
+  if (payload.kind === "tab" && tabId) {
+    await splitView.open(tabId);
+    return;
+  }
+  if (payload.kind === "recent") {
+    if (payload.fingerprint) {
+      await openRecentPdf({
+        fingerprint: payload.fingerprint,
+        sourcePath: payload.sourcePath,
+        fileHandleKey: payload.fileHandleKey,
+        docId: payload.docId,
+        pdfName: payload.name,
+      });
+    } else if (payload.sourcePath) {
+      await ensureTabForChromePath(payload.sourcePath, payload.name);
+    }
+    const key = tabKey({
+      sourcePath: payload.sourcePath || "",
+      fileHandleKey: payload.fileHandleKey || "",
+      docId: payload.docId || payload.fingerprint || "",
+    });
+    const tab = docTabs.findByKey(key);
+    if (tab) await splitView.open(tab.id);
+    else status("Opened in the main view — open Split to compare.");
+    return;
+  }
+  if (payload.kind === "chapter-file" && payload.sourcePath) {
+    const tab = await ensureTabForChromePath(payload.sourcePath, payload.name);
+    if (tab) await splitView.open(tab.id);
+    return;
+  }
+  if (payload.kind === "chapter-page") {
+    tabId = payload.tabId || docTabs.activeId || "";
+    if (tabId) await splitView.open(tabId);
+    else await splitView.open();
+    if (payload.page) scrollToPage(payload.page);
+  }
+}
+
+async function handleDocChromeNavAction(action) {
+  if (!action?.type) return;
+  if (action.type === "dragStart") return;
+  if (action.type === "continue") {
+    await continueFromLibrary();
+    docChromeNav?.refresh();
+    return;
+  }
+  if (action.type === "activateTab" && action.tabId) {
+    await docTabs.activate(action.tabId);
+    return;
+  }
+  if (action.type === "closeTab" && action.tabId) {
+    await docTabs.close(action.tabId);
+    docChromeNav?.refresh();
+    return;
+  }
+  if (action.type === "togglePin" && action.tabId) {
+    docTabs.togglePinned(action.tabId);
+    docChromeNav?.refresh();
+    return;
+  }
+  if (action.type === "openRecent" && action.item) {
+    await openRecentPdf(action.item);
+    docChromeNav?.refresh();
+    return;
+  }
+  if (action.type === "goPage") {
+    if (action.bookmarkId) {
+      const hit = findBookmark(currentOutlineItems(), action.bookmarkId);
+      if (hit?.node) {
+        const page = await bookmarkPage(hit.node);
+        if (page) scrollToPage(page);
+        return;
+      }
+    }
+    if (action.page) scrollToPage(action.page);
+    return;
+  }
+  if (action.type === "goNote" && action.path) {
+    await noteSurfaces.openDoc(action.path, "", { navigated: true });
+    syncDocFolderNav();
+    docChromeNav?.refresh();
+    return;
+  }
+  if (action.type === "dropSplit") {
+    await dropDocChromeIntoSplit(action.payload);
+    docChromeNav?.refresh();
+  }
+}
+
+{
+  const mount = $("docChromeNavHost");
+  const trigger = $("docChromeNavTrigger");
+  if (mount && trigger) {
+    docChromeNav = createDocChromeNavPanel({
+      mount,
+      trigger,
+      getSnapshot: docChromeNavSnapshot,
+      onAction: (action) => handleDocChromeNavAction(action).catch((error) => handleError(error, "Documents panel")),
+      paintTabPreview: paintDocChromeTabPreview,
+      dropRoot: $("app") || document.body,
+    });
+  }
+}
 
 function toggleSplitView() {
   if (splitView.isOpen()) return splitView.close();

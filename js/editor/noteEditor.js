@@ -27,12 +27,16 @@ import {
 import { proofExtensions } from "./proofEditor.js";
 import { obsidianLanguage } from "./obsidianSyntax.js";
 import { livePreview, previewLevel, setPreviewLevel } from "./livePreview.js";
+import { createNoteSlashPalette } from "./noteSlash.js";
+import { createNoteWikilinkPalette } from "./wikilinkComplete.js";
 import {
   continueMarkup,
+  demoteHeading,
   insertCallout,
   insertLink,
   insertWikilink,
   parsePrefix,
+  promoteHeading,
   setHeading,
   toggleCode,
   toggleList,
@@ -93,14 +97,21 @@ const TOOLBAR = [
  *   hooks?: { loadImage?: Function, loadNote?: Function },
  *   onChange?: (text: string) => void,
  *   onFollow?: (link: { wikilink?: string, subpath?: string, href?: string }, newWindow: boolean) => void,
+ *   listNoteNames?: () => string[] | Promise<string[]>,
+ *   onSplitHeading?: (headingOffset: number) => void | Promise<void>,
  * }} opts
  */
 export function createNoteEditor(opts) {
+  const listNoteNames = opts.listNoteNames ?? (() => []);
+  const onSplitHeading = opts.onSplitHeading || null;
   const lp = livePreview(opts.hooks || {});
   const readOnlyConf = new Compartment();
   const spellConf = new Compartment();
   const docListeners = new Set();
   let view = null;
+  let slashPalette = null;
+  let wikilinkPalette = null;
+  let selectionToolbarFrame = 0;
 
   function apply(fn, ...args) {
     if (!view || view.state.readOnly) return true;
@@ -116,6 +127,34 @@ export function createNoteEditor(opts) {
     }
     view.focus();
     return true;
+  }
+
+  function runSlash(command, token) {
+    if (!view || view.state.readOnly) return;
+    view.dispatch({
+      changes: { from: token.from, to: token.to, insert: "" },
+      selection: { anchor: token.from },
+      scrollIntoView: true,
+      userEvent: "input.slash",
+    });
+    if (command.action === "heading") apply(setHeading, command.value);
+    else if (command.action === "list") apply(toggleList, command.value);
+    else if (command.action === "link") apply(insertLink);
+    else if (command.action === "wikilink") apply(insertWikilink);
+    else if (command.action === "callout") apply(insertCallout);
+    else if (command.action === "code") apply(toggleCode);
+    else if (command.action === "promote") apply(promoteHeading);
+    else if (command.action === "demote") apply(demoteHeading);
+    else if (command.action === "split-heading") {
+      const offset = view.state.doc.lineAt(view.state.selection.main.head).from;
+      void Promise.resolve(onSplitHeading?.(offset));
+    }
+  }
+
+  function requestSplitHeading() {
+    if (!view || view.state.readOnly || !onSplitHeading) return;
+    const offset = view.state.doc.lineAt(view.state.selection.main.head).from;
+    void Promise.resolve(onSplitHeading(offset));
   }
 
   function enter(v) {
@@ -195,6 +234,16 @@ export function createNoteEditor(opts) {
   // Our own underlines replace the browser's spellcheck, so grammar and spelling share one menu.
   const spellFor = () => EditorView.contentAttributes.of({ spellcheck: "false" });
   const readOnlyFor = (readOnly) => [EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)];
+  const selectionFocus = EditorView.domEventHandlers({
+    focus() {
+      scheduleSelectionToolbar();
+      return false;
+    },
+    blur() {
+      scheduleSelectionToolbar();
+      return false;
+    },
+  });
 
   function makeState(text, level, readOnly) {
     return EditorState.create({
@@ -212,11 +261,17 @@ export function createNoteEditor(opts) {
         hotkeys,
         keymap.of([...defaultKeymap, ...historyKeymap]),
         followLinks,
+        selectionFocus,
         readOnlyConf.of(readOnlyFor(readOnly)),
         spellConf.of(spellFor(level)),
         EditorView.contentAttributes.of({ "aria-label": "Note text" }),
         EditorView.updateListener.of((u) => {
-          if (u.selectionSet || u.docChanged) syncToolbar();
+          if (u.selectionSet || u.docChanged) {
+            syncToolbar();
+            scheduleSelectionToolbar();
+          }
+          slashPalette?.update(u.view);
+          wikilinkPalette?.update(u.view);
           if (!u.docChanged) return;
           for (const fn of docListeners) fn();
           if (!u.transactions.some((t) => t.annotation(external))) opts.onChange?.(u.state.doc.toString());
@@ -258,6 +313,121 @@ export function createNoteEditor(opts) {
     toolbar.append(btn);
   }
 
+  // A compact, selection-only companion to the fixed toolbar. Both use apply(), so formatting
+  // behavior stays in mdCommands rather than being duplicated in this chrome.
+  const selectionToolbar = el("div", {
+    class: "noteSelectionToolbar",
+    role: "toolbar",
+    "aria-label": "Format selected text",
+    hidden: "",
+  });
+  const selectionTools = [
+    { id: "bold", label: "B", title: "Bold selected text", run: () => apply(toggleWrap, "**") },
+    { id: "italic", label: "I", title: "Italicize selected text", run: () => apply(toggleWrap, "*") },
+    { id: "highlight", label: "H", title: "Highlight selected text", run: () => apply(toggleWrap, "==") },
+    { id: "link", label: "Link", title: "Link selected text", run: () => apply(insertLink) },
+  ];
+  for (const item of selectionTools) {
+    const btn = el("button", {
+      type: "button",
+      class: `noteSelectionTool noteSelectionTool-${item.id}`,
+      title: item.title,
+      "aria-label": item.title,
+      text: item.label,
+    });
+    btn.addEventListener("click", item.run);
+    selectionToolbar.append(btn);
+  }
+  selectionToolbar.append(el("span", { class: "noteSelectionToolSep", "aria-hidden": "true" }));
+  const selectionHeading = el("button", {
+    type: "button",
+    class: "noteSelectionTool noteSelectionTool-heading",
+    title: "Cycle selected lines through Heading 1–3",
+    "aria-label": "Cycle selected lines through Heading 1–3",
+    text: "H1",
+  });
+  selectionHeading.addEventListener("click", () => {
+    const level = currentHeadingLevel();
+    apply((text, sel) => setHeading(text, sel, level >= 1 && level < 3 ? level + 1 : level === 3 ? 0 : 1));
+  });
+  selectionToolbar.append(selectionHeading);
+  const selectionPromote = el("button", {
+    type: "button",
+    class: "noteSelectionTool noteSelectionTool-promote",
+    title: "Promote heading (more #)",
+    "aria-label": "Promote heading",
+    text: "H↑",
+  });
+  selectionPromote.addEventListener("click", () => apply(promoteHeading));
+  selectionToolbar.append(selectionPromote);
+  const selectionDemote = el("button", {
+    type: "button",
+    class: "noteSelectionTool noteSelectionTool-demote",
+    title: "Demote heading (fewer #)",
+    "aria-label": "Demote heading",
+    text: "H↓",
+  });
+  selectionDemote.addEventListener("click", () => apply(demoteHeading));
+  selectionToolbar.append(selectionDemote);
+  if (onSplitHeading) {
+    const selectionSplit = el("button", {
+      type: "button",
+      class: "noteSelectionTool noteSelectionTool-split",
+      title: "Split heading into a new note",
+      "aria-label": "Split heading into a new note",
+      text: "✂",
+    });
+    selectionSplit.addEventListener("click", () => requestSplitHeading());
+    selectionToolbar.append(selectionSplit);
+  }
+  selectionToolbar.addEventListener("mousedown", (event) => event.preventDefault());
+
+  function currentHeadingLevel() {
+    if (!view) return 0;
+    const line = view.state.doc.lineAt(view.state.selection.main.head);
+    const match = /^ {0,3}(#{1,6})(?:[ \t]|$)/.exec(line.text);
+    return match ? match[1].length : 0;
+  }
+
+  function scheduleSelectionToolbar() {
+    cancelAnimationFrame(selectionToolbarFrame);
+    selectionToolbarFrame = requestAnimationFrame(syncSelectionToolbar);
+  }
+
+  function syncSelectionToolbar() {
+    selectionToolbarFrame = 0;
+    const selection = view?.state.selection.main;
+    const show = Boolean(view && view.hasFocus && !view.state.readOnly && selection && !selection.empty);
+    selectionToolbar.hidden = !show;
+    if (!show) return;
+
+    const level = currentHeadingLevel();
+    selectionHeading.textContent = level >= 1 && level <= 3 ? `H${level}` : "H1";
+
+    const caret = view.coordsAtPos(selection.head, selection.head < selection.anchor ? 1 : -1);
+    if (!caret) {
+      selectionToolbar.hidden = true;
+      return;
+    }
+    const hostRect = opts.parent.getBoundingClientRect();
+    const scrollRect = view.scrollDOM.getBoundingClientRect();
+    const width = selectionToolbar.offsetWidth;
+    const height = selectionToolbar.offsetHeight;
+    const gap = 8;
+    const pad = 6;
+    const leftEdge = Math.max(hostRect.left, scrollRect.left) + pad;
+    const rightEdge = Math.min(hostRect.right, scrollRect.right) - pad;
+    const topEdge = Math.max(hostRect.top, scrollRect.top) + pad;
+    const bottomEdge = Math.min(hostRect.bottom, scrollRect.bottom) - pad;
+    const desiredLeft = caret.left - width / 2;
+    const left = Math.max(leftEdge, Math.min(desiredLeft, rightEdge - width));
+    const above = caret.top - height - gap;
+    const desiredTop = above >= topEdge ? above : caret.bottom + gap;
+    const top = Math.max(topEdge, Math.min(desiredTop, bottomEdge - height));
+    selectionToolbar.style.left = `${Math.round(left - hostRect.left)}px`;
+    selectionToolbar.style.top = `${Math.round(top - hostRect.top)}px`;
+  }
+
   /** The heading dropdown follows the line the caret is on. */
   function syncToolbar() {
     if (!view) return;
@@ -269,6 +439,11 @@ export function createNoteEditor(opts) {
   }
 
   view = new EditorView({ state: makeState(opts.text || "", opts.level || "live", Boolean(opts.readOnly)), parent: opts.parent });
+  opts.parent.append(selectionToolbar);
+  slashPalette = createNoteSlashPalette({ parent: opts.parent, view, onPick: runSlash });
+  wikilinkPalette = createNoteWikilinkPalette({ parent: opts.parent, view, listNoteNames });
+  view.scrollDOM.addEventListener("scroll", scheduleSelectionToolbar, { passive: true });
+  window.addEventListener("resize", scheduleSelectionToolbar);
   syncToolbar();
 
   // ---------- API ----------
@@ -280,6 +455,9 @@ export function createNoteEditor(opts) {
     load(text, readOnly) {
       view.setState(makeState(text, previewLevel(view.state), readOnly));
       syncToolbar();
+      scheduleSelectionToolbar();
+      slashPalette.update(view);
+      wikilinkPalette.update(view);
     },
     /** The file changed on disk: not an edit, not undoable; the caret stays where it can. */
     setText(text) {
@@ -306,6 +484,9 @@ export function createNoteEditor(opts) {
     setReadOnly(readOnly) {
       view.dispatch({ effects: readOnlyConf.reconfigure(readOnlyFor(readOnly)) });
       syncToolbar();
+      scheduleSelectionToolbar();
+      slashPalette.update(view);
+      wikilinkPalette.update(view);
     },
     focus: () => view.focus(),
     get hasFocus() {
@@ -354,10 +535,20 @@ export function createNoteEditor(opts) {
         docListeners.add(fn);
       },
     },
+    /** Drop cached Home note names so the next `[[` open reloads the list. */
+    invalidateWikilinkNames() {
+      wikilinkPalette?.invalidateNames();
+    },
     destroy() {
       docListeners.clear();
+      cancelAnimationFrame(selectionToolbarFrame);
+      view.scrollDOM.removeEventListener("scroll", scheduleSelectionToolbar);
+      window.removeEventListener("resize", scheduleSelectionToolbar);
+      slashPalette.destroy();
+      wikilinkPalette.destroy();
       view.destroy();
       toolbar.remove();
+      selectionToolbar.remove();
     },
   };
 }

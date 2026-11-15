@@ -28,6 +28,7 @@ const { registerAiAccess } = require("./aiAccessHost.cjs");
 const { registerAgentHost } = require("./agentHost.cjs");
 const { registerExportBundle } = require("./exportBundle.cjs");
 const { registerImportBundle } = require("./importBundle.cjs");
+const { journalVaultWrite } = require("./vaultWrite.cjs");
 
 registerAiModelScheme();
 
@@ -117,7 +118,7 @@ function sendToEditorWindows(channel, ...args) {
 }
 
 function isOpenableDocPath(filePath) {
-  return typeof filePath === "string" && /\.(pdf|html?|md|markdown|txt)$/i.test(filePath);
+  return typeof filePath === "string" && /\.(pdf|html?|md|markdown|txt|json|ya?ml|toml|csv)$/i.test(filePath);
 }
 
 function isPdfPath(filePath) {
@@ -680,18 +681,18 @@ ipcMain.handle("new-editor-window", () => {
 });
 
 ipcMain.handle("read-pdf-file", async (_event, filePath) => {
-  if (!isOpenableDocPath(filePath)) throw new Error("Only PDF, HTML, Markdown or text files are supported.");
+  if (!isOpenableDocPath(filePath)) throw new Error("Only PDF, HTML, Markdown, text, JSON, YAML or TOML files are supported.");
   const abs = path.resolve(filePath);
   const st = await statFile(abs);
   const fileName = path.basename(abs);
   // Text files are read (and size-capped) by read-text-file; don't pull a huge log through here.
-  const bytes = /\.txt$/i.test(abs) ? Buffer.alloc(0) : await fs.promises.readFile(abs);
+  const bytes = isTextDocPath(abs) ? Buffer.alloc(0) : await fs.promises.readFile(abs);
   if (isPdfPath(abs)) allowPath(abs);
   return {
     fileName,
     path: abs,
     buffer: bytes,
-    kind: isHtmlPath(abs) ? "html" : isTextDocPath(abs) ? (/\.txt$/i.test(abs) ? "txt" : "md") : "pdf",
+    kind: isHtmlPath(abs) ? "html" : isTextDocPath(abs) ? (/\.(txt|json|ya?ml|toml|csv)$/i.test(abs) ? "txt" : "md") : "pdf",
     mtimeMs: st.mtimeMs,
     size: st.size,
     readOnly: st.readOnly,
@@ -703,10 +704,10 @@ ipcMain.handle("pick-pdf-file", async () => {
     title: "Open document",
     properties: ["openFile"],
     filters: [
-      { name: "Documents", extensions: ["pdf", "md", "markdown", "txt", "html", "htm"] },
+      { name: "Documents", extensions: ["pdf", "md", "markdown", "txt", "json", "yaml", "yml", "toml", "csv", "html", "htm"] },
       { name: "PDF", extensions: ["pdf"] },
       { name: "Markdown note", extensions: ["md", "markdown"] },
-      { name: "Text", extensions: ["txt"] },
+      { name: "Text / data", extensions: ["txt", "json", "yaml", "yml", "toml", "csv"] },
       { name: "HTML", extensions: ["html", "htm"] },
     ],
   });
@@ -723,7 +724,7 @@ function isSyncthingTempName(name) {
 }
 
 function isHomeDocName(name) {
-  return /\.(pdf|md|txt)$/i.test(name) && !isSyncthingTempName(name);
+  return /\.(pdf|md|txt|json|ya?ml|toml|csv|html?)$/i.test(name) && !isSyncthingTempName(name);
 }
 
 function shouldSkipScanDir(name) {
@@ -810,6 +811,20 @@ ipcMain.handle("scan-doc-folder", async (_event, rootPath) => {
   return scanDocFolder(rootPath);
 });
 
+/** Same-folder PDF/md/txt siblings of a file (for next/prev file nav). */
+ipcMain.handle("list-sibling-docs", async (_event, filePath) => {
+  if (!filePath || typeof filePath !== "string") return [];
+  const abs = path.resolve(filePath);
+  const dir = path.dirname(abs);
+  const entries = await fs.promises.readdir(dir, { withFileTypes: true }).catch(() => []);
+  const out = [];
+  for (const ent of entries) {
+    if (!ent.isFile() || !isHomeDocName(ent.name)) continue;
+    out.push({ name: ent.name, path: path.join(dir, ent.name) });
+  }
+  return out;
+});
+
 ipcMain.handle("watch-folder", (_event, rootPath) => {
   if (!rootPath || typeof rootPath !== "string") return false;
   const root = path.resolve(rootPath);
@@ -841,7 +856,7 @@ ipcMain.handle("watch-folder", (_event, rootPath) => {
       if (base && isSyncthingTempName(base)) return;
       if (/\.ope-tmp$/i.test(base)) return;
       const ext = path.extname(base).toLowerCase();
-      if (ext && ext !== ".pdf" && ext !== ".md" && ext !== ".txt") return;
+      if (ext && ext !== ".pdf" && ext !== ".md" && ext !== ".txt" && ext !== ".json") return;
       if (rel && isSelfWrite(path.join(root, rel))) return;
       if (!ext) {
         // A folder's "change" is just its contents changing; those files report themselves.
@@ -915,11 +930,23 @@ ipcMain.handle("write-new-file-in-folder", async (_event, { rootPath, rel, buffe
   const abs = path.resolve(base, ...parts);
   if (!abs.toLowerCase().startsWith(`${base.toLowerCase()}${path.sep}`)) throw new Error("That path is outside the folder.");
   await fs.promises.mkdir(path.dirname(abs), { recursive: true });
+  const bytes = Buffer.from(buffer);
   try {
-    await fs.promises.writeFile(abs, Buffer.from(buffer), { flag: "wx" });
+    await fs.promises.writeFile(abs, bytes, { flag: "wx" });
   } catch (error) {
     if (error?.code === "EEXIST") return { exists: true, path: abs };
     throw error;
+  }
+  if (/\.md$/i.test(abs)) {
+    await journalVaultWrite({
+      absPath: abs,
+      before: null,
+      after: bytes.toString("utf8"),
+      created: true,
+      client: "app-ui",
+      tool: "home_new_note",
+      op: "create",
+    });
   }
   return { exists: false, path: abs };
 });

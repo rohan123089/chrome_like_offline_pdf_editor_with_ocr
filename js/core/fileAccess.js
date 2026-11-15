@@ -40,6 +40,14 @@ const PDF_HTML_TYPES = [
 
       "text/plain": [".txt"],
 
+      "application/json": [".json"],
+
+      "text/yaml": [".yaml", ".yml"],
+
+      "application/toml": [".toml"],
+
+      "text/csv": [".csv"],
+
     },
 
   },

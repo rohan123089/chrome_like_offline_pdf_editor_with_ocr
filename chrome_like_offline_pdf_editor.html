@@ -652,6 +652,15 @@ body.presentation #workspace{display:block;padding:0;background:var(--color-ink-
 body.presentation #viewer{padding:0;background:var(--color-ink-111)}
 body.presentation #pages{gap:0}
 body.presentation .pageShell{box-shadow:none;border-radius:0;margin:0 auto}
+/* Focus keeps the document editable and in-window while removing app chrome. */
+body.focusMode :is(#toolbar,#statusStrip,#docBanner,#sidebar,#aiPanel,#studyPanel,#sidebarEdgeStrip,#sidebarBackdrop,#statusBubble,.docFolderNav,#editBarPalette),
+body.focusMode #editBar:not([data-dock="topbar"]){display:none!important}
+body.focusMode #workspace{
+  grid-template-columns:minmax(0,1fr)!important;
+  padding:0;gap:0;background:var(--color-neutral-200)
+}
+body.focusMode #viewer{padding:14px;border-radius:0}
+body.focusMode :is(#noteDoc,#sidePane,#splitPane) > .noteDocBar{display:none}
 .pageShell{isolation:isolate}
 .textLayer{position:absolute;inset:0;z-index:2;color:transparent;pointer-events:auto;user-select:text}
 .textLayer span{position:absolute;white-space:pre;transform-origin:0 0;color:transparent;line-height:1}
@@ -1163,10 +1172,22 @@ body.dark .homePlace.current{background:color-mix(in srgb,var(--color-accent) 22
 #homeBrowser[data-layout="narrow"] #homePlacesToggle{display:inline-flex}
 #homeTitle{margin:0;font-size:26px;line-height:1.1;min-width:0;flex:0 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #homeBrowser[data-layout="narrow"] #homeTitle{font-size:21px}
-.homeSearchWrap{position:relative;flex:1 1 180px;max-width:380px;margin-left:auto;min-width:0}
-.homeSearchWrap .homeIco{position:absolute;left:11px;top:50%;width:15px;height:15px;transform:translateY(-50%);color:var(--muted);pointer-events:none}
+.homeSearchWrap{position:relative;flex:1 1 180px;max-width:420px;margin-left:auto;min-width:0;display:flex;align-items:center;gap:6px}
+.homeSearchWrap .homeIco{position:absolute;left:11px;top:50%;width:15px;height:15px;transform:translateY(-50%);color:var(--muted);pointer-events:none;z-index:1}
+.homeAskToggle{flex:0 0 auto;border:1px solid var(--color-divider);background:transparent;color:var(--muted);border-radius:8px;padding:6px 10px;font:600 12px/1.2 inherit;cursor:pointer}
+.homeAskToggle[aria-pressed="true"]{border-color:var(--color-accent);color:var(--color-accent-600);background:color-mix(in srgb,var(--color-accent) 12%,transparent)}
+body.dark .homeAskToggle[aria-pressed="true"]{color:var(--color-accent-400)}
+.homeAskCard{margin:10px 14px 0;padding:12px 14px;border:1px solid var(--color-divider);border-radius:12px;background:var(--panel,#fff);max-width:720px}
+body.dark .homeAskCard{background:var(--panel,#1a1a1a)}
+.homeAskCard h3{margin:0 0 6px;font:600 14px/1.3 inherit}
+.homeAskCard .homeAskBody{margin:0;white-space:pre-wrap;font:14px/1.45 inherit}
+.homeAskCard .homeAskMeta{margin-top:8px;color:var(--muted);font:12px/1.4 inherit}
+.homeAskCard .homeAskCites{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.homeAskCard .homeAskCite{border:1px solid var(--color-divider);background:transparent;border-radius:999px;padding:4px 10px;font:12px/1.2 inherit;cursor:pointer;color:var(--color-accent-600)}
+body.dark .homeAskCard .homeAskCite{color:var(--color-accent-400)}
+.homeAskCard.busy .homeAskBody{opacity:.7}
 #homeSearch{
-  width:100%;border:1px solid var(--color-divider);border-radius:999px;padding:8px 12px 8px 33px;
+flex:1 1 auto;  width:100%;border:1px solid var(--color-divider);border-radius:999px;padding:8px 12px 8px 33px;
   background:var(--color-neutral-100);color:var(--color-text);font:inherit;font-size:13px;
 }
 #homeSearch:focus{outline:none;border-color:var(--color-accent)}
@@ -1866,7 +1887,14 @@ body.note-doc-open #viewer{padding:0;overflow:hidden;display:flex;flex-direction
 #noteDoc{flex:1;min-width:0;min-height:0;width:100%;height:100%;display:flex;flex-direction:column;background:var(--color-neutral-100);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);overflow:hidden;outline:none}
 #noteDoc[hidden]{display:none}
 .noteDocBar{display:flex;align-items:center;gap:10px;padding:8px 12px 8px 14px;border-bottom:1px solid var(--color-divider);flex:0 0 auto}
-.noteDocTitle{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-heading);font-weight:400;font-size:17px}
+.noteDocTitleWrap{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.noteDocTitle{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-heading);font-weight:400;font-size:17px}
+.noteDocCrumb{display:flex;align-items:center;gap:4px;min-width:0;overflow:hidden;font:11px var(--font-body);color:var(--muted)}
+.noteDocCrumb[hidden]{display:none!important}
+.noteDocCrumbSeg,.noteDocCrumbEllipsis{border:0;background:transparent;padding:0;color:inherit;font:inherit;cursor:pointer;max-width:9em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.noteDocCrumbSeg:hover,.noteDocCrumbEllipsis:hover{color:var(--color-text);text-decoration:underline}
+.noteDocCrumbSep{opacity:.45;flex:0 0 auto}
+.noteDocCrumbCurrent{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:12em}
 .noteDocBody{flex:1;min-height:0;overflow:hidden}
 #noteDoc .linkBtn,.sidePane .linkBtn{background:none;border:0;padding:0;color:var(--color-accent-600);cursor:pointer;font:inherit;font-size:12.5px;text-decoration:underline;text-underline-offset:2px;white-space:nowrap}
 body.dark #noteDoc .linkBtn,body.dark .sidePane .linkBtn{color:var(--color-accent-400)}
@@ -2104,6 +2132,119 @@ body.prefers-reduced-motion #homeContent.homeSlideIn,body.prefers-reduced-motion
 .cmdPaletteRow:hover,.cmdPaletteRow.active{background:var(--color-neutral-200)}
 .cmdPaletteHint{font-size:11.5px;color:var(--muted);padding:8px 12px;border-top:1px solid var(--color-divider);text-align:center}
 
+/* Faint page + folder-file nav (hover to strengthen). File chevrons flank page arrows.
+   Lives outside #viewer so note-doc overflow:hidden cannot clip it. */
+.docFolderNav{
+  position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:55;
+  display:flex;align-items:center;gap:2px;padding:5px 8px;border-radius:999px;
+  background:color-mix(in srgb,var(--color-neutral-100) 88%,transparent);
+  border:1px solid color-mix(in srgb,var(--color-divider) 85%,transparent);
+  box-shadow:0 4px 16px rgba(32,30,29,.12);backdrop-filter:blur(6px);
+  opacity:.62;transition:opacity .18s ease;
+  pointer-events:auto;
+}
+.docFolderNav:hover,.docFolderNav:focus-within{opacity:1}
+.docFolderNav[hidden]{display:none!important}
+.docFolderNav button{
+  display:inline-flex;align-items:center;justify-content:center;
+  width:30px;height:30px;border:0;border-radius:999px;padding:0;
+  background:transparent;color:var(--color-text);cursor:pointer;opacity:.8;
+}
+.docFolderNav button:hover:not(:disabled){background:color-mix(in srgb,var(--color-neutral-200) 80%,transparent);opacity:1}
+.docFolderNav button:disabled{opacity:.28;cursor:default}
+.docFolderNavFile{opacity:.7}
+.docFolderNav:hover .docFolderNavFile,.docFolderNav:focus-within .docFolderNavFile{opacity:1}
+.docFolderNavLabel{
+  min-width:3.6em;padding:0 6px;text-align:center;
+  font:12px/1 var(--font-body);color:var(--muted);user-select:none;
+}
+body.libraryHome:not(.note-doc-open) .docFolderNav,
+body.boardMode .docFolderNav,
+body.presentation .docFolderNav{display:none!important}
+body.note-doc-open .docFolderNavPage,body.note-doc-open .docFolderNavLabel{display:none}
+
+/* Bottom doc-chrome sheet (tabs + Recents + chapters). Chip #tabBar stays in DOM but empty. */
+#docChromeNavTrigger{
+  position:fixed;right:18px;bottom:22px;z-index:56;
+  width:40px;height:40px;border-radius:999px;border:1px solid var(--color-divider);
+  background:color-mix(in srgb,var(--color-neutral-100) 92%,transparent);
+  box-shadow:0 4px 16px rgba(32,30,29,.14);backdrop-filter:blur(6px);
+  color:var(--color-text);cursor:pointer;opacity:.72;transition:opacity .18s ease,transform .18s ease;
+  display:inline-flex;align-items:center;justify-content:center;padding:0;
+}
+#docChromeNavTrigger:hover,#docChromeNavTrigger:focus-visible,body.docChromeNavOpen #docChromeNavTrigger{opacity:1}
+body.libraryHome:not(.note-doc-open) #docChromeNavTrigger,
+body.boardMode #docChromeNavTrigger,
+body.presentation #docChromeNavTrigger,
+body.focusMode #docChromeNavTrigger{display:none!important}
+#docChromeNavHost{position:fixed;inset:0;z-index:57;pointer-events:none}
+#docChromeNavHost .docChromeNavSheet{pointer-events:auto}
+.docChromeNavSheet{
+  position:fixed;left:12px;right:12px;bottom:12px;z-index:58;
+  max-height:min(52vh,520px);display:flex;flex-direction:column;
+  background:var(--color-neutral-100);color:var(--color-text);
+  border:1px solid var(--color-divider);border-radius:16px;
+  box-shadow:0 -8px 40px rgba(32,30,29,.22);
+}
+.docChromeNavSheet[hidden]{display:none!important}
+.docChromeNavHead{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px 6px;flex:0 0 auto}
+.docChromeNavTitle{font:600 13px var(--font-body);letter-spacing:.02em}
+.docChromeNavClose{width:28px;height:28px;border:0;border-radius:8px;background:transparent;font-size:18px;line-height:1;cursor:pointer;color:var(--color-text)}
+.docChromeNavClose:hover{background:var(--color-neutral-200)}
+.docChromeNavBody{display:grid;grid-template-columns:1.4fr .9fr 1.1fr;gap:10px;padding:4px 12px 14px;min-height:0;overflow:hidden;flex:1 1 auto}
+@media (max-width:900px){.docChromeNavBody{grid-template-columns:1fr;overflow:auto}}
+.docChromeNavSection{min-width:0;min-height:0;display:flex;flex-direction:column;gap:6px}
+.docChromeNavSectionTitle{margin:0;font:600 11px var(--font-body);text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.docChromeNavOpen,.docChromeNavRecents,.docChromeNavChapters{min-height:0;overflow:auto;flex:1 1 auto}
+.docChromeNavOpen{display:flex;gap:8px;align-items:stretch;padding-bottom:4px}
+.docChromeNavCard{
+  position:relative;flex:0 0 auto;width:112px;display:flex;flex-direction:column;gap:4px;
+  padding:6px;border:1px solid var(--color-divider);border-radius:10px;background:var(--color-surface,transparent);
+  cursor:grab;user-select:none;
+}
+.docChromeNavCard.is-active{border-color:var(--color-accent);box-shadow:inset 0 0 0 1px var(--color-accent)}
+.docChromeNavCard.is-pinned .docChromeNavCardName::before{content:"";display:inline-block;width:6px;height:6px;margin-right:4px;border-radius:1px;background:var(--color-accent);transform:rotate(45deg);vertical-align:middle}
+.docChromeNavPreview{
+  width:100%;aspect-ratio:3/4;border-radius:6px;background:var(--color-neutral-200);
+  display:flex;align-items:center;justify-content:center;overflow:hidden;
+  font:11px var(--font-body);color:var(--muted);
+}
+.docChromeNavPreview canvas,.docChromeNavPreview img{width:100%;height:100%;object-fit:cover;display:block}
+.docChromeNavCardName{font:12px var(--font-body);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.docChromeNavCardMeta{display:flex;gap:4px;min-height:10px;align-items:center}
+.docChromeNavDot{width:7px;height:7px;border-radius:50%;background:var(--color-accent)}
+.docChromeNavPinMark{font-size:9px;color:var(--color-accent)}
+.docChromeNavCardClose{
+  position:absolute;top:2px;right:2px;width:18px;height:18px;border:0;border-radius:5px;
+  background:color-mix(in srgb,var(--color-neutral-100) 80%,transparent);opacity:.55;cursor:pointer;line-height:1;font-size:12px;
+}
+.docChromeNavCardClose:hover{opacity:1}
+.docChromeNavContinue{
+  display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;margin:0 0 6px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--color-accent) 35%,var(--color-divider));border-radius:10px;background:color-mix(in srgb,var(--color-accent) 10%,transparent);cursor:pointer;text-align:left;color:inherit;font:inherit
+}
+.docChromeNavContinue:hover{border-color:var(--color-accent)}
+.docChromeNavContinueLabel{font-size:10.5px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--color-accent-700)}
+body.dark .docChromeNavContinueLabel{color:var(--color-accent-300)}
+.docChromeNavContinueTitle{font:13px var(--font-heading);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.docChromeNavRecentRow,.docChromeNavChapterRow{
+  display:flex;align-items:center;gap:6px;width:100%;text-align:left;border:0;border-radius:8px;
+  padding:7px 8px;background:transparent;color:inherit;font:13px var(--font-body);cursor:grab;
+}
+.docChromeNavRecentRow:hover,.docChromeNavChapterRow:hover{background:var(--color-neutral-200)}
+.docChromeNavChapterRow.is-current{background:color-mix(in srgb,var(--color-accent) 12%,transparent)}
+.docChromeNavChapterTitle{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.docChromeNavChapterMore{opacity:.55}
+.docChromeNavChapterPage{font-size:11px;color:var(--muted)}
+.docChromeNavCrumb{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-bottom:4px}
+.docChromeNavCrumbBtn{border:0;border-radius:6px;padding:2px 6px;background:var(--color-neutral-200);font:11px var(--font-body);cursor:pointer}
+.docChromeNavCrumbSep{opacity:.4}
+.docChromeNavCrumbLabel{font:11px var(--font-body);color:var(--muted)}
+.docChromeNavEmpty{margin:0;padding:8px 2px;font:12px var(--font-body);color:var(--muted)}
+body.docChromeNavDropTarget #viewer,
+body.docChromeNavDropTarget #splitPane{
+  outline:2px dashed var(--color-accent);outline-offset:-4px;
+}
+
 </style>
 </head>
 <body>
@@ -2177,7 +2318,7 @@ body.prefers-reduced-motion #homeContent.homeSlideIn,body.prefers-reduced-motion
     <button type="button" id="newTabBtn" class="menu-row" role="menuitem" title="Park the current document as a tab and open Home to pick another (Ctrl+T)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M12 8v8M8 12h8"/></svg> New tab<kbd>Ctrl+T</kbd></button>
     <button type="button" id="newWindowBtn" class="menu-row" role="menuitem" title="Open another editor window (Ctrl+N)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="4" width="12" height="10" rx="1"/><path d="M6 8v10h11"/></svg> New window<kbd>Ctrl+N</kbd></button>
     <label class="menu-row button" for="pdfFile" role="menuitem" tabindex="-1"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h7l4 4v14H7z"/></svg> Open document…</label>
-    <input id="pdfFile" type="file" accept="application/pdf,.pdf,text/html,.html,.htm,text/markdown,.md,.markdown,text/plain,.txt" />
+    <input id="pdfFile" type="file" accept="application/pdf,.pdf,text/html,.html,.htm,text/markdown,.md,.markdown,text/plain,.txt,application/json,.json,text/yaml,.yaml,.yml,application/toml,.toml,text/csv,.csv" />
     <button type="button" id="newBoardBtn" class="menu-row" role="menuitem" title="Open a blank multi-PDF board"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="7" height="14" rx="1"/><rect x="14" y="5" width="7" height="14" rx="1"/><path d="M12 9v6M9 12h6"/></svg> New Board</button>
     <button type="button" class="menu-row" role="menuitem" data-proxy="libraryBtn"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11l8-7 8 7"/><path d="M6 10v10h12V10"/></svg> Home</button>
     <button type="button" id="noteObsidianMenuBtn" class="menu-row" role="menuitem" title="Open the note you're reading in Obsidian" hidden><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l6.5 6-1.5 11.5L12 22l-5-2.5L5.5 8z"/><path d="M12 2l-1.5 9 1.5 11M10.5 11l7 -3M10.5 11L5.5 8"/></svg> Open note in Obsidian</button>
@@ -2330,6 +2471,7 @@ body.prefers-reduced-motion #homeContent.homeSlideIn,body.prefers-reduced-motion
           <div class="homeSearchWrap">
             <span class="homeIco"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg></span>
             <input id="homeSearch" type="search" placeholder="Search" aria-label="Search this place" autocomplete="off" spellcheck="false" />
+            <button type="button" id="homeAskToggle" class="homeAskToggle" aria-pressed="false" title="Ask: answer from indexed notes and PDFs (Enter)" aria-label="Ask mode">Ask</button>
           </div>
           <button type="button" id="homeNewBtn" class="primary" aria-haspopup="menu">+ New</button>
           <button type="button" id="driveLibraryConnectBtn" class="icon-btn homeSyncBtn" title="Sync" aria-label="Sync"></button>
@@ -2353,7 +2495,10 @@ body.prefers-reduced-motion #homeContent.homeSlideIn,body.prefers-reduced-motion
   <section id="noteDoc" aria-label="Note" tabindex="-1" hidden>
     <header class="noteDocBar">
       <button type="button" id="noteDocBackBtn" class="icon-btn" title="Back (Alt+←)" aria-label="Back" disabled><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
-      <b id="noteDocTitle" class="noteDocTitle"></b>
+      <div class="noteDocTitleWrap">
+        <nav id="noteDocCrumb" class="noteDocCrumb" aria-label="Note location" hidden></nav>
+        <b id="noteDocTitle" class="noteDocTitle"></b>
+      </div>
       <span id="noteDocSaveState" class="noteDocSaveState" aria-live="polite"></span>
       <button type="button" id="noteDocAiParaBtn" class="icon-btn noteIconBtn noteAiBtn" hidden><svg class="noteAiIdle" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M11 3l1.9 5.1L18 10l-5.1 1.9L11 17l-1.9-5.1L4 10l5.1-1.9z"/><path d="M18.5 15l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z"/></svg><svg class="noteAiStop" viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg><span class="noteAiStep"></span></button>
       <button type="button" id="noteDocTidyBtn" class="icon-btn noteIconBtn" title="Tidy: rewrite the file the way Reading shows it (rejoined paragraphs, headings, bold labels)" aria-label="Tidy" hidden><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20L15 9"/><path d="M13 7l4 4"/><path d="M17 3v3M15.5 4.5h3M20 9v2.5M18.75 10.25h2.5M8 4v2M7 5h2"/></svg></button>
@@ -2705,6 +2850,25 @@ body.prefers-reduced-motion #homeContent.homeSlideIn,body.prefers-reduced-motion
 </aside>
 </div>
 </div>
+<nav id="docFolderNav" class="docFolderNav" hidden aria-label="Page and folder navigation">
+  <button type="button" id="prevFileBtn" class="docFolderNavFile" title="Previous file in folder" aria-label="Previous file in folder">
+    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 6l-6 6 6 6"/><path d="M18 6l-6 6 6 6"/></svg>
+  </button>
+  <button type="button" id="prevPageBtn" class="docFolderNavPage" title="Previous page" aria-label="Previous page">
+    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 6l-6 6 6 6"/></svg>
+  </button>
+  <span id="docFolderNavPage" class="docFolderNavLabel" aria-live="polite">1 / 1</span>
+  <button type="button" id="nextPageBtn" class="docFolderNavPage" title="Next page" aria-label="Next page">
+    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 6l6 6-6 6"/></svg>
+  </button>
+  <button type="button" id="nextFileBtn" class="docFolderNavFile" title="Next file in folder" aria-label="Next file in folder">
+    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l6 6-6 6"/><path d="M13 6l6 6-6 6"/></svg>
+  </button>
+</nav>
+<button type="button" id="docChromeNavTrigger" title="Open documents (Ctrl+Shift+O)" aria-label="Open documents, Recents, and chapters" aria-expanded="false" aria-controls="docChromeNavSheet">
+  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 9h8M8 12h8M8 15h5"/></svg>
+</button>
+<div id="docChromeNavHost" aria-hidden="true"></div>
 <div id="phoneDrawModal" class="panelModal"><div class="panelCard">
 <div class="panelRow" style="justify-content:space-between;align-items:flex-start">
   <div><h2 style="margin:0">Phone Draw</h2>

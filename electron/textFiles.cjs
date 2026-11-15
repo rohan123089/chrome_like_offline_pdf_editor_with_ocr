@@ -17,7 +17,7 @@ const TEXT_READ_MAX_BYTES = 2 * 1024 * 1024;
 const writable = new Set();
 
 function isTextDocPath(filePath) {
-  return typeof filePath === "string" && /\.(md|markdown|txt)$/i.test(filePath);
+  return typeof filePath === "string" && /\.(md|markdown|txt|json|ya?ml|toml|csv|html?)$/i.test(filePath);
 }
 
 function keyOf(p) {

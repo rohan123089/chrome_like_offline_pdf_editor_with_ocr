@@ -61,6 +61,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
   scanDocFolder(rootPath) {
     return ipcRenderer.invoke("scan-doc-folder", rootPath);
   },
+  listSiblingDocs(filePath) {
+    return ipcRenderer.invoke("list-sibling-docs", filePath);
+  },
   watchFolder(rootPath) {
     return ipcRenderer.invoke("watch-folder", rootPath);
   },

@@ -36,6 +36,11 @@ const cfg = {
   rootsOf: null,
   /** window.electronAPI, or null in the browser */
   sharedOcr: null,
+  /**
+   * Optional S5 vault-index sink. Called after a file's text is stored.
+   * ({ key, rootId, rel, name, kind, size, mtime, sha, pages, ocr, pageCount }) => void
+   */
+  onIndexed: null,
 };
 /** key → meta: { rootId, rel, name, kind, size, mtime, pageCount, v, failed, scanned, sparse, ocrCount, needOcr, terms } */
 const metas = new Map();
@@ -367,6 +372,23 @@ async function writeDoc(key, info, record) {
   cacheRecord(key, record);
   await homePut("text", key, record);
   await homePut("textMeta", key, meta);
+  try {
+    cfg.onIndexed?.({
+      key,
+      rootId: info.rootId,
+      rel: info.rel,
+      name: info.name,
+      kind: info.kind,
+      size: info.size,
+      mtime: info.mtime ?? null,
+      sha: meta.sha || info.sha || "",
+      pages: record.pages,
+      ocr: record.ocr || {},
+      pageCount: meta.pageCount,
+    });
+  } catch {
+    /* vault index must not break Home search */
+  }
   return meta;
 }
 

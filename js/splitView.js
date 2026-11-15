@@ -6,9 +6,10 @@
  */
 
 import { wireSidePaneResizer } from "./noteSurfaces.js";
-import { isNoteSplitSource } from "./splitSources.js";
+import { isNoteSplitSource, shouldPauseSplitSync, splitSourceNeedsReload } from "./splitSources.js";
 
 const WIDTH_KEY = "pdfEditor.splitPaneWidth";
+const SYNC_KEY = "pdfEditor.splitSync";
 const PICK_VALUE = "__file__";
 const PICKED_VALUE = "__picked__";
 const ECHO_MS = 140;
@@ -44,6 +45,7 @@ export function scrollTopFor(pages, { page, fy }) {
  *   loadSource: (id: string) => Promise<{ name: string, kind?: string, path?: string, text?: string, handle?: object, bytes?: ArrayBuffer|Uint8Array }>,
  *   pickFile: () => Promise<null | { name: string, kind?: string, path?: string, text?: string, handle?: object, bytes?: ArrayBuffer|Uint8Array }>,
  *   getMainAnchor: () => null | { page: number, fy: number },
+ *   getMainPageCount: () => number,
  *   scrollMainTo: (anchor: { page: number, fy: number }) => void,
  *   renderMainPage: (page: number, widthPx: number) => Promise<HTMLCanvasElement>,
  *   openNote?: (src: object) => Promise<boolean>,
@@ -54,7 +56,7 @@ export function scrollTopFor(pages, { page, fy }) {
  * }} deps
  */
 export function createSplitView(deps) {
-  const { $, pdfjs, listSources, loadSource, pickFile, getMainAnchor, scrollMainTo, renderMainPage, status } = deps;
+  const { $, pdfjs, listSources, loadSource, pickFile, getMainAnchor, getMainPageCount, scrollMainTo, renderMainPage, status } = deps;
   const onOpen = deps.onOpen || (() => {});
   const openNote = deps.openNote || (async () => false);
   const closeNote = deps.closeNote || (async () => true);
@@ -87,6 +89,14 @@ export function createSplitView(deps) {
 
   const isOpen = () => !pane.hidden;
   const syncOn = () => syncBox.checked;
+  const syncReady = () => syncOn() && !shouldPauseSplitSync(getMainPageCount?.(), doc?.numPages);
+
+  try {
+    const savedSync = localStorage.getItem(SYNC_KEY);
+    if (savedSync !== null) syncBox.checked = savedSync === "1";
+  } catch {
+    /* private mode / unavailable storage: keep the HTML default */
+  }
 
   function showMessage(text) {
     const el = document.createElement("p");
@@ -198,7 +208,7 @@ export function createSplitView(deps) {
       fillSelect(id);
       await buildPages();
       if (gen !== loadGen) return;
-      const target = keep || (syncOn() ? getMainAnchor() : null);
+      const target = keep || (syncReady() ? getMainAnchor() : null);
       if (target) setSplitScroll(target);
     } catch (error) {
       if (gen !== loadGen) return;
@@ -328,7 +338,7 @@ export function createSplitView(deps) {
 
   /** The main viewer scrolled: follow it. */
   function onMainScroll() {
-    if (!isOpen() || kind !== "pdf" || !doc || !syncOn() || performance.now() < ignoreMainUntil || mainRaf) return;
+    if (!isOpen() || kind !== "pdf" || !syncReady() || performance.now() < ignoreMainUntil || mainRaf) return;
     mainRaf = requestAnimationFrame(() => {
       mainRaf = 0;
       const a = getMainAnchor();
@@ -339,7 +349,7 @@ export function createSplitView(deps) {
   body.addEventListener(
     "scroll",
     () => {
-      if (kind !== "pdf" || !doc || !syncOn() || performance.now() < ignoreSplitUntil || splitRaf) return;
+      if (kind !== "pdf" || !syncReady() || performance.now() < ignoreSplitUntil || splitRaf) return;
       splitRaf = requestAnimationFrame(() => {
         splitRaf = 0;
         const a = anchorAt(geometry(), body.scrollTop);
@@ -436,6 +446,13 @@ export function createSplitView(deps) {
     if (isOpen()) fillSelect(sourceId);
   }
 
+  async function reloadIfSource(id) {
+    if (!splitSourceNeedsReload({ paneOpen: isOpen(), kind, sourceId, changedSourceId: id })) return false;
+    closeDiff();
+    await load(sourceId);
+    return true;
+  }
+
   select.addEventListener("change", () => {
     closeDiff();
     load(select.value);
@@ -450,7 +467,12 @@ export function createSplitView(deps) {
     void close();
   });
   syncBox.addEventListener("change", () => {
-    if (syncOn() && kind === "pdf" && doc) {
+    try {
+      localStorage.setItem(SYNC_KEY, syncOn() ? "1" : "0");
+    } catch {
+      /* private mode / unavailable storage */
+    }
+    if (kind === "pdf" && syncReady()) {
       const a = getMainAnchor();
       if (a) setSplitScroll(a);
     }
@@ -472,6 +494,7 @@ export function createSplitView(deps) {
     isOpen,
     onMainScroll,
     sourcesChanged,
+    reloadIfSource,
     get sourceId() {
       return sourceId;
     },

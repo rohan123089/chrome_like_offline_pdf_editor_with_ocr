@@ -16,7 +16,7 @@ const INSTRUCTIONS = `You're connected to **Kula** (MCP server name: kula — no
 - Find notes: md_find_files, md_search, md_grep, list_tags, md_notes_by_tag, get_open_todos. Read: md_outline then md_read (optional heading or ^block slice; one path or many). Tags/frontmatter: md_get_frontmatter. Attachments: md_read_attachment. Daily: append_daily_note. Other files: file_read / json_get (not .md).
 - Small edits: md_replace_section, md_edit, md_append. Always pass expectMtime when you have it. dryRun: true → batchId; md_apply writes.
 - PDFs: pdf_read_text (ocr auto uses the shared OCR cache when a page's text layer is thin; ocr force prefers cache text; ocr off is the text layer only), pdf_search (one file, same ocr modes), search_pdfs (folder search, OCR cache included by default), pdf_render_page, pdf_coverage (pages with no highlight/note link), pdf_highlight (optional meaning: know|skip|tension|confusable).
-- Vault: vault_check (broken links + orphans), md_links / md_backlinks / md_broken_links. History: journal_list / changes_since.
+- Vault: vault_check (broken links + orphans), md_links / md_backlinks / md_broken_links. History: journal_list / changes_since. Evidence: find_evidence (ranked paragraph blocks from the S5 vault index — no composed answer).
 - Snips: user Copy image stages a PNG — snip_list / snip_get / snip_to_clipboard.
 - Figures: pdf_list_images then pdf_image_to_note (mode extract = PNG only).
 - Paths: full or relative to list_folders. Coordinates: points from page top-left. Errors: [not_found], [not_allowed], [stale], [ambiguous], [no_match], [too_large].
@@ -343,6 +343,33 @@ function registerTools(server, ctx) {
           searchPdf: (abs, q, lim) => rendererCall("pdf.search", { path: abs, query: q, limit: lim, ocr: ocr || "auto" }),
         }),
       ),
+  );
+
+  tool(
+    "find_evidence",
+    {
+      title: "Find evidence blocks",
+      description:
+        "Ranked paragraph evidence from Kula's vault index (S5 FTS). Returns block ids, path, page, role, and exact text — not a composed answer. Use before Ask/Tutor; same chunk ids as in-app retrieve. Omits local-only privacy zones. Kula must be running with Home folders indexed.",
+      permission: "read",
+      readOnly: true,
+      input: {
+        query: z.string().min(1),
+        folder: folderArg,
+        limit: z.number().int().min(1).max(20).optional().describe("Most blocks (default 8)."),
+        mode: z.enum(["evidence", "exact"]).optional().describe("evidence (default) labels roles; exact is raw FTS hits."),
+      },
+    },
+    async ({ query, folder, limit, mode }, c) => {
+      try {
+        return text(await rendererCall("vault.findEvidence", { query, folder: folder || "", limit: limit || 8, mode: mode || "evidence" }));
+      } catch (error) {
+        if (error?.code === "no-handler" || /can't do/i.test(String(error?.message || ""))) {
+          throw new ToolError("Vault index isn't available in this window yet. Open Home so folders can index, then retry.", "editor");
+        }
+        throw error;
+      }
+    },
   );
 
   tool(

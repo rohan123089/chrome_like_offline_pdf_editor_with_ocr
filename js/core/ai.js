@@ -122,7 +122,8 @@ async function resolveBuiltin(config, deps) {
  * Pick a language-model engine for `pref`, or return `{ engine: null, note }` for Basic.
  * Online and Claude are never chosen automatically; Auto means Ollama, then a downloaded built-in model.
  */
-export async function resolveEngine(pref, config = {}, deps = defaultDeps, onProgress) {
+export async function resolveEngine(pref, config = {}, deps = defaultDeps, onProgress, _task) {
+  void _task; // Study Phase 0: optional task id; same engines until AI window Phase 6
   if (pref === "basic") return { engine: null, note: "" };
   if (pref === "online" || pref === "claude") {
     const r = pref === "claude" ? await resolveClaude(config, deps) : await resolveOnline(config, deps);
@@ -178,7 +179,10 @@ export async function runAiAction(opts) {
     onProgress,
     signal,
     deps: depsOverride,
+    task: _task,
   } = opts;
+  // `task` is accepted for Study Phase 0 routing (quiz/label/ask); ignored until per-task engines land.
+  void _task;
   const deps = { ...defaultDeps, ...(depsOverride || {}) };
   const pages = normalizePages(opts.pages, opts.text);
   const text = normalizeLines(opts.text) || pagesToText(pages);

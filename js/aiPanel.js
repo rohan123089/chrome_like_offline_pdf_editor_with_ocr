@@ -637,6 +637,50 @@ export function createAiPanel(deps) {
       const questionCtx = action === "questions" && deps.questionContext ? await deps.questionContext(text).catch(() => null) : null;
       const result = await runTask(`ai-${action}`, async (update) => {
         update({ progress: 10, message: "Starting AI…" });
+        // S5 context-aware Ask: vault retrieve + quote-checked citations when possible.
+        if (action === "ask") {
+          try {
+            const { askWithSearch } = await import("./core/askSearch.js");
+            const { vaultRetrieve } = await import("./study/librarian/indexBridge.js");
+            const { resolveEngine, describeEngine } = await import("./core/ai.js");
+            const resolved = await resolveEngine(pref, c, undefined, (p) => setText("aiEngineMsg", p.message));
+            if (resolved.engine) {
+              const askResult = await askWithSearch({
+                question,
+                engine: resolved.engine,
+                pages,
+                signal: controller.signal,
+                onStep: (s) => {
+                  const msg = s.detail ? `${s.step}: ${s.detail}` : s.step;
+                  setText("aiEngineMsg", msg);
+                  update({ message: msg });
+                },
+                onToken: (_delta, full) => {
+                  if (!streamed) setText("aiEngineMsg", "Writing…");
+                  streamed = full;
+                  writeOutput(full);
+                },
+                search: async (q) => {
+                  const pack = await vaultRetrieve(q, { mode: "evidence", limit: 8, aiFacing: true });
+                  return pack.blocks || [];
+                },
+              });
+              const cites = (askResult.citations || [])
+                .map((c) => (c.page ? `p. ${c.page}` : c.id))
+                .filter(Boolean);
+              const suffix = cites.length ? `\n\nSources: ${cites.join(", ")}` : "";
+              return {
+                text: `${askResult.answer || ""}${suffix}`.trim(),
+                engine: resolved.engine.id,
+                engineLabel: describeEngine(resolved.engine),
+                empty: !askResult.answer,
+                ask: askResult,
+              };
+            }
+          } catch {
+            /* fall through to classic ask */
+          }
+        }
         return runAiAction({
           action,
           text,

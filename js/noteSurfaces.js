@@ -10,6 +10,7 @@
 
 import { createNoteView, showSaveState, wireNoteHeader } from "./noteView.js";
 import { canUseBundles, exportNoteBundle } from "./home/bundleActions.js";
+import { splitOpenState } from "./core/splitOpenState.js";
 
 const SIDE_WIDTH_KEY = "pdfEditor.sidePaneWidth";
 const SIDE_MIN = 300;
@@ -74,10 +75,15 @@ export function wireSidePaneResizer(pane, handle, storageKey) {
  *   onDocContentChange?: () => void,   // the note document's visible content or mode changed
  *   onDocShown?: (info: { path: string, name: string, handle: object|null, navigated: boolean }) => void,
  *   onDocClosed?: (info: { dismissed: boolean }) => void,   // dismissed: its X / Esc, not another document replacing it
+ *   onDocNavigate?: (info: { fromPath: string, toPath: string }) => void,  // in-doc wikilink → another note
+ *   onNoteModeChange?: (mode: string) => void,
  *   onSideContentChange?: () => void,
  *   onSideClosed?: () => void,
  *   onSplitContentChange?: () => void,  // the note in split view changed
  *   onRetidy?: (view: object) => void,   // Re-tidy on a recorder transcript note
+ *   listNoteNames?: () => string[] | Promise<string[]>,
+ *   onSplitHeading?: (info: { view: object, headingOffset: number }) => void | Promise<void>,
+ *   onDocTitle?: (info: { path: string, title: string }) => void,
  * }} deps
  */
 export function createNoteSurfaces({
@@ -89,10 +95,15 @@ export function createNoteSurfaces({
   onDocContentChange = () => {},
   onDocShown = () => {},
   onDocClosed = () => {},
+  onDocNavigate = () => {},
+  onNoteModeChange = () => {},
   onSideContentChange = () => {},
   onSideClosed = () => {},
   onSplitContentChange = () => {},
   onRetidy = null,
+  listNoteNames = () => [],
+  onSplitHeading = null,
+  onDocTitle = null,
 }) {
   const canPop = Boolean(api.openNoteWindow);
   const canObsidian = Boolean(api.openInObsidian);
@@ -131,11 +142,16 @@ export function createNoteSurfaces({
         syncRetidy(view, ids);
         syncObsidianMenu();
         onPath(view);
+        if (ids.title === "noteDocTitle") onDocTitle?.({ path: view?.path || "", title });
       },
       onOpenPdf,
       onOpenInNewWindow: canPop ? (notePath, subpath) => api.openNoteWindow(notePath, subpath) : null,
+      onNavigateToNote: (info) => onDocNavigate(info),
+      onModeChange: (mode) => onNoteModeChange(mode),
       openExternal,
       status,
+      listNoteNames,
+      onSplitHeading,
     });
     return view;
   }
@@ -148,7 +164,7 @@ export function createNoteSurfaces({
   function obsidianTarget() {
     if (docView && isDocOpen() && isMdPath(docView.path)) return docView;
     if (sideView && isSideOpen() && isMdPath(sideView.path)) return sideView;
-    if (splitNoteView && isSplitOpen() && isMdPath(splitNoteView.path)) return splitNoteView;
+    if (splitNoteView && isSplitNoteOpen() && isMdPath(splitNoteView.path)) return splitNoteView;
     return null;
   }
 
@@ -232,7 +248,13 @@ export function createNoteSurfaces({
       if (view && view === docView && !docOpening && isDocOpen() && view.path !== docShownPath) docShown(true);
     }));
 
-  async function openDoc(notePath, subpath = "") {
+  /**
+   * @param {string} notePath
+   * @param {string} [subpath]
+   * @param {{ navigated?: boolean }} [opts]  navigated: true keeps parent link-list nav
+   *   (next/prev / Backspace-to-parent). false clears it unless a pending wikilink set a new parent.
+   */
+  async function openDoc(notePath, subpath = "", { navigated = false } = {}) {
     docOpening = true;
     try {
       if (!(await docViewFor().open(notePath, subpath))) return;
@@ -241,7 +263,7 @@ export function createNoteSurfaces({
     }
     docHandle = null;
     showDoc();
-    docShown(false);
+    docShown(Boolean(navigated));
     docView.focus();
   }
 
@@ -338,9 +360,16 @@ export function createNoteSurfaces({
     labelSuffix: " in split view",
   };
 
-  function isSplitOpen() {
-    return Boolean($("splitNoteHost") && !$("splitNoteHost").hidden && $("splitPane") && !$("splitPane").hidden);
+  function isSplitPaneOpen() {
+    return splitOpenState($("splitPane"), $("splitNoteHost")).paneOpen;
   }
+
+  function isSplitNoteOpen() {
+    return splitOpenState($("splitPane"), $("splitNoteHost")).noteOpen;
+  }
+
+  /** Backward-compatible name for whether the split UI is visible, regardless of its content. */
+  const isSplitOpen = isSplitPaneOpen;
 
   const splitHost = () => $("splitNoteHost");
 
@@ -348,7 +377,7 @@ export function createNoteSurfaces({
     const host = splitHost();
     if (!host) return false;
     splitNoteView ||= makeView(host, SPLIT_IDS, true, () => onSplitContentChange());
-    if (!(await splitNoteView.open(notePath, subpath))) return isSplitOpen();
+    if (!(await splitNoteView.open(notePath, subpath))) return isSplitNoteOpen();
     host.hidden = false;
     syncObsidianMenu();
     return true;
@@ -358,7 +387,7 @@ export function createNoteSurfaces({
     const host = splitHost();
     if (!host) return false;
     splitNoteView ||= makeView(host, SPLIT_IDS, true, () => onSplitContentChange());
-    if (!(await splitNoteView.openText(text, name, { handle }))) return isSplitOpen();
+    if (!(await splitNoteView.openText(text, name, { handle }))) return isSplitNoteOpen();
     host.hidden = false;
     syncObsidianMenu();
     return true;
@@ -390,7 +419,7 @@ export function createNoteSurfaces({
   function focusedNote() {
     const active = document.activeElement;
     if (isSideOpen() && sideView && $("sidePane").contains(active)) return "side";
-    if (isSplitOpen() && splitNoteView && $("splitPane").contains(active)) return "split";
+    if (isSplitNoteOpen() && splitNoteView && $("splitPane").contains(active)) return "split";
     if (isDocOpen() && docView && $("noteDoc").contains(active)) return "doc";
     return null;
   }
@@ -455,6 +484,8 @@ export function createNoteSurfaces({
     openSplitText,
     closeSplit,
     isSplitOpen,
+    isSplitPaneOpen,
+    isSplitNoteOpen,
     focusedNote,
     saveAll,
     /** The note view behind "doc", "side", or "split" (tests). */
@@ -462,6 +493,7 @@ export function createNoteSurfaces({
     /** Ctrl+S on a note ("doc", "side", or "split"). */
     save: (which) => viewOf(which)?.save({ manual: true }) || Promise.resolve({ ok: true }),
     toggleEdit: (which) => viewOf(which)?.toggleMode(),
+    navigateHeading: (which, direction) => viewOf(which)?.navigateHeading(direction),
     findProvider: (which) => viewOf(which)?.findProvider() || null,
     selectedText: (which) => viewOf(which)?.selectedText() || "",
     get anyDirty() {
@@ -483,6 +515,12 @@ export function createNoteSurfaces({
     },
     get sidePath() {
       return sideView?.path || "";
+    },
+    /** Home rescanned: drop `[[` name caches on every open note editor. */
+    invalidateWikilinkNames() {
+      docView?.invalidateWikilinkNames?.();
+      sideView?.invalidateWikilinkNames?.();
+      splitNoteView?.invalidateWikilinkNames?.();
     },
   };
 }
