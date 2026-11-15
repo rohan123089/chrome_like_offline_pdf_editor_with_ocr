@@ -154,6 +154,40 @@ export function setHeading(text, sel, level) {
   );
 }
 
+function atxLevel(line) {
+  const m = /^ {0,3}(#{1,6})(?:[ \t]+|$)/.exec(line);
+  return m ? m[1].length : 0;
+}
+
+/** One `#` deeper on each selected line (paragraph → H1 … H5 → H6). */
+export function promoteHeading(text, sel) {
+  const lines = linesIn(text, sel.from, sel.to);
+  const changes = [];
+  for (const l of lines) {
+    const level = atxLevel(l.text);
+    const next = Math.min(6, level + 1);
+    if (level >= 6) continue;
+    const current = /^ {0,3}(#{1,6})(?:[ \t]+|$)/.exec(l.text);
+    const prefixLen = current ? current[0].length : 0;
+    changes.push({ from: l.from, to: l.from + prefixLen, insert: `${"#".repeat(next)} ` });
+  }
+  return edit(changes, sel);
+}
+
+/** One `#` shallower on each ATX heading line (H6 → H5 … H2 → H1). */
+export function demoteHeading(text, sel) {
+  const lines = linesIn(text, sel.from, sel.to);
+  const changes = [];
+  for (const l of lines) {
+    const level = atxLevel(l.text);
+    if (level <= 1) continue;
+    const current = /^ {0,3}(#{1,6})(?:[ \t]+|$)/.exec(l.text);
+    const next = level - 1;
+    changes.push({ from: l.from, to: l.from + current[0].length, insert: `${"#".repeat(next)} ` });
+  }
+  return edit(changes, sel);
+}
+
 const HAS = {
   bullet: (p) => Boolean(p.bullet) && p.task == null,
   numbered: (p) => p.num != null && p.task == null,

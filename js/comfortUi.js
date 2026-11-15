@@ -132,28 +132,23 @@ export function createComfortUi(deps) {
     });
     for (const id of ["comfortWritingFont", "comfortAppFont", "comfortMonoFont", "comfortPageColor", "comfortTextColor"]) {
       $(id)?.addEventListener("change", () => {
-        const partial = readForm();
-        partial.preset = "custom";
-        const next = setComfort(SURFACE, partial);
+        // Keep Comfort/Dim/Standard selected so switching presets can restore these tweaks.
+        const next = setComfort(SURFACE, readForm());
         applyToDom(next);
-        updatePreview(next);
+        writeForm(next);
       });
     }
     $("comfortFontSize")?.addEventListener("input", () => {
       const v = Number($("comfortFontSize").value);
       if ($("comfortFontSizeVal")) $("comfortFontSizeVal").textContent = `${v}px`;
-      const partial = readForm();
-      partial.preset = "custom";
-      const next = setComfort(SURFACE, partial);
+      const next = setComfort(SURFACE, readForm());
       applyToDom(next);
       updatePreview(next);
     });
     $("comfortLineHeight")?.addEventListener("input", () => {
       const v = Number($("comfortLineHeight").value);
       if ($("comfortLineHeightVal")) $("comfortLineHeightVal").textContent = String(v);
-      const partial = readForm();
-      partial.preset = "custom";
-      const next = setComfort(SURFACE, partial);
+      const next = setComfort(SURFACE, readForm());
       applyToDom(next);
       updatePreview(next);
     });
@@ -182,7 +177,12 @@ export function createComfortUi(deps) {
     applyToDom(getComfort(SURFACE));
   }
 
-  return { open, applyToDom, initFromStorage, hasStoredComfort };
+  /** Re-apply stored Comfort after switching notes / Reading↔Live↔Word↔Source. */
+  function reapply() {
+    applyToDom(getComfort(SURFACE));
+  }
+
+  return { open, applyToDom, initFromStorage, reapply, hasStoredComfort };
 }
 
 /**

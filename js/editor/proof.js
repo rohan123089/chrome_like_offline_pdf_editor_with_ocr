@@ -43,7 +43,69 @@ export const AUTO_FIX = {
   theyre: "they're",
   thats: "that's",
   whats: "what's",
+  realted: "related",
+  diffrent: "different",
+  importent: "important",
+  enviroment: "environment",
+  neccessary: "necessary",
+  succesful: "successful",
+  begining: "beginning",
+  acheive: "achieve",
+  freind: "friend",
+  peice: "piece",
+  calender: "calendar",
+  symtom: "symptom",
+  desease: "disease",
+  diease: "disease",
+  paitent: "patient",
+  managment: "management",
+  assesment: "assessment",
+  experiance: "experience",
+  knowlege: "knowledge",
+  similiar: "similar",
+  accross: "across",
+  physican: "physician",
+  mechansim: "mechanism",
+  funtion: "function",
+  inflamation: "inflammation",
+  anotomy: "anatomy",
 };
+
+/** User-provided preferred spellings (lowercase key → preferred form); merged over {@link AUTO_FIX} at lookup time. */
+let userAutoFix = Object.create(null);
+let autoFixMerged = null;
+
+/** Shallow merge of shipped {@link AUTO_FIX} and {@link loadUserDictionary} entries; does not mutate {@link AUTO_FIX}. */
+export function getAutoFixMap() {
+  if (!autoFixMerged) autoFixMerged = { ...AUTO_FIX, ...userAutoFix };
+  return autoFixMerged;
+}
+
+/**
+ * Replace the user dictionary layer. Each non-empty word maps `word.toLowerCase()` → `word`.
+ * @param {string[]} words
+ */
+export function loadUserDictionary(words) {
+  const next = Object.create(null);
+  for (const raw of words || []) {
+    const word = String(raw || "").trim();
+    if (!word) continue;
+    next[word.toLowerCase()] = word;
+  }
+  userAutoFix = next;
+  autoFixMerged = null;
+}
+
+/** Parse a JSON string array of preferred words from storage; returns `[]` on bad input. */
+export function userDictFromStorage(raw) {
+  try {
+    const value = JSON.parse(String(raw ?? "[]"));
+    if (!Array.isArray(value)) return [];
+    return value.filter((entry) => typeof entry === "string");
+  } catch {
+    return [];
+  }
+}
 
 /** A system suggestion is autocorrected only when it is one of these everyday words. */
 const COMMON_TARGETS = new Set([
@@ -109,7 +171,8 @@ function editDistance(a, b) {
  */
 export function chooseAutocorrect(word, api) {
   const lower = String(word || "").toLowerCase();
-  if (AUTO_FIX[lower]) return matchCase(word, AUTO_FIX[lower]);
+  const autoFix = getAutoFixMap();
+  if (autoFix[lower]) return matchCase(word, autoFix[lower]);
   if (word !== lower && word !== word[0].toUpperCase() + lower.slice(1)) return "";
   if (lower.length < 4 || lower.length > 18) return "";
   const known = api?.knownWords?.([word]);
@@ -194,7 +257,7 @@ export function writingIssues(text, { isMisspelled, ignored, added } = {}) {
     }
     prev = w;
     if (ignored?.has(lower) || added?.has(lower)) continue;
-    const auto = AUTO_FIX[lower];
+    const auto = getAutoFixMap()[lower];
     if (auto) {
       pushIssue(issues, { from: w.from, to: w.to, kind: "spell", suggestions: [matchCase(w.word, auto)], why: "Spelling" });
       continue;

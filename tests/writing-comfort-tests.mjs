@@ -135,10 +135,34 @@ await test("get/set/resetComfort persist per surface to localStorage", () => {
   assertEq(getComfort("pdf", storage).preset, "dim");
 });
 
-await test("partial custom colors flip preset to custom; broken storage falls back", () => {
+await test("tweaks stay on named preset; Dim↔Comfort restores each slot", () => {
+  clearComfortCache();
+  const storage = memoryStorage();
+  setComfort("note", { preset: "comfort" }, storage);
+  const comfortEdit = setComfort("note", { pageColor: "#FFEEDD", textColor: "#334455" }, storage);
+  assertEq(comfortEdit.preset, "comfort", "edits keep Comfort selected");
+  assertEq(comfortEdit.pageColor.toLowerCase(), "#ffeedd");
+
+  setComfort("note", { preset: "dim" }, storage);
+  const dimEdit = setComfort("note", { pageColor: "#112233", fontSizePx: 20 }, storage);
+  assertEq(dimEdit.preset, "dim");
+  assertEq(dimEdit.pageColor.toLowerCase(), "#112233");
+  assertEq(dimEdit.fontSizePx, 20);
+
+  const back = setComfort("note", { preset: "comfort" }, storage);
+  assertEq(back.preset, "comfort");
+  assertEq(back.pageColor.toLowerCase(), "#ffeedd", "Comfort tweaks restored");
+  assertEq(back.textColor.toLowerCase(), "#334455");
+
+  const dimAgain = setComfort("note", { preset: "dim" }, storage);
+  assertEq(dimAgain.pageColor.toLowerCase(), "#112233", "Dim tweaks restored");
+  assertEq(dimAgain.fontSizePx, 20);
+});
+
+await test("explicit custom still works; broken storage falls back", () => {
   const storage = memoryStorage();
   setComfort("note", { preset: "standard" }, storage);
-  const custom = setComfort("note", { pageColor: "#FFEEDD", textColor: "#334455" }, storage);
+  const custom = setComfort("note", { preset: "custom", pageColor: "#FFEEDD", textColor: "#334455" }, storage);
   assertEq(custom.preset, "custom");
   assertEq(custom.pageColor.toLowerCase(), "#ffeedd");
 

@@ -110,8 +110,25 @@ let cache = null;
 /** @type {Map<ComfortSurface, ComfortPrefs>|null} session memory when storage === null */
 let memoryOnly = null;
 
+/**
+ * Per-surface remembered prefs for each named preset (Dim ↔ Comfort keeps your tweaks).
+ * @type {Map<ComfortSurface, Partial<Record<Exclude<ComfortPresetId,'custom'>, ComfortPrefs>>>|null}
+ */
+let slotsCache = null;
+
+/** @type {Map<ComfortSurface, Partial<Record<Exclude<ComfortPresetId,'custom'>, ComfortPrefs>>>|null} */
+let slotsMemoryOnly = null;
+
 /** Last setComfort/resetComfort persist outcome (true if written or in-memory-only). */
 let lastPersistOkFlag = true;
+
+function emptySlots() {
+  return /** @type {Partial<Record<Exclude<ComfortPresetId,'custom'>, ComfortPrefs>>} */ ({});
+}
+
+function snapshotPrefs(prefs) {
+  return normalizeComfort(prefs);
+}
 
 function defaultStorage() {
   if (typeof globalThis !== "undefined" && globalThis.localStorage) {
@@ -284,45 +301,82 @@ function emptyStore() {
  * @param {Storage|null|undefined} storage
  * @returns {Map<ComfortSurface, ComfortPrefs>}
  */
+/**
+ * @param {Storage|null|undefined} storage
+ * @returns {{ prefs: Map<ComfortSurface, ComfortPrefs>, slots: Map<ComfortSurface, Partial<Record<Exclude<ComfortPresetId,'custom'>, ComfortPrefs>>> }}
+ */
 function loadAll(storage) {
   const store = storage === undefined ? defaultStorage() : storage;
   const out = emptyStore();
+  /** @type {Map<ComfortSurface, Partial<Record<Exclude<ComfortPresetId,'custom'>, ComfortPrefs>>>} */
+  const slots = new Map(SURFACES.map((s) => [s, emptySlots()]));
   if (!store || typeof store.getItem !== "function") {
-    return new Map(/** @type {[ComfortSurface, ComfortPrefs][]} */ (Object.entries(out)));
+    return {
+      prefs: new Map(/** @type {[ComfortSurface, ComfortPrefs][]} */ (Object.entries(out))),
+      slots,
+    };
   }
   try {
     const raw = store.getItem(STORAGE_KEY);
     if (!raw) {
-      return new Map(/** @type {[ComfortSurface, ComfortPrefs][]} */ (Object.entries(out)));
+      return {
+        prefs: new Map(/** @type {[ComfortSurface, ComfortPrefs][]} */ (Object.entries(out))),
+        slots,
+      };
     }
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") {
-      return new Map(/** @type {[ComfortSurface, ComfortPrefs][]} */ (Object.entries(out)));
+      return {
+        prefs: new Map(/** @type {[ComfortSurface, ComfortPrefs][]} */ (Object.entries(out))),
+        slots,
+      };
     }
     for (const surface of SURFACES) {
       if (parsed[surface] != null) {
-        out[surface] = normalizeComfort(parsed[surface]);
+        const entry = parsed[surface];
+        out[surface] = normalizeComfort(entry);
+        const rawSlots = entry && typeof entry === "object" ? entry.slots : null;
+        if (rawSlots && typeof rawSlots === "object") {
+          const slotOut = emptySlots();
+          for (const id of Object.keys(PRESETS)) {
+            if (rawSlots[id] != null) slotOut[id] = normalizeComfort({ ...rawSlots[id], preset: id });
+          }
+          slots.set(surface, slotOut);
+        }
       }
     }
   } catch {
     /* fall through to defaults */
   }
-  return new Map(/** @type {[ComfortSurface, ComfortPrefs][]} */ (Object.entries(out)));
+  return {
+    prefs: new Map(/** @type {[ComfortSurface, ComfortPrefs][]} */ (Object.entries(out))),
+    slots,
+  };
 }
 
 /**
  * @param {Map<ComfortSurface, ComfortPrefs>} map
+ * @param {Map<ComfortSurface, Partial<Record<Exclude<ComfortPresetId,'custom'>, ComfortPrefs>>>} slotMap
  * @param {Storage|null|undefined} storage
  * @returns {boolean}
  */
-function persistAll(map, storage) {
+function persistAll(map, slotMap, storage) {
   // null = in-memory session store; map is already the source of truth.
   if (storage === null) return true;
   const store = storage === undefined ? defaultStorage() : storage;
   if (!store || typeof store.setItem !== "function") return false;
   const payload = {};
   for (const surface of SURFACES) {
-    payload[surface] = map.get(surface) || defaultComfort(surface);
+    const prefs = map.get(surface) || defaultComfort(surface);
+    const surfaceSlots = slotMap.get(surface) || emptySlots();
+    const slotsPayload = {};
+    for (const id of Object.keys(PRESETS)) {
+      if (surfaceSlots[id]) slotsPayload[id] = surfaceSlots[id];
+    }
+    payload[surface] = {
+      ...prefs,
+      ...(Object.keys(slotsPayload).length ? { slots: slotsPayload } : {}),
+    };
   }
   try {
     store.setItem(STORAGE_KEY, JSON.stringify(payload));
@@ -338,20 +392,56 @@ function persistAll(map, storage) {
  */
 function ensureCache(storage) {
   if (storage === null) {
-    if (!memoryOnly) memoryOnly = loadAll(null);
+    if (!memoryOnly) {
+      const loaded = loadAll(null);
+      memoryOnly = loaded.prefs;
+      slotsMemoryOnly = loaded.slots;
+    }
     return memoryOnly;
   }
   if (storage !== undefined) {
-    return loadAll(storage);
+    const loaded = loadAll(storage);
+    // Explicit storage: keep prefs+slots together on the returned maps for this call path
+    // via side maps keyed by identity — callers use ensureSlots with same storage.
+    ensureSlots._explicit = ensureSlots._explicit || new WeakMap();
+    ensureSlots._explicit.set(storage, loaded.slots);
+    return loaded.prefs;
   }
-  if (!cache) cache = loadAll(undefined);
+  if (!cache) {
+    const loaded = loadAll(undefined);
+    cache = loaded.prefs;
+    slotsCache = loaded.slots;
+  }
   return cache;
+}
+
+/**
+ * @param {Storage|null|undefined} [storage]
+ */
+function ensureSlots(storage) {
+  if (storage === null) {
+    ensureCache(null);
+    return slotsMemoryOnly || new Map(SURFACES.map((s) => [s, emptySlots()]));
+  }
+  if (storage !== undefined) {
+    ensureCache(storage);
+    const map = ensureSlots._explicit?.get(storage);
+    if (map) return map;
+    const loaded = loadAll(storage);
+    ensureSlots._explicit = ensureSlots._explicit || new WeakMap();
+    ensureSlots._explicit.set(storage, loaded.slots);
+    return loaded.slots;
+  }
+  ensureCache(undefined);
+  return slotsCache || new Map(SURFACES.map((s) => [s, emptySlots()]));
 }
 
 /** Drop localStorage cache + null-storage session memory (tests / external writes). */
 export function clearComfortCache() {
   cache = null;
   memoryOnly = null;
+  slotsCache = null;
+  slotsMemoryOnly = null;
 }
 
 /** Whether the most recent setComfort/resetComfort persist succeeded. */
@@ -371,8 +461,10 @@ export function getComfort(surface, storage) {
 }
 
 /**
- * Merge a partial update. Passing `preset` (standard|comfort|dim) expands that
- * preset's page/ink/spacing/brightness/tint, then applies any other fields.
+ * Merge a partial update. Passing `preset` (standard|comfort|dim) switches to
+ * that named look — restoring the last tweaks saved for it when present.
+ * Field edits while a named preset is selected stay on that preset and are
+ * remembered for the next time you pick it (Dim ↔ Comfort keeps your colors).
  * @param {ComfortSurface|string} surface
  * @param {Partial<ComfortPrefs>} partial
  * @param {Storage|null|undefined} [storage]
@@ -381,31 +473,57 @@ export function getComfort(surface, storage) {
 export function setComfort(surface, partial, storage) {
   const s = normalizeSurface(surface);
   const map = ensureCache(storage);
+  const slotMap = ensureSlots(storage);
   const current = map.get(s) || defaultComfort(s);
+  const slots = { ...(slotMap.get(s) || emptySlots()) };
   const patch = partial && typeof partial === "object" ? { ...partial } : {};
 
   let next;
   if (patch.preset != null && PRESET_IDS.has(String(patch.preset))) {
     const presetId = /** @type {Exclude<ComfortPresetId,'custom'>} */ (String(patch.preset));
     const { preset: _p, ...rest } = patch;
-    // Expand the named preset, then let any other explicit fields win.
-    next = normalizeComfort({
-      ...prefsFromPreset(presetId, current),
-      ...rest,
-      preset: presetId,
-    });
+    if (String(current.preset) !== presetId) {
+      if (PRESET_IDS.has(String(current.preset))) {
+        slots[/** @type {Exclude<ComfortPresetId,'custom'>} */ (current.preset)] = snapshotPrefs(current);
+      }
+      const saved = slots[presetId];
+      next = normalizeComfort({
+        ...(saved || prefsFromPreset(presetId, current)),
+        ...rest,
+        preset: presetId,
+      });
+    } else {
+      // Same named preset + field patch (or re-select): keep current look, apply rest.
+      next = normalizeComfort({
+        ...current,
+        ...rest,
+        preset: presetId,
+      });
+    }
+    slots[presetId] = snapshotPrefs(next);
   } else {
     next = normalizeComfort({ ...current, ...patch });
-    // Custom color/spacing edits without a named preset → mark custom when visuals diverge.
-    if (patch.preset === "custom" || (patch.preset == null && looksCustom(next))) {
+    const named = PRESET_IDS.has(String(current.preset)) ? String(current.preset) : null;
+    // Keep the named radio (Comfort/Dim/…) when tweaking; only mark custom if none selected.
+    if (named && patch.preset !== "custom") {
+      next = { ...next, preset: /** @type {ComfortPresetId} */ (named) };
+      slots[named] = snapshotPrefs(next);
+    } else if (patch.preset === "custom" || (patch.preset == null && looksCustom(next))) {
       next = { ...next, preset: "custom" };
     }
   }
 
   map.set(s, next);
-  if (storage === undefined) cache = map;
-  if (storage === null) memoryOnly = map;
-  lastPersistOkFlag = persistAll(map, storage);
+  slotMap.set(s, slots);
+  if (storage === undefined) {
+    cache = map;
+    slotsCache = slotMap;
+  }
+  if (storage === null) {
+    memoryOnly = map;
+    slotsMemoryOnly = slotMap;
+  }
+  lastPersistOkFlag = persistAll(map, slotMap, storage);
   return { ...next };
 }
 
@@ -435,11 +553,19 @@ function looksCustom(prefs) {
 export function resetComfort(surface, storage) {
   const s = normalizeSurface(surface);
   const map = ensureCache(storage);
+  const slotMap = ensureSlots(storage);
   const next = defaultComfort(s);
   map.set(s, next);
-  if (storage === undefined) cache = map;
-  if (storage === null) memoryOnly = map;
-  lastPersistOkFlag = persistAll(map, storage);
+  slotMap.set(s, emptySlots());
+  if (storage === undefined) {
+    cache = map;
+    slotsCache = slotMap;
+  }
+  if (storage === null) {
+    memoryOnly = map;
+    slotsMemoryOnly = slotMap;
+  }
+  lastPersistOkFlag = persistAll(map, slotMap, storage);
   return { ...next };
 }
 
