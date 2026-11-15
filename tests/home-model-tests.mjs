@@ -18,6 +18,8 @@ import {
   letterOf,
   folderHue,
   isHomeDocName,
+  isHtmlName,
+  isNoteName,
   isSyncthingTemp,
   shouldSkipDir,
   LETTER_GROUP_MIN,
@@ -227,6 +229,14 @@ await test("name rules: docs, Syncthing temp files, skipped folders", () => {
   assert(isHomeDocName("Lecture.PDF"));
   assert(isHomeDocName("notes.md"));
   assert(isHomeDocName("scratch.TXT"));
+  assert(isHomeDocName("config.JSON"));
+  assert(isHomeDocName("page.html"));
+  assert(isHomeDocName("docker-compose.yml"));
+  assert(isHomeDocName("Cargo.toml"));
+  assert(isHtmlName("index.HTML"));
+  assert(isNoteName("slide.htm"));
+  assert(isNoteName("config.yaml"));
+  assert(isNoteName("pyproject.toml"));
   assert(!isHomeDocName("image.png"));
   assert(isSyncthingTemp("~syncthing~Lecture.pdf.tmp"));
   assert(isSyncthingTemp(".syncthing.Lecture.pdf.tmp"));

@@ -23,9 +23,29 @@ export function isTextName(name) {
   return /\.txt$/i.test(String(name || ""));
 }
 
-/** A note on Home: Markdown or plain text. Obsidian-only behavior keys off isMdName instead. */
+export function isJsonName(name) {
+  return /\.json$/i.test(String(name || ""));
+}
+
+export function isYamlName(name) {
+  return /\.ya?ml$/i.test(String(name || ""));
+}
+
+export function isTomlName(name) {
+  return /\.toml$/i.test(String(name || ""));
+}
+
+export function isCsvName(name) {
+  return /\.csv$/i.test(String(name || ""));
+}
+
+export function isHtmlName(name) {
+  return /\.html?$/i.test(String(name || ""));
+}
+
+/** A note on Home: Markdown, plain text, JSON, YAML, TOML, or HTML (opens in the note viewer). Obsidian-only behavior keys off isMdName instead. */
 export function isNoteName(name) {
-  return isMdName(name) || isTextName(name);
+  return isMdName(name) || isTextName(name) || isJsonName(name) || isYamlName(name) || isTomlName(name) || isCsvName(name) || isHtmlName(name);
 }
 
 export function isSyncthingTemp(name) {
