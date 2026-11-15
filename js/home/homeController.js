@@ -1329,30 +1329,34 @@ export function initHome(hooks) {
     pathOf: (root, file) => absPathFor(root, file.rel),
     rootsOf: () => listRoots().filter((r) => r.kind === "electron" && r.path).map((r) => r.path),
     sharedOcr: typeof window !== "undefined" ? window.electronAPI : null,
-    // S5 vault paragraph index (Librarian). Dynamic import keeps sqlite-wasm off the critical path.
+    // S5 vault paragraph index (Librarian). Queue off the hot path; worker does SQLite.
     onIndexed: (doc) => {
-      import("../study/librarian/indexBridge.js")
-        .then(({ enqueueVaultIngest }) => {
-          const root = listRoots().find((r) => r.id === doc.rootId);
-          const abs = (root && absPathFor(root, doc.rel)) || `${doc.rootId}|${doc.rel}`;
-          const privacy = /personal documents/i.test(abs) ? "ai-ok-local" : "open";
-          return enqueueVaultIngest(
-            {
-              path: abs,
-              title: doc.name,
-              kind: doc.kind === "md" ? "md" : "pdf",
-              privacy,
-              size: doc.size,
-              mtime: doc.mtime,
-              sha: doc.sha,
-              page_count: doc.pageCount,
-            },
-            doc.kind === "md"
-              ? { markdown: (doc.pages || []).join("\n\n"), force: false }
-              : { pages: doc.pages || [], ocr: doc.ocr || {}, force: false },
-          );
-        })
-        .catch(() => {});
+      const handoff = () => {
+        import("../study/librarian/indexBridge.js")
+          .then(({ enqueueVaultIngest }) => {
+            const root = listRoots().find((r) => r.id === doc.rootId);
+            const abs = (root && absPathFor(root, doc.rel)) || `${doc.rootId}|${doc.rel}`;
+            const privacy = /personal documents/i.test(abs) ? "ai-ok-local" : "open";
+            return enqueueVaultIngest(
+              {
+                path: abs,
+                title: doc.name,
+                kind: doc.kind === "md" ? "md" : "pdf",
+                privacy,
+                size: doc.size,
+                mtime: doc.mtime,
+                sha: doc.sha,
+                page_count: doc.pageCount,
+              },
+              doc.kind === "md"
+                ? { markdown: (doc.pages || []).join("\n\n"), force: false }
+                : { pages: doc.pages || [], ocr: doc.ocr || {}, force: false },
+            );
+          })
+          .catch(() => {});
+      };
+      if (typeof requestIdleCallback === "function") requestIdleCallback(handoff, { timeout: 4000 });
+      else setTimeout(handoff, 0);
     },
   });
   probeOcrHub().then((up) => { if (up) refreshScanHint(); }).catch(() => {});

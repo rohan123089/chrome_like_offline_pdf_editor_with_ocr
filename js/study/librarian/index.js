@@ -14,5 +14,7 @@ export {
   pauseVaultIndex,
   vaultIndexPaused,
   resetVaultIndexForTests,
+  wireUiActivityPause,
+  wireRecorderPause,
 } from "./indexBridge.js";
 export { SCHEMA_SQL, SCHEMA_VERSION } from "./schema.js";

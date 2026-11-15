@@ -14,8 +14,10 @@ const MAX_PDF_BYTES = 200 * 1024 * 1024;
 const MAX_PAGES = 2000;
 const MAX_CHARS = 4_000_000;
 const MD_MAX_BYTES = 2 * 1024 * 1024;
-const FILE_GAP_MS = 150;
+const FILE_GAP_MS = 200;
 const BUSY_RETRY_MS = 2000;
+/** While a big first-time vault scan is queued, leave more air between files. */
+const FILE_GAP_HEAVY_MS = 450;
 const CANDIDATES = 40;
 const TEXT_CACHE = 16;
 const OCR_FLUSH_MS = 800;
@@ -93,6 +95,20 @@ function emit() {
 
 export function textIndexProgress() {
   return { pending: queue.size, done: progress.done, total: progress.total, current: progress.current, docs: metas.size, paused: paused > 0 };
+}
+
+/**
+ * Pause background PDF/note text extraction (UI activity, OCR, etc.).
+ * Call the returned function to resume. Nested pauses are counted.
+ */
+export function pauseTextIndex(_reason = "") {
+  paused += 1;
+  emit();
+  return () => {
+    paused = Math.max(0, paused - 1);
+    emit();
+    if (paused === 0) pump();
+  };
 }
 
 export function loadTextIndex() {
@@ -205,7 +221,8 @@ async function pump() {
       await indexJob(key, job).catch(() => {});
       progress.done += 1;
       emit();
-      await idle(FILE_GAP_MS);
+      const gap = queue.size > 12 ? FILE_GAP_HEAVY_MS : FILE_GAP_MS;
+      await idle(gap);
     }
   } finally {
     pumping = false;
@@ -283,8 +300,9 @@ async function extractPdfPages(bytes, { urgent = false } = {}) {
       }
       chars += text.length;
       pages.push(text);
-      if (p % 8 === 0) await idle();
-      while (!urgent && cfg.isBusy() && !paused) await sleep(BUSY_RETRY_MS);
+      // Yield every page so a 200+ page PDF cannot freeze clicks/resize mid-extract.
+      if (p % 2 === 0) await idle();
+      while (!urgent && (paused || cfg.isBusy())) await sleep(BUSY_RETRY_MS);
     }
     return { pages, pageCount: doc.numPages };
   } finally {

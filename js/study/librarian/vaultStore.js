@@ -121,9 +121,10 @@ export async function openVaultStore({ memory = false } = {}) {
   function schedulePersist() {
     if (backend !== "idb") return;
     clearTimeout(persistTimer);
+    // Full-DB serialize is expensive; coalesce hard so a vault scan doesn't thrash IDB.
     persistTimer = setTimeout(() => {
       persistNow().catch(() => {});
-    }, 800);
+    }, 4000);
   }
 
   function run(sql, bind = []) {
