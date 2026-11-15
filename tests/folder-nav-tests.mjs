@@ -45,12 +45,14 @@ await test("ignored/temp and non-doc names are skipped", () => {
   assert(isIgnoredSiblingName("~$Lecture.md"));
   assert(isIgnoredSiblingName("draft.tmp"));
   assert(isIgnoredSiblingName("note.bak"));
-  assert(!isNavigableSiblingName("notes.json"));
+  assert(isNavigableSiblingName("notes.json"), "JSON notes are navigable with other Studio file types");
   assert(isNavigableSiblingName("Lecture 2.md"));
   assert(isNavigableSiblingName("Slides.pdf"));
   assert(isNavigableSiblingName("readme.txt"));
+  assert(isNavigableSiblingName("preview.html"));
   assertEq(siblingKind("x.PDF"), "pdf");
   assertEq(siblingKind("x.md"), "md");
+  assertEq(siblingKind("notes.json"), "txt");
 });
 
 await test("listFolderSiblings sorts mixed md/pdf and drops other folders' files", () => {
@@ -65,8 +67,8 @@ await test("listFolderSiblings sorts mixed md/pdf and drops other folders' files
     { name: "~syncthing~x.md.tmp", path: "Course/~syncthing~x.md.tmp" },
   ];
   const listed = listFolderSiblings(entries, "Course/Lecture 2.pdf");
-  assertEq(listed.total, 4);
-  assertEq(listed.siblings.map((s) => s.name).join("|"), "Lecture 1.md|Lecture 2.pdf|Lecture 10.md|readme.txt");
+  assertEq(listed.total, 5);
+  assertEq(listed.siblings.map((s) => s.name).join("|"), "Lecture 1.md|Lecture 2.pdf|Lecture 10.md|notes.json|readme.txt");
   assertEq(listed.index, 1);
   assertEq(listed.current?.name, "Lecture 2.pdf");
   assertEq(listed.parent, "Course");
@@ -110,7 +112,7 @@ await test("not-found / empty / single-file reasons", () => {
   const missing = nextFile(["A/1.md", "A/2.md"], "A/missing.md");
   assert(!missing.ok && missing.reason === "not-found");
 
-  const empty = prevFile(["A/notes.json", "A/.hidden.md"], "A/notes.json");
+  const empty = prevFile(["A/notes.bak", "A/.hidden.md"], "A/notes.bak");
   assert(!empty.ok && empty.reason === "empty");
 
   const only = nextFile(["Solo/only.md"], "Solo/only.md");

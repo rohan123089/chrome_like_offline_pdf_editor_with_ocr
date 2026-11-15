@@ -1,19 +1,8 @@
 /**
  * Palette command descriptors for folder next/prev (Navigation-Plan B).
  *
- * No app.js / palette shell wiring here — the in-doc command registry is not
- * built yet (Navigation-Plan build order step 8). Integrator / Chat 4A can
- * import these ids when wiring Ctrl+K and shortcuts.
- *
- * Wire points (do not edit app.js from Chat 4B):
- * 1. Import `FOLDER_NAV_PALETTE_COMMANDS` (or the two ids) into the future
- *    command registry / palette runner.
- * 2. On invoke: resolve the active tab's path → list same-folder entries from
- *    Home scan / pinned folder → `nextFile` / `prevFile` from `folderNav.js`
- *    → open the returned `file.path` (reuse existing open-tab / open-file).
- * 3. On `{ ok: false }`: show `result.message` in the status bar; do not wrap.
- * 4. Optional shortcuts: only after palette registration exists; keep Life OS
- *    rule (palette first, not a permanent toolbar button).
+ * Wired into Ctrl+K via `createCommandPalette` in app.js (next/prev sibling).
+ * Optional dedicated shortcuts stay deferred (Life OS: palette first).
  */
 
 /** @typedef {"nav.next-file"|"nav.prev-file"} FolderNavCommandId */
