@@ -1,14 +1,8 @@
 /**
  * Palette command descriptors for binder next/prev chapter.
  *
- * Integrator wire points (not wired in this pass):
- * - app.js `createCommandPalette`: merge `BINDER_NAV_PALETTE_COMMANDS` with folder / link-list commands.
- * - Host chapter handler: when the open note has `binder:` frontmatter, resolve the index note,
- *   `resolveLinkListItems(indexPath, indexText, resolveWiki)`, then `stepBinderChapter(...)` and open
- *   the returned `file.path` (mirror note link-list nav ~6753 in app.js).
- * - Doc chrome: set `snap.binder` `{ indexPath, indexName, chapters }` so `buildDocChromeNavModel`
- *   paints `chapterPaneFromBinder` (mode `binder`).
- * - Enable gates: palette entries when `chapters.length` and `stepBinderChapter` would succeed for next/prev.
+ * Wired in app.js: palette merge + `when` gates (chapter list + step would succeed),
+ * `rebuildNoteBinderNav` → `snap.binder`, `navigateBinderChapter` opens the stepped note.
  */
 
 /** @typedef {"nav.next-chapter"|"nav.prev-chapter"} BinderNavCommandId */

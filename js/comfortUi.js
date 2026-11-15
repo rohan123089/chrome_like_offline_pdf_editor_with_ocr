@@ -187,13 +187,23 @@ export function createComfortUi(deps) {
 
 /**
  * Tiny command palette — searchable app commands (Comfort, …).
- * @param {{ commands: Array<{ id: string, label: string, keywords?: string, run: () => void }> }} opts
+ * @param {{ commands: Array<{ id: string, label: string, keywords?: string, when?: () => boolean, run: () => void }> }} opts
  */
 export function createCommandPalette(opts) {
   const commands = opts.commands || [];
   let open = false;
   let active = 0;
   let filtered = commands;
+
+  function availableCommands() {
+    return commands.filter((c) => {
+      try {
+        return c.when == null || Boolean(c.when());
+      } catch {
+        return true;
+      }
+    });
+  }
 
   const overlay = document.createElement("div");
   overlay.id = "cmdPalette";
@@ -225,9 +235,10 @@ export function createCommandPalette(opts) {
 
   function filter(q) {
     const needle = String(q || "").trim().toLowerCase();
+    const pool = availableCommands();
     filtered = !needle
-      ? commands.slice()
-      : commands.filter((c) => `${c.label} ${c.keywords || ""} ${c.id}`.toLowerCase().includes(needle));
+      ? pool.slice()
+      : pool.filter((c) => `${c.label} ${c.keywords || ""} ${c.id}`.toLowerCase().includes(needle));
     active = 0;
     render();
   }
