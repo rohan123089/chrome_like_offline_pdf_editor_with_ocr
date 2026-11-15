@@ -11,3 +11,5 @@ Thumbs.db
 config.js
 *.local
 .cursor/
+.sandbox-userdata/
+sandbox/**/*.local
