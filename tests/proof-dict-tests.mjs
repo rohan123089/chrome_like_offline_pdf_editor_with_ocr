@@ -5,8 +5,10 @@
 
 import {
   AUTO_FIX,
+  addUserDictionaryWord,
   chooseAutocorrect,
   getAutoFixMap,
+  listUserDictionary,
   loadUserDictionary,
   userDictFromStorage,
   writingIssues,
@@ -64,6 +66,17 @@ test("writingIssues uses merged map for new typos", () => {
   const words = issues.filter((i) => i.kind === "spell").map((i) => i.suggestions[0]);
   assert(words.includes("patient"), "flags paitent");
   assert(words.includes("inflammation"), "flags inflamation");
+});
+
+test("preferred form already typed is not underlined; Add word persists in memory", () => {
+  loadUserDictionary([]);
+  addUserDictionaryWord("Klebsiella");
+  assert(listUserDictionary().includes("Klebsiella"));
+  const ok = writingIssues("Klebsiella grows fast.", { isMisspelled: () => true });
+  assert(!ok.some((i) => i.kind === "spell" && i.from === 0), "exact preferred form skipped");
+  const typo = writingIssues("klebsiella grows.", { isMisspelled: () => false });
+  assert(typo.some((i) => i.suggestions?.[0] === "Klebsiella"), "wrong case still suggests preferred");
+  loadUserDictionary([]);
 });
 
 console.log("proof-dict tests done");

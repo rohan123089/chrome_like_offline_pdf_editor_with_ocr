@@ -9,7 +9,10 @@ import { Decoration, EditorState, EditorView, ViewPlugin } from "../../libs/code
 import {
   GRAMMAR_PROMPT,
   GRAMMAR_SCHEMA,
+  addUserDictionaryWord,
   autocorrectWordBefore,
+  listUserDictionary,
+  loadUserDictionaryFromStorage,
   paragraphAt,
   parseGrammarFixes,
   placeGrammarFixes,
@@ -18,7 +21,6 @@ import {
   writingIssues,
 } from "./proof.js";
 
-const ADDED_KEY = "pdfEditor.spellAdded";
 const SCAN_LIMIT = 80000;
 const BOUNDARY = /[\s.,;:!?)\]"']/;
 
@@ -26,20 +28,8 @@ let menuEl = null;
 let engineCache = { at: 0, engine: null, failed: false };
 
 function loadAdded() {
-  try {
-    const list = JSON.parse(localStorage.getItem(ADDED_KEY) || "[]");
-    return new Set((Array.isArray(list) ? list : []).map((w) => String(w).toLowerCase()).filter(Boolean));
-  } catch {
-    return new Set();
-  }
-}
-
-function saveAdded(words) {
-  try {
-    localStorage.setItem(ADDED_KEY, JSON.stringify([...words]));
-  } catch {
-    /* a private window may refuse storage */
-  }
+  loadUserDictionaryFromStorage();
+  return new Set(listUserDictionary().map((w) => w.toLowerCase()));
 }
 
 function closeMenu() {
@@ -314,9 +304,10 @@ export function proofExtensions(api = systemProofApi()) {
       }
 
       add(word) {
-        const lower = word.toLowerCase();
-        this.added.add(lower);
-        saveAdded(this.added);
+        const next = String(word || "").trim();
+        if (!next) return;
+        this.added.add(next.toLowerCase());
+        addUserDictionaryWord(next);
         this.rebuild();
       }
 

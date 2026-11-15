@@ -71,6 +71,11 @@ export const AUTO_FIX = {
   anotomy: "anatomy",
 };
 
+/** localStorage key for words added via “Add word” (and preferred spellings). */
+export const USER_DICT_KEY = "chromeLikePdf.proof.userWords";
+/** Legacy proof-editor key; migrated once into {@link USER_DICT_KEY}. */
+const LEGACY_ADDED_KEY = "pdfEditor.spellAdded";
+
 /** User-provided preferred spellings (lowercase key → preferred form); merged over {@link AUTO_FIX} at lookup time. */
 let userAutoFix = Object.create(null);
 let autoFixMerged = null;
@@ -105,6 +110,65 @@ export function userDictFromStorage(raw) {
   } catch {
     return [];
   }
+}
+
+/** Current preferred words (preserves the casing last saved for each lowercase key). */
+export function listUserDictionary() {
+  return Object.values(userAutoFix);
+}
+
+/**
+ * Persist words to {@link USER_DICT_KEY} and refresh the in-memory layer.
+ * @param {string[]} words
+ */
+export function persistUserDictionary(words) {
+  const list = [];
+  const seen = new Set();
+  for (const raw of words || []) {
+    const word = String(raw || "").trim();
+    if (!word) continue;
+    const lower = word.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    list.push(word);
+  }
+  try {
+    globalThis.localStorage?.setItem(USER_DICT_KEY, JSON.stringify(list));
+  } catch {
+    /* private mode / Node */
+  }
+  loadUserDictionary(list);
+  return list;
+}
+
+/** Load from storage (merges legacy `pdfEditor.spellAdded` once). */
+export function loadUserDictionaryFromStorage() {
+  let words = [];
+  try {
+    words = userDictFromStorage(globalThis.localStorage?.getItem(USER_DICT_KEY));
+  } catch {
+    words = [];
+  }
+  if (!words.length) {
+    try {
+      words = userDictFromStorage(globalThis.localStorage?.getItem(LEGACY_ADDED_KEY));
+      if (words.length) persistUserDictionary(words);
+    } catch {
+      words = [];
+    }
+  }
+  loadUserDictionary(words);
+  return words;
+}
+
+/** Add one preferred spelling (keeps existing entries). */
+export function addUserDictionaryWord(word) {
+  const next = String(word || "").trim();
+  if (!next) return listUserDictionary();
+  const lower = next.toLowerCase();
+  const merged = listUserDictionary().filter((w) => w.toLowerCase() !== lower);
+  merged.push(next);
+  return persistUserDictionary(merged);
 }
 
 /** A system suggestion is autocorrected only when it is one of these everyday words. */
@@ -259,7 +323,9 @@ export function writingIssues(text, { isMisspelled, ignored, added } = {}) {
     if (ignored?.has(lower) || added?.has(lower)) continue;
     const auto = getAutoFixMap()[lower];
     if (auto) {
-      pushIssue(issues, { from: w.from, to: w.to, kind: "spell", suggestions: [matchCase(w.word, auto)], why: "Spelling" });
+      const preferred = matchCase(w.word, auto);
+      if (preferred === w.word) continue;
+      pushIssue(issues, { from: w.from, to: w.to, kind: "spell", suggestions: [preferred], why: "Spelling" });
       continue;
     }
     if (w.word.length < 3) continue;

@@ -194,7 +194,7 @@ import { parseBinderFrontmatter, stepBinderChapter } from "./core/binderNav.js";
 import { splitHeadingNote } from "./core/splitHeadingNote.js";
 import { pathKey as notePathKey, resolveLinkListItems, stepLinkList } from "./core/linkListNav.js";
 import { collapseSegments, pathSegments } from "./home/homeModel.js";
-import { loadUserDictionary, userDictFromStorage } from "./editor/proof.js";
+import { loadUserDictionaryFromStorage } from "./editor/proof.js";
 import { peekBoardSessionMeta, loadBoardSession, markLastSessionLibrary } from "./board/boardSession.js";
 import { readClipboardPayload } from "./board/clipboard.js";
 import { initHome } from "./home/homeController.js";
@@ -408,11 +408,10 @@ let noteLinkNavGen = 0;
 /** Binder index + ordered chapters for the open note (`binder:` frontmatter or `type: binder`). */
 let noteBinderNav = /** @type {{ indexPath: string, indexName: string, chapters: { path: string, name: string }[] }|null} */ (null);
 let noteBinderNavGen = 0;
-const PROOF_USER_DICT_KEY = "chromeLikePdf.proof.userWords";
 try {
-  loadUserDictionary(userDictFromStorage(localStorage.getItem(PROOF_USER_DICT_KEY)));
+  loadUserDictionaryFromStorage();
 } catch {
-  /* private mode */
+  /* private mode / missing localStorage */
 }
 const noteSurfaces = createNoteSurfaces({
   $,
@@ -11901,9 +11900,14 @@ recorderPanel = createRecorderPanel({
 window.electronAPI?.onRecorderRequest?.((msg) => recorderPanel.request(msg));
 // Ctrl+Shift+R arrives from main (it never reaches the page as a key), so it works on Home and in notes too.
 window.electronAPI?.onRecorderHotkey?.(() => recorderPanel.supported && recorderPanel.toggle());
-// S5: pause vault paragraph ingest while recording / refining.
+// S5: vault ingest stays off the UI thread; also pause it (and Home text extract)
+// while the user is clicking / typing so a new-vault scan never freezes basic use.
 import("./study/librarian/indexBridge.js")
-  .then(({ wireRecorderPause }) => wireRecorderPause(() => recorderPanel?.phase || "idle"))
+  .then(async (bridge) => {
+    bridge.wireRecorderPause(() => recorderPanel?.phase || "idle");
+    const { pauseTextIndex } = await import("./home/textIndex.js");
+    bridge.wireUiActivityPause({ pauseTextIndex });
+  })
   .catch(() => {});
 $("studyCloseBtn").onclick = () => studyPanel.close();
 $("studyGenerateBtn").onclick = studyAction(() => studyPanel.generate(), "Couldn't generate questions.");
