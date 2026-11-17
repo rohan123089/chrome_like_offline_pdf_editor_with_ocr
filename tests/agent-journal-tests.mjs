@@ -147,7 +147,7 @@ await test("apply journals the change and saves the note as it was to .versions/
   assertEq(l.device, "TEST_PC");
   assertEq(l.created, false);
   assert(l.before_sha1 && l.after_sha1 && l.before_sha1 !== l.after_sha1, "hashes recorded");
-  const file = walk(path.join(vault, ".journal"))[0];
+  const file = walk(path.join(vault, ".journal")).filter((f) => f.endsWith(".jsonl"))[0];
   assert(file.endsWith(`${path.sep}TEST_PC${path.sep}2026-11-13.jsonl`), file);
   assert(!fs.existsSync(backupDir), "the app's backup folder isn't written for vault notes");
 });

@@ -9,6 +9,7 @@ const { z } = require("zod");
 const { permissionError } = require("./mcpConnections.cjs");
 const { insertMarkdown, safeFileStem, McpFileError, NOTE_EXT } = require("./mcpFiles.cjs");
 const { listScripts } = require("./mcpScripts.cjs");
+const { findVaultRoot } = require("./studyFiles.cjs");
 
 const INSTRUCTIONS = `You're connected to **Kula** (MCP server name: kula — not the old "pdf-editor" name). Desktop PDF reader/annotator + Obsidian-style Markdown notes on this computer.
 - Start with editor_status (open PDF, selection, latestSnip). list_folders shows reachable roots; respect skips.
@@ -17,6 +18,8 @@ const INSTRUCTIONS = `You're connected to **Kula** (MCP server name: kula — no
 - Small edits: md_replace_section, md_edit, md_append. Always pass expectMtime when you have it. dryRun: true → batchId; md_apply writes.
 - PDFs: pdf_read_text (ocr auto uses the shared OCR cache when a page's text layer is thin; ocr force prefers cache text; ocr off is the text layer only), pdf_search (one file, same ocr modes), search_pdfs (folder search, OCR cache included by default), pdf_render_page, pdf_coverage (pages with no highlight/note link), pdf_highlight (optional meaning: know|skip|tension|confusable).
 - Vault: vault_check (broken links + orphans), md_links / md_backlinks / md_broken_links. History: journal_list / changes_since. Evidence: find_evidence (ranked paragraph blocks from the S5 vault index — no composed answer).
+- Undo and rules: journal_history(path) lists a note's changes; journal_undo(batchId) reverts a batch; rules_list / rules_propose (proposals wait for the user in approvals_list).
+- Approvals: most writes apply at once (undoable). Writes into Rules/ (and, if the user chose it, edits to existing notes) return pendingApproval: true with an inboxId: nothing was written; the user decides in Kula.
 - Snips: user Copy image stages a PNG — snip_list / snip_get / snip_to_clipboard.
 - Figures: pdf_list_images then pdf_image_to_note (mode extract = PNG only).
 - Paths: full or relative to list_folders. Coordinates: points from page top-left. Errors: [not_found], [not_allowed], [stale], [ambiguous], [no_match], [too_large].
@@ -871,6 +874,28 @@ function registerTools(server, ctx) {
 
   const dryRunArg = z.boolean().optional().describe("true: change nothing, return a diff and a pending batchId; apply it with md_apply.");
 
+  const APPROVAL_NEXT = "Waiting for the user's approval in Kula (History & changes \u2192 Approvals). Nothing was written.";
+
+  /** A write the approvals policy held for the user (nothing on disk yet). */
+  function heldForApproval(c, res, names) {
+    const label = names.length === 1 ? names[0] : `${names.length} notes`;
+    ctx.notify({ type: "approval-pending", actor: c.name, message: `asked to change ${label} (waiting for approval)`, inboxId: res.inboxId, path: res.path || res.notes?.[0]?.path || "" });
+    return {
+      result: text({
+        ...(res.path ? { path: res.path } : {}),
+        ...(res.notes ? { notes: res.notes.map((n) => ({ path: n.path, created: n.created, pendingApproval: Boolean(n.pendingApproval) })) } : {}),
+        changed: false,
+        pendingApproval: true,
+        inboxId: res.inboxId,
+        batchId: res.batchId,
+        tier: res.tier,
+        reason: res.reason || undefined,
+        next: APPROVAL_NEXT,
+      }),
+      summary: `asked approval to change ${label}`,
+    };
+  }
+
   function noteChanged(c, res, verb, extra = {}) {
     const name = path.basename(res.path);
     if (res.dryRun) {
@@ -879,6 +904,7 @@ function registerTools(server, ctx) {
         summary: res.changed ? `previewed ${verb} ${name}` : `left ${name} unchanged`,
       };
     }
+    if (res.pendingApproval) return heldForApproval(c, res, [name]);
     if (!res.changed) return { result: text({ path: res.path, changed: false, mtimeMs: res.mtimeMs, ...extra }), summary: `left ${name} unchanged` };
     ctx.notify({ type: "note-changed", actor: c.name, message: `${verb} ${name}`, backupId: res.backupId, path: res.path });
     return {
@@ -898,6 +924,7 @@ function registerTools(server, ctx) {
         summary: res.changed ? `previewed ${verb} ${names.length} note(s)` : "left notes unchanged",
       };
     }
+    if (res.pendingApproval) return heldForApproval(c, res, res.notes.filter((n) => n.pendingApproval).map((n) => path.basename(n.path)));
     if (!res.changed) return { result: text({ batchId: res.batchId, changed: false }), summary: "left notes unchanged" };
     const message = `${verb} ${names.length === 1 ? names[0] : `${names.length} notes`}`;
     ctx.notify({ type: "note-changed", actor: c.name, message, backupId: res.backupId, path: res.notes.find((n) => n.changed)?.path || "" });
@@ -1048,6 +1075,197 @@ function registerTools(server, ctx) {
       },
     },
     async ({ since, folder, pathContains, limit }, c) => text(await ctx.files.journalList(c, { folder, since, pathContains, limit })),
+  );
+
+  /** The vault that holds `abs`, or (no path) the first reachable vault. A root's own folder counts: looked up from root/_. */
+  async function vaultFor(c, abs = "") {
+    if (abs) return (await findVaultRoot(abs).catch(() => null)) || null;
+    const { roots } = await ctx.files.describeRoots(c);
+    for (const r of roots) {
+      const v = await findVaultRoot(path.join(r.path, "_")).catch(() => null);
+      if (v) return v;
+    }
+    return null;
+  }
+
+  const relInVault = (vault, abs) => path.relative(vault, abs).split(path.sep).join("/");
+  const noVaultError = () => new ToolError("No Obsidian vault (a folder with .obsidian) is reachable for this connection.", "not_found");
+
+  tool(
+    "journal_history",
+    {
+      title: "A note's change history",
+      description:
+        "Every recorded change to one note, oldest first: when, which device, who made it (actor), the tool, the batch_id to pass to journal_undo, and undo links. Capped at the newest 200 entries.",
+      permission: "read",
+      readOnly: true,
+      input: { path: noteArg() },
+    },
+    async ({ path: p }, c) => {
+      const abs = await ctx.files.allowed(p, c, { exts: NOTE_EXT });
+      const vault = await vaultFor(c, abs);
+      if (!vault) throw noVaultError();
+      const rel = relInVault(vault, abs);
+      const { historyFor } = require("./journalUndo.cjs");
+      const entries = await historyFor(vault, rel);
+      const kept = entries.slice(-200);
+      const trim = (e) => ({
+        ts: e.ts,
+        device: e.device,
+        actor: e.actor,
+        op: e.op,
+        tool: e.tool,
+        path: e.path,
+        batch_id: e.batch_id,
+        reason: e.reason || e.summary || undefined,
+        undo_of: e.undo_of || undefined,
+      });
+      return {
+        result: text({ path: rel, total: entries.length, truncated: entries.length > kept.length, entries: kept.map(trim) }),
+        summary: `history of ${path.basename(abs)}`,
+      };
+    },
+  );
+
+  tool(
+    "journal_undo",
+    {
+      title: "Undo a change batch",
+      description:
+        "Put back the notes a batch changed (batch_id from md_write, md_batch, or journal_history). Nothing is deleted: a created note moves to _Quarantine. A note changed since the batch is a conflict and is left alone unless resolve is 'restore' (ask the user first).",
+      permission: "write",
+      input: {
+        batchId: z.string().min(1),
+        resolve: z.literal("restore").optional().describe("Only after the user agrees: restore notes even if they changed since the batch."),
+      },
+    },
+    async ({ batchId, resolve }, c) => {
+      // Both paths go through the file layer so a note open in the app is changed in the editor (liveNote).
+      const res = await ctx.files.undo(batchId, resolve === "restore" ? { resolve, actor: actorOf(c) } : {});
+      const notes = res.notes || (res.path ? [{ path: res.path, restored: res.restored, movedTo: res.movedTo }] : []);
+      const skipped = res.skipped;
+      const restored = notes.filter((n) => n.restored).map((n) => n.path);
+      const conflicts = notes.filter((n) => n.conflict).map((n) => n.path);
+      const out = {
+        batchId,
+        restored,
+        moved: notes.filter((n) => n.movedTo).map((n) => ({ path: n.path, movedTo: n.movedTo })),
+        conflicts,
+        skipped: (skipped || []).map((s) => ({ path: s.path, reason: s.reason })),
+      };
+      if (conflicts.length && resolve !== "restore") {
+        out.next = "Some notes changed since; nothing was restored for those. Ask the user before calling again with resolve: 'restore'.";
+      }
+      if (restored.length) ctx.notify({ type: "note-changed", actor: c.name, message: `undid a change to ${restored.length} note(s)`, path: restored[0] });
+      return { result: text(out), summary: `undid batch ${String(batchId).slice(0, 8)}` };
+    },
+  );
+
+  tool(
+    "rules_list",
+    {
+      title: "Rules that apply",
+      description:
+        "Approved rules that apply to a note (give path, noteType or tags), or all approved rules when none are given. Returns rulesVersion, each rule's metadata and its text (about 8k characters in total). Proposed rules are only counted: they don't apply until the user approves them in Kula.",
+      permission: "read",
+      readOnly: true,
+      input: {
+        path: z.string().optional().describe("Note the rules are for (full path or relative to a list_folders folder)."),
+        noteType: z.string().optional(),
+        tags: z.array(z.string()).optional(),
+      },
+    },
+    async ({ path: p, noteType, tags }, c) => {
+      const rs = require("./rulesStore.cjs");
+      let vault = null;
+      let ctxPath = "";
+      if (p) {
+        const abs = await ctx.files.allowed(p, c);
+        vault = await vaultFor(c, abs);
+        ctxPath = vault ? relInVault(vault, abs) : p;
+      }
+      if (!vault) vault = await vaultFor(c);
+      const starterDir = path.join(__dirname, "..", "agent", "rules-starter");
+      const rules = await rs.loadRules(vault, { starterDir });
+      const filtered = Boolean(ctxPath || noteType || (tags && tags.length));
+      const matched = filtered
+        ? rs.matchRules(rules, { path: ctxPath, noteType: noteType || "", tags: tags || [] })
+        : rules.filter((r) => r.status === "approved" && (!r.kind || r.kind === "rule"));
+      let budget = 8000;
+      const rows = matched.map((r) => {
+        const row = { id: r.id, title: r.title, scope: r.scope, applies_to: r.applies_to, status: r.status, source: r.source, path: r.path };
+        if (budget > 0) {
+          const body = r.body.slice(0, budget);
+          budget -= body.length;
+          row.body = body.length < r.body.length ? `${body}\n[truncated]` : body;
+        } else row.body_omitted = true;
+        return row;
+      });
+      const proposed = rules.filter((r) => r.status === "proposed").length;
+      return {
+        result: text({ rulesVersion: rs.rulesVersion(matched), rules: rows, proposed }),
+        summary: `listed ${rows.length} rule(s)`,
+      };
+    },
+  );
+
+  tool(
+    "rules_propose",
+    {
+      title: "Propose a rule",
+      description:
+        "Propose a vault rule for the user to review. Writes Rules/<slug>.md with status proposed and adds an item to the approvals inbox (approvals_list). Proposed rules do not apply until the user approves them in Kula. A taken slug gets a -v2 suffix; nothing is overwritten.",
+      permission: "write",
+      input: {
+        slug: z.string().min(1).max(81).describe("File name for the rule: lowercase letters, digits, - or _."),
+        title: z.string().min(1),
+        body: z.string().min(1).describe("The rule text (Markdown)."),
+        scope: z.string().optional().describe('Default "global".'),
+        applies_to: z.array(z.string()).optional().describe("Note paths, folders (ending /), note types (type/x) or tags (#x)."),
+        reason: z.string().min(1).describe("Why this rule is proposed (shown to the user)."),
+      },
+    },
+    async ({ slug, title, body, scope, applies_to, reason }, c) => {
+      const rs = require("./rulesStore.cjs");
+      const vault = await vaultFor(c);
+      if (!vault) throw noVaultError();
+      let res;
+      try {
+        res = await rs.proposeRule(vault, { slug, title, body, scope, applies_to, reason, actor: actorOf(c) });
+      } catch (error) {
+        if (/invalid rule slug/.test(String(error?.message))) throw new ToolError("The slug must be lowercase letters, digits, - or _ (up to 81 characters).", "invalid");
+        throw error;
+      }
+      const next = "Proposed rules do not apply until the user approves them in Kula.";
+      return {
+        result: text({ slug: res.slug, path: res.path, renamed: res.renamed, inboxId: res.inboxId, next }),
+        summary: `proposed rule ${res.slug}`,
+      };
+    },
+  );
+
+  tool(
+    "approvals_list",
+    {
+      title: "Approvals inbox",
+      description:
+        "Items in Kula's approvals inbox (proposed rules and changes that need the user's yes), newest first. Defaults to pending. Payloads are left out; cap 100.",
+      permission: "read",
+      readOnly: true,
+      input: { state: z.enum(["pending", "approved", "rejected", "all"]).optional().describe("Default pending.") },
+    },
+    async ({ state }, c) => {
+      const inbox = require("./approvalInbox.cjs");
+      const vault = await vaultFor(c);
+      if (!vault) throw noVaultError();
+      const wanted = state || "pending";
+      const items = inbox.listItems(vault, { state: wanted });
+      const rows = items.slice(0, 100).map(({ payload, ...rest }) => rest);
+      return {
+        result: text({ state: wanted, total: items.length, truncated: items.length > rows.length, items: rows }),
+        summary: `listed ${rows.length} approval item(s)`,
+      };
+    },
   );
 
   tool(

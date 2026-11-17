@@ -166,7 +166,7 @@ function registerAiAccess(deps) {
   function settingsView() {
     const h = need();
     const s = h.settings;
-    return { ...h.status(), extraRoots: s.extraRoots, homeRoots: s.homeRoots, excludedFolders: s.excludedFolders || [], connections: h.store.list(), packaged: app.isPackaged };
+    return { ...h.status(), extraRoots: s.extraRoots, homeRoots: s.homeRoots, excludedFolders: s.excludedFolders || [], approvalPolicy: s.approvalPolicy || "risky", connections: h.store.list(), packaged: app.isPackaged };
   }
 
   ipcMain.handle("mcp-settings-get", () => settingsView());
@@ -269,9 +269,45 @@ function registerAiAccess(deps) {
     host?.stop().catch(() => {});
   });
 
-  return { start, get host() {
-    return host;
-  } };
+  /** Before AI Access starts, the policy is read from / written to mcp-settings.json directly. */
+  const settingsFile = () => path.join(app.getPath("userData"), "mcp-settings.json");
+  const { normalizePolicy } = require("./approvalTiers.cjs");
+
+  function getApprovalPolicy() {
+    if (host) return host.getApprovalPolicy();
+    try {
+      return normalizePolicy(JSON.parse(fs.readFileSync(settingsFile(), "utf8")).approvalPolicy);
+    } catch {
+      return normalizePolicy("");
+    }
+  }
+
+  function setApprovalPolicy(policy) {
+    if (host) return host.setApprovalPolicy(policy);
+    const next = normalizePolicy(policy);
+    let cur = {};
+    try {
+      cur = JSON.parse(fs.readFileSync(settingsFile(), "utf8"));
+    } catch {
+      /* no settings yet */
+    }
+    fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
+    fs.writeFileSync(settingsFile(), JSON.stringify({ ...cur, approvalPolicy: next }, null, 2), "utf8");
+    return next;
+  }
+
+  return {
+    start,
+    get host() {
+      return host;
+    },
+    /** The editor hooks (note.getLive / note.setLive) so undo and approvals change open notes in place. */
+    get liveNote() {
+      return liveNote;
+    },
+    getApprovalPolicy,
+    setApprovalPolicy,
+  };
 }
 
 module.exports = { registerAiAccess };

@@ -596,6 +596,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
   setTitleBarColors(colors) {
     return ipcRenderer.invoke("window-chrome-colors", colors);
   },
+  /** S2 journal: changes, history, undoBatch, blob, health, lastAiBatch (electron/journalHost.cjs). */
+  journal: require("./journalHost.cjs").preloadApi(ipcRenderer),
   /** AI Access: `handler(method, params)` answers requests from the AI connector in main. */
   mcpHandle(handler) {
     mcpHandler = typeof handler === "function" ? handler : null;

@@ -19,6 +19,7 @@ const { createConnectionStore } = require("./mcpConnections.cjs");
 const { createMcpFiles } = require("./mcpFiles.cjs");
 const { registerTools, INSTRUCTIONS } = require("./mcpTools.cjs");
 const { claudeCommandText, codexTomlBlock, cursorServer } = require("./mcpCli.cjs");
+const { normalizePolicy } = require("./approvalTiers.cjs");
 
 const DEFAULT_PORT = 47821;
 const PORT_TRIES = 10;
@@ -89,8 +90,10 @@ function createMcpHost(opts) {
     extraRoots: [],
     homeRoots: [],
     excludedFolders: [],
+    approvalPolicy: "risky",
     ...readJson(settingsFile, {}),
   };
+  settings.approvalPolicy = normalizePolicy(settings.approvalPolicy);
   const store = createConnectionStore({
     file: path.join(opts.userDataDir, "mcp-connections.json"),
     encrypt: opts.encrypt,
@@ -102,6 +105,7 @@ function createMcpHost(opts) {
     getExcluded: () => settings.excludedFolders || [],
     backupDir: path.join(opts.userDataDir, "mcp-backups"),
     liveNote: opts.liveNote,
+    getApprovalPolicy: () => settings.approvalPolicy,
   });
   /** sessionId → { transport, server, connectionId, clientName, lastAt } */
   const sessions = new Map();
@@ -125,6 +129,7 @@ function createMcpHost(opts) {
       extraRoots: settings.extraRoots,
       homeRoots: settings.homeRoots,
       excludedFolders: settings.excludedFolders,
+      approvalPolicy: settings.approvalPolicy,
     });
   }
 
@@ -359,11 +364,27 @@ function createMcpHost(opts) {
         .filter((p) => !seen.has(p.toLowerCase()) && seen.add(p.toLowerCase()));
     }
     if ("enabled" in patch) settings.enabled = Boolean(patch.enabled);
+    if ("approvalPolicy" in patch) settings.approvalPolicy = normalizePolicy(patch.approvalPolicy);
     saveSettings();
     if (settings.enabled && !httpServer) await start();
     if (!settings.enabled && httpServer) await stop();
     notify({ type: "status" });
     return status();
+  }
+
+  /** "risky" (default: only Tier 3 waits) or "edits" (AI edits to existing notes wait too). */
+  function getApprovalPolicy() {
+    return settings.approvalPolicy;
+  }
+
+  function setApprovalPolicy(policy) {
+    const next = normalizePolicy(policy);
+    if (next !== settings.approvalPolicy) {
+      settings.approvalPolicy = next;
+      saveSettings();
+      notify({ type: "status" });
+    }
+    return next;
   }
 
   function setHomeRoots(list) {
@@ -492,6 +513,8 @@ function createMcpHost(opts) {
     status,
     update,
     setHomeRoots,
+    getApprovalPolicy,
+    setApprovalPolicy,
     test,
     setup,
     openInProcess,

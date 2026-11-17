@@ -183,6 +183,7 @@ import { createHotkeys } from "./hotkeys.js";
 import { createPrintPanel } from "./printPanel.js";
 import { createBrokenLinksPanel } from "./brokenLinksPanel.js";
 import { renderObsidianHtml } from "./core/obsidianMarkdown.js";
+import { createWordLookup } from "./lookup/wordLookup.js";
 import { showMenu as showHomeMenu } from "./home/homeView.js";
 import {
   canFocus as canUseFocusMode,
@@ -10014,6 +10015,13 @@ const cmdPalette = createCommandPalette({
       run: () => void navStep(1),
     },
     {
+      id: "journal-history",
+      label: "History & changes (undo AI edits)…",
+      keywords: "history changes journal undo ai batch revert who changed versions approvals",
+      when: () => Boolean(window.electronAPI?.journal),
+      run: () => void openJournalHistory(),
+    },
+    {
       id: "backlinks",
       label: "Show notes linking here (backlinks)",
       keywords: "backlinks linked from links to this note pdf references mentions",
@@ -10312,6 +10320,36 @@ var notePrintPanel = createPrintPanel({
 var backlinksSeq = 0;
 var backlinksTimer = 0;
 
+/** S2/J3: History panel (this note + Changes feed + undo). Vault-relative paths open via the vault they came from. */
+async function openJournalHistory() {
+  const raw = window.electronAPI?.journal;
+  if (!raw) return;
+  const { openHistoryOverlay } = await import("./journal/historyPanel.js");
+  const vaultOf = new Map();
+  const api = {
+    ...raw,
+    async changes(opts) {
+      const r = await raw.changes(opts);
+      for (const e of r?.entries || []) if (e.vaultRoot && e.path) vaultOf.set(e.path, e.vaultRoot);
+      return r;
+    },
+    async history(opts) {
+      const r = await raw.history(opts);
+      for (const e of r?.entries || []) if (r.vaultRoot && e.path) vaultOf.set(e.path, r.vaultRoot);
+      return r;
+    },
+  };
+  openHistoryOverlay({
+    api,
+    getOpenPath: () => backlinksTargetPath(),
+    onOpenPath: (p) => {
+      const root = vaultOf.get(p);
+      const abs = /^([a-z]:[\\/]|[\\/])/i.test(p) ? p : root ? `${root.replace(/[\\/]+$/, "")}\\${p.replace(/\//g, "\\")}` : "";
+      if (abs && /\.(md|markdown)$/i.test(abs)) void noteSurfaces.openDoc(abs, "", { navigated: true });
+    },
+  });
+}
+
 function backlinksTargetPath() {
   const v = noteSurfaces.isDocOpen() ? noteSurfaces.view("doc") : null;
   if (v?.path) return v.kind === "md" ? v.path : "";
@@ -10382,6 +10420,28 @@ const hotkeys = createHotkeys({
   showMenu: showHomeMenu,
 });
 hotkeys.install();
+// Right-click a word (or a short selection) on a PDF page or in a note → Look up:
+// offline dictionary + the notes/PDFs in your vault that mention it.
+createWordLookup({
+  showMenu: showHomeMenu,
+  search: async (term) => {
+    const { vaultRetrieve } = await import("./study/librarian/indexBridge.js");
+    return (await vaultRetrieve(term, { mode: "exact", limit: 40 })).hits || [];
+  },
+  currentPath: () => currentOpenAbsPath(),
+  openHit: async ({ path, page, heading, kind, term }) => {
+    if (kind === "pdf") {
+      await openPdfPathAt(path, page);
+      if (state.pdfDoc && samePath(path, state.pdfSourcePath)) revealSearchHit(page, term);
+      return;
+    }
+    if (!window.electronAPI?.readTextFile) {
+      status("Notes open in the desktop app.");
+      return;
+    }
+    await noteSurfaces.openDoc(path, heading || "");
+  },
+}).install();
 {
   const after = $("comfortMenuBtn");
   if (after && !$("hotkeysMenuBtn")) {

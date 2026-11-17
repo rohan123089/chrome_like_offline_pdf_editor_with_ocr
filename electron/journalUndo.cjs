@@ -1,0 +1,252 @@
+/**
+ * J2: durable batch undo from the journal (Electron-free so tests can run it directly).
+ * - Finds every note entry of a batch across all `.journal/<device>/` folders.
+ * - Per path (newest first): restores the before-image from `.journal/blobs/<sha256>` only when
+ *   the file still equals the entry's new_hash; otherwise it's a conflict and both versions are
+ *   returned (unless `resolve: "restore"` forces it).
+ * - A file the batch created is moved to `_Quarantine/<original path>`, never deleted.
+ * - Each restore is journaled (op "restore", undo_of, its own batch id, before/after blobs),
+ *   so the undo can itself be undone.
+ */
+
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+const { createJournal, newBatchId, readMerged, putBlob, getBlobBuffer, sha1, sha256, parseVersion, noteFailure } = require("./journal.cjs");
+
+const QUARANTINE_DIR = "_Quarantine";
+const UNDO_OPS = new Set(["undo", "restore"]);
+
+const toPosix = (p) => String(p).split(path.sep).join("/");
+
+/** Lazy so this module stays Electron-free; tells the app's watcher the write was ours. */
+function markSelf(p) {
+  try {
+    require("./fileSave.cjs").markSelfWrite(p);
+  } catch {
+    /* outside Electron (tests): nothing to tell */
+  }
+}
+
+/** Absolute path for a vault-relative journal path, or null if it would leave the vault. */
+function absIn(vaultRoot, rel) {
+  const clean = toPosix(rel || "").replace(/^\/+/, "");
+  if (!clean) return null;
+  const abs = path.resolve(vaultRoot, ...clean.split("/"));
+  const back = path.relative(path.resolve(vaultRoot), abs);
+  if (!back || back.startsWith("..") || path.isAbsolute(back)) return null;
+  return abs;
+}
+
+/** Human writes are journaled with actor { kind: "human" }; anything else is an AI/agent. */
+function isHumanActor(actor) {
+  return Boolean(actor && typeof actor === "object" && actor.kind === "human");
+}
+
+/** An entry that reverses another (this module's "restore", or mcpFiles' in-memory "undo"). */
+const isUndoEntry = (e) => UNDO_OPS.has(String(e.op || "")) || Boolean(e.undo_of);
+
+/** Note changes of a batch (oldest first), plus which of its paths were already undone. */
+async function batchEntries(vaultRoot, batchId) {
+  const id = String(batchId || "");
+  if (!vaultRoot || !id) return { entries: [], undonePaths: new Set() };
+  const { entries: all } = await readMerged(vaultRoot, {
+    limit: 0,
+    order: "asc",
+    match: (e) => e.batch_id === id || e.undo_of === id,
+  });
+  // A batch's own changes (an undo batch's "restore" lines count, so an undo can be undone);
+  // mcpFiles' in-memory "undo" lines reuse the original batch id and only mark it undone.
+  const entries = all.filter((e) => e.batch_id === id && e.kind === "note" && e.op !== "undo");
+  const undonePaths = new Set(all.filter((e) => e.undo_of === id || (e.batch_id === id && e.op === "undo")).map((e) => e.path));
+  return { entries, undonePaths };
+}
+
+async function atomicWrite(abs, data) {
+  await fs.promises.mkdir(path.dirname(abs), { recursive: true });
+  const tmp = `${abs}.${process.pid}.${crypto.randomBytes(3).toString("hex")}.ope-tmp`;
+  markSelf(abs);
+  markSelf(tmp);
+  await fs.promises.writeFile(tmp, data);
+  try {
+    await fs.promises.rename(tmp, abs);
+  } catch (error) {
+    await fs.promises.unlink(tmp).catch(() => {});
+    throw error;
+  }
+  markSelf(abs);
+}
+
+/** A free `_Quarantine/<rel>` path (a stamp is added if one is already there). */
+async function quarantineTarget(vaultRoot, rel) {
+  const base = path.join(vaultRoot, QUARANTINE_DIR, ...rel.split("/"));
+  if (!(await fs.promises.stat(base).catch(() => null))) return base;
+  const ext = path.extname(base);
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  return `${base.slice(0, base.length - ext.length)} (${stamp})${ext}`;
+}
+
+/** The before-image of a change: its blob, else (pre-J2 entries) its .versions file. */
+async function beforeOf(vaultRoot, entry) {
+  if (entry.base_hash) {
+    const buf = await getBlobBuffer(vaultRoot, entry.base_hash);
+    if (buf) return buf;
+  }
+  if (entry.version) {
+    const file = absIn(vaultRoot, entry.version);
+    const raw = file ? await fs.promises.readFile(file, "utf8").catch(() => null) : null;
+    if (raw != null) return Buffer.from(parseVersion(raw).body, "utf8");
+  }
+  return null;
+}
+
+/** Does the file still hold what the change wrote? (sha256, or sha1 for pre-J2 entries) */
+function stillAsWritten(entry, current) {
+  if (entry.new_hash) return current != null && sha256(current) === entry.new_hash;
+  // The change removed the file (a quarantining restore): unchanged means still absent.
+  if (entry.new_hash === "" && entry.removed) return current == null;
+  if (entry.after_sha1) {
+    if (current == null) return false;
+    const text = current.toString("utf8");
+    return sha1(text) === entry.after_sha1 || sha1(text.replace(/\r\n?/g, "\n")) === entry.after_sha1;
+  }
+  return false;
+}
+
+const textOrNull = (buf) => (buf == null ? null : buf.toString("utf8"));
+
+/**
+ * Undo a batch (any device's entries), newest change first.
+ * @param {string} vaultRoot
+ * @param {string} batchId
+ * @param {{
+ *   resolve?: "restore",           // force past a changed-since conflict / an earlier undo
+ *   actor?: object|string,         // who undid it (default: human app-ui)
+ *   journal?: ReturnType<typeof createJournal>,
+ *   liveNote?: { get: (abs: string) => Promise<string|null>, set: (abs: string, text: string) => Promise<any> },
+ * }} [opts]
+ * @returns {Promise<{ ok: boolean, batchId: string, undoBatchId: string, error?: string,
+ *   restored: Array<{ path: string, quarantinedTo?: string }>,
+ *   conflicts: Array<{ path: string, current: string|null, before: string|null, after: string|null }>,
+ *   skipped: Array<{ path: string, reason: string, message?: string }> }>}
+ */
+async function undoBatch(vaultRoot, batchId, { resolve = "", actor = null, journal = null, liveNote = null } = {}) {
+  const id = String(batchId || "");
+  const force = resolve === "restore";
+  const result = { ok: false, batchId: id, undoBatchId: "", restored: [], conflicts: [], skipped: [] };
+  const { entries, undonePaths } = await batchEntries(vaultRoot, id);
+  if (!entries.length) return { ...result, error: "not_found" };
+
+  // Per path: the first change holds the before-image, the last one what should be on disk now.
+  const byPath = new Map();
+  for (const e of entries) {
+    const slot = byPath.get(e.path) || { first: e, last: e };
+    slot.last = e;
+    byPath.set(e.path, slot);
+  }
+  const paths = [...byPath.keys()].reverse();
+  if (!force && paths.every((p) => undonePaths.has(p))) return { ...result, error: "already_undone" };
+
+  const j = journal || createJournal();
+  const undoId = newBatchId();
+  const who = actor || { kind: "human", client: "app-ui", session: "" };
+  result.undoBatchId = undoId;
+
+  for (const rel of paths) {
+    const { first, last } = byPath.get(rel);
+    const abs = absIn(vaultRoot, rel);
+    if (!abs) {
+      result.skipped.push({ path: rel, reason: "outside_vault" });
+      continue;
+    }
+    if (!force && undonePaths.has(rel)) {
+      result.skipped.push({ path: rel, reason: "already_undone" });
+      continue;
+    }
+    try {
+      const current = await fs.promises.readFile(abs).catch(() => null);
+      const created = Boolean(first.created) || (!first.base_hash && !first.version && first.op === "create");
+      const before = created ? null : await beforeOf(vaultRoot, first);
+      if (!created && before == null) {
+        result.skipped.push({ path: rel, reason: "no_before_image" });
+        continue;
+      }
+      if (!stillAsWritten(last, current) && !force) {
+        const after = last.new_hash ? await getBlobBuffer(vaultRoot, last.new_hash) : null;
+        result.conflicts.push({ path: rel, current: textOrNull(current), before: textOrNull(before), after: textOrNull(after) });
+        continue;
+      }
+      const baseHash = current == null ? "" : await putBlob(vaultRoot, current);
+      const base = {
+        v: 1,
+        id: newBatchId(),
+        batch_id: undoId,
+        undo_of: id,
+        actor: who,
+        task_id: "",
+        rules_version: "",
+        kind: "note",
+        tool: "journal_undo",
+        op: "restore",
+        path: rel,
+        created: false,
+        before_sha1: current == null ? "" : sha1(current),
+        base_hash: baseHash,
+        approval: { state: "auto" },
+      };
+      if (created) {
+        if (current == null) {
+          result.skipped.push({ path: rel, reason: "already_gone" });
+          continue;
+        }
+        const dest = await quarantineTarget(vaultRoot, rel);
+        await fs.promises.mkdir(path.dirname(dest), { recursive: true });
+        markSelf(abs);
+        markSelf(dest);
+        await fs.promises.rename(abs, dest);
+        const quarantinedTo = toPosix(path.relative(vaultRoot, dest));
+        await j.append(vaultRoot, { ...base, after_sha1: "", new_hash: "", removed: true, moved_to: quarantinedTo });
+        result.restored.push({ path: rel, quarantinedTo });
+        continue;
+      }
+      const live = liveNote ? await liveNote.get(abs).catch(() => null) : null;
+      if (live != null) await liveNote.set(abs, before.toString("utf8").replace(/\r\n?/g, "\n"));
+      else await atomicWrite(abs, before);
+      const newHash = await putBlob(vaultRoot, before);
+      await j.append(vaultRoot, { ...base, created: current == null, after_sha1: sha1(before), new_hash: newHash });
+      result.restored.push({ path: rel });
+    } catch (error) {
+      noteFailure(error, "undo");
+      result.skipped.push({ path: rel, reason: "error", message: String(error?.message || error) });
+    }
+  }
+  result.ok = result.conflicts.length === 0 && !result.skipped.some((s) => s.reason === "error" || s.reason === "no_before_image");
+  return result;
+}
+
+/** Every journal entry for one note (any device), oldest first. */
+async function historyFor(vaultRoot, relPath) {
+  const rel = toPosix(relPath || "").replace(/^\/+/, "");
+  if (!vaultRoot || !rel) return [];
+  return (await readMerged(vaultRoot, { path: rel, limit: 0, order: "asc" })).entries;
+}
+
+/**
+ * The newest batch an AI made (actor not human) that hasn't been undone, or null.
+ * @returns {Promise<null|{ batchId: string, ts: string, actor: any, device: string, paths: string[], entries: object[] }>}
+ */
+async function lastAiBatch(vaultRoot) {
+  if (!vaultRoot) return null;
+  const { entries } = await readMerged(vaultRoot, { limit: 0, order: "desc" });
+  const undone = new Set();
+  for (const e of entries) {
+    if (e.undo_of) undone.add(e.undo_of);
+    if (e.op === "undo" && e.batch_id) undone.add(e.batch_id);
+  }
+  const hit = entries.find((e) => e.kind === "note" && e.batch_id && e.actor && !isHumanActor(e.actor) && !isUndoEntry(e) && !undone.has(e.batch_id));
+  if (!hit) return null;
+  const batch = entries.filter((e) => e.batch_id === hit.batch_id && e.kind === "note" && !isUndoEntry(e)).reverse();
+  return { batchId: hit.batch_id, ts: hit.ts, actor: hit.actor, device: hit.device || "", paths: [...new Set(batch.map((e) => e.path))], entries: batch };
+}
+
+module.exports = { undoBatch, batchEntries, historyFor, lastAiBatch, isHumanActor, QUARANTINE_DIR };

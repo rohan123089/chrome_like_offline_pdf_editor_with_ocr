@@ -70,8 +70,10 @@ async function uniquePath(dir, base, ext) {
   throw new Error("Couldn't find a free file name for the transcript.");
 }
 
-/** id -> { path, pdfPath } for transcripts created this session. */
+/** id -> { path, pdfPath, journaledAt? } for transcripts created this session. */
 const sessions = new Map();
+/** Streaming appends are journaled at most this often per session. */
+const APPEND_JOURNAL_MS = 60 * 1000;
 /** id -> { file } for audio being recorded. */
 const recordings = new Map();
 
@@ -138,8 +140,24 @@ async function appendTranscript({ id, text } = {}) {
   const st = await fs.promises.stat(s.path).catch(() => null);
   if (!st) throw new Error("The transcript file was moved or deleted.");
   if (st.size + Buffer.byteLength(text, "utf8") > TRANSCRIPT_MAX_BYTES) throw new Error("The transcript is over 2 MB.");
+  // Coalesced: first append of a session, then at most once a minute.
+  const now = Date.now();
+  const willJournal = !s.journaledAt || now - s.journaledAt >= APPEND_JOURNAL_MS;
+  // Only journaled appends pay for the extra reads. Their "before" is the file as it was just before
+  // this append, so undo rolls back that minute's last append window, not the whole recording
+  // (appends made between journal lines are lumped into the next journaled one's baseline).
+  const beforeText = willJournal ? await fs.promises.readFile(s.path, "utf8").catch(() => "") : null;
   markSelfWrite(s.path);
   await fs.promises.appendFile(s.path, text, "utf8");
+  if (willJournal) {
+    s.journaledAt = now;
+    try {
+      const afterText = await fs.promises.readFile(s.path, "utf8");
+      await journalVaultWrite({ absPath: s.path, before: beforeText, after: afterText, created: false, client: "recorder", tool: "recorder", op: "append" });
+    } catch {
+      // History only; never fail the append.
+    }
+  }
   return { ok: true };
 }
 
@@ -180,6 +198,15 @@ async function writeTranscript({ id, text } = {}) {
 async function discardTranscript({ id } = {}) {
   const s = sessionFor(id);
   sessions.delete(String(id));
+  // Keep the discarded text in the journal so it can be recovered.
+  const before = await fs.promises.readFile(s.path, "utf8").catch(() => null);
+  if (before != null) {
+    try {
+      await journalVaultWrite({ absPath: s.path, before, after: "", created: false, client: "recorder", tool: "recorder", op: "discard" });
+    } catch {
+      // History only.
+    }
+  }
   markSelfWrite(s.path);
   await fs.promises.unlink(s.path).catch(() => {});
   return { ok: true };
@@ -435,6 +462,14 @@ async function recoverPcm({ id } = {}) {
   const transcriptId = crypto.randomUUID();
   sessions.set(transcriptId, { path: file, pdfPath: side.pdfPath || "" });
   pcmRecordings.set(validId(id), paths);
+  // Metadata only: the transcript was re-bound, its text is not part of this entry.
+  if (await fs.promises.stat(file).then((st) => st.isFile(), () => false)) {
+    try {
+      await journalVaultWrite({ absPath: file, before: null, after: "", created: false, client: "recorder", tool: "recorder", op: "recover" });
+    } catch {
+      // History only.
+    }
+  }
   return { ok: true, transcriptId, path: file, name: path.basename(file), text, sidecar: side };
 }
 

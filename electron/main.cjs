@@ -662,6 +662,17 @@ const aiAccess = registerAiAccess({
 
 registerAgentHost({ getHost: () => aiAccess.host });
 
+// S2 journal: history, changes feed, durable batch undo (vaults from Home pinned + AI Access folders).
+require("./journalHost.cjs").registerJournalIpc(ipcMain, {
+  getVaultRoots: () => {
+    const s = aiAccess.host?.settings || {};
+    return [...(s.homeRoots || []), ...(s.extraRoots || [])];
+  },
+  getLiveNote: () => aiAccess.liveNote,
+  getApprovalPolicy: () => aiAccess.getApprovalPolicy(),
+  setApprovalPolicy: (p) => aiAccess.setApprovalPolicy(p),
+});
+
 function startAiAccess() {
   try {
     aiAccess.start();

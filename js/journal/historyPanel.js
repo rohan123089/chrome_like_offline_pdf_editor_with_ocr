@@ -1,0 +1,436 @@
+import { approvalKindLabel, approvalTs, entryTs, filterBatches, findCollisions, groupBatches, normalizeActor, pathHistory, pendingCount, readLastSeen, sortApprovals, writeLastSeen } from "./journalModel.js";
+
+/**
+ * History + Changes panel (J3). Framework-free; no DOM access at import time.
+ * api = window.electronAPI?.journal  { changes, history, undoBatch, blob, health, lastAiBatch }
+ */
+
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2), v);
+    else if (k === "value") el.value = v;
+    else el.setAttribute(k, v === true ? "" : String(v));
+  }
+  for (const c of children.flat()) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+
+function ago(ts) {
+  if (!ts) return "";
+  const min = Math.round((Date.now() - ts) / 60000);
+  if (min < 1) return "just now";
+  if (min < 60) return `${min} min ago`;
+  const hours = Math.round(min / 60);
+  if (hours < 48) return `${hours} h ago`;
+  return new Date(ts).toLocaleDateString();
+}
+
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const HASHY = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/i;
+
+export function createHistoryPanel({ api, getOpenPath = () => "", onOpenPath = () => {}, storage } = {}) {
+  let store = storage;
+  if (store === undefined) {
+    try { store = globalThis.localStorage; } catch { store = null; }
+  }
+  const state = {
+    tab: "note", entries: [], truncated: false, health: null, status: "", conflict: null,
+    approvals: [], pending: 0, showResolved: false, policy: "", apprBusy: "", filter: "all", client: "", taskId: "", text: "", lastSeen: readLastSeen(store), notePath: "", busy: false, expanded: new Set(),
+  };
+  const el = h("div", { class: "kula-journal" });
+  let destroyed = false;
+
+  const setStatus = (msg) => { state.status = msg; render(); };
+
+  async function load() {
+    if (!api) return;
+    try {
+      state.health = (await api.health?.()) || null;
+    } catch { state.health = null; }
+    try {
+      if (state.tab === "approvals") {
+        await loadApprovals();
+      } else if (state.tab === "note") {
+        state.notePath = state.pathOverride || getOpenPath() || "";
+        const r = state.notePath ? await api.history({ path: state.notePath }) : { entries: [] };
+        state.entries = r?.entries || [];
+        // history() answers with the vault-relative path the entries use; match rows on that.
+        state.noteRel = r?.path && r.path !== state.notePath ? r.path : state.notePath;
+      } else {
+        const r = await api.changes({ limit: 500 });
+        state.entries = r?.entries || [];
+        state.truncated = Boolean(r?.truncated);
+      }
+      state.error = "";
+    } catch (err) {
+      state.error = err?.message || "Could not read history";
+      state.entries = [];
+    }
+    if (!destroyed) render();
+  }
+
+  async function loadApprovals() {
+    if (!api?.approvals) { state.approvals = []; return; }
+    const r = await api.approvals({ state: state.showResolved ? "all" : "pending" });
+    state.approvals = Array.isArray(r?.items) ? r.items : [];
+    state.pending = pendingCount(state.approvals);
+    if (api.getPolicy && !state.policy) {
+      try { state.policy = (await api.getPolicy()) || ""; } catch { state.policy = ""; }
+    }
+  }
+
+  async function refreshPendingCount() {
+    if (!api?.approvals) return;
+    try {
+      const r = await api.approvals({ state: "pending" });
+      state.pending = pendingCount(r?.items);
+      if (!destroyed) render();
+    } catch { /* badge is best-effort */ }
+  }
+
+  async function resolveItem(item, decision) {
+    if (state.apprBusy || !api.resolveApproval) return;
+    state.apprBusy = item.id;
+    state.status = decision === "approved" ? "Approving…" : "Rejecting…";
+    render();
+    try {
+      const r = await api.resolveApproval({ id: item.id, vaultRoot: item.vaultRoot, state: decision });
+      if (r?.conflicts?.length) {
+        state.status = "This note changed since the AI proposed it — nothing was applied. Reject it and ask the AI to redo it.";
+      } else if (r?.ok === false) {
+        state.status = r?.error ? `Could not ${decision === "approved" ? "approve" : "reject"}: ${r.error}` : "Could not resolve that item.";
+      } else if (decision === "approved") {
+        state.status = `Approved — applied ${plural(r?.applied?.length || 0, "file")}.`;
+      } else {
+        state.status = "Rejected — nothing was changed.";
+      }
+    } catch (err) {
+      state.status = `Failed: ${err?.message || err}`;
+    }
+    state.apprBusy = "";
+    await load();
+  }
+
+  async function changePolicy(p) {
+    if (!api?.setPolicy || p === state.policy) return;
+    const prev = state.policy;
+    state.policy = p;
+    render();
+    try {
+      await api.setPolicy(p);
+      state.status = p === "edits" ? "Now asking for every AI edit to an existing note." : "Now asking only for risky changes.";
+    } catch (err) { state.policy = prev; state.status = `Could not change setting: ${err?.message || err}`; }
+    render();
+  }
+
+  async function undo(batchId, resolve) {
+    if (state.busy) return;
+    state.busy = true;
+    state.status = "Restoring…";
+    render();
+    try {
+      const r = await api.undoBatch(resolve ? { batchId, resolve } : { batchId });
+      if (r?.conflicts?.length && !resolve) {
+        state.conflict = { batchId, conflicts: await resolveConflictText(r.conflicts) };
+        state.status = "";
+      } else if (r?.ok === false && !r?.restored?.length) {
+        state.status = "Nothing was restored.";
+      } else {
+        state.conflict = null;
+        const n = r?.restored?.length || 0;
+        const skipped = r?.skipped?.length ? `, ${r.skipped.length} skipped` : "";
+        state.status = `Restored ${plural(n, "file")}${skipped}`;
+      }
+    } catch (err) {
+      state.status = `Undo failed: ${err?.message || err}`;
+    }
+    state.busy = false;
+    await load();
+  }
+
+  async function resolveConflictText(conflicts) {
+    const out = [];
+    for (const c of conflicts) {
+      const row = { path: c.path };
+      for (const k of ["current", "before"]) {
+        let v = c[k];
+        if (typeof v === "string" && HASHY.test(v) && api.blob) {
+          try { v = await api.blob({ hash: v }); } catch { v = null; }
+        }
+        row[k] = v == null ? "(not available)" : String(v);
+      }
+      out.push(row);
+    }
+    return out;
+  }
+
+  async function undoLastAi() {
+    try {
+      const r = await api.lastAiBatch();
+      const id = r?.batchId || r?.batch_id || r?.id;
+      if (!id) return setStatus("No AI changes to undo.");
+      await undo(id);
+    } catch (err) {
+      setStatus(`Undo failed: ${err?.message || err}`);
+    }
+  }
+
+  function markSeen() {
+    const newest = state.entries.reduce((m, e) => Math.max(m, entryTs(e)), 0);
+    if (newest) writeLastSeen(store, newest);
+  }
+
+  /* ---------- rendering ---------- */
+  function actorChip(actor) {
+    return h("span", { class: `kj-chip kj-${actor.kind}` }, actor.label);
+  }
+
+  function renderNote() {
+    if (!state.notePath) return h("p", { class: "kj-empty" }, "Open a note to see its history.");
+    const rows = pathHistory(state.entries, state.noteRel || state.notePath).reverse();
+    if (!rows.length) return h("p", { class: "kj-empty" }, "No recorded changes for this note yet.");
+    return h("ul", { class: "kj-list" }, rows.map((r) => {
+      const open = state.expanded.has(r.id);
+      return h("li", { class: "kj-row" },
+        h("button", {
+          type: "button", class: "kj-rowhead", "aria-expanded": r.diff ? String(open) : null, disabled: !r.diff,
+          onclick: () => { open ? state.expanded.delete(r.id) : state.expanded.add(r.id); render(); },
+        }, actorChip(r.actor), h("span", { class: "kj-op" }, r.op || "change"), h("span", { class: "kj-reason" }, r.reason), h("time", { class: "kj-time", title: new Date(r.ts).toLocaleString() }, ago(r.ts))),
+        open && r.diff ? h("pre", { class: "kj-diff" }, r.diff) : null);
+    }));
+  }
+
+  function renderChanges() {
+    const all = groupBatches(state.entries);
+    const clients = [...new Set(all.filter((b) => b.actor.kind !== "human").map((b) => b.client).filter(Boolean))];
+    const opts = { text: state.text };
+    if (state.filter === "ai") opts.actorKind = "ai";
+    if (state.filter === "client") opts.client = state.client;
+    if (state.filter === "task") opts.taskId = state.taskId.trim();
+    const batches = filterBatches(all, opts);
+    const collisions = findCollisions(state.entries);
+    const frag = h("div", { class: "kj-changes" });
+
+    if (collisions.length) {
+      frag.append(h("div", { class: "kj-banner kj-warn", role: "status" },
+        h("strong", {}, "Possible edit collision. "),
+        collisions.slice(0, 3).map((c) => h("span", { class: "kj-coll" }, `${c.path} was changed by ${c.actors.join(" and ")} within an hour. `)),
+        collisions.length > 3 ? `+${collisions.length - 3} more` : null));
+    }
+
+    const filters = h("div", { class: "kj-filters", role: "group", "aria-label": "Filter changes" });
+    for (const [id, label] of [["all", "All"], ["ai", "AI only"], ["client", "By client"], ["task", "By task"]]) {
+      filters.append(h("button", { type: "button", class: "kj-pill", "aria-pressed": String(state.filter === id), onclick: () => { state.filter = id; if (id === "client" && !state.client) state.client = clients[0] || ""; render(); } }, label));
+    }
+    frag.append(filters);
+    if (state.filter === "client") {
+      frag.append(h("select", { class: "kj-input", "aria-label": "Client", onchange: (e) => { state.client = e.target.value; render(); } },
+        clients.map((c) => h("option", { value: c, selected: c === state.client ? "" : null }, c))));
+    }
+    if (state.filter === "task") {
+      frag.append(h("input", { class: "kj-input", type: "text", placeholder: "Task id", "aria-label": "Task id", value: state.taskId, oninput: (e) => { state.taskId = e.target.value; scheduleRender(e.target); } }));
+    }
+    frag.append(h("input", { class: "kj-input", type: "search", placeholder: "Search changes", "aria-label": "Search changes", value: state.text, oninput: (e) => { state.text = e.target.value; scheduleRender(e.target); } }));
+
+    if (!batches.length) {
+      frag.append(h("p", { class: "kj-empty" }, state.entries.length ? "No changes match these filters." : "No changes recorded yet."));
+      return frag;
+    }
+    const list = h("ul", { class: "kj-list" });
+    let dividerDone = !state.lastSeen;
+    batches.forEach((b, i) => {
+      if (!dividerDone && b.ts <= state.lastSeen) {
+        dividerDone = true;
+        if (i > 0) list.append(h("li", { class: "kj-divider", role: "separator" }, h("span", {}, "Last looked here")));
+      }
+      list.append(h("li", { class: `kj-row${b.ts > state.lastSeen && state.lastSeen ? " kj-new" : ""}` },
+        h("div", { class: "kj-rowhead kj-static" },
+          actorChip(b.actor),
+          h("span", { class: "kj-op" }, plural(b.paths.length, "file")),
+          b.ts > state.lastSeen && state.lastSeen ? h("span", { class: "kj-newtag" }, "new") : null,
+          b.undone ? h("span", { class: "kj-undone" }, "undone") : null,
+          h("time", { class: "kj-time", title: new Date(b.ts).toLocaleString() }, ago(b.ts)),
+          b.undoable ? h("button", { type: "button", class: "kj-btn", disabled: state.busy, onclick: () => undo(b.batchId) }, "Undo") : null),
+        h("div", { class: "kj-paths" }, b.paths.slice(0, 6).map((p) => h("button", { type: "button", class: "kj-path", onclick: () => onOpenPath(p) }, p)), b.paths.length > 6 ? h("span", { class: "kj-more" }, `+${b.paths.length - 6} more`) : null),
+        b.taskId ? h("div", { class: "kj-meta" }, `Task ${b.taskId}`) : null));
+    });
+    frag.append(list);
+    if (state.truncated) frag.append(h("p", { class: "kj-meta" }, "Showing the most recent changes only."));
+    return frag;
+  }
+
+  function renderApprovals() {
+    const wrap = h("div", { class: "kj-approvals" });
+    const items = sortApprovals(state.approvals);
+    if (!items.length) {
+      wrap.append(h("p", { class: "kj-empty" }, "Nothing waiting. AI note edits apply right away — you can undo any of them in Changes. Only rule changes, renames and moves wait here."));
+    } else {
+      wrap.append(h("ul", { class: "kj-list" }, items.map((it) => {
+        const open = state.expanded.has(it.id);
+        const pending = (it.state || "pending") === "pending";
+        const ts = approvalTs(it);
+        const diffs = Array.isArray(it.diffs) ? it.diffs : [];
+        const paths = Array.isArray(it.paths) ? it.paths : [];
+        const hasMore = diffs.length > 0 || Boolean(it.body);
+        return h("li", { class: `kj-row kj-appr${pending ? "" : " kj-resolved"}` },
+          h("div", { class: "kj-rowhead kj-static" },
+            h("span", { class: "kj-kind" }, approvalKindLabel(it)),
+            actorChip(normalizeActor(it.actor)),
+            pending ? null : h("span", { class: "kj-undone" }, it.state),
+            ts ? h("time", { class: "kj-time", title: new Date(ts).toLocaleString() }, ago(ts)) : null),
+          it.title ? h("div", { class: "kj-what" }, it.title) : null,
+          it.reason ? h("div", { class: "kj-meta" }, `Why: ${it.reason}`) : null,
+          paths.length ? h("div", { class: "kj-paths" }, paths.slice(0, 6).map((p) => h("button", { type: "button", class: "kj-path", onclick: () => onOpenPath(p) }, p)), paths.length > 6 ? h("span", { class: "kj-more" }, `+${paths.length - 6} more`) : null) : null,
+          hasMore ? h("button", { type: "button", class: "kj-link", "aria-expanded": String(open), onclick: () => { open ? state.expanded.delete(it.id) : state.expanded.add(it.id); render(); } }, open ? "Hide details" : (it.kind === "rule" ? "Show rule" : "Show changes")) : null,
+          open && it.body ? h("pre", { class: "kj-diff" }, it.body) : null,
+          open ? diffs.map((d) => h("div", {}, h("div", { class: "kj-cpath" }, d.path), h("pre", { class: "kj-diff" }, d.diff || ""))) : null,
+          pending && api.resolveApproval ? h("div", { class: "kj-actions" },
+            h("button", { type: "button", class: "kj-btn kj-danger", disabled: Boolean(state.apprBusy), onclick: () => resolveItem(it, "rejected") }, "Reject"),
+            h("button", { type: "button", class: "kj-btn kj-primary", disabled: Boolean(state.apprBusy), onclick: () => resolveItem(it, "approved") }, "Approve")) : null);
+      })));
+    }
+    wrap.append(h("label", { class: "kj-toggle" },
+      h("input", { type: "checkbox", checked: state.showResolved ? "" : null, "aria-label": "Show resolved", onchange: (e) => { state.showResolved = e.target.checked; load(); } }),
+      " Show resolved"));
+    if (api.getPolicy && api.setPolicy && state.policy) {
+      const group = h("div", { class: "kj-policy", role: "radiogroup", "aria-label": "Ask me for" }, h("span", { class: "kj-plabel" }, "Ask me for"));
+      for (const [val, label] of [["risky", "Risky changes only (recommended)"], ["edits", "Every AI edit to an existing note"]]) {
+        group.append(h("label", { class: "kj-radio" },
+          h("input", { type: "radio", name: "kj-policy", value: val, checked: state.policy === val ? "" : null, onchange: () => changePolicy(val) }),
+          ` ${label}`));
+      }
+      wrap.append(group);
+    }
+    return wrap;
+  }
+
+  function renderConflict() {
+    const c = state.conflict;
+    return h("section", { class: "kj-conflict", "aria-label": "Undo conflict" },
+      h("p", { class: "kj-banner kj-warn" }, `${plural(c.conflicts.length, "file")} changed since this batch. Restoring will overwrite the newer edits.`),
+      c.conflicts.map((x) => h("div", { class: "kj-cfile" },
+        h("div", { class: "kj-cpath" }, x.path),
+        h("div", { class: "kj-panes" },
+          h("div", {}, h("div", { class: "kj-plabel" }, "Current"), h("pre", { class: "kj-pane" }, x.current)),
+          h("div", {}, h("div", { class: "kj-plabel" }, "Before the change"), h("pre", { class: "kj-pane" }, x.before))))),
+      h("div", { class: "kj-actions" },
+        h("button", { type: "button", class: "kj-btn", onclick: () => { state.conflict = null; state.status = "Kept current versions."; render(); } }, "Keep current"),
+        h("button", { type: "button", class: "kj-btn kj-danger", disabled: state.busy, onclick: () => undo(c.batchId, "restore") }, "Restore anyway")));
+  }
+
+  let timer = 0;
+  function scheduleRender(focusEl) {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      const pos = focusEl?.selectionStart;
+      const label = focusEl?.getAttribute("aria-label");
+      render();
+      const again = label && el.querySelector(`[aria-label="${label}"]`);
+      if (again) { again.focus(); try { again.setSelectionRange(pos, pos); } catch { /* ignore */ } }
+    }, 150);
+  }
+
+  function setTab(tab) {
+    if (state.tab === tab) return;
+    if (state.tab === "changes") markSeen();
+    state.tab = tab; state.pathOverride = ""; state.status = "";
+    state.conflict = null;
+    load();
+  }
+
+  function render() {
+    if (destroyed) return;
+    const active = document.activeElement;
+    const keepFocus = active && el.contains(active) ? active.getAttribute("aria-label") || active.textContent : null;
+    el.replaceChildren();
+    if (!api) {
+      el.append(h("p", { class: "kj-empty" }, "History is available in the desktop app. Nothing to show in the browser."));
+      return;
+    }
+    const top = h("div", { class: "kj-top" },
+      h("button", { type: "button", class: "kj-btn", disabled: state.busy, onclick: undoLastAi }, "Undo last AI batch"));
+    el.append(top);
+    const failures = Number(state.health?.failures) || 0;
+    if (failures > 0) {
+      el.append(h("div", { class: "kj-banner kj-warn", role: "status" }, `${plural(failures, "history write")} failed${state.health?.lastError ? ` - latest: ${state.health.lastError}` : ""}`));
+    }
+    if (state.status) el.append(h("div", { class: "kj-status", role: "status", "aria-live": "polite" }, state.status));
+    const tabs = h("div", { class: "kj-tabs", role: "tablist" });
+    const tabList = [["note", "This note"], ["changes", "Changes"]];
+    if (api.approvals) tabList.push(["approvals", "Approvals"]);
+    for (const [id, label] of tabList) {
+      tabs.append(h("button", {
+        type: "button", role: "tab", id: `kj-tab-${id}`, "aria-selected": String(state.tab === id), "aria-controls": "kj-body", tabindex: state.tab === id ? "0" : "-1", class: "kj-tab",
+        onclick: () => setTab(id),
+        onkeydown: (e) => {
+          if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+          e.preventDefault();
+          const i = tabList.findIndex((t) => t[0] === id);
+          const next = tabList[(i + (e.key === "ArrowRight" ? 1 : tabList.length - 1)) % tabList.length][0];
+          setTab(next);
+          setTimeout(() => el.querySelector(`#kj-tab-${next}`)?.focus(), 0);
+        },
+      }, label, id === "approvals" && state.pending > 0 ? h("span", { class: "kj-badge", "aria-label": `${state.pending} pending` }, String(state.pending)) : null));
+    }
+    el.append(tabs);
+    const body = h("div", { id: "kj-body", class: "kj-body", role: "tabpanel", "aria-labelledby": `kj-tab-${state.tab}` });
+    if (state.error) body.append(h("p", { class: "kj-empty" }, state.error));
+    else if (state.conflict) body.append(renderConflict());
+    else body.append(state.tab === "note" ? renderNote() : state.tab === "approvals" ? renderApprovals() : renderChanges());
+    el.append(body);
+    if (keepFocus) {
+      const target = [...el.querySelectorAll("button,input,select")].find((n) => (n.getAttribute("aria-label") || n.textContent) === keepFocus);
+      if (target && target !== document.activeElement && !(target instanceof HTMLInputElement)) target.focus();
+    }
+  }
+
+  render();
+  load().then(() => { if (state.tab !== "approvals") refreshPendingCount(); });
+
+  return {
+    el,
+    refresh: load,
+    showHistory(path) { state.tab = "note"; state.conflict = null; if (path) state.pathOverride = path; return load(); },
+    showApprovals() { state.tab = "approvals"; state.conflict = null; return load(); },
+    showChanges() { state.tab = "changes"; state.conflict = null; return load(); },
+    destroy() { destroyed = true; clearTimeout(timer); if (state.tab === "changes") markSeen(); el.remove(); },
+  };
+}
+
+export function openHistoryOverlay(opts = {}) {
+  const prevFocus = document.activeElement;
+  const panel = createHistoryPanel(opts);
+  const overlay = h("div", { class: "kula-journal-overlay" });
+  const drawer = h("div", { class: "kula-journal-drawer", role: "dialog", "aria-modal": "true", "aria-label": "History" });
+  const close = () => {
+    document.removeEventListener("keydown", onKey, true);
+    panel.destroy();
+    overlay.remove();
+    try { prevFocus?.focus?.(); } catch { /* ignore */ }
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); return; }
+    if (e.key !== "Tab") return;
+    const f = [...drawer.querySelectorAll("button:not([disabled]),input,select,[tabindex='0']")];
+    if (!f.length) return;
+    const first = f[0], last = f[f.length - 1];
+    if (!drawer.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+    else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  };
+  drawer.append(
+    h("div", { class: "kj-head" }, h("h2", { class: "kj-title" }, "History"), h("button", { type: "button", class: "kj-btn", "aria-label": "Close history", onclick: close }, "Close")),
+    panel.el);
+  overlay.append(drawer);
+  overlay.addEventListener("mousedown", (e) => { if (e.target === overlay) close(); });
+  document.addEventListener("keydown", onKey, true);
+  document.body.append(overlay);
+  drawer.querySelector("button")?.focus();
+  return { panel, close };
+}

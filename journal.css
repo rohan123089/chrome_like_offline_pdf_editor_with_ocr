@@ -1,0 +1,70 @@
+/* History / Changes panel (J3). Scoped; tokens only, dark mode follows body.dark token overrides. */
+.kula-journal{display:flex;flex-direction:column;gap:var(--s-3);padding:var(--s-4);font-family:var(--font-ui);color:var(--ink);font-size:13px;min-width:0}
+.kula-journal .kj-top{display:flex;gap:var(--s-2);align-items:center}
+.kula-journal .kj-empty{color:var(--muted);margin:var(--s-4) 0;line-height:1.5}
+.kula-journal .kj-status{color:var(--muted);font-size:12px}
+.kula-journal .kj-btn{font:inherit;font-weight:600;padding:var(--s-1) var(--s-3);border:1px solid var(--line-strong);border-radius:var(--r-md);background:var(--panel);color:var(--ink);cursor:pointer;transition:background var(--dur-fast) var(--ease-out)}
+.kula-journal .kj-btn:hover:not(:disabled){background:var(--surface)}
+.kula-journal .kj-btn:disabled{opacity:.5;cursor:default}
+.kula-journal .kj-btn.kj-danger{border-color:var(--danger);color:var(--danger)}
+.kula-journal button:focus-visible,.kula-journal input:focus-visible,.kula-journal select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.kula-journal .kj-banner{padding:var(--s-2) var(--s-3);border-radius:var(--r-md);border:1px solid var(--line);background:var(--surface);line-height:1.45;margin:0}
+.kula-journal .kj-banner.kj-warn{border-color:var(--warn);background:color-mix(in srgb,var(--warn) 12%,var(--panel))}
+.kula-journal .kj-tabs{display:flex;gap:var(--s-4);border-bottom:1px solid var(--line)}
+.kula-journal .kj-tab{font:inherit;font-weight:600;background:none;border:0;border-bottom:2px solid transparent;padding:var(--s-2) 0;color:var(--muted);cursor:pointer}
+.kula-journal .kj-tab[aria-selected="true"]{color:var(--ink);border-bottom-color:var(--accent)}
+.kula-journal .kj-filters{display:flex;flex-wrap:wrap;gap:var(--s-2)}
+.kula-journal .kj-pill{font:inherit;padding:2px var(--s-3);border-radius:var(--r-pill);border:1px solid var(--line-strong);background:none;color:var(--muted);cursor:pointer}
+.kula-journal .kj-pill[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.kula-journal .kj-input{font:inherit;padding:var(--s-1) var(--s-2);border:1px solid var(--line-strong);border-radius:var(--r-md);background:var(--panel);color:var(--ink);width:100%;box-sizing:border-box}
+.kula-journal .kj-changes{display:flex;flex-direction:column;gap:var(--s-2)}
+.kula-journal .kj-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+.kula-journal .kj-row{border-bottom:1px solid var(--line);padding:var(--s-2) 0}
+.kula-journal .kj-row.kj-new{background:color-mix(in srgb,var(--accent) 7%,transparent)}
+.kula-journal .kj-rowhead{display:flex;align-items:center;gap:var(--s-2);width:100%;font:inherit;color:inherit;background:none;border:0;padding:0;text-align:left;cursor:pointer;min-width:0}
+.kula-journal .kj-rowhead:disabled,.kula-journal .kj-rowhead.kj-static{cursor:default}
+.kula-journal .kj-chip{padding:1px var(--s-2);border-radius:var(--r-pill);font-size:11px;font-weight:700;background:var(--surface);border:1px solid var(--line);white-space:nowrap}
+.kula-journal .kj-chip.kj-ai{background:color-mix(in srgb,var(--accent) 16%,var(--panel));border-color:var(--accent)}
+.kula-journal .kj-op{font-weight:600}
+.kula-journal .kj-reason{color:var(--muted);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kula-journal .kj-time{color:var(--faint);font-size:11px;margin-left:auto;white-space:nowrap}
+.kula-journal .kj-newtag{font-weight:800;font-size:11px;text-transform:uppercase;color:var(--accent)}
+.kula-journal .kj-undone{font-size:11px;color:var(--muted);font-style:italic}
+.kula-journal .kj-divider{display:flex;align-items:center;gap:var(--s-2);font-weight:800;font-size:11px;text-transform:uppercase;color:var(--accent);padding:var(--s-2) 0}
+.kula-journal .kj-divider::before,.kula-journal .kj-divider::after{content:"";flex:1;height:1px;background:var(--accent)}
+.kula-journal .kj-paths{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-2);margin-top:var(--s-1)}
+.kula-journal .kj-path{font:inherit;font-size:12px;background:none;border:0;padding:0;color:var(--accent);cursor:pointer;text-decoration:underline;text-underline-offset:2px;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.kula-journal .kj-meta,.kula-journal .kj-more{color:var(--muted);font-size:12px;margin:var(--s-1) 0 0}
+.kula-journal .kj-diff,.kula-journal .kj-pane{font-family:var(--font-mono);font-size:12px;white-space:pre-wrap;word-break:break-word;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-md);padding:var(--s-2);margin:var(--s-2) 0 0;max-height:260px;overflow:auto}
+.kula-journal .kj-conflict{display:flex;flex-direction:column;gap:var(--s-3)}
+.kula-journal .kj-cpath{font-weight:700;word-break:break-all}
+.kula-journal .kj-panes{display:grid;grid-template-columns:1fr 1fr;gap:var(--s-2)}
+.kula-journal .kj-panes>div{min-width:0}
+.kula-journal .kj-plabel{font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase}
+.kula-journal .kj-actions{display:flex;gap:var(--s-2);justify-content:flex-end}
+
+/* Approvals tab */
+.kula-journal .kj-badge{display:inline-block;margin-left:var(--s-2);min-width:18px;padding:0 var(--s-1);border-radius:var(--r-pill);background:var(--accent);color:var(--accent-ink);font-size:11px;font-weight:800;line-height:18px;text-align:center}
+.kula-journal .kj-kind{font-weight:700}
+.kula-journal .kj-what{margin-top:var(--s-1);font-weight:600;word-break:break-word}
+.kula-journal .kj-appr{display:flex;flex-direction:column;gap:var(--s-1)}
+.kula-journal .kj-appr.kj-resolved{opacity:.7}
+.kula-journal .kj-appr .kj-actions{margin-top:var(--s-2)}
+.kula-journal .kj-link{font:inherit;font-size:12px;align-self:flex-start;background:none;border:0;padding:0;color:var(--accent);cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+.kula-journal .kj-btn.kj-primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.kula-journal .kj-btn.kj-primary:hover:not(:disabled){background:var(--accent);filter:brightness(1.08)}
+.kula-journal .kj-approvals{display:flex;flex-direction:column;gap:var(--s-3)}
+.kula-journal .kj-toggle,.kula-journal .kj-radio{display:flex;align-items:center;gap:var(--s-2);color:var(--muted);font-size:12px;cursor:pointer}
+.kula-journal .kj-policy{display:flex;flex-direction:column;gap:var(--s-1);margin-top:var(--s-3);padding-top:var(--s-3);border-top:1px solid var(--line)}
+.kula-journal .kj-radio{color:var(--ink);font-size:13px}
+
+.kula-journal-overlay{position:fixed;inset:0;z-index:9000;background:color-mix(in srgb,var(--color-text) 35%,transparent);display:flex;justify-content:flex-end}
+.kula-journal-drawer{width:min(520px,100vw);height:100%;overflow:auto;background:var(--bg);color:var(--ink);box-shadow:var(--shadow-lg);animation:kj-in var(--dur-base) var(--ease-out)}
+.kula-journal-drawer .kj-head{display:flex;align-items:center;justify-content:space-between;padding:var(--s-4) var(--s-4) 0}
+.kula-journal-drawer .kj-title{margin:0;font-family:var(--font-heading);font-size:20px;font-weight:400}
+.kula-journal-drawer .kj-btn{font:inherit;font-weight:600;padding:var(--s-1) var(--s-3);border:1px solid var(--line-strong);border-radius:var(--r-md);background:var(--panel);color:var(--ink);cursor:pointer}
+@keyframes kj-in{from{transform:translateX(24px);opacity:0}to{transform:none;opacity:1}}
+@media (prefers-reduced-motion:reduce){
+  .kula-journal *,.kula-journal-drawer{animation:none!important;transition:none!important}
+}
+.kula-journal-drawer button{font-family:var(--font-ui)}

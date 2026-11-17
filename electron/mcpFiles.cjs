@@ -19,7 +19,11 @@ const path = require("node:path");
 const { markSelfWrite } = require("./fileSave.cjs");
 const { findVaultRoot } = require("./studyFiles.cjs");
 const { resolveNoteLink } = require("./noteFiles.cjs");
-const { createJournal, newBatchId, unifiedDiff, sha1 } = require("./journal.cjs");
+const { createJournal, newBatchId, unifiedDiff, sha1, putBlob } = require("./journal.cjs");
+const journalUndo = require("./journalUndo.cjs");
+const approvalTiers = require("./approvalTiers.cjs");
+const approvalInbox = require("./approvalInbox.cjs");
+const approvalApply = require("./approvalApply.cjs");
 
 const NOTE_MAX_BYTES = 2 * 1024 * 1024;
 const FILE_MAX_BYTES = NOTE_MAX_BYTES;
@@ -486,6 +490,7 @@ function titleOf(text, file) {
  *   now?: () => number,
  *   device?: string,                         // journal folder name (default: this PC's name)
  *   journal?: ReturnType<typeof createJournal>,
+ *   getApprovalPolicy?: () => "risky"|"edits",  // which AI writes wait in the approvals inbox (default "risky")
  * }} deps
  */
 function createMcpFiles(deps) {
@@ -699,10 +704,15 @@ function createMcpFiles(deps) {
     // No vault (or the snapshot failed): fall back to the app's backup folder.
     const backup = disk && !version ? await backupCopy(abs) : null;
     backups.set(id, { target: abs, version: version?.file || null, backup, batchId, actor });
+    // What lands on disk (CRLF kept); a live note is saved by the app, so `next` is our best guess.
+    const written = live == null && disk?.crlf ? next.replace(/\n/g, "\r\n") : next;
+    // J2: content-addressed before/after images so the batch can be undone after a restart.
+    const baseHash = vault && before != null ? await putBlob(vault, before) : "";
+    const newHash = vault ? await putBlob(vault, written) : "";
     if (live != null) {
       await deps.liveNote.set(abs, next);
     } else {
-      await atomicWrite(abs, disk?.crlf ? next.replace(/\n/g, "\r\n") : next);
+      await atomicWrite(abs, written);
     }
     const st = await fs.promises.stat(abs).catch(() => null);
     await journal.append(vault, {
@@ -716,6 +726,9 @@ function createMcpFiles(deps) {
       version: version?.rel || "",
       before_sha1: before == null ? "" : sha1(before),
       after_sha1: sha1(next),
+      base_hash: baseHash,
+      new_hash: newHash,
+      approval: { state: "auto" },
     });
     return { path: abs, created: !disk, changed: true, backupId: id, batchId, version: version?.file || "", mtimeMs: st?.mtimeMs || 0, text: next };
   }
@@ -734,6 +747,64 @@ function createMcpFiles(deps) {
     };
   }
 
+  /** Classify one plan for the approval tiers (vault-relative path, create/append/edit). */
+  function classifyPlan(plan, rel, actor) {
+    const ops = plan.ops.filter(Boolean);
+    const op = plan.created ? "create" : ops.length && ops.every((o) => o === "md_append") ? "append" : "edit";
+    return approvalTiers.classifyWrite({ actor, op, path: rel, created: plan.created });
+  }
+
+  /**
+   * Approvals gate (non-dryRun writes). Under the policy (deps.getApprovalPolicy, default "risky":
+   * only Tier 3 waits; "edits": Tier 2 and 3) a batch that needs the user writes NOTHING: its
+   * proposed texts go to the vault's approvals inbox. Returns plan -> result, or null to apply now.
+   */
+  async function holdForApproval(todo, { actor, tool, batchId }) {
+    const policy = approvalTiers.normalizePolicy(deps.getApprovalPolicy?.());
+    const rows = [];
+    let worst = null;
+    for (const plan of todo) {
+      const vault = await vaultOf(plan.abs);
+      const rel = vault ? relIn(vault, plan.abs) : toPosix(plan.abs);
+      const c = classifyPlan(plan, rel, actor);
+      if (!worst || c.tier > worst.tier) worst = c;
+      rows.push({ plan, vault, rel, c });
+    }
+    if (!worst || !approvalTiers.needsApprovalUnder(worst.tier, policy)) return null;
+    const vaults = [...new Set(rows.map((r) => (r.vault ? keyOf(r.vault) : "")))];
+    if (vaults.includes("")) {
+      throw new McpFileError("This change needs the user's approval, but a note in it isn't inside a vault (no approvals inbox there), so nothing was written.", "not_allowed");
+    }
+    if (vaults.length > 1) {
+      throw new McpFileError("This change needs the user's approval and spans more than one vault. Split it into one batch per vault; nothing was written.", "not_allowed");
+    }
+    const vault = rows[0].vault;
+    const payloadPlans = [];
+    for (const r of rows) {
+      payloadPlans.push(await approvalApply.payloadPlan(vault, { rel: r.rel, base: r.plan.base, next: r.plan.next, created: r.plan.created, op: r.plan.ops.filter(Boolean).join("+") }));
+    }
+    const paths = rows.map((r) => r.rel);
+    const verb = rows.every((r) => r.plan.created) ? "create" : "change";
+    const title = paths.length === 1 ? `AI wants to ${verb} ${paths[0]}` : `AI wants to ${verb} ${paths.length} notes`;
+    const item = approvalInbox.addItem(vault, {
+      kind: "batch",
+      tier: worst.tier,
+      title,
+      paths,
+      batchId,
+      actor,
+      reason: worst.reason,
+      payload: { tool, policy, plans: payloadPlans },
+      now: now(),
+    });
+    const message = "Waiting for the user's approval in Kula (History & changes \u2192 Approvals). Nothing was written.";
+    const held = new Map();
+    for (const r of rows) {
+      held.set(r.plan, { path: r.plan.abs, created: r.plan.created, changed: false, pendingApproval: true, inboxId: item.id, batchId, tier: worst.tier, reason: worst.reason, backupId: "", mtimeMs: r.plan.disk?.mtimeMs || 0, message });
+    }
+    return held;
+  }
+
   /**
    * Apply (or, with dryRun, only preview) planned changes as one batch.
    * Apply: writes each note; if one fails, the ones already written are put back.
@@ -745,6 +816,10 @@ function createMcpFiles(deps) {
       if (!todo.length) return plans.map(unchangedResult).map((r) => ({ ...r, dryRun: true, batchId: "", diff: "" }));
       journal.putPending({ batchId, owner: conn?.id || "", actor, tool, plans: todo });
       return plans.map((p) => (planChanged(p) ? dryResult(p, batchId) : { ...unchangedResult(p), dryRun: true, batchId, diff: "" }));
+    }
+    if (todo.length) {
+      const held = await holdForApproval(todo, { actor, tool, batchId });
+      if (held) return plans.map((p) => held.get(p) || unchangedResult(p));
     }
     const done = new Map();
     try {
@@ -784,6 +859,8 @@ function createMcpFiles(deps) {
     }
     const results = await finishPlans(p.plans, conn, { actor: actor || p.actor, tool: p.tool, batchId: p.batchId });
     journal.dropPending(batchId);
+    const held = results.find((r) => r.pendingApproval);
+    if (held) return { batchId: p.batchId, tool: p.tool, changed: false, pendingApproval: true, inboxId: held.inboxId, tier: held.tier, reason: held.reason, message: held.message, notes: results, backupId: "" };
     return { batchId: p.batchId, tool: p.tool, changed: results.some((r) => r.changed), notes: results, backupId: groupBatch(p.batchId, results) };
   }
 
@@ -793,7 +870,7 @@ function createMcpFiles(deps) {
     if (!entry) throw new McpFileError("That change can't be undone any more.", "not_found");
     backups.delete(backupId);
     const vault = await vaultOf(entry.target);
-    const log = (fields) => journal.append(vault, { batch_id: entry.batchId || "", actor: entry.actor || "", kind: "note", tool: "undo", op: "undo", path: relIn(vault, entry.target), ...fields });
+    const log = (fields) => journal.append(vault, { batch_id: entry.batchId || "", undo_of: entry.batchId || "", actor: entry.actor || "", kind: "note", tool: "undo", op: "undo", path: relIn(vault, entry.target), ...fields });
     let data = null;
     if (entry.version) data = await journal.readVersion(entry.version).then((v) => Buffer.from(v.body, "utf8")).catch(() => null);
     if (!data && entry.backup) data = await fs.promises.readFile(entry.backup);
@@ -815,14 +892,58 @@ function createMcpFiles(deps) {
     return { path: entry.target, restored: false };
   }
 
-  /** Undo a change by its backup id, or every note of a batch by its batch id. */
-  async function undo(id) {
+  /**
+   * Undo a change by its backup id, or every note of a batch by its batch id.
+   * `resolve: "restore"` forces past changed-since conflicts (journal undo; liveNote honored).
+   */
+  async function undo(id, { resolve = "", actor = null } = {}) {
+    if (resolve === "restore") {
+      const durable = await undoFromJournal(id, { resolve, actor });
+      if (durable) {
+        batches.delete(id);
+        return durable;
+      }
+    }
     const group = batches.get(id);
-    if (!group) return undoOne(id);
+    if (!group) {
+      // Not in memory (e.g. the app restarted): undo the batch from the journal's blobs.
+      if (!backups.has(id)) {
+        const durable = await undoFromJournal(id);
+        if (durable) return durable;
+      }
+      return undoOne(id);
+    }
     batches.delete(id);
     const notes = [];
     for (const backupId of [...group].reverse()) notes.push(await undoOne(backupId));
     return { batchId: id, restored: notes.some((n) => n.restored), notes, path: notes[0]?.path || "" };
+  }
+
+  /**
+   * Undo a batch by its batch id from `.journal` (any device) — survives a restart.
+   * Returns null when no reachable vault journaled that batch.
+   */
+  async function undoFromJournal(batchId, { resolve = "", actor = null } = {}) {
+    if (!/^[0-9a-f]{6,64}$/i.test(String(batchId || ""))) return null;
+    const vaults = [];
+    for (const r of await globalRoots().catch(() => [])) {
+      const v = await vaultOf(path.join(r.path, "_"));
+      if (v && !vaults.some((x) => keyOf(x) === keyOf(v))) vaults.push(v);
+    }
+    for (const vault of vaults) {
+      const { entries } = await journalUndo.batchEntries(vault, batchId);
+      if (!entries.length) continue;
+      const res = await journalUndo.undoBatch(vault, batchId, { journal, liveNote: deps.liveNote || null, resolve: resolve === "restore" ? "restore" : "", ...(actor ? { actor } : {}) });
+      if (res.error === "already_undone") throw new McpFileError("That change was already undone.", "not_found");
+      for (const [bid, b] of backups) if (b.batchId === batchId) backups.delete(bid);
+      const abs = (rel) => path.join(vault, ...rel.split("/"));
+      const notes = [
+        ...res.restored.map((r) => ({ path: abs(r.path), restored: !r.quarantinedTo, ...(r.quarantinedTo ? { movedTo: abs(r.quarantinedTo) } : {}) })),
+        ...res.conflicts.map((c) => ({ path: abs(c.path), restored: false, conflict: true })),
+      ];
+      return { ...res, batchId, restored: notes.some((n) => n.restored), restoredPaths: res.restored, notes, path: notes[0]?.path || "", fromJournal: true };
+    }
+    return null;
   }
 
   /** Group a batch's notes under its batch id so one Undo covers all of them. */
@@ -1231,6 +1352,8 @@ function createMcpFiles(deps) {
     }
     const batchId = newBatchId();
     const notes = await finishPlans([...plans], conn, { dryRun, actor, tool, batchId });
+    const held = notes.find((n) => n.pendingApproval);
+    if (held) return { batchId, dryRun: false, changed: false, pendingApproval: true, inboxId: held.inboxId, tier: held.tier, reason: held.reason, message: held.message, notes, edits: summary, backupId: "" };
     return { batchId: dryRun && !notes.some((n) => n.changed) ? "" : batchId, dryRun, changed: notes.some((n) => n.changed), notes, edits: summary, backupId: dryRun ? "" : groupBatch(batchId, notes) };
   }
 
@@ -1778,6 +1901,10 @@ function createMcpFiles(deps) {
     undo,
     setAside,
     canUndo: (id) => backups.has(id) || batches.has(id),
+    /** Approve / reject an approvals-inbox item (same commit shape; liveNote honored). */
+    resolveApproval: (vaultRoot, id, { state, by = null } = {}) =>
+      approvalApply.resolveApproval(vaultRoot, id, { state, by, liveNote: deps.liveNote || null, journal, now }),
+    getApprovalPolicy: () => approvalTiers.normalizePolicy(deps.getApprovalPolicy?.()),
     journal,
   };
 }

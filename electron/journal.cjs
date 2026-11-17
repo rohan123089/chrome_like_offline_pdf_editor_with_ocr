@@ -4,8 +4,11 @@
  * - `.versions/<vault-relative path>/<UTC>-<batch_id>.md`: the note as it was before an apply,
  *   with frontmatter (path, batch_id, actor, ts). Undo for notes restores from these.
  * - Pending map for dryRun: a planned change waits here (nothing on disk) until it's applied.
+ * - `.journal/blobs/<sha256>` (J2): content-addressed before/after images of every note write,
+ *   so a batch can be undone after a restart (journalUndo.cjs). Flat folder, LOCKED.
  * Agent/MCP append via mcpFiles; note editor / Study / recorder append via vaultWrite.cjs
  * (same createJournal.append — do not invent a second sidecar).
+ * Failures never throw (history must not block a save) but are counted: health().
  */
 
 const crypto = require("node:crypto");
@@ -15,6 +18,11 @@ const path = require("node:path");
 
 const JOURNAL_DIR = ".journal";
 const VERSIONS_DIR = ".versions";
+const BLOBS_DIR = "blobs";
+/** Folders under .journal that are not device folders. */
+const NON_DEVICE_DIRS = new Set([BLOBS_DIR, "inbox"]);
+const DAY_FILE = /^\d{4}-\d{2}-\d{2}\.jsonl$/i;
+const HASH_RE = /^[0-9a-f]{64}$/;
 const PENDING_TTL_MS = 15 * 60 * 1000;
 const PENDING_MAX = 50;
 const DIFF_CONTEXT = 3;
@@ -40,6 +48,157 @@ function stampOf(ts) {
 
 function sha1(data) {
   return crypto.createHash("sha1").update(data).digest("hex");
+}
+
+function sha256(data) {
+  return crypto.createHash("sha256").update(data).digest("hex");
+}
+
+/** Shared by every journal instance (vaultWrite singleton, mcpFiles, undo). */
+const healthState = { failures: 0, lastError: "", lastFailureTs: "" };
+
+/** Count a journal failure instead of swallowing it silently. */
+function noteFailure(error, where = "") {
+  healthState.failures += 1;
+  healthState.lastError = `${where ? `${where}: ` : ""}${error?.message || String(error)}`.slice(0, 500);
+  healthState.lastFailureTs = new Date().toISOString();
+}
+
+/** { failures, lastError, lastFailureTs } since the app started. */
+function health() {
+  return { ...healthState };
+}
+
+function resetHealthForTests() {
+  Object.assign(healthState, { failures: 0, lastError: "", lastFailureTs: "" });
+}
+
+const blobPath = (vaultRoot, hash) => path.join(vaultRoot, JOURNAL_DIR, BLOBS_DIR, hash);
+
+/**
+ * Store `data` (string → UTF-8, or Buffer) as `.journal/blobs/<sha256>`.
+ * Skips the write when the blob already exists. Atomic (tmp + rename). Never throws:
+ * on failure the hash is still returned, `stored` is false and health() counts it.
+ * @returns {Promise<{ hash: string, stored: boolean }>}
+ */
+async function putBlobInfo(vaultRoot, data) {
+  const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data ?? ""), "utf8");
+  const hash = sha256(buf);
+  if (!vaultRoot) return { hash, stored: false };
+  const file = blobPath(vaultRoot, hash);
+  try {
+    if (await fs.promises.stat(file).then((st) => st.isFile(), () => false)) return { hash, stored: true };
+    await fs.promises.mkdir(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.${crypto.randomBytes(3).toString("hex")}.tmp`;
+    await fs.promises.writeFile(tmp, buf);
+    try {
+      await fs.promises.rename(tmp, file);
+    } catch (error) {
+      await fs.promises.unlink(tmp).catch(() => {});
+      // Another writer stored the same content first: same hash, same bytes.
+      if (!(await fs.promises.stat(file).catch(() => null))) throw error;
+    }
+    return { hash, stored: true };
+  } catch (error) {
+    noteFailure(error, "blob");
+    return { hash, stored: false };
+  }
+}
+
+/** Store a blob; returns its sha256 (also when storing failed — see putBlobInfo). */
+async function putBlob(vaultRoot, data) {
+  return (await putBlobInfo(vaultRoot, data)).hash;
+}
+
+/** A blob's bytes, or null when it's missing or the hash isn't a sha256. */
+async function getBlobBuffer(vaultRoot, hash) {
+  if (!vaultRoot || !HASH_RE.test(String(hash || ""))) return null;
+  return fs.promises.readFile(blobPath(vaultRoot, String(hash))).catch(() => null);
+}
+
+/** A blob as UTF-8 text, or null. */
+async function getBlob(vaultRoot, hash) {
+  const buf = await getBlobBuffer(vaultRoot, hash);
+  return buf ? buf.toString("utf8") : null;
+}
+
+/** Device folders under `.journal` (any folder holding day files; never blobs/inbox). */
+async function deviceDirs(vaultRoot) {
+  const root = path.join(vaultRoot, JOURNAL_DIR);
+  const ents = await fs.promises.readdir(root, { withFileTypes: true }).catch(() => []);
+  const out = [];
+  for (const e of ents) {
+    if (!e.isDirectory() || NON_DEVICE_DIRS.has(e.name.toLowerCase()) || e.name.startsWith(".")) continue;
+    const files = (await fs.promises.readdir(path.join(root, e.name)).catch(() => [])).filter((f) => DAY_FILE.test(f));
+    if (files.length) out.push({ device: e.name, dir: path.join(root, e.name), files: files.sort() });
+  }
+  return out.sort((a, b) => a.device.localeCompare(b.device));
+}
+
+/** Rows of one .jsonl file (torn or bad lines skipped). */
+async function readRows(file) {
+  const raw = await fs.promises.readFile(file, "utf8").catch(() => "");
+  const rows = [];
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      rows.push(JSON.parse(line));
+    } catch {
+      /* a torn line from a sync or crash: skip it */
+    }
+  }
+  return rows;
+}
+
+const tsOf = (row) => {
+  const t = Date.parse(row?.ts || "");
+  return Number.isFinite(t) ? t : 0;
+};
+
+/**
+ * Every device's journal lines under a vault, merged and sorted by ts.
+ * Filters: since (ISO or ms), path (exact vault-relative), pathContains (path or summary),
+ * batchId, match(row). `limit` 0 = no limit. `order` "desc" (newest first, default) or "asc".
+ * Reads day files newest first and stops once enough days are read to fill `limit`.
+ * @returns {Promise<{ entries: object[], truncated: boolean, devices: string[] }>}
+ */
+async function readMerged(vaultRoot, { since = "", limit = 100, path: exactPath = "", pathContains = "", batchId = "", match = null, order = "desc" } = {}) {
+  if (!vaultRoot) return { entries: [], truncated: false, devices: [] };
+  const devs = await deviceDirs(vaultRoot);
+  const sinceMs = since ? (typeof since === "number" ? since : Date.parse(String(since))) : 0;
+  const sinceOk = Number.isFinite(sinceMs) ? sinceMs : 0;
+  const sinceDay = sinceOk ? new Date(sinceOk).toISOString().slice(0, 10) : "";
+  const needle = String(pathContains || "").toLowerCase();
+  const exact = exactPath ? toPosix(exactPath).replace(/^\/+/, "") : "";
+  const max = Number(limit) > 0 ? Math.floor(Number(limit)) : 0;
+  const days = [...new Set(devs.flatMap((d) => d.files.map((f) => f.slice(0, 10))))].filter((d) => !sinceDay || d >= sinceDay).sort().reverse();
+  const out = [];
+  let daysRead = 0;
+  for (const day of days) {
+    for (const d of devs) {
+      const f = d.files.find((x) => x.slice(0, 10) === day);
+      if (!f) continue;
+      for (const row of await readRows(path.join(d.dir, f))) {
+        if (!row || typeof row !== "object") continue;
+        if (!row.device) row.device = d.device;
+        if (sinceOk && tsOf(row) < sinceOk) continue;
+        if (exact && row.path !== exact) continue;
+        if (batchId && row.batch_id !== batchId) continue;
+        if (needle && !String(row.path || "").toLowerCase().includes(needle) && !String(row.summary || "").toLowerCase().includes(needle)) continue;
+        if (match && !match(row)) continue;
+        out.push(row);
+      }
+    }
+    daysRead += 1;
+    if (max && out.length >= max) break;
+  }
+  const indexed = out.map((row, i) => ({ row, i }));
+  indexed.sort((a, b) => tsOf(a.row) - tsOf(b.row) || String(a.row.device).localeCompare(String(b.row.device)) || a.i - b.i);
+  let entries = indexed.map((x) => x.row);
+  const truncated = Boolean(max) && (entries.length > max || daysRead < days.length);
+  if (order !== "asc") entries.reverse();
+  if (max && entries.length > max) entries = order === "asc" ? entries.slice(entries.length - max) : entries.slice(0, max);
+  return { entries, truncated, devices: devs.map((d) => d.device) };
 }
 
 /** Frontmatter value on one line (JSON strings are valid YAML). */
@@ -137,7 +296,8 @@ function createJournal(opts = {}) {
       const file = path.join(dir, `${line.ts.slice(0, 10)}.jsonl`);
       await fs.promises.appendFile(file, `${JSON.stringify(line)}\n`, "utf8");
       return file;
-    } catch {
+    } catch (error) {
+      noteFailure(error, "append");
       return null;
     }
   }
@@ -153,7 +313,8 @@ function createJournal(opts = {}) {
       const file = path.join(dir, `${stampOf(ts)}-${batchId}.md`);
       await fs.promises.writeFile(file, versionFile({ relPath, batchId, actor, ts }, body), "utf8");
       return { file, rel: toPosix(path.relative(vaultRoot, file)), relPath };
-    } catch {
+    } catch (error) {
+      noteFailure(error, "version");
       return null;
     }
   }
@@ -230,6 +391,10 @@ function createJournal(opts = {}) {
     writeVersion,
     readVersion,
     list,
+    readMerged,
+    putBlob,
+    getBlob,
+    health,
     putPending,
     getPending,
     dropPending: (id) => pending.delete(String(id || "")),
@@ -237,4 +402,26 @@ function createJournal(opts = {}) {
   };
 }
 
-module.exports = { createJournal, newBatchId, deviceName, unifiedDiff, parseVersion, versionFile, stampOf, sha1, JOURNAL_DIR, VERSIONS_DIR };
+module.exports = {
+  createJournal,
+  newBatchId,
+  deviceName,
+  unifiedDiff,
+  parseVersion,
+  versionFile,
+  stampOf,
+  sha1,
+  sha256,
+  putBlob,
+  putBlobInfo,
+  getBlob,
+  getBlobBuffer,
+  readMerged,
+  deviceDirs,
+  health,
+  noteFailure,
+  resetHealthForTests,
+  JOURNAL_DIR,
+  VERSIONS_DIR,
+  BLOBS_DIR,
+};
