@@ -144,7 +144,11 @@ function vaultRootsOf(roots) {
  * @param {{ rootPaths: string[] }} payload
  * @returns {Promise<{ broken: { note: string, line: number, kind: string, raw: string, target: string, suggestions: { name: string, path: string }[] }[], notesScanned: number, truncated: boolean }>}
  */
-async function findBrokenLinks({ rootPaths = [] } = {}, { requireRoot = true } = {}) {
+async function findBrokenLinks({ rootPaths = [], exclude = [] } = {}, { requireRoot = true } = {}) {
+  // Skipped folders (an AI connection's private ones) still count for resolving links, but their
+  // notes aren't reported and their file names are never suggested.
+  const skipped = (Array.isArray(exclude) ? exclude : []).filter((x) => typeof x === "string" && path.isAbsolute(x)).map(norm);
+  const hidden = (p) => skipped.some((x) => norm(p) === x || norm(p).startsWith(`${x}${path.sep}`));
   const roots = [...new Set((Array.isArray(rootPaths) ? rootPaths : []).filter((r) => typeof r === "string" && r && (!requireRoot || isHomeRoot(r))).map((r) => path.resolve(r)))];
   if (!roots.length) return { broken: [], notesScanned: 0, truncated: false };
   // Names come from the whole vault around the pinned folders (attachments and notes elsewhere
@@ -159,7 +163,7 @@ async function findBrokenLinks({ rootPaths = [] } = {}, { requireRoot = true } =
     const key = base.toLowerCase();
     if (!byName.has(key)) {
       byName.set(key, f);
-      names.push({ name: /\.md$/i.test(base) ? base.slice(0, -3) : base, path: f });
+      if (!hidden(f)) names.push({ name: /\.md$/i.test(base) ? base.slice(0, -3) : base, path: f });
     }
   }
   // Folder name → its hub note (README.md, index.md or <folder>.md), as "Folder/README".
@@ -168,6 +172,7 @@ async function findBrokenLinks({ rootPaths = [] } = {}, { requireRoot = true } =
     const base = path.basename(f).toLowerCase();
     const folder = path.basename(path.dirname(f));
     if (base === "readme.md" || base === "index.md" || base === `${folder.toLowerCase()}.md`) {
+      if (hidden(f)) continue;
       const list = folderHubs.get(folder.toLowerCase()) || [];
       list.push({ name: `${folder}/${path.basename(f, ".md")}`, path: f, hub: true });
       folderHubs.set(folder.toLowerCase(), list);
@@ -216,7 +221,7 @@ async function findBrokenLinks({ rootPaths = [] } = {}, { requireRoot = true } =
     return out;
   };
   for (const f of files) {
-    if (!/\.md$/i.test(f) || !inScope(f)) continue;
+    if (!/\.md$/i.test(f) || !inScope(f) || hidden(f)) continue;
     if (notesScanned >= MAX_NOTES) break;
     const st = await fs.promises.stat(f).catch(() => null);
     if (!st || st.size > NOTE_MAX_BYTES) continue;
@@ -235,6 +240,50 @@ async function findBrokenLinks({ rootPaths = [] } = {}, { requireRoot = true } =
 }
 
 /**
+ * Files a link name would reach (`Note`, `Note.md`, `Lec 5.pdf`, or a partial path like
+ * `CSI/README`), outside skipped folders. Used to refuse a fix that points at nothing.
+ */
+async function filesForLinkName({ rootPaths = [], exclude = [], name = "" } = {}) {
+  const roots = [...new Set((rootPaths || []).filter((r) => typeof r === "string" && r).map((r) => path.resolve(r)))];
+  const want = String(name || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").toLowerCase();
+  if (!roots.length || !want) return [];
+  const hasExt = /\.[a-z0-9]{1,5}$/i.test(want);
+  const tails = hasExt ? [want] : [`${want}.md`, want];
+  const skipped = (exclude || []).filter((x) => typeof x === "string" && path.isAbsolute(x)).map(norm);
+  const hidden = (p) => skipped.some((x) => norm(p) === x || norm(p).startsWith(`${x}${path.sep}`));
+  const { files } = await walk([...new Set([...vaultRootsOf(roots), ...roots])]);
+  return files.filter((f) => {
+    if (hidden(f)) return false;
+    const p = f.replace(/\\/g, "/").toLowerCase();
+    return tails.some((t) => p === t || p.endsWith(`/${t}`));
+  });
+}
+
+/**
+ * A broken link's text pointed at `newName`, keeping its #heading and |alias (and a table's "\|").
+ * `keepText`: a bare [[Old]] becomes [[New|Old]] so the note still reads the same.
+ */
+function fixedLinkText(raw, newName, { keepText = false } = {}) {
+  if (raw.includes("[[")) {
+    const hasAlias = /^!?\[\[[^\]]*?\\?\|/.test(raw);
+    return raw.replace(/^(!?\[\[)([^\]|#]*)/, (_m, open, target) => {
+      const slash = target.lastIndexOf("/");
+      // Keep a table's "\" before "|alias".
+      const escape = /\\$/.test(target) ? "\\" : "";
+      const shown = target.replace(/\\$/, "").slice(slash + 1).trim();
+      const alias = keepText && !hasAlias && !raw.includes("#") && shown && shown !== newName ? `|${shown}` : "";
+      return `${open}${slash >= 0 && !newName.includes("/") ? target.slice(0, slash + 1) : ""}${newName}${escape}${alias}`;
+    });
+  }
+  return raw.replace(/(\]\(\s*<?)([^)>\s#]+)/, (_m, open, target) => {
+    const slash = decode(target).lastIndexOf("/");
+    const prefix = slash >= 0 && !newName.includes("/") ? decode(target).slice(0, slash + 1) : "";
+    const file = /\.[a-z0-9]{1,5}$/i.test(newName) ? newName : `${newName}.md`;
+    return `${open}${encodeURI(prefix + file)}`;
+  });
+}
+
+/**
  * Point one broken link at `newName` (a note name without .md, or a file name): only that link,
  * on that line, keeping its #heading and |alias. Journaled.
  */
@@ -246,22 +295,7 @@ async function fixBrokenLink({ note, line, raw, newName } = {}, { requireRoot = 
   const lines = text.split(/\r?\n/);
   const i = Number(line) - 1;
   if (!(i >= 0 && i < lines.length) || !lines[i].includes(raw)) throw new Error("That link has changed since the report; run it again.");
-  let fixed;
-  if (raw.includes("[[")) {
-    fixed = raw.replace(/^(!?\[\[)([^\]|#]*)/, (_m, open, target) => {
-      const slash = target.lastIndexOf("/");
-      // Keep a table's "\" before "|alias".
-      const escape = /\\$/.test(target) ? "\\" : "";
-      return `${open}${slash >= 0 ? target.slice(0, slash + 1) : ""}${newName}${escape}`;
-    });
-  } else {
-    fixed = raw.replace(/(\]\(\s*<?)([^)>\s#]+)/, (_m, open, target) => {
-      const slash = decode(target).lastIndexOf("/");
-      const prefix = slash >= 0 ? decode(target).slice(0, slash + 1) : "";
-      const file = /\.[a-z0-9]{1,5}$/i.test(newName) ? newName : `${newName}.md`;
-      return `${open}${encodeURI(prefix + file)}`;
-    });
-  }
+  const fixed = fixedLinkText(raw, newName);
   lines[i] = lines[i].replace(raw, fixed);
   const next = lines.join(nl);
   await fs.promises.writeFile(note, next, "utf8");
@@ -306,4 +340,4 @@ function registerBrokenLinks() {
   ipcMain.handle("vault-fix-all-broken-links", wrap(fixAllBrokenLinks));
 }
 
-module.exports = { registerBrokenLinks, findBrokenLinks, fixBrokenLink, fixAllBrokenLinks, similarity, linksIn };
+module.exports = { registerBrokenLinks, findBrokenLinks, fixBrokenLink, fixAllBrokenLinks, fixedLinkText, filesForLinkName, similarity, linksIn };

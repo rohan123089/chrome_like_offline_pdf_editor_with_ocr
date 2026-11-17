@@ -977,6 +977,30 @@ try {
 
   const call = async (id, name, args) => (await rpc({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }, { session })).msgs[0].result;
 
+  await test("server: vault_broken_links reports by name; vault_fix_broken_links fixes every link to it", async () => {
+    write(path.join(course, "Renal Physiology.md"), "# Renal\n");
+    write(path.join(course, "Week A.md"), "See [[Renal Physilogy]] and [[Renal Physilogy|kidney]].\n");
+    write(path.join(course, "Week B.md"), "Also [[Renal Physilogy#GFR]].\n");
+    const report = JSON.parse((await call(70, "vault_broken_links", {})).content[0].text);
+    const g = report.groups.find((x) => x.name === "Renal Physilogy");
+    assert(g, JSON.stringify(report).slice(0, 400));
+    assertEq(g.links, 3);
+    assertEq(g.notes, 2);
+    assertEq(g.suggestions[0].linkTo, "Renal Physiology");
+    assert(g.where.every((w) => w.path && w.line >= 1 && w.link.includes("[[")), "where each link is");
+    const refused = await call(71, "vault_fix_broken_links", { name: "Renal Physilogy", linkTo: "No Such Note" });
+    assert(refused.isError && refused.content[0].text.startsWith("[not_found] "), refused.content[0].text);
+    const preview = JSON.parse((await call(72, "vault_fix_broken_links", { name: "Renal Physilogy", linkTo: "Renal Physiology", dryRun: true })).content[0].text);
+    assertEq(preview.links, 3);
+    assert(fs.readFileSync(path.join(course, "Week A.md"), "utf8").includes("[[Renal Physilogy]]"), "dry run wrote nothing");
+    const fixed = await call(73, "vault_fix_broken_links", { name: "Renal Physilogy", linkTo: "Renal Physiology" });
+    assert(!fixed.isError, JSON.stringify(fixed));
+    assertEq(fs.readFileSync(path.join(course, "Week A.md"), "utf8"), "See [[Renal Physiology|Renal Physilogy]] and [[Renal Physiology|kidney]].\n");
+    assertEq(fs.readFileSync(path.join(course, "Week B.md"), "utf8"), "Also [[Renal Physiology#GFR]].\n");
+    const after = JSON.parse((await call(74, "vault_broken_links", {})).content[0].text);
+    assert(!after.groups.some((x) => x.name === "Renal Physilogy"), "fixed names are gone from the report");
+  });
+
   await test("server: pdf_image_to_note mode extract saves the PNG and returns the embed without touching the note", async () => {
     const note = path.join(course, "Quiz.md");
     const result = await call(40, "pdf_image_to_note", { note, page: 6, rect: { x: 10, y: 10, w: 100, h: 80 }, mode: "extract" });
