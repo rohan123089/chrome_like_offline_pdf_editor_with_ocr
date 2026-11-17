@@ -4,7 +4,8 @@
  * hidden window with scripts off; the page size and margins come from its CSS @page rule.
  */
 
-const { BrowserWindow, ipcMain } = require("electron");
+const { BrowserWindow, dialog, ipcMain } = require("electron");
+const fs = require("node:fs");
 
 const MAX_HTML = 20 * 1024 * 1024;
 
@@ -60,6 +61,22 @@ function registerNotePrint() {
   ipcMain.handle("note-print-pdf", async (_event, payload = {}) => {
     try {
       return { ok: true, bytes: await printHtmlToPdf(payload) };
+    } catch (error) {
+      return { ok: false, error: error?.message || String(error) };
+    }
+  });
+  // Save an exported note (Word, Markdown, text, HTML) where the user picks; nothing else.
+  const KINDS = { docx: "Word document", md: "Markdown", txt: "Text", html: "Web page" };
+  ipcMain.handle("save-export-file", async (_event, { defaultPath = "", bytes, ext = "" } = {}) => {
+    try {
+      const kind = String(ext).toLowerCase();
+      if (!KINDS[kind]) throw new Error("That file type can't be exported here.");
+      if (!bytes || !(bytes.length || bytes.byteLength)) throw new Error("Nothing to save.");
+      const res = await dialog.showSaveDialog({ title: `Save ${KINDS[kind]}`, defaultPath: defaultPath || `document.${kind}`, filters: [{ name: KINDS[kind], extensions: [kind] }] });
+      if (res.canceled || !res.filePath) return { ok: true, path: null };
+      const target = res.filePath.toLowerCase().endsWith(`.${kind}`) ? res.filePath : `${res.filePath}.${kind}`;
+      await fs.promises.writeFile(target, Buffer.from(bytes));
+      return { ok: true, path: target };
     } catch (error) {
       return { ok: false, error: error?.message || String(error) };
     }

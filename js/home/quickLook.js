@@ -221,6 +221,35 @@ export function createQuickLook(opts) {
     if (my === token && subpath) scrollToSubpath(content, subpath);
   }
 
+  /** A Word file, read as Markdown and shown like a note, with "Save as note" for a .md copy. */
+  async function showDocx(file) {
+    const my = token;
+    const root = session.root;
+    const bytes = await opts.readPdf(root, file);
+    if (my !== token) return;
+    const { docxToMarkdown } = await import("../core/docxImport.js");
+    const { markdown } = await docxToMarkdown(bytes);
+    if (my !== token) return;
+    const { html } = await renderObsidianHtml(markdown || "_(This document has no text.)_", { breaks: false });
+    if (my !== token) return;
+    const content = el("div", { class: "homeQLNoteBody obsMd" });
+    content.innerHTML = html;
+    const save = opts.saveDocxAsNote
+      ? el("button", {
+          type: "button",
+          class: "homeQLSaveNote",
+          text: "Save as note (.md)",
+          title: "Save this document's text as a Markdown note next to it",
+          onclick: () => void opts.saveDocxAsNote(root, file, markdown),
+        })
+      : null;
+    const article = el("article", { class: "homeQLNote" }, save ? el("div", { class: "homeQLDocxBar" }, save) : null, content);
+    setHeader(file);
+    pageEl.textContent = "Word document";
+    body.replaceChildren(article);
+    body.scrollTop = 0;
+  }
+
   async function show(file, subpath = "") {
     token += 1;
     destroyDoc();
@@ -228,7 +257,8 @@ export function createQuickLook(opts) {
     setHeader(file);
     loading();
     try {
-      if (isNoteName(file.name)) await showNote(file, subpath);
+      if (/\.docx$/i.test(file.name)) await showDocx(file);
+      else if (isNoteName(file.name)) await showNote(file, subpath);
       else await showPdf(file, Number(/page=(\d+)/.exec(subpath)?.[1]) || 1);
     } catch (error) {
       if (session?.file === file) failed(error);

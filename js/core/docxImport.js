@@ -26,6 +26,19 @@ export function isDocxName(name) {
 export async function resolveMammoth(injected) {
   if (injected) return injected;
   if (globalThis.mammoth?.convertToMarkdown) return globalThis.mammoth;
+  // In the app, the bundled browser build is a plain script that sets window.mammoth.
+  if (typeof document !== "undefined" && !mammothLoading) {
+    mammothLoading = new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = new URL("../../libs/mammoth.browser.js", import.meta.url).href;
+      s.onload = () => (globalThis.mammoth?.convertToMarkdown ? resolve(globalThis.mammoth) : reject(new Error("mammoth didn't load.")));
+      s.onerror = () => reject(new Error("Couldn't load the Word reader (libs/mammoth.browser.js)."));
+      document.head.append(s);
+    }).catch((error) => {
+      mammothLoading = null;
+      throw error;
+    });
+  }
   if (!mammothLoading) {
     mammothLoading = import("mammoth")
       .then((mod) => mod.default || mod)
@@ -188,7 +201,7 @@ const DOC_RELS = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 
 /* --- store-only ZIP (no compression) --- */
 
-function zipStore(files) {
+export function zipStore(files) {
   const encoder = new TextEncoder();
   const locals = [];
   const centrals = [];

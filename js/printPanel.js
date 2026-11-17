@@ -190,6 +190,26 @@ export function createPrintPanel({ viewer, getNote, renderHtml, status, handleEr
     }
   }
 
+  /** The note as a Word document (headings, lists, links, tables keep their structure). */
+  async function exportWord() {
+    const note = getNote();
+    if (!note) return;
+    if (!api?.saveExportFile) {
+      status("Word export needs the desktop app.");
+      return;
+    }
+    try {
+      const { noteToDocx } = await import("./core/docxExport.js");
+      const bytes = noteToDocx(note.text, { title: note.title });
+      const base = note.path ? note.path.replace(/\.md$/i, "") : note.title || "document";
+      const res = await api.saveExportFile({ defaultPath: `${base}.docx`, bytes, ext: "docx" });
+      if (res?.ok === false) throw new Error(res.error);
+      status(res?.path ? `Saved ${res.path}` : "Word file not saved.");
+    } catch (error) {
+      handleError(error, "Couldn't export the Word file.");
+    }
+  }
+
   async function print() {
     try {
       if (api?.notePrint) {
@@ -222,6 +242,7 @@ export function createPrintPanel({ viewer, getNote, renderHtml, status, handleEr
           { class: "ppActions" },
           h("button", { type: "button", class: "ppBtn ppSave", title: "Remember this layout in the note's properties", onclick: saveToNote, text: "Save to note" }),
           h("button", { type: "button", class: "ppBtn", onclick: print, text: "Print…" }),
+          h("button", { type: "button", class: "ppBtn", title: "Save as a Word document (.docx)", onclick: exportWord, text: "Export Word…" }),
           h("button", { type: "button", class: "ppBtn primary", onclick: exportPdf, text: "Export PDF…" }),
           h("button", { type: "button", class: "ppBtn ppClose", "aria-label": "Close print layout", title: "Close", onclick: close, text: "×" }),
         ),
