@@ -5,8 +5,13 @@
  * starts Ollama; if no model is already available, the blue underlines simply don't appear.
  */
 
-import { Decoration, EditorState, EditorView, ViewPlugin } from "../../libs/codemirror/codemirror.mjs";
+import { Annotation, Decoration, EditorState, EditorView, Prec, StateField, ViewPlugin, isolateHistory, keymap } from "../../libs/codemirror/codemirror.mjs";
 import {
+  autoFixCandidates,
+  autoFixEnabled,
+  knownByVocabulary,
+  spellingSuggestions,
+  setAutoFixEnabled,
   GRAMMAR_PROMPT,
   GRAMMAR_SCHEMA,
   addUserDictionaryWord,
@@ -22,6 +27,12 @@ import {
 } from "./proof.js";
 
 const SCAN_LIMIT = 80000;
+/** Idle time after the last edit before confident fixes are applied. */
+const AUTO_FIX_IDLE_MS = 2500;
+/** How long a fixed word keeps its "just fixed" mark, and the chip stays up. */
+const FIXED_MARK_MS = 15000;
+const CHIP_MS = 7000;
+const RECENT_MAX = 20;
 const BOUNDARY = /[\s.,;:!?)\]"']/;
 
 let menuEl = null;
@@ -50,7 +61,8 @@ function misspelledLookup(words, api, added) {
   if (!known) return () => false;
   const bad = new Set();
   unique.forEach((word, i) => {
-    if (!known[i]) bad.add(word);
+    // Words from your own lecture PDFs and notes aren't misspellings, whatever Windows thinks.
+    if (!known[i] && !knownByVocabulary(word, api)) bad.add(word);
   });
   return (word) => bad.has(word);
 }
@@ -76,7 +88,7 @@ function showMenu(view, event, issue, api, actions) {
   const word = view.state.sliceDoc(issue.from, issue.to);
   const suggestions = issue.suggestions.slice();
   if (issue.kind === "spell") {
-    for (const s of api.suggestions?.(word) || []) {
+    for (const s of spellingSuggestions(word, api)) {
       if (s && !suggestions.includes(s)) suggestions.push(s);
     }
   }
@@ -136,6 +148,19 @@ function showMenu(view, event, issue, api, actions) {
     actions.ignore(issue);
   });
   menu.append(ignore);
+  if (actions.autoFixToggle) {
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "proofMenuItem proofMenuQuiet";
+    toggle.setAttribute("role", "menuitem");
+    toggle.textContent = actions.autoFixToggle.label;
+    toggle.addEventListener("mousedown", (e) => e.preventDefault());
+    toggle.addEventListener("click", () => {
+      closeMenu();
+      actions.autoFixToggle.run();
+    });
+    menu.append(toggle);
+  }
   document.body.append(menu);
   const rect = menu.getBoundingClientRect();
   menu.style.left = `${Math.max(8, Math.min(event.clientX, window.innerWidth - rect.width - 8))}px`;
@@ -156,9 +181,105 @@ function showMenu(view, event, issue, api, actions) {
   menuEl = menu;
 }
 
+/**
+ * A small menu in the proof style at a point: a title line and buttons.
+ * @param {{ x: number, y: number }} point
+ * @param {string} title
+ * @param {{ label: string, quiet?: boolean, run: () => void }[]} items
+ */
+function showSimpleMenu(point, title, items) {
+  closeMenu();
+  const menu = document.createElement("div");
+  menu.className = "proofMenu";
+  menu.setAttribute("role", "menu");
+  if (title) {
+    const why = document.createElement("div");
+    why.className = "proofMenuWhy";
+    why.textContent = title;
+    menu.append(why);
+  }
+  for (const item of items) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `proofMenuItem${item.quiet ? " proofMenuQuiet" : ""}`;
+    btn.setAttribute("role", "menuitem");
+    btn.textContent = item.label;
+    btn.addEventListener("mousedown", (e) => e.preventDefault());
+    btn.addEventListener("click", () => {
+      closeMenu();
+      item.run();
+    });
+    menu.append(btn);
+  }
+  document.body.append(menu);
+  const rect = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(8, Math.min(point.x, window.innerWidth - rect.width - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(point.y, window.innerHeight - rect.height - 8))}px`;
+  const onDown = (e) => {
+    if (e.target instanceof Node && menu.contains(e.target)) return;
+    closeMenu();
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape") closeMenu();
+  };
+  document.addEventListener("mousedown", onDown, true);
+  document.addEventListener("keydown", onKey, true);
+  menu.cleanup = () => {
+    document.removeEventListener("mousedown", onDown, true);
+    document.removeEventListener("keydown", onKey, true);
+  };
+  menuEl = menu;
+}
+
+const quote = (s) => `“${String(s).length > 40 ? `${String(s).slice(0, 39)}…` : s}”`;
+
+/** Changed ranges in the new document, widened to whole lines: what counts as "text you edited". */
+function editedLineRanges(tr) {
+  const out = [];
+  tr.changes.iterChangedRanges((_fA, _tA, fromB, toB) => {
+    const doc = tr.state.doc;
+    out.push([doc.lineAt(fromB).from, doc.lineAt(Math.min(toB, doc.length)).to]);
+  });
+  return out;
+}
+
+/** Marks the typing transaction that autocorrected a word: { from, original, insert, end }. */
+const autocorrected = Annotation.define();
+
+/**
+ * The last autocorrect (so Backspace right after it can undo it) and the words put back that
+ * way, which aren't corrected again in this note.
+ */
+const autocorrectState = StateField.define({
+  create: () => ({ last: null, keep: new Set() }),
+  update(value, tr) {
+    const hit = tr.annotation(autocorrected);
+    if (hit) return { last: hit, keep: value.keep };
+    if (value.last && (tr.docChanged || tr.selection)) return { last: null, keep: value.keep };
+    return value;
+  },
+});
+
+/** Backspace right after an autocorrect: put back what was typed (the boundary character goes). */
+export function undoAutocorrectOnBackspace(view) {
+  const st = view.state.field(autocorrectState, false);
+  const last = st?.last;
+  const sel = view.state.selection.main;
+  if (!last || !sel.empty || sel.head !== last.end) return false;
+  if (view.state.sliceDoc(last.from, last.from + last.insert.length) !== last.insert) return false;
+  st.keep.add(last.original.toLowerCase());
+  view.dispatch({
+    changes: { from: last.from, to: last.end, insert: last.original },
+    selection: { anchor: last.from + last.original.length },
+    userEvent: "delete.autocorrect",
+  });
+  return true;
+}
+
 function autocorrectFilter(api) {
   return EditorState.transactionFilter.of((tr) => {
     if (tr.startState.readOnly || !tr.docChanged || !tr.isUserEvent("input.type")) return tr;
+    const keep = tr.startState.field(autocorrectState, false)?.keep;
     let hit = null;
     tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
       if (hit || fromA !== toA) return;
@@ -166,7 +287,9 @@ function autocorrectFilter(api) {
       if (text.length !== 1 || !BOUNDARY.test(text)) return;
       const fix = autocorrectWordBefore(tr.startState.sliceDoc(0, fromA), api);
       if (!fix) return;
-      hit = { fix, fromA, toA, text };
+      const original = tr.startState.sliceDoc(fix.from, fix.to);
+      if (keep?.has(original.toLowerCase())) return;
+      hit = { fix, fromA, toA, text, original };
     });
     if (!hit) return tr;
     const delta = hit.fix.insert.length - (hit.fix.to - hit.fix.from);
@@ -174,6 +297,12 @@ function autocorrectFilter(api) {
     return {
       changes: [hit.fix, { from: hit.fromA, to: hit.toA, insert: hit.text }],
       selection: { anchor: Math.max(0, head) },
+      annotations: autocorrected.of({
+        from: hit.fix.from,
+        original: hit.original,
+        insert: hit.fix.insert,
+        end: hit.fix.from + hit.fix.insert.length + hit.text.length,
+      }),
       userEvent: "input.type",
     };
   });
@@ -195,11 +324,209 @@ export function proofExtensions(api = systemProofApi()) {
         this.grammarAbort = null;
         this.spellTimer = 0;
         this.grammarTimer = 0;
+        // Auto-fix: only text edited in this editor session, never a note just because it was opened.
+        this.touched = [];
+        this.recentFixes = [];
+        // Spots where the user put a fix back: { key, from, to }, kept in step with edits.
+        this.reverted = [];
+        this.autoTimer = 0;
+        this.markTimer = 0;
+        this.chip = null;
+        this.chipTimer = 0;
+        this.fixSeq = 0;
         this.schedule();
       }
 
       update(update) {
-        if (update.docChanged) this.schedule();
+        if (!update.docChanged) return;
+        const changes = update.changes;
+        this.touched = this.touched
+          .map(([a, b]) => [changes.mapPos(a, -1), changes.mapPos(b, 1)])
+          .filter(([a, b]) => b > a);
+        for (const fix of this.recentFixes) {
+          fix.from = changes.mapPos(fix.from, -1);
+          fix.to = changes.mapPos(fix.to, 1);
+        }
+        for (const r of this.reverted) {
+          r.from = changes.mapPos(r.from, -1);
+          r.to = changes.mapPos(r.to, 1);
+        }
+        let userEdit = false;
+        for (const tr of update.transactions) {
+          if (!tr.docChanged) continue;
+          if (tr.isUserEvent("undo")) this.noticeUndoneFixes(update.state);
+          if (tr.isUserEvent("input.autofix") || tr.isUserEvent("input.revert")) continue;
+          if (tr.isUserEvent("input") || tr.isUserEvent("delete") || tr.isUserEvent("move")) {
+            userEdit = true;
+            this.touched.push(...editedLineRanges(tr));
+          }
+        }
+        if (this.touched.length > 200) this.touched = this.touched.slice(-200);
+        this.schedule();
+        if (userEdit) this.scheduleAutoFix();
+      }
+
+      /** This spot keeps what was typed: the same fix isn't applied here again (it still is elsewhere). */
+      markReverted(fix) {
+        this.reverted.push({ key: `${fix.original}→${fix.insert}`, from: fix.from, to: fix.to });
+        if (this.reverted.length > 200) this.reverted.shift();
+      }
+
+      /** Ctrl+Z took a fix back: treat it as "don't do that one again". */
+      noticeUndoneFixes(state) {
+        const keep = [];
+        for (const fix of this.recentFixes) {
+          const now = state.sliceDoc(fix.from, fix.to);
+          if (now === fix.insert) keep.push(fix);
+          else if (now === fix.original) this.markReverted(fix);
+        }
+        if (keep.length !== this.recentFixes.length) {
+          this.recentFixes = keep;
+          this.hideChip();
+        }
+      }
+
+      scheduleAutoFix(delay = AUTO_FIX_IDLE_MS) {
+        clearTimeout(this.autoTimer);
+        if (!this.touched.length) return;
+        this.autoTimer = setTimeout(() => this.autoFix(), delay);
+      }
+
+      autoFix() {
+        const view = this.view;
+        if (!autoFixEnabled() || view.state.readOnly || !view.dom.isConnected || !this.touched.length) return;
+        // Underlines must describe the current text.
+        try {
+          this.paint();
+        } catch {
+          return;
+        }
+        const doc = view.state.doc.toString();
+        const fixes = autoFixCandidates(this.issues, {
+          doc,
+          caret: view.state.selection.main.head,
+          touched: this.touched,
+          reverted: (key, from, to) =>
+            this.reverted.some((r) => r.key === key && r.from < to + 1 && r.to > from - 1) ||
+            Boolean(view.state.field(autocorrectState, false)?.keep.has(key.split("→")[0].toLowerCase())),
+          api,
+        });
+        if (!fixes.length) return;
+        view.dispatch({
+          changes: fixes.map(({ from, to, insert }) => ({ from, to, insert })),
+          annotations: isolateHistory.of("full"),
+          userEvent: "input.autofix",
+        });
+        const at = Date.now();
+        const pass = ++this.fixSeq;
+        let shift = 0;
+        for (const fix of fixes) {
+          const from = fix.from + shift;
+          shift += fix.insert.length - (fix.to - fix.from);
+          this.recentFixes.unshift({ ...fix, from, to: from + fix.insert.length, at, pass });
+        }
+        this.recentFixes = this.recentFixes.slice(0, RECENT_MAX);
+        this.showChip(fixes, pass);
+        this.rebuild();
+        clearTimeout(this.markTimer);
+        this.markTimer = setTimeout(() => this.rebuild(), FIXED_MARK_MS + 50);
+      }
+
+      /** Put one fix back the way it was typed, if the text is still the fixed version. */
+      revertFix(fix) {
+        const view = this.view;
+        if (view.state.sliceDoc(fix.from, fix.to) !== fix.insert) {
+          this.recentFixes = this.recentFixes.filter((f) => f !== fix);
+          return false;
+        }
+        this.recentFixes = this.recentFixes.filter((f) => f !== fix);
+        view.dispatch({ changes: { from: fix.from, to: fix.to, insert: fix.original }, userEvent: "input.revert" });
+        this.markReverted({ ...fix, to: fix.from + fix.original.length });
+        return true;
+      }
+
+      revertPass(pass) {
+        // Last to first, so earlier positions stay valid.
+        for (const fix of this.recentFixes.filter((f) => f.pass === pass).sort((a, b) => b.from - a.from)) this.revertFix(fix);
+        this.hideChip();
+        this.view.focus();
+      }
+
+      showChip(fixes, pass) {
+        const view = this.view;
+        this.hideChip();
+        const chip = document.createElement("div");
+        chip.className = "proofFixChip";
+        chip.setAttribute("role", "status");
+        const text = document.createElement("span");
+        text.className = "proofFixChipText";
+        text.textContent =
+          fixes.length === 1
+            ? `Fixed ${quote(fixes[0].original)} → ${quote(fixes[0].insert)}`
+            : `Fixed ${fixes.length} things`;
+        text.title = fixes.map((f) => `${f.why}: ${f.original} → ${f.insert}`).join("\n");
+        const undo = document.createElement("button");
+        undo.type = "button";
+        undo.className = "proofFixChipBtn";
+        undo.textContent = "Undo";
+        undo.title = "Put back what you typed (Ctrl+Z also works right after)";
+        undo.addEventListener("mousedown", (e) => e.preventDefault());
+        undo.addEventListener("click", () => this.revertPass(pass));
+        const more = document.createElement("button");
+        more.type = "button";
+        more.className = "proofFixChipBtn";
+        more.textContent = "▾";
+        more.title = "Recent auto-fixes";
+        more.setAttribute("aria-label", "Recent auto-fixes");
+        more.addEventListener("mousedown", (e) => e.preventDefault());
+        more.addEventListener("click", () => {
+          const r = more.getBoundingClientRect();
+          this.showRecentMenu({ x: r.left, y: r.bottom + 4 });
+        });
+        chip.append(text, undo, more);
+        chip.addEventListener("mouseenter", () => clearTimeout(this.chipTimer));
+        chip.addEventListener("mouseleave", () => {
+          this.chipTimer = setTimeout(() => this.hideChip(), 2000);
+        });
+        view.dom.append(chip);
+        this.chip = chip;
+        this.chipTimer = setTimeout(() => this.hideChip(), CHIP_MS);
+      }
+
+      hideChip() {
+        clearTimeout(this.chipTimer);
+        this.chip?.remove();
+        this.chip = null;
+      }
+
+      /** Every recent auto-fix still in the text, each revertible, plus the on/off switch. */
+      showRecentMenu(point) {
+        const live = this.recentFixes.filter((f) => this.view.state.sliceDoc(f.from, f.to) === f.insert);
+        this.recentFixes = live;
+        const items = live.slice(0, 10).map((fix) => ({
+          label: `Undo: ${quote(fix.insert)} back to ${quote(fix.original)}`,
+          run: () => {
+            this.revertFix(fix);
+            this.view.focus();
+          },
+        }));
+        items.push(this.autoFixToggleItem());
+        showSimpleMenu(point, live.length ? "Recent auto-fixes" : "No auto-fixes to undo", items);
+      }
+
+      autoFixToggleItem() {
+        const on = autoFixEnabled();
+        return {
+          label: on ? "Turn off auto-fix" : "Turn on auto-fix",
+          quiet: true,
+          run: () => {
+            setAutoFixEnabled(!on);
+            if (on) {
+              clearTimeout(this.autoTimer);
+              this.hideChip();
+            } else this.scheduleAutoFix(600);
+          },
+        };
       }
 
       schedule() {
@@ -247,17 +574,25 @@ export function proofExtensions(api = systemProofApi()) {
           }
         }
         this.issues = kept;
-        this.decorations = kept.length
-          ? Decoration.set(
-              kept.map((issue) =>
-                Decoration.mark({
-                  class: issue.kind === "spell" ? "cm-proof-spell" : "cm-proof-grammar",
-                  attributes: { title: issue.why || (issue.kind === "spell" ? "Spelling" : "Grammar") },
-                }).range(issue.from, issue.to),
-              ),
-              true,
-            )
-          : Decoration.none;
+        const marks = kept.map((issue) =>
+          Decoration.mark({
+            class: issue.kind === "spell" ? "cm-proof-spell" : "cm-proof-grammar",
+            attributes: { title: issue.why || (issue.kind === "spell" ? "Spelling" : "Grammar") },
+          }).range(issue.from, issue.to),
+        );
+        const fresh = Date.now() - FIXED_MARK_MS;
+        for (const fix of this.recentFixes) {
+          if (fix.at < fresh || !(fix.from < fix.to) || fix.to > view.state.doc.length) continue;
+          if (kept.some((e) => e.from < fix.to && e.to > fix.from)) continue;
+          if (view.state.sliceDoc(fix.from, fix.to) !== fix.insert) continue;
+          marks.push(
+            Decoration.mark({
+              class: "cm-proof-fixed",
+              attributes: { title: `Auto-fixed from ${quote(fix.original)}. Right-click to undo.` },
+            }).range(fix.from, fix.to),
+          );
+        }
+        this.decorations = marks.length ? Decoration.set(marks, true) : Decoration.none;
         view.dispatch({});
       }
 
@@ -294,6 +629,7 @@ export function proofExtensions(api = systemProofApi()) {
         this.grammarCache.set(sample, fixes);
         while (this.grammarCache.size > 12) this.grammarCache.delete(this.grammarCache.keys().next().value);
         this.rebuild();
+        if (fixes.length) this.scheduleAutoFix(1200);
       }
 
       ignore(issue) {
@@ -314,6 +650,9 @@ export function proofExtensions(api = systemProofApi()) {
       destroy() {
         clearTimeout(this.spellTimer);
         clearTimeout(this.grammarTimer);
+        clearTimeout(this.autoTimer);
+        clearTimeout(this.markTimer);
+        this.hideChip();
         this.grammarAbort?.abort();
         closeMenu();
       }
@@ -327,15 +666,38 @@ export function proofExtensions(api = systemProofApi()) {
       const proof = view.plugin(plugin);
       const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
       if (!proof || pos == null) return false;
+      const fixed = proof.recentFixes.find((f) => pos >= f.from && pos < f.to && view.state.sliceDoc(f.from, f.to) === f.insert);
+      if (fixed) {
+        event.preventDefault();
+        showSimpleMenu({ x: event.clientX, y: event.clientY }, `Auto-fixed: ${fixed.why}`, [
+          {
+            label: `Undo: back to ${quote(fixed.original)}`,
+            run: () => {
+              proof.revertFix(fixed);
+              view.focus();
+            },
+          },
+          { label: "Recent auto-fixes…", quiet: true, run: () => proof.showRecentMenu({ x: event.clientX, y: event.clientY }) },
+          proof.autoFixToggleItem(),
+        ]);
+        return true;
+      }
       const issue = proof.issues.find((e) => pos >= e.from && pos < e.to);
       if (!issue) return false;
       showMenu(view, event, issue, api, {
         add: (word) => proof.add(word),
         ignore: (item) => proof.ignore(item),
+        autoFixToggle: proof.autoFixToggleItem(),
       });
       return true;
     },
   });
 
-  return [autocorrectFilter(api), plugin, menu];
+  return [
+    autocorrectState,
+    autocorrectFilter(api),
+    Prec.highest(keymap.of([{ key: "Backspace", run: undoAutocorrectOnBackspace }])),
+    plugin,
+    menu,
+  ];
 }

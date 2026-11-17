@@ -2,7 +2,10 @@
  * Spelling, autocorrect and grammar suggestions for notes. Nothing here rewrites text on its own:
  * autocorrect returns a replacement for the word just typed, and the other checks return ranges
  * the editor can underline. A grammar fix is applied only when its `text` occurs exactly once.
+ * Spelling corrections are ranked in spellRank.js, using your own vocabulary as well.
  */
+
+import { confidentCorrection, knownInVocabulary, rankCorrections, typoCost } from "./spellRank.js";
 
 const WORD_RE = /[A-Za-z][A-Za-z']*/g;
 
@@ -184,10 +187,11 @@ const NO_CAP = new Set(["e.g", "i.e", "vs", "etc", "fig", "cf", "ca", "dr", "mr"
 export const GRAMMAR_PROMPT = `You proofread one paragraph of a student's notes.
 Find clear grammar problems only: agreement, tense, a missing or extra word, a repeated word, or a phrase that is broken.
 Do not comment on the spelling of a single word, on medical terms, on style, or on wording you merely prefer.
-Do not rewrite the paragraph.
-Reply with JSON only: {"fixes":[{"text":"exact words copied from the paragraph","fix":"the replacement","why":"a few words"}]}
+Do not rewrite the paragraph. Notes are often terse on purpose: fragments, arrows and lists are fine.
+Reply with JSON only: {"fixes":[{"text":"exact words copied from the paragraph","fix":"the replacement","why":"a few words","sure":"high"}]}
 text is 2 to 12 words, copied exactly, including punctuation and any * or # characters.
-Use {"fixes":[]} when the paragraph is fine.`;
+fix changes as few words as possible. sure is "high" only when a teacher would mark it wrong.
+Use {"fixes":[]} when the paragraph is fine or you are unsure.`;
 
 export const GRAMMAR_SCHEMA = {
   type: "object",
@@ -196,8 +200,13 @@ export const GRAMMAR_SCHEMA = {
       type: "array",
       items: {
         type: "object",
-        properties: { text: { type: "string" }, fix: { type: "string" }, why: { type: "string" } },
-        required: ["text", "fix"],
+        properties: {
+          text: { type: "string" },
+          fix: { type: "string" },
+          why: { type: "string" },
+          sure: { type: "string", enum: ["high", "medium", "low"] },
+        },
+        required: ["text", "fix", "sure"],
       },
     },
   },
@@ -213,21 +222,6 @@ export function matchCase(original, replacement) {
   return repl;
 }
 
-function editDistance(a, b) {
-  if (a === b) return 0;
-  if (!a.length || !b.length) return Math.max(a.length, b.length);
-  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
-  let cur = new Array(b.length + 1);
-  for (let i = 1; i <= a.length; i += 1) {
-    cur[0] = i;
-    for (let j = 1; j <= b.length; j += 1) {
-      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-    }
-    [prev, cur] = [cur, prev];
-  }
-  return prev[b.length];
-}
-
 /**
  * The replacement for a just-finished word, or "".
  * @param {string} word
@@ -238,17 +232,24 @@ export function chooseAutocorrect(word, api) {
   const autoFix = getAutoFixMap();
   if (autoFix[lower]) return matchCase(word, autoFix[lower]);
   if (word !== lower && word !== word[0].toUpperCase() + lower.slice(1)) return "";
-  if (lower.length < 4 || lower.length > 18) return "";
+  if (lower.length < 4 || lower.length > 30) return "";
+  if (isUserWord(lower)) return "";
   const known = api?.knownWords?.([word]);
   if (known?.[0] === true) return "";
-  const suggestions = api?.suggestions?.(word) || [];
-  const first = String(suggestions[0] || "");
-  const target = first.toLowerCase();
-  if (!COMMON_TARGETS.has(target) || target[0] !== lower[0]) return "";
-  if (editDistance(lower, target) !== 1) return "";
-  const second = String(suggestions[1] || "").toLowerCase();
-  if (second && editDistance(lower, second) <= 1) return "";
-  return matchCase(word, first);
+  const vocab = api?.vocabulary === undefined ? undefined : api.vocabulary;
+  if (knownInVocabulary(word, vocab)) return "";
+  const system = (api?.suggestions?.(word) || []).map(String);
+  // Without the system spellchecker, only your own vocabulary and common words can vouch for a fix.
+  const pick = confidentCorrection(word, { system, extra: [...COMMON_TARGETS], vocab });
+  if (!pick) return "";
+  // Without any dictionary opinion (browser), stick to common words and your vocabulary.
+  if (known == null && !COMMON_TARGETS.has(pick) && !knownInVocabulary(pick, vocab)) return "";
+  return matchCase(word, pick);
+}
+
+/** In the personal dictionary ("Add word"). */
+function isUserWord(lower) {
+  return listUserDictionary().some((w) => w.toLowerCase() === lower);
 }
 
 /** Replacement for the word that ends at the end of `prefix` (the boundary character is not included). */
@@ -406,10 +407,46 @@ export function parseGrammarFixes(raw) {
     return list
       .filter((item) => item && typeof item.text === "string" && typeof item.fix === "string")
       .slice(0, 8)
-      .map((item) => ({ text: item.text, fix: item.fix, why: typeof item.why === "string" ? item.why : "" }));
+      .map((item) => ({
+        text: item.text,
+        fix: item.fix,
+        why: typeof item.why === "string" ? item.why : "",
+        sure: typeof item.sure === "string" ? item.sure.toLowerCase() : "",
+      }));
   } catch {
     return [];
   }
+}
+
+/** Swaps that look like spelling but are grammar (the model is right to suggest these). */
+const GRAMMAR_PAIRS = new Set(
+  "their there they're its it's your you're then than affect effect to too were where we're whose who's lose loose a an is are was were has have does do"
+    .split(" "),
+);
+
+/**
+ * Keep a model grammar suggestion only when it is a real, small correction:
+ * - the model said it was sure ("high"; a missing answer counts as unsure);
+ * - it changes at most 3 words and no more than half of the phrase (not a rewrite);
+ * - it isn't a one-word spelling change (the spellchecker handles those, with your vocabulary);
+ * - it doesn't drop or change a word from your own lecture PDFs and notes (medical terms).
+ */
+export function trustworthyGrammarFix(text, replacement, sure = "high", vocab) {
+  if (sure !== "high") return false;
+  const before = String(text).trim().split(/\s+/);
+  const after = String(replacement).trim().split(/\s+/);
+  const changed = changedWords(text, replacement);
+  if (!changed || changed > 3 || changed > Math.ceil(before.length / 2)) return false;
+  const norm = (w) => w.toLowerCase().replace(/[^a-z'-]/g, "");
+  const kept = new Set(after.map(norm));
+  const removed = before.map(norm).filter((w) => w && !kept.has(w));
+  const added = after.map(norm).filter((w) => w && !before.map(norm).includes(w));
+  if (removed.length === 1 && added.length === 1) {
+    const [a, b] = [removed[0], added[0]];
+    if (!GRAMMAR_PAIRS.has(a) && !GRAMMAR_PAIRS.has(b) && a.length >= 4 && typoCost(a, b, 2) <= 1.5) return false;
+  }
+  if (removed.some((w) => w.length >= 4 && knownInVocabulary(w, vocab))) return false;
+  return true;
 }
 
 /** Grammar fixes whose `text` occurs exactly once in the paragraph, as offsets into that paragraph. */
@@ -430,6 +467,7 @@ export function placeGrammarFixes(paragraph, fixes) {
     const words = text.trim().split(/\s+/);
     if (words.length < 2 || words.length > 12 || text.length > 140) continue;
     if (!replacement || replacement === text || replacement.length > 180) continue;
+    if (!trustworthyGrammarFix(text, replacement, fix.sure)) continue;
     const at = src.indexOf(text);
     if (at < 0 || src.indexOf(text, at + text.length) !== -1) continue;
     const to = at + text.length;
@@ -443,6 +481,85 @@ export function placeGrammarFixes(paragraph, fixes) {
     });
   }
   return out;
+}
+
+/* ---------- auto-fix ---------- */
+
+export const AUTO_FIX_PREF_KEY = "chromeLikePdf.proof.autoFix";
+
+/** Auto-fix is on unless turned off. */
+export function autoFixEnabled() {
+  try {
+    return globalThis.localStorage?.getItem(AUTO_FIX_PREF_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+
+export function setAutoFixEnabled(on) {
+  try {
+    globalThis.localStorage?.setItem(AUTO_FIX_PREF_KEY, on ? "on" : "off");
+  } catch {
+    /* storage blocked: stays on for this session */
+  }
+}
+
+/** Doubled words that are often right ("had had", "that that"): left underlined, never auto-fixed. */
+const OK_DOUBLES = new Set(["had", "that", "is", "do", "very", "really", "so", "no", "bye", "ha", "knock"]);
+
+/** How many words differ between two short phrases (a cheap word-level diff from both ends). */
+function changedWords(a, b) {
+  const x = String(a).trim().split(/\s+/);
+  const y = String(b).trim().split(/\s+/);
+  let head = 0;
+  while (head < x.length && head < y.length && x[head] === y[head]) head += 1;
+  let tail = 0;
+  while (tail < x.length - head && tail < y.length - head && x[x.length - 1 - tail] === y[y.length - 1 - tail]) tail += 1;
+  return Math.max(x.length - head - tail, y.length - head - tail);
+}
+
+/**
+ * The underlines that are safe to fix without asking, as edits on `doc`. Confident fixes only:
+ * - spelling with a known replacement (the typo list, or common-word autocorrect);
+ * - a repeated word (except ones that are often meant, like "had had");
+ * - a capital for a new sentence;
+ * - a model grammar fix that changes at most two words.
+ * A word that is merely unknown to the dictionary (medical terms) is never replaced.
+ * Skipped: anything touching the caret, outside `touched` ranges (text edited this session),
+ * or whose `original→replacement` the user already reverted (a Set of keys, or a
+ * `(key, from, to) => boolean` for reverts that only cover one spot).
+ * @param {{ from: number, to: number, kind: string, suggestions: string[], why?: string }[]} issues
+ * @param {{ doc: string, caret?: number, touched?: [number, number][], reverted?: Set<string> | ((key: string, from: number, to: number) => boolean), api?: object }} ctx
+ * @returns {{ from: number, to: number, insert: string, original: string, why: string, kind: string }[]}
+ */
+export function autoFixCandidates(issues, { doc, caret = -1, touched = null, reverted = null, api } = {}) {
+  const src = String(doc || "");
+  const out = [];
+  for (const issue of issues || []) {
+    const { from, to } = issue;
+    if (!(from < to) || to > src.length) continue;
+    if (caret >= from && caret <= to) continue;
+    if (touched && !touched.some(([a, b]) => from < b && to > a)) continue;
+    const original = src.slice(from, to);
+    let insert = "";
+    if (issue.kind === "spell") {
+      insert = String(issue.suggestions?.[0] || "") || chooseAutocorrect(original, api);
+    } else if (issue.why === "Repeated word") {
+      if (OK_DOUBLES.has(String(issue.suggestions?.[0] || "").toLowerCase())) continue;
+      insert = String(issue.suggestions?.[0] || "");
+    } else if (issue.why === "Capitalize the new sentence") {
+      insert = String(issue.suggestions?.[0] || "");
+    } else if (issue.kind === "grammar" && issue.suggestions?.length === 1) {
+      const fix = String(issue.suggestions[0] || "");
+      if (changedWords(original, fix) <= 2) insert = fix;
+    }
+    if (!insert || insert === original) continue;
+    const key = `${original}→${insert}`;
+    if (typeof reverted === "function" ? reverted(key, from, to) : reverted?.has(key)) continue;
+    if (out.some((e) => e.from < to && e.to > from)) continue;
+    out.push({ from, to, insert, original, why: issue.why || (issue.kind === "spell" ? "Spelling" : "Grammar"), kind: issue.kind });
+  }
+  return out.sort((a, b) => a.from - b.from);
 }
 
 const BOUNDARY = /[\s.,;:!?)\]"']/;
@@ -462,6 +579,28 @@ export function autocorrectInput(textarea, api = systemProofApi()) {
 }
 
 /** Electron's spellchecker when this page has one, otherwise no opinion. */
+/**
+ * Right-click suggestions for a misspelled word: the typo-aware ranking (your vocabulary and the
+ * system's ideas together) first, then any other system suggestions. Case follows what was typed.
+ */
+export function spellingSuggestions(word, api, limit = 6) {
+  const system = (api?.suggestions?.(word) || []).map(String);
+  const vocab = api?.vocabulary === undefined ? undefined : api.vocabulary;
+  const out = [];
+  const add = (s) => {
+    const v = matchCase(word, s);
+    if (v && v !== word && !out.some((o) => o.toLowerCase() === v.toLowerCase())) out.push(v);
+  };
+  for (const r of rankCorrections(word, { system, vocab })) add(r.word);
+  for (const s of system) add(s);
+  return out.slice(0, limit);
+}
+
+/** Your vocabulary (lecture PDFs and notes) vouches for this word. */
+export function knownByVocabulary(word, api) {
+  return knownInVocabulary(word, api?.vocabulary === undefined ? undefined : api.vocabulary);
+}
+
 export function systemProofApi() {
   const api = globalThis.electronAPI;
   return {

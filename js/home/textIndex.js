@@ -548,6 +548,54 @@ function pagesForSearch(meta, record) {
  * to three page hits `{ page, segments }`. `scope(meta)` limits which files
  * count; `boostOf(meta)` nudges often-used files up.
  */
+/**
+ * Words used across indexed PDFs (OCR included) and notes, with how many of each kind of
+ * document use them: `Map<word, { pdf, md }>`, lowercase letters only (3–40 chars).
+ * Used by the spellchecker as "your vocabulary". Never blocks: returns the last build
+ * (empty at first) and rebuilds in idle time when the index has grown or changed,
+ * at most every VOCAB_MIN_AGE_MS.
+ */
+const VOCAB_MIN_AGE_MS = 3 * 60 * 1000;
+let vocabCache = new Map();
+let vocabBuiltAt = 0;
+let vocabDocs = -1;
+let vocabPending = false;
+export function textVocabulary() {
+  const age = Date.now() - vocabBuiltAt;
+  const neverBuilt = vocabDocs < 0;
+  // Empty right after startup while the index loads: try again soon. Otherwise only when it changed.
+  const due = neverBuilt || (!vocabCache.size && age > 5000) || (vocabDocs !== metas.size && age > VOCAB_MIN_AGE_MS);
+  if (due && !vocabPending) {
+    vocabPending = true;
+    const run = () => {
+      vocabPending = false;
+      loadTextIndex().then(() => {
+        vocabCache = buildVocabulary();
+        vocabBuiltAt = Date.now();
+        vocabDocs = metas.size;
+      });
+    };
+    if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: 4000 });
+    else setTimeout(run, 50);
+  }
+  return vocabCache;
+}
+
+function buildVocabulary() {
+  const out = new Map();
+  for (const meta of metas.values()) {
+    if (meta.failed || !meta.terms || meta.terms.length < 3) continue;
+    const kind = meta.kind === "pdf" ? "pdf" : "md";
+    for (const w of meta.terms.split(" ")) {
+      if (w.length < 3 || w.length > 40 || !/^[a-z][a-z'-]*[a-z]$/.test(w)) continue;
+      const hit = out.get(w);
+      if (hit) hit[kind] += 1;
+      else out.set(w, kind === "pdf" ? { pdf: 1, md: 0 } : { pdf: 0, md: 1 });
+    }
+  }
+  return out;
+}
+
 export async function searchText(query, { scope = null, boostOf = null, limit = 30 } = {}) {
   const tokens = model.searchTokens(query);
   if (!tokens.length || tokens.join("").length < 2) return { results: [], matched: 0 };

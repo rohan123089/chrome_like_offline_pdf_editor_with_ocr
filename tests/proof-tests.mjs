@@ -4,13 +4,16 @@
  */
 
 import { EditorState } from "../libs/codemirror/codemirror.mjs";
-import { proofExtensions } from "../js/editor/proofEditor.js";
+import { proofExtensions, undoAutocorrectOnBackspace } from "../js/editor/proofEditor.js";
 import {
+  autoFixCandidates,
   chooseAutocorrect,
+  spellingSuggestions,
   paragraphAt,
   parseGrammarFixes,
   placeGrammarFixes,
   proofWords,
+  trustworthyGrammarFix,
   writingIssues,
 } from "../js/editor/proof.js";
 
@@ -43,7 +46,54 @@ test("autocorrect fixes a common typo and keeps a real word", () => {
   assertEq(chooseAutocorrect("form", { knownWords: () => [true], suggestions: () => ["from"] }), "");
   assertEq(chooseAutocorrect("becaus", { knownWords: () => [false], suggestions: () => ["because"] }), "because");
   assertEq(chooseAutocorrect("tht", { knownWords: () => [false], suggestions: () => ["that", "the"] }), "");
-  assertEq(chooseAutocorrect("phagocytosi", { knownWords: () => [false], suggestions: () => ["phagocytosis"] }), "");
+  // A close, unambiguous fix is applied even for medical words (the old checker refused these).
+  assertEq(chooseAutocorrect("phagocytosi", { knownWords: () => [false], suggestions: () => ["phagocytosis"] }), "phagocytosis");
+});
+
+const VOCAB = new Map(
+  "glomerular glomerulus anemia anemic nephron tachycardia klebsiella aldosterone renin resin thrombocytopenia acetylcholine"
+    .split(" ")
+    .map((w) => [w, { pdf: 3, md: 1 }]),
+);
+VOCAB.set("glomerlar", { pdf: 1, md: 0 }); // a one-off OCR misread: not trusted
+const vapi = (system = []) => ({ knownWords: () => [false], suggestions: () => system, vocabulary: VOCAB });
+
+test("autocorrect uses your vocabulary for subject words", () => {
+  assertEq(chooseAutocorrect("glomerlar", vapi()), "glomerular");
+  assertEq(chooseAutocorrect("anemai", vapi()), "anemia");
+  assertEq(chooseAutocorrect("tachycarida", vapi()), "tachycardia");
+  assertEq(chooseAutocorrect("Kelbsiella", vapi()), "Klebsiella");
+  assertEq(chooseAutocorrect("thrombocytopnia", vapi()), "thrombocytopenia");
+  assertEq(chooseAutocorrect("recieve", vapi(["receive", "relieve"])), "receive");
+});
+
+test("autocorrect leaves real words, your words and endings alone", () => {
+  assertEq(chooseAutocorrect("renin", vapi()), "");
+  assertEq(chooseAutocorrect("nephrons", vapi()), "");
+  assertEq(chooseAutocorrect("renins", vapi()), "");
+  assertEq(chooseAutocorrect("mnemonic", vapi()), "");
+  assertEq(chooseAutocorrect("Kupffer", vapi()), "");
+  assertEq(chooseAutocorrect("resin", { ...vapi(), knownWords: () => [true] }), "");
+});
+
+test("right-click suggestions rank your vocabulary with the system's", () => {
+  const list = spellingSuggestions("glomerlar", vapi(["glimmer"]));
+  assertEq(list[0], "glomerular");
+  assert(list.includes("glimmer"), "system suggestions still listed");
+  assertEq(spellingSuggestions("Anemai", vapi())[0], "Anemia");
+});
+
+test("Backspace right after an autocorrect puts the typed word back", () => {
+  const api = { knownWords: () => null, suggestions: () => [] };
+  let state = EditorState.create({ doc: "teh", extensions: proofExtensions(api) });
+  state = state.update({ changes: { from: 3, insert: " " }, selection: { anchor: 4 }, userEvent: "input.type" }).state;
+  assertEq(state.doc.toString(), "the ");
+  const view = { state, dispatch(spec) { this.state = this.state.update(spec).state; } };
+  assert(undoAutocorrectOnBackspace(view), "backspace handled");
+  assertEq(view.state.doc.toString(), "teh");
+  // Typed again: not corrected a second time.
+  const again = view.state.update({ changes: { from: 3, insert: " " }, selection: { anchor: 4 }, userEvent: "input.type" }).state;
+  assertEq(again.doc.toString(), "teh ");
 });
 
 test("spelling, repeated words and capitals skip code and links", () => {
@@ -73,19 +123,32 @@ test("spelling, repeated words and capitals skip code and links", () => {
 });
 
 test("grammar fixes apply only to one exact phrase", () => {
-  assertEq(parseGrammarFixes('sure {"fixes":[{"text":"is are","fix":"are","why":"Agreement"}]} trailing'), [
-    { text: "is are", fix: "are", why: "Agreement" },
+  assertEq(parseGrammarFixes('sure {"fixes":[{"text":"is are","fix":"are","why":"Agreement","sure":"high"}]} trailing'), [
+    { text: "is are", fix: "are", why: "Agreement", sure: "high" },
   ]);
   assertEq(parseGrammarFixes("no json"), []);
+  const hi = (o) => ({ ...o, sure: "high" });
   const paragraph = "The capsule is are thick. The capsule is are thick.";
-  assertEq(placeGrammarFixes(paragraph, [{ text: "is are", fix: "is", why: "Agreement" }]), []);
+  assertEq(placeGrammarFixes(paragraph, [hi({ text: "is are", fix: "is", why: "Agreement" })]), []);
   const once = placeGrammarFixes("The capsule is are thick today.", [
-    { text: "is", fix: "was", why: "too short" },
-    { text: "is are", fix: "is", why: "Agreement" },
-    { text: "not present", fix: "gone", why: "no" },
+    hi({ text: "is", fix: "was", why: "too short" }),
+    hi({ text: "is are", fix: "is", why: "Agreement" }),
+    hi({ text: "not present", fix: "gone", why: "no" }),
   ]);
   assertEq(once.map((i) => i.suggestions[0]), ["is"]);
-  assertEq(placeGrammarFixes("Use `is are` here in code and more words.", [{ text: "is are", fix: "is", why: "Agreement" }]), []);
+  assertEq(placeGrammarFixes("Use `is are` here in code and more words.", [hi({ text: "is are", fix: "is", why: "Agreement" })]), []);
+});
+
+test("grammar suggestions: only sure, small, non-spelling fixes that keep subject words", () => {
+  const vocab = new Map([["glomerular", { pdf: 3, md: 2 }]]);
+  const t = (text, fix, sure = "high") => trustworthyGrammarFix(text, fix, sure, vocab);
+  assertEq(t("the kidneys is small", "the kidneys are small"), true);
+  assertEq(t("their is a gap", "there is a gap"), true);
+  assertEq(t("the kidneys is small", "the kidneys are small", "medium"), false);
+  assertEq(t("the kidneys is small", "the kidneys are small", ""), false);
+  assertEq(t("heart pump blood fast", "the heart moves blood quickly around"), false);
+  assertEq(t("the capsul is thick", "the capsule is thick"), false);
+  assertEq(t("glomerular filtration drop", "kidney filtration drops"), false);
 });
 
 test("paragraph lookup skips a code fence", () => {
@@ -116,6 +179,38 @@ test("typing a space autocorrects inside the editor", () => {
 test("words inside a link are not proof words", () => {
   const words = proofWords("[[Klebsiella]] and teh").map((w) => w.word);
   assertEq(words, ["and", "teh"]);
+});
+
+test("auto-fix applies only confident fixes in edited text away from the caret", () => {
+  const api = { knownWords: (ws) => ws.map((w) => !["renin", "teh"].includes(w.toLowerCase()) || w === "renin"), suggestions: () => [] };
+  const doc = "teh renin the the had had cat. next one";
+  const lookup = (w) => ["teh", "renin"].includes(w.toLowerCase());
+  const issues = writingIssues(doc, { isMisspelled: lookup });
+  const all = [[0, doc.length]];
+  const fixes = autoFixCandidates(issues, { doc, caret: doc.length, touched: all, api });
+  const summary = fixes.map((f) => `${f.original}>${f.insert}`);
+  assert(summary.includes("teh>the"), `typo list fix: ${summary}`);
+  assert(summary.includes("the the>the"), `repeated word: ${summary}`);
+  assert(summary.includes("next>Next"), `sentence capital: ${summary}`);
+  assert(!summary.some((s) => s.startsWith("renin")), "unknown medical word is never replaced");
+  assert(!summary.some((s) => s.startsWith("had had")), "\"had had\" is left alone");
+});
+
+test("auto-fix skips the word at the caret, untouched text and reverted pairs", () => {
+  const doc = "teh cat";
+  const issues = writingIssues(doc, { isMisspelled: () => false });
+  assertEq(autoFixCandidates(issues, { doc, caret: 3, touched: [[0, 7]] }).length, 0);
+  assertEq(autoFixCandidates(issues, { doc, caret: 7, touched: [[5, 7]] }).length, 0);
+  assertEq(autoFixCandidates(issues, { doc, caret: 7, touched: [[0, 7]], reverted: new Set(["teh→the"]) }).length, 0);
+  assertEq(autoFixCandidates(issues, { doc, caret: 7, touched: [[0, 7]] }).map((f) => f.insert), ["the"]);
+});
+
+test("auto-fix takes small grammar fixes and leaves rewrites underlined", () => {
+  const doc = "the kidneys is small and the heart pump blood around very fast";
+  const small = { from: 4, to: 14, kind: "grammar", suggestions: ["kidneys are"], why: "Agreement" };
+  const big = { from: 29, to: doc.length, kind: "grammar", suggestions: ["heart moves blood quickly through the body"], why: "Wording" };
+  const fixes = autoFixCandidates([small, big], { doc, caret: 0, touched: [[0, doc.length]] });
+  assertEq(fixes.map((f) => f.insert), ["kidneys are"]);
 });
 
 console.log("proof tests done");
