@@ -87,6 +87,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
   openInObsidian(filePath) {
     return ipcRenderer.invoke("open-in-obsidian", filePath);
   },
+  openPathDefault(filePath) {
+    return ipcRenderer.invoke("open-path-default", filePath);
+  },
   openExternalUrl(url) {
     return ipcRenderer.invoke("open-external-url", url);
   },
@@ -158,6 +161,27 @@ contextBridge.exposeInMainWorld("electronAPI", {
   /** Home: send items of a pinned folder to the Recycle Bin. */
   homeTrashEntries(payload) {
     return ipcRenderer.invoke("home-trash-entries", payload);
+  },
+  homeRenameEntry(payload) {
+    return ipcRenderer.invoke("home-rename-entry", payload);
+  },
+  homeDuplicateEntry(payload) {
+    return ipcRenderer.invoke("home-duplicate-entry", payload);
+  },
+  /** After a rename: count (apply false) or rewrite (apply true) links to the old name. */
+  /** A note's printable HTML → PDF bytes ({ ok, bytes } | { ok: false, error }). */
+  notePrintPdf(payload) {
+    return ipcRenderer.invoke("note-print-pdf", payload);
+  },
+  /** A note's printable HTML → the system print dialog. */
+  notePrint(payload) {
+    return ipcRenderer.invoke("note-print", payload);
+  },
+  homeRelinkAfterRename(payload) {
+    return ipcRenderer.invoke("home-relink-after-rename", payload);
+  },
+  homeMakeFolder(payload) {
+    return ipcRenderer.invoke("home-make-folder", payload);
   },
   homeEntryInfo(payload) {
     return ipcRenderer.invoke("home-entry-info", payload);
@@ -547,6 +571,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
     return () => ipcRenderer.removeListener("recorder-note-command", listener);
   },
   /** Recolor the window's min/max/close buttons; resolves false when the window has native chrome. */
+  /** Script-driven window drag: { type: "start" | "move" | "end" | "toggleMaximize", dx?, dy? }. */
+  windowDrag(msg) {
+    ipcRenderer.send("window-drag", msg);
+  },
   setTitleBarColors(colors) {
     return ipcRenderer.invoke("window-chrome-colors", colors);
   },

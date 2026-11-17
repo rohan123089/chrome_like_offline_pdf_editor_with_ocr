@@ -287,7 +287,7 @@ async function fetchText(url) {
 
 await test("inventory: editor HTML reachable", async () => {
   const html = await fetchText("../chrome_like_offline_pdf_editor.html");
-  assert(html.includes("chrome_like_offline_pdf_editor") || html.includes("PDF Editor"));
+  assert(html.includes("<title>Kula</title>") || html.includes("PDF Editor"), "editor page title");
   assert(html.includes('data-tool="formtext"'));
   assert(html.includes('data-tool="formcheck"'));
   assert(html.includes('data-tool="sigfield"'));
@@ -307,7 +307,8 @@ await test("inventory: editor HTML reachable", async () => {
 });
 
 await test("inventory: app.js wires required buttons", async () => {
-  const appSrc = await fetchText("../js/app.js");
+  // Some panels wire their own buttons (the AI panel's close button lives in aiPanel.js).
+  const appSrc = (await fetchText("../js/app.js")) + (await fetchText("../js/aiPanel.js"));
   const missing = [];
   for (const id of WIRED_BUTTON_IDS) {
     const wired =

@@ -15,6 +15,8 @@ const { registerSyncHost, startSyncIfWanted } = require("./syncHost.cjs");
 const { registerNoteFiles } = require("./noteFiles.cjs");
 const { registerTextFiles, isTextDocPath } = require("./textFiles.cjs");
 const { registerHomeFileOps, registerHomeRoot, trashIntoFolder } = require("./homeFileOps.cjs");
+const { registerLinkRewrite } = require("./linkRewrite.cjs");
+const { registerNotePrint } = require("./notePrint.cjs");
 const { windowChromeOptions, applyWindowChrome, registerWindowChrome } = require("./windowChrome.cjs");
 const { registerWhisperModels } = require("./whisperModels.cjs");
 const { registerWhisperHost } = require("./whisperHost.cjs");
@@ -618,6 +620,8 @@ registerVocabIndex({ getWindow: () => getEditorWindow() });
 registerExportBundle({ getWindow: () => getEditorWindow() });
 registerImportBundle({ getWindow: () => getEditorWindow() });
 // E2E runs delete into their own profile so test files never land in the real Recycle Bin.
+registerLinkRewrite();
+registerNotePrint();
 registerHomeFileOps({ trash: E2E_PROFILE ? trashIntoFolder(path.join(E2E_PROFILE, "e2e-trash")) : (p) => shell.trashItem(p) });
 const noteFiles = registerNoteFiles({
   getMainWindow: () => getEditorWindow(),
@@ -717,7 +721,7 @@ ipcMain.handle("pick-pdf-file", async () => {
 });
 
 const SCAN_SKIP_DIRS = new Set(["node_modules", "$recycle.bin", "system volume information"]);
-const SCAN_MAX_FILES = 20000;
+const SCAN_MAX_FILES = 60000;
 
 function isSyncthingTempName(name) {
   return /^~syncthing~.*\.tmp$/i.test(name) || /^\.syncthing\..*\.tmp$/i.test(name);
@@ -725,6 +729,21 @@ function isSyncthingTempName(name) {
 
 function isHomeDocName(name) {
   return /\.(pdf|md|txt|json|ya?ml|toml|csv|html?)$/i.test(name) && !isSyncthingTempName(name);
+}
+
+/** Home shows every file in a pinned folder except hidden/system/temp ones. */
+function isJunkFileName(name) {
+  return (
+    name.startsWith(".") ||
+    /^(desktop\.ini|thumbs\.db)$/i.test(name) ||
+    name.startsWith("~$") ||
+    /\.(tmp|crdownload|part|ope-tmp|swp)$/i.test(name) ||
+    isSyncthingTempName(name)
+  );
+}
+
+function isScanFileName(name) {
+  return !isJunkFileName(name);
 }
 
 function shouldSkipScanDir(name) {
@@ -750,7 +769,7 @@ async function scanDocFolder(rootPath) {
       if (ent.isSymbolicLink()) continue;
       if (ent.isDirectory()) {
         if (!shouldSkipScanDir(ent.name)) subdirs.push(ent.name);
-      } else if (ent.isFile() && isHomeDocName(ent.name)) {
+      } else if (ent.isFile() && isScanFileName(ent.name)) {
         docs.push(ent.name);
       }
     }
@@ -856,7 +875,9 @@ ipcMain.handle("watch-folder", (_event, rootPath) => {
       if (base && isSyncthingTempName(base)) return;
       if (/\.ope-tmp$/i.test(base)) return;
       const ext = path.extname(base).toLowerCase();
-      if (ext && ext !== ".pdf" && ext !== ".md" && ext !== ".txt" && ext !== ".json") return;
+      // Hidden / skipped folders and junk files never change what Home shows.
+      if (rel.split(/[\\/]/).some((seg) => seg && shouldSkipScanDir(seg) && seg !== base)) return;
+      if (ext && isJunkFileName(base)) return;
       if (rel && isSelfWrite(path.join(root, rel))) return;
       if (!ext) {
         // A folder's "change" is just its contents changing; those files report themselves.
@@ -880,6 +901,20 @@ ipcMain.handle("watch-folder", (_event, rootPath) => {
 ipcMain.handle("unwatch-folder", (_event, rootPath) => {
   if (!rootPath || typeof rootPath !== "string") return false;
   stopFolderWatch(path.resolve(rootPath));
+  return true;
+});
+
+const UNSAFE_OPEN_EXT = /\.(exe|bat|cmd|com|msi|msp|scr|pif|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|cpl|lnk|reg|jar|dll|sys|appx|msix|application|gadget|inf|url)$/i;
+
+/** Open any file from Home in its default app. Programs and scripts are refused: use Show in Explorer for those. */
+ipcMain.handle("open-path-default", async (_event, filePath) => {
+  if (!filePath || typeof filePath !== "string") throw new Error("Missing file path.");
+  const abs = path.resolve(filePath);
+  if (UNSAFE_OPEN_EXT.test(abs)) throw new Error("Programs and scripts are not opened from Home. Use Show in Explorer.");
+  const st = await fs.promises.stat(abs);
+  if (!st.isFile()) throw new Error("That is not a file.");
+  const failure = await shell.openPath(abs);
+  if (failure) throw new Error(failure);
   return true;
 });
 

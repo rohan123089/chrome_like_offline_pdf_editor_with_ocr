@@ -179,6 +179,10 @@ import { initAiAccess } from "./mcp/aiAccessPanel.js";
 import { resolvePerfBudgets } from "./core/perfBudgets.js";
 import { perfEnabled, perfTimer, perfOpenStarted, perfWatchScroll, perfRecord } from "./core/perfTrace.js";
 import { createComfortUi, createCommandPalette } from "./comfortUi.js";
+import { createHotkeys } from "./hotkeys.js";
+import { createPrintPanel } from "./printPanel.js";
+import { renderObsidianHtml } from "./core/obsidianMarkdown.js";
+import { showMenu as showHomeMenu } from "./home/homeView.js";
 import {
   canFocus as canUseFocusMode,
   isOn as isFocusModeOn,
@@ -193,7 +197,9 @@ import { BINDER_NAV_PALETTE_COMMANDS } from "./core/binderNavCommands.js";
 import { parseBinderFrontmatter, stepBinderChapter } from "./core/binderNav.js";
 import { splitHeadingNote } from "./core/splitHeadingNote.js";
 import { pathKey as notePathKey, resolveLinkListItems, stepLinkList } from "./core/linkListNav.js";
-import { collapseSegments, pathSegments } from "./home/homeModel.js";
+import { collapseSegments, pathSegments, parentRel as homeParentRel, parseMarkdownMeta } from "./home/homeModel.js";
+import { listHeadings as listNoteHeadings } from "./core/headingNav.js";
+import { pathId as docNavPathId } from "./core/docChromeNavBrowse.js";
 import { loadUserDictionaryFromStorage } from "./editor/proof.js";
 import { peekBoardSessionMeta, loadBoardSession, markLastSessionLibrary } from "./board/boardSession.js";
 import { readClipboardPayload } from "./board/clipboard.js";
@@ -215,7 +221,10 @@ import {
 } from "./home/folderSources.js";
 import { readNotes, writeNotes, migrateNotes } from "./home/notesStore.js";
 import { recordOpen, updateStats, movedRel, getStats, loadStats, flushStats } from "./home/fileStats.js";
-import { captureDocument, addOcrText, forgetDocumentText, searchText } from "./home/textIndex.js";
+import { captureDocument, addOcrText, forgetDocumentText, searchText, textVocabulary } from "./home/textIndex.js";
+import { setVocabularyProvider } from "./editor/spellRank.js";
+// The spellchecker trusts words from your own lecture PDFs (OCR too) and notes.
+setVocabularyProvider(textVocabulary);
 import { homeGet, homePut } from "./home/homeDb.js";
 import { thumbKey as homeThumbKey, peekThumb as peekHomeThumb } from "./home/thumbnails.js";
 import { matchRootLinks, mergeRootLists } from "./home/homeModel.js";
@@ -443,6 +452,7 @@ const noteSurfaces = createNoteSurfaces({
   },
   onDocClosed: ({ dismissed } = {}) => {
     findBar.closeIf("note");
+    notePrintPanel?.close();
     docTabs.noteHidden({ dismissed });
     if (dismissed) {
       noteLinkNav = null;
@@ -475,6 +485,8 @@ const noteSurfaces = createNoteSurfaces({
   },
   onRetidy: window.electronAPI?.whisperStatus ? (view) => recorderPanel?.retidy(view) : null,
   listNoteNames: () => homeBrowser?.listNoteNames?.() || [],
+  listTags: () => homeBrowser?.listTags?.() || [],
+  listTypes: () => homeBrowser?.listNoteTypes?.() || [],
   onSplitHeading: (info) => splitHeadingToSiblingNote(info).catch((error) => handleError(error, "Couldn't split the heading.")),
   onDocTitle: ({ path }) => updateNoteDocCrumb(path || ""),
 });
@@ -9929,6 +9941,19 @@ const cmdPalette = createCommandPalette({
       run: () => homeBrowser?.newFromTemplate(),
     },
     {
+      id: "print-layout",
+      label: "Print layout / Export note as PDF…",
+      keywords: "print pdf export page paper resume cv bibliography references document letter a4 margins",
+      when: () => noteSurfaces.isDocOpen(),
+      run: () => notePrintPanel.open(),
+    },
+    {
+      id: "hotkeys",
+      label: "Keyboard shortcuts (hotkeys)…",
+      keywords: "hotkey hotkeys shortcut shortcuts keyboard keys bind settings",
+      run: () => hotkeys.openSettings(),
+    },
+    {
       id: "comfort",
       label: "Comfort",
       keywords: "font writing size spacing page color dim eye notes",
@@ -9984,6 +10009,57 @@ const cmdPalette = createCommandPalette({
     })),
   ],
 });
+// Print layout: the open note as paper pages beside the editor, with PDF export and Print.
+var notePrintPanel = createPrintPanel({
+  viewer: $("viewer"),
+  getNote: () => {
+    const v = noteSurfaces.isDocOpen() ? noteSurfaces.view("doc") : null;
+    if (!v || v.kind !== "md") return null;
+    return { text: v.liveText() || "", title: v.title || "", path: v.path || "", editor: v.mdEditor || null };
+  },
+  renderHtml: async (md) => (await renderObsidianHtml(md)).html,
+  status,
+  handleError: (error, msg) => handleError(error, msg),
+});
+{
+  const studyBtn = $("noteDocStudyBtn");
+  if (studyBtn && !$("noteDocPrintBtn")) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.id = "noteDocPrintBtn";
+    btn.className = "linkBtn notePrintBtn";
+    btn.title = "Print layout: see this note as paper pages, then print or export a PDF (resume, bibliography, document)";
+    btn.setAttribute("aria-label", "Print layout");
+    btn.textContent = "Print";
+    btn.addEventListener("click", () => notePrintPanel.toggle());
+    studyBtn.before(btn);
+  }
+}
+// Your own hotkeys: right-click any button → Set hotkey…, or More → Keyboard shortcuts.
+const hotkeys = createHotkeys({
+  commands: () => cmdPalette.list().filter((c) => c.id !== "hotkeys"),
+  status,
+  showMenu: showHomeMenu,
+});
+hotkeys.install();
+{
+  const after = $("comfortMenuBtn");
+  if (after && !$("hotkeysMenuBtn")) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.id = "hotkeysMenuBtn";
+    row.className = "menu-row";
+    row.setAttribute("role", "menuitem");
+    row.title = "See and change your hotkeys. Tip: right-click any button to give it one.";
+    row.innerHTML =
+      '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7.5 14h9"/></svg> Keyboard shortcuts';
+    row.addEventListener("click", () => {
+      setMoreMenuOpen(false);
+      hotkeys.openSettings();
+    });
+    after.after(row);
+  }
+}
 comfortUi.initFromStorage();
 wireDocFolderNav();
 $("comfortMenuBtn")?.addEventListener("click", () => {
@@ -10624,6 +10700,24 @@ function openNewEditorWindow() {
 $("libraryBtn")?.addEventListener("click", () => {
   void goHomeAsNewTab();
 });
+
+/* Full-window HTML apps: one floating Back button (styled in the page CSS under #htmlTakeoverBar). */
+{
+  const bar = document.createElement("div");
+  bar.id = "htmlTakeoverBar";
+  const back = document.createElement("button");
+  back.type = "button";
+  back.title = "Back";
+  back.setAttribute("aria-label", "Back");
+  back.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>Back';
+  back.addEventListener("click", () => {
+    const history = $("noteDocBackBtn");
+    if (history && !history.disabled) history.click();
+    else $("libraryBtn")?.click();
+  });
+  bar.append(back);
+  document.body.append(bar);
+}
 $("newTabBtn")?.addEventListener("click", () => {
   void goHomeAsNewTab();
 });
@@ -13135,6 +13229,99 @@ splitView = createSplitView({
 });
 viewer.addEventListener("scroll", () => splitView.onMainScroll(), { passive: true });
 
+let docChromeBrowseRoot = null;
+let docChromeTagsWarmKey = "";
+
+function docChromeAbsJoin(rootPath, rel) {
+  const base = String(rootPath || "").replace(/[\\/]+$/, "");
+  const sep = base.includes("\\") || !base.includes("/") ? "\\" : "/";
+  return `${base}${sep}${String(rel || "").split("/").join(sep)}`;
+}
+
+function docChromeListingFor(root, folderRel) {
+  const listing = homeBrowser?.folderListing?.(root.id, folderRel || "");
+  if (!listing) return null;
+  return {
+    trail: pathSegments(root.name, folderRel || ""),
+    dirs: listing.dirs,
+    files: listing.files.map((f) => ({ ...f, path: docChromeAbsJoin(root.path, f.rel) })),
+  };
+}
+
+/** Folder listing for the Documents drawer's breadcrumb / folder browsing. */
+function docChromeFolderListing(folderRel, rootId) {
+  const root = rootId ? homeBrowser?.rootInfo?.(rootId) : docChromeBrowseRoot;
+  return root ? docChromeListingFor(root, folderRel) : null;
+}
+
+/** Just the open file's folder trail (cheap; drives the location bar at the bottom-left). */
+function docChromeTrail() {
+  const abs = currentOpenAbsPath();
+  if (!abs) return { rootId: "", trail: [] };
+  const hit = matchSourcePath(abs);
+  if (hit?.root) return { rootId: hit.root.id, trail: pathSegments(hit.root.name, homeParentRel(hit.rel)) };
+  const parts = String(abs).split(/[\\/]/).filter(Boolean);
+  return { rootId: "", trail: parts.slice(-4, -1).map((p) => ({ name: p, rel: "" })) };
+}
+
+function docChromeSearchRow(r) {
+  const info = r.rootId ? homeBrowser?.rootInfo?.(r.rootId) : null;
+  return { ...r, path: info && r.rel && r.type !== "folder" ? docChromeAbsJoin(info.path, r.rel) : "" };
+}
+
+async function docChromeSearchAll(query) {
+  await homeBrowser?.warmAllRoots?.();
+  return (homeBrowser?.searchEverywhere?.(query) || []).map(docChromeSearchRow);
+}
+
+async function docChromeSearchInside(query) {
+  return ((await homeBrowser?.searchInside?.(query)) || []).map(docChromeSearchRow);
+}
+
+/** Where the open file lives, its neighbours, and (for notes) its tags and headings. */
+function docChromeBrowseSnapshot(noteOpen) {
+  const abs = currentOpenAbsPath();
+  const out = { trail: [], files: [], dirs: [], current: null, tagsByPath: {} };
+  if (!abs) return out;
+  const name = String(abs).split(/[\\/]/).pop() || "";
+  const hit = matchSourcePath(abs);
+  if (hit?.root) {
+    docChromeBrowseRoot = hit.root;
+    const folderRel = homeParentRel(hit.rel);
+    const listing = docChromeListingFor(hit.root, folderRel);
+    if (listing) {
+      out.trail = listing.trail;
+      out.files = listing.files;
+      out.dirs = listing.dirs;
+      for (const f of listing.files) if (f.tags?.length) out.tagsByPath[docNavPathId(f.path)] = f.tags;
+      const warmKey = `${hit.root.id}|${folderRel}`;
+      if (warmKey !== docChromeTagsWarmKey) {
+        docChromeTagsWarmKey = warmKey;
+        homeBrowser?.warmFolderTags?.(hit.root.id, folderRel, () => docChromeNav?.refresh());
+      }
+    } else {
+      out.trail = pathSegments(hit.root.name, folderRel);
+    }
+  } else {
+    const parts = String(abs).split(/[\\/]/).filter(Boolean);
+    out.trail = parts.slice(-4, -1).map((p) => ({ name: p, rel: "" }));
+  }
+  out.current = { name, path: abs, tags: [], headings: [] };
+  if (noteOpen) {
+    try {
+      const text = String(noteSurfaces.view("doc")?.liveText?.() || "").replace(/\r\n/g, "\n");
+      if (text) {
+        out.current.tags = parseMarkdownMeta(text, name).tags || [];
+        out.current.headings = listNoteHeadings(text).slice(0, 200).map((h) => ({ level: h.level, text: h.text }));
+        if (out.current.tags.length) out.tagsByPath[docNavPathId(abs)] = out.current.tags;
+      }
+    } catch {
+      /* the drawer works without headings or tags */
+    }
+  }
+  return out;
+}
+
 function docChromeNavSnapshot() {
   const tabs = docTabs.list().map((t) => ({
     id: t.id,
@@ -13164,6 +13351,7 @@ function docChromeNavSnapshot() {
     pageCount: surface === "pdf" ? displayPageCount() : 0,
     currentPage: surface === "pdf" ? getVisiblePage() : 1,
     noteParent,
+    browse: docChromeBrowseSnapshot(noteOpen),
     noteKids: noteLinkNav?.items || [],
     noteCurrentPath: noteOpen ? currentOpenAbsPath() || "" : "",
     binder: noteBinderNav
@@ -13297,9 +13485,29 @@ async function handleDocChromeNavAction(action) {
     if (action.page) scrollToPage(action.page);
     return;
   }
+  if (action.type === "openPath" && action.path) {
+    if (isNoteFile(action.path)) {
+      await noteSurfaces.openDoc(action.path, "", { navigated: true });
+      syncDocFolderNav();
+    } else {
+      const tab = await ensureTabForChromePath(action.path, action.name);
+      if (tab) await docTabs.activate(tab.id);
+    }
+    docChromeNav?.refresh();
+    return;
+  }
+  if (action.type === "goHeading" && action.path && action.text) {
+    await noteSurfaces.openDoc(action.path, action.text, { navigated: true });
+    docChromeNav?.refresh();
+    return;
+  }
   if (action.type === "goNote" && action.path) {
     await noteSurfaces.openDoc(action.path, "", { navigated: true });
     syncDocFolderNav();
+    docChromeNav?.refresh();
+    return;
+  }
+  if (action.type === "filesChanged") {
     docChromeNav?.refresh();
     return;
   }
@@ -13317,9 +13525,14 @@ async function handleDocChromeNavAction(action) {
       mount,
       trigger,
       getSnapshot: docChromeNavSnapshot,
+      getFolder: docChromeFolderListing,
+      getTrail: docChromeTrail,
+      searchAll: docChromeSearchAll,
+      searchInside: docChromeSearchInside,
       onAction: (action) => handleDocChromeNavAction(action).catch((error) => handleError(error, "Documents panel")),
       paintTabPreview: paintDocChromeTabPreview,
       dropRoot: $("app") || document.body,
+      getFileActions: (path, opts) => homeBrowser?.fileActionsForPath?.(path, opts) || null,
     });
   }
 }

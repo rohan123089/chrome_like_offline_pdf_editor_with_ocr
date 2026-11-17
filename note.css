@@ -199,7 +199,7 @@ body.dark .noteEditorBackdrop mark.current{background:var(--color-orange-brown)}
   padding-left:max(24px,calc((100% - 82ch) / 2));padding-right:max(24px,calc((100% - 82ch) / 2))
 }
 .noteView.htmlNote .noteBody{padding:0}
-.noteHtmlPreview{border:0;width:100%;height:100%;min-height:70vh;background:#fff;display:block}
+.noteHtmlPreview{border:0;width:100%;height:100%;min-height:70vh;background:var(--color-white);display:block}
 :is(#noteBar,#noteDoc,.sidePane) .noteFontBtn[aria-pressed="true"]{font-family:ui-monospace,Consolas,monospace}
 
 /* Reading | Live | Word | Source (noteView wireNoteHeader) */
@@ -314,6 +314,16 @@ body.dark .noteCmHost .cm-editor .cm-proof-grammar{text-decoration-color:var(--c
 .proofMenuItem{display:block;width:100%;text-align:left;border:0;background:transparent;color:inherit;border-radius:7px;padding:6px 8px;font:14px var(--font-body);cursor:pointer}
 .proofMenuItem:hover,.proofMenuItem:focus-visible{background:var(--color-neutral-200);outline:none}
 .proofMenuQuiet{color:var(--muted);font-size:13px}
+/* Auto-fix: a just-fixed word gets a soft dotted mark for a few seconds; the chip offers Undo. */
+.noteCmHost .cm-editor .cm-proof-fixed{text-decoration:underline dotted var(--color-accent-2-500);text-decoration-thickness:1.5px;text-underline-offset:3px;background:color-mix(in srgb,var(--color-accent-2-200) 35%,transparent);border-radius:2px}
+.proofFixChip{position:absolute;right:14px;bottom:14px;z-index:20;display:flex;align-items:center;gap:4px;max-width:min(420px,calc(100% - 28px));padding:4px 4px 4px 12px;border-radius:999px;background:var(--color-neutral-50);color:var(--color-text);border:1px solid var(--color-divider);box-shadow:0 6px 18px rgba(0,0,0,.14);font:13px var(--font-body);animation:proofChipIn .16s ease-out}
+.proofFixChipText{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.proofFixChipBtn{border:0;background:transparent;color:var(--color-accent-700);font:600 13px var(--font-body);padding:4px 8px;border-radius:999px;cursor:pointer}
+.proofFixChipBtn:hover{background:var(--color-accent-100)}
+body.dark .proofFixChipBtn{color:var(--color-accent-300)}
+body.dark .proofFixChipBtn:hover{background:color-mix(in srgb,var(--color-accent-500) 20%,transparent)}
+@keyframes proofChipIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.proofFixChip{animation:none}}
 .noteCmHost .cm-editor .cm-find-hit{background:var(--color-find-hit);border-radius:2px}
 .noteCmHost .cm-editor .cm-find-current{background:var(--color-amber-orange)}
 body.dark .noteCmHost .cm-editor .cm-find-hit{background:var(--color-amber-ink)}
@@ -368,6 +378,7 @@ body.dark .noteCmHost .cmt-math{color:var(--color-purple-soft)}
 .noteCmHost .cm-editor .cm-line.cm-table-src,.noteCmHost .cm-editor .cm-line.cm-frontmatter{font:13px/1.6 ui-monospace,Consolas,monospace}
 .noteCmHost .cm-editor .cm-line.cm-frontmatter{color:var(--muted);background:var(--color-neutral-200);padding:0 12px}
 .noteCmHost .cm-bullet{display:inline-block;min-width:1em;color:var(--muted);font-weight:700}
+.noteCmHost .cm-list-num{color:var(--muted);font-weight:700;font-variant-numeric:tabular-nums}
 .noteCmHost .cm-task-box{margin:0 6px 0 0;vertical-align:-2px;cursor:pointer;accent-color:var(--color-accent-600)}
 .noteCmHost .cm-hr{display:inline-block;width:100%;height:0;border-top:1px solid var(--color-divider);vertical-align:middle}
 .noteCmHost .cm-fence-label{font:11px ui-monospace,Consolas,monospace;color:var(--muted)}
@@ -399,3 +410,4 @@ body.dark .noteCmHost .cm-link-text,body.dark .noteCmHost .cm-url,body.dark .not
 .noteCmHost .cm-img-selected{outline:2px solid var(--color-accent-600);outline-offset:2px}
 .noteCmHost .cm-img-handle{display:none;position:absolute;right:-6px;bottom:-6px;width:12px;height:12px;border-radius:3px;background:var(--color-accent-600);border:2px solid var(--color-white);cursor:nwse-resize;z-index:2}
 .noteCmHost .cm-img-selected .cm-img-handle{display:block}
+
