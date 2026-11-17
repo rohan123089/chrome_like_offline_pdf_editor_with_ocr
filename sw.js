@@ -1,5 +1,5 @@
 /* Minimal app-shell service worker. Does not cache user PDFs. */
-const CACHE_NAME = "pdf-editor-shell-v77";
+const CACHE_NAME = "pdf-editor-shell-v78";
 const SHELL_URLS = [
   "./",
   "./chrome_like_offline_pdf_editor.html",
@@ -26,6 +26,7 @@ const SHELL_URLS = [
   "./libs/tesseract.min.js",
   "./libs/marked.esm.js",
   "./libs/purify.es.js",
+  "./libs/mammoth.browser.js",
   "./libs/katex/katex.mjs",
   "./libs/katex/katex.min.css",
   "./libs/katex/fonts/KaTeX_Main-Regular.woff2",
@@ -71,6 +72,7 @@ const SHELL_URLS = [
   "./js/comfortUi.js",
   "./js/hotkeys.js",
   "./js/printPanel.js",
+  "./js/brokenLinksPanel.js",
   "./js/workers/aiWorker.js",
   "./js/aiPanel.js",
   "./js/agent/agentPanel.js",
@@ -147,6 +149,10 @@ const SHELL_URLS = [
   "./js/core/folderNavCommands.js",
   "./js/core/linkListNav.js",
   "./js/core/headingNav.js",
+  "./js/core/paletteJump.js",
+  "./js/core/navHistory.js",
+  "./js/core/docxExport.js",
+  "./js/core/docxImport.js",
   "./js/core/headingNavCommands.js",
   "./js/studyStore.js",
   "./js/core/studyDeck.js",

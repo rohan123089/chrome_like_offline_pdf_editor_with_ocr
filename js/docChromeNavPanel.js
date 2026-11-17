@@ -620,7 +620,9 @@ export function createDocChromeNavPanel(deps) {
     if (path && api?.showInFolder) items.push({ label: "Show in Explorer", icon: "folder", onClick: () => void api.showInFolder(path) });
     if (path && api?.openPathDefault && it.kind !== "dir") items.push({ label: "Open in default app", icon: "external", onClick: () => void api.openPathDefault(path) });
     if (path) items.push({ label: "Copy path", icon: "doc", onClick: () => copy(path) });
-    if (it.kind !== "dir" && base) items.push({ label: "Copy [[link]]", icon: "doc", onClick: () => copy(`[[${base}]]`) });
+    // Notes link without ".md"; PDFs and other files need their extension to resolve.
+    const linkName = /\.md$/i.test(String(it.fileName || it.name || "")) ? base : String(it.fileName || it.name || "");
+    if (it.kind !== "dir" && linkName) items.push({ label: "Copy [[link]]", icon: "doc", onClick: () => copy(`[[${linkName}]]`) });
     // File operations go through Home (same confirms, Recycle Bin, open tabs follow renames).
     const ops = path && it.kind !== "tab" && it.kind !== "recent" ? getFileActions?.(path, { isDir: it.kind === "dir" }) : null;
     if (ops) {
@@ -939,7 +941,7 @@ export function createDocChromeNavPanel(deps) {
         saveUi(ui);
         refresh();
       } else if (r.type === "recent") void onAction({ type: "openRecent", item: r.recent });
-      else if (r.path) void onAction({ type: "openPath", path: r.path, name: r.name, page: r.page || 0 });
+      else if (r.path) void onAction({ type: "openPath", path: r.path, name: r.name, page: r.page || 0, term: r.type === "hit" ? sr.q : "" });
     };
     row.addEventListener("click", go);
     row.addEventListener("keydown", (e) => {

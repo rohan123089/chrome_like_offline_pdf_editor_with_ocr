@@ -17,6 +17,8 @@ const { registerTextFiles, isTextDocPath } = require("./textFiles.cjs");
 const { registerHomeFileOps, registerHomeRoot, trashIntoFolder } = require("./homeFileOps.cjs");
 const { registerLinkRewrite } = require("./linkRewrite.cjs");
 const { registerNotePrint } = require("./notePrint.cjs");
+const { registerBrokenLinks } = require("./brokenLinks.cjs");
+const { registerBacklinks } = require("./backlinks.cjs");
 const { windowChromeOptions, applyWindowChrome, registerWindowChrome } = require("./windowChrome.cjs");
 const { registerWhisperModels } = require("./whisperModels.cjs");
 const { registerWhisperHost } = require("./whisperHost.cjs");
@@ -622,6 +624,8 @@ registerImportBundle({ getWindow: () => getEditorWindow() });
 // E2E runs delete into their own profile so test files never land in the real Recycle Bin.
 registerLinkRewrite();
 registerNotePrint();
+registerBrokenLinks();
+registerBacklinks();
 registerHomeFileOps({ trash: E2E_PROFILE ? trashIntoFolder(path.join(E2E_PROFILE, "e2e-trash")) : (p) => shell.trashItem(p) });
 const noteFiles = registerNoteFiles({
   getMainWindow: () => getEditorWindow(),

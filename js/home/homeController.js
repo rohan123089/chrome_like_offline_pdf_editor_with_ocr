@@ -781,6 +781,22 @@ export function initHome(hooks) {
 
   const quickLook = createQuickLook({
     readPdf: readFileBytes,
+    // Word file → a Markdown note next to it (never overwrites: "Name 2.md" if taken), then open it.
+    saveDocxAsNote: async (root, file, markdown) => {
+      try {
+        const parent = model.parentRel(file.rel);
+        const stem = noteFilenameStem(file.name.replace(/\.docx$/i, "")) || "Document";
+        const head = `---\ntype: note\ndate: ${new Date().toISOString().slice(0, 10)}\nsource: ${JSON.stringify(file.name)}\ntags: [type/note]\n---\n\n`;
+        const made = await saveNewNote(root, `${parent ? `${parent}/` : ""}${stem}.md`, head + markdown);
+        await ensureTree(root, { force: true }).catch(() => {});
+        quickLook.close();
+        hooks.status(`Saved “${made.name}”.`);
+        const saved = findFile(trees.get(root.id), made.rel);
+        if (saved) openLocal(root, saved);
+      } catch (error) {
+        hooks.handleError(error, "Couldn't save the note.");
+      }
+    },
     readText: (root, file) => readRootText(root, file.rel, { interactive: true }),
     resolveLink: (root, target, fromRel) => {
       const rel = model.resolveWikilink(target, allFilesOf(root), fromRel);
@@ -820,13 +836,14 @@ export function initHome(hooks) {
   });
 
   function openQuickLook(root, file, originEl) {
-    // Quick Look only knows PDFs and notes; anything else opens in its own app.
-    if (model.isOtherName(file.name)) {
+    // Quick Look knows PDFs, notes and Word files; anything else opens in its own app.
+    const previewable = (f) => !model.isOtherName(f.name) || /\.docx$/i.test(f.name);
+    if (!previewable(file)) {
       openOther(root, file);
       return;
     }
     const entry = trees.get(root.id);
-    const files = [...content.querySelectorAll(FILE_ITEM_SEL)].map((n) => findFile(entry, n.dataset.rel)).filter((f) => f && !model.isOtherName(f.name));
+    const files = [...content.querySelectorAll(FILE_ITEM_SEL)].map((n) => findFile(entry, n.dataset.rel)).filter((f) => f && previewable(f));
     let index = files.findIndex((f) => f.rel === file.rel);
     if (index < 0) {
       files.unshift(file);
@@ -3990,6 +4007,15 @@ export function initHome(hooks) {
       root.kind === "electron"
         ? { label: "Copy path", icon: "list", onClick: () => navigator.clipboard?.writeText(absPathFor(root, file.rel)).then(() => hooks.status("Path copied.")) }
         : null,
+      {
+        // The exact file name, so a pasted link can't be mistyped: notes without ".md", other files with their extension.
+        label: "Copy [[link]]",
+        icon: "link",
+        onClick: () => {
+          const link = `[[${isNote && /\.md$/i.test(file.name) ? file.name.replace(/\.md$/i, "") : file.name}]]`;
+          navigator.clipboard?.writeText(link).then(() => hooks.status(`Copied ${link}`));
+        },
+      },
       ...fileOpMenuItems(root, targets),
     ].filter(Boolean));
   });

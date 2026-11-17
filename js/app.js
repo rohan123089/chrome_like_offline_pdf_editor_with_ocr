@@ -181,6 +181,7 @@ import { perfEnabled, perfTimer, perfOpenStarted, perfWatchScroll, perfRecord } 
 import { createComfortUi, createCommandPalette } from "./comfortUi.js";
 import { createHotkeys } from "./hotkeys.js";
 import { createPrintPanel } from "./printPanel.js";
+import { createBrokenLinksPanel } from "./brokenLinksPanel.js";
 import { renderObsidianHtml } from "./core/obsidianMarkdown.js";
 import { showMenu as showHomeMenu } from "./home/homeView.js";
 import {
@@ -191,6 +192,8 @@ import {
 } from "./core/focusMode.js";
 import { nextFile, prevFile } from "./core/folderNav.js";
 import { FOLDER_NAV_PALETTE_COMMANDS } from "./core/folderNavCommands.js";
+import { flattenOutline, headingLabel, headingQuery, pageFromQuery, rankHeadings } from "./core/paletteJump.js";
+import { createNavHistory } from "./core/navHistory.js";
 import { HEADING_NAV_PALETTE_COMMANDS } from "./core/headingNavCommands.js";
 import { DOC_CHROME_NAV_PALETTE_COMMANDS } from "./core/docChromeNavCommands.js";
 import { BINDER_NAV_PALETTE_COMMANDS } from "./core/binderNavCommands.js";
@@ -446,6 +449,7 @@ const noteSurfaces = createNoteSurfaces({
     }
     rebuildNoteBinderNav(info?.path).catch(() => {});
     updateNoteDocCrumb(info?.path || "");
+    scheduleBacklinksCount();
     comfortUi?.reapply?.();
     notifyQuizScreen();
     syncDocFolderNav();
@@ -6447,6 +6451,11 @@ async function continueFromLibrary() {
       return;
     }
   }
+  const last = navHistory?.last;
+  if (last && (await openNavPlace(last))) {
+    status(`Continuing ${last.title || "where you left off"}.`);
+    return;
+  }
   status("Nothing to continue — open a document or board.");
 }
 
@@ -6542,6 +6551,12 @@ function homeContinueTarget() {
   if (state.pdfDoc) return { title: state.pdfName || "Current document", kind: "pdf" };
   const meta = peekBoardSessionMeta();
   if (meta?.columns?.length) return { title: meta.name || "Untitled board", kind: "board" };
+  // The last note or PDF you were in (kept across relaunches), at the line or page you left.
+  const last = navHistory?.last;
+  if (last) {
+    const name = last.title || last.path.split(/[\\/]/).pop().replace(/\.md$/i, "");
+    return { title: last.line ? `${name} · line ${last.line}` : last.page ? `${name} · page ${last.page}` : name, kind: last.kind === "note" ? "note" : "pdf" };
+  }
   return null;
 }
 
@@ -9920,7 +9935,51 @@ const PANEL_MODAL_IDS = [
 ];
 
 const comfortUi = createComfortUi({ openModal, closeModal, status });
+/**
+ * Palette jumps for the open document: "#…" lists its headings (note headings or the PDF's
+ * outline), a number goes to that page of the PDF; plain text also offers close heading hits.
+ */
+function paletteJumpItems(raw) {
+  const noteView = noteSurfaces.isDocOpen() ? noteSurfaces.view("doc") : null;
+  const pdfOpen = !noteView && Boolean(state.pdfDoc) && !state.libraryVisible && !isBoardMode();
+  const items = [];
+  const page = pdfOpen ? pageFromQuery(raw) : 0;
+  const pages = state.pdfDoc?.numPages || 0;
+  if (page && page <= pages) {
+    items.push({ id: `jump-page-${page}`, label: `Go to page ${page}`, hint: `of ${pages}`, run: () => scrollToPage(page) });
+  }
+  const q = headingQuery(raw);
+  let headings = [];
+  if (noteView && noteView.kind === "md") {
+    headings = listNoteHeadings(noteView.liveText() || "").map((h) => ({ ...h, go: () => noteView.reveal(h.text) }));
+  } else if (pdfOpen) {
+    headings = flattenOutline(currentOutlineItems() || []).map((h) => ({
+      ...h,
+      go: async () => {
+        const p = await bookmarkPage(h.node);
+        if (p) scrollToPage(p);
+      },
+    }));
+  }
+  if (q.heading || q.text.length >= 2) {
+    const hits = rankHeadings(headings, q.text, { limit: q.heading ? 40 : 4, strict: !q.heading });
+    for (const h of hits) {
+      items.push({
+        id: `jump-heading-${h.line ?? h.text}`,
+        label: q.heading ? headingLabel(h) : `Go to heading: ${headingLabel(h).trim()}`,
+        hint: pdfOpen ? "outline" : `H${h.level}`,
+        run: () => void Promise.resolve(h.go()).catch(() => {}),
+      });
+    }
+    if (q.heading && !hits.length) {
+      items.push({ id: "jump-heading-none", label: headings.length ? "No heading matches" : "This document has no headings", run: () => {} });
+    }
+  }
+  return { items, only: q.heading };
+}
+
 const cmdPalette = createCommandPalette({
+  dynamic: paletteJumpItems,
   commands: [
     {
       id: "new-blank-note",
@@ -9939,6 +9998,55 @@ const cmdPalette = createCommandPalette({
       label: "New from template…",
       keywords: "new create template capture class-note project goal rule log transcript plan",
       run: () => homeBrowser?.newFromTemplate(),
+    },
+    {
+      id: "nav-back",
+      label: "Go back",
+      keywords: "back history previous document alt left",
+      when: () => Boolean(navHistory?.canBack || (!currentNavPlace() && navHistory?.current)),
+      run: () => void navStep(-1),
+    },
+    {
+      id: "nav-forward",
+      label: "Go forward",
+      keywords: "forward history next document alt right",
+      when: () => Boolean(navHistory?.canForward),
+      run: () => void navStep(1),
+    },
+    {
+      id: "backlinks",
+      label: "Show notes linking here (backlinks)",
+      keywords: "backlinks linked from links to this note pdf references mentions",
+      when: () => Boolean(window.electronAPI?.vaultBacklinks && backlinksTargetPath()),
+      run: () => void showBacklinksMenu({ x: Math.round(window.innerWidth / 2) - 160, y: 120 }),
+    },
+    {
+      id: "broken-links",
+      label: "Find broken links…",
+      keywords: "broken links wikilinks missing unresolved fix vault check",
+      when: () => Boolean(window.electronAPI?.vaultBrokenLinks),
+      run: () => brokenLinksPanel.open(),
+    },
+    {
+      id: "copy-note-link",
+      label: "Copy link to this note",
+      keywords: "copy link wikilink [[ ]] clipboard note",
+      when: () => Boolean(noteLinkTarget()),
+      run: () => copyNoteLink(false),
+    },
+    {
+      id: "copy-heading-link",
+      label: "Copy link to this heading",
+      keywords: "copy link wikilink heading section # clipboard",
+      when: () => Boolean(noteLinkTarget()?.heading),
+      run: () => copyNoteLink(true),
+    },
+    {
+      id: "export-note-docx",
+      label: "Export note as Word (.docx)…",
+      keywords: "export word docx microsoft office save note document",
+      when: () => Boolean(window.electronAPI?.saveExportFile && noteSurfaces.isDocOpen() && noteSurfaces.view("doc")?.kind === "md"),
+      run: () => void exportOpenNoteAsDocx(),
     },
     {
       id: "print-layout",
@@ -10009,6 +10117,157 @@ const cmdPalette = createCommandPalette({
     })),
   ],
 });
+/* ---------- Back / forward across notes and PDFs; Continue picks up the last place ---------- */
+const NAV_HISTORY_KEY = "chromeLikePdf.navHistory.v1";
+var navHistory = createNavHistory({
+  load: () => {
+    try {
+      return JSON.parse(localStorage.getItem(NAV_HISTORY_KEY) || "null");
+    } catch {
+      return null;
+    }
+  },
+  save: (data) => {
+    try {
+      localStorage.setItem(NAV_HISTORY_KEY, JSON.stringify(data));
+    } catch {
+      /* storage blocked: history lasts this session */
+    }
+  },
+});
+var navHistoryBusy = false;
+
+/** The note line or PDF page you're on now, or null on Home / boards. */
+function currentNavPlace() {
+  const v = noteSurfaces.isDocOpen() ? noteSurfaces.view("doc") : null;
+  if (v?.path) {
+    const ev = v.mdEditor?.view;
+    const line = ev ? ev.state.doc.lineAt(ev.state.selection.main.head).number : 0;
+    return { kind: "note", path: v.path, line, title: v.title || "" };
+  }
+  if (state.pdfDoc && !state.libraryVisible && !isBoardMode() && state.pdfSourcePath) {
+    return { kind: "pdf", path: state.pdfSourcePath, page: getVisiblePage() || 0, title: state.pdfName || "" };
+  }
+  return null;
+}
+
+// A light sampler instead of hooks in every open path: whichever document you're in becomes the
+// current entry (its position kept up to date); moving to another document adds an entry.
+setInterval(() => {
+  if (navHistoryBusy || document.hidden) return;
+  try {
+    navHistory.observe(currentNavPlace());
+  } catch {
+    /* history never breaks the app */
+  }
+}, 1500);
+
+async function openNavPlace(place) {
+  if (!place) return false;
+  navHistoryBusy = true;
+  try {
+    if (place.kind === "note") await noteSurfaces.openDoc(place.path, place.line ? `L${place.line}` : "", { navigated: true });
+    else await openPdfPathAt(place.path, place.page || 0);
+    return true;
+  } catch (error) {
+    handleError(error, "Couldn't go there.");
+    return false;
+  } finally {
+    // Let the sampler see the place you landed on as the current entry, not a new one.
+    setTimeout(() => {
+      navHistoryBusy = false;
+    }, 400);
+  }
+}
+
+async function navStep(direction) {
+  const here = currentNavPlace();
+  // On Home, "back" reopens where you were rather than the place before it.
+  const target = !here && direction < 0 ? navHistory.current : direction < 0 ? navHistory.back(here) : navHistory.forward(here);
+  if (!target) {
+    status(direction < 0 ? "Nothing to go back to." : "Nothing to go forward to.");
+    return;
+  }
+  await openNavPlace(target);
+}
+
+/** -1 back, 1 forward, 0 not a history key. Plain Alt+arrows leave text fields and Home alone. */
+function navKeyDirection(event) {
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return 0;
+  const dir = event.key === "ArrowLeft" ? -1 : 1;
+  if (event.shiftKey || event.metaKey) return 0;
+  if (event.ctrlKey && event.altKey) return dir;
+  if (!event.altKey || event.ctrlKey) return 0;
+  // Text fields keep Alt+arrows for word moves; trees, grids, lists and menus use them themselves
+  // (the PDF outline: Alt+→ nests a bookmark, Alt+← takes it back out).
+  if (event.target?.closest?.("input, textarea, select, [contenteditable='true'], .cm-editor, [role='tree'], [role='grid'], [role='listbox'], [role='menu'], [role='slider']")) return 0;
+  if (state.libraryVisible && !noteSurfaces.isDocOpen()) return 0; // Home: Alt+← goes up a folder
+  return dir;
+}
+window.addEventListener(
+  "keydown",
+  (event) => {
+    const dir = navKeyDirection(event);
+    if (!dir || event.repeat) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    void navStep(dir);
+  },
+  true,
+);
+// Mouse back / forward buttons.
+window.addEventListener("mouseup", (event) => {
+  if (event.button !== 3 && event.button !== 4) return;
+  event.preventDefault();
+  void navStep(event.button === 3 ? -1 : 1);
+});
+
+async function exportOpenNoteAsDocx() {
+  const v = noteSurfaces.isDocOpen() ? noteSurfaces.view("doc") : null;
+  if (!v || v.kind !== "md") return;
+  try {
+    const { noteToDocx } = await import("./core/docxExport.js");
+    const bytes = noteToDocx(v.liveText() || "", { title: v.title || "" });
+    const res = await window.electronAPI.saveExportFile({ defaultPath: `${(v.path || v.title || "document").replace(/\.md$/i, "")}.docx`, bytes, ext: "docx" });
+    if (res?.ok === false) throw new Error(res.error);
+    status(res?.path ? `Saved ${res.path}` : "Word file not saved.");
+  } catch (error) {
+    handleError(error, "Couldn't export the Word file.");
+  }
+}
+
+// Broken links report (desktop): every [[link]] in the pinned folders that points nowhere.
+var brokenLinksPanel = createBrokenLinksPanel({
+  rootPaths: () => listRoots().filter((r) => r.kind === "electron" && r.path).map((r) => r.path),
+  openNoteAt: (path, line) => noteSurfaces.openDoc(path, line ? `L${line}` : "", { navigated: true }),
+  status,
+});
+
+/** The open note's [[link]] name and the heading the caret is under (if any). */
+function noteLinkTarget() {
+  const v = noteSurfaces.isDocOpen() ? noteSurfaces.view("doc") : null;
+  if (!v?.path || v.kind !== "md") return null;
+  const name = v.path.replace(/\\/g, "/").split("/").pop().replace(/\.md$/i, "");
+  const text = v.liveText() || "";
+  const head = v.mdEditor?.view?.state.selection.main.head;
+  let heading = "";
+  if (Number.isInteger(head)) {
+    for (const h of listNoteHeadings(text)) if (h.offset <= head) heading = h.text;
+  }
+  // Obsidian heading links can't contain # | ^ [ ]; those characters become spaces.
+  return { name, heading: heading.replace(/[#|^[\]]/g, " ").replace(/\s+/g, " ").trim() };
+}
+
+function copyNoteLink(withHeading) {
+  const t = noteLinkTarget();
+  if (!t) return;
+  const link = withHeading && t.heading ? `[[${t.name}#${t.heading}]]` : `[[${t.name}]]`;
+  navigator.clipboard?.writeText(link).then(
+    () => status(`Copied ${link}`),
+    () => status("Couldn't copy the link."),
+  );
+}
+
 // Print layout: the open note as paper pages beside the editor, with PDF export and Print.
 var notePrintPanel = createPrintPanel({
   viewer: $("viewer"),
@@ -10034,6 +10293,87 @@ var notePrintPanel = createPrintPanel({
     btn.addEventListener("click", () => notePrintPanel.toggle());
     studyBtn.before(btn);
   }
+  if (studyBtn && !$("noteDocBacklinksBtn") && window.electronAPI?.vaultBacklinks) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.id = "noteDocBacklinksBtn";
+    btn.className = "linkBtn noteBacklinksBtn";
+    btn.title = "Notes that link to this one";
+    btn.textContent = "Linked from…";
+    btn.addEventListener("click", (event) => {
+      const r = event.currentTarget.getBoundingClientRect();
+      void showBacklinksMenu({ x: r.left, y: r.bottom + 4 });
+    });
+    studyBtn.before(btn);
+  }
+}
+
+/* ---------- Backlinks: notes that link to the open note or PDF ---------- */
+var backlinksSeq = 0;
+var backlinksTimer = 0;
+
+function backlinksTargetPath() {
+  const v = noteSurfaces.isDocOpen() ? noteSurfaces.view("doc") : null;
+  if (v?.path) return v.kind === "md" ? v.path : "";
+  return state.pdfDoc && !state.libraryVisible ? state.pdfSourcePath || "" : "";
+}
+
+async function fetchBacklinks(targetPath) {
+  if (!targetPath || !window.electronAPI?.vaultBacklinks) return null;
+  const rootPaths = listRoots().filter((r) => r.kind === "electron" && r.path).map((r) => r.path);
+  const res = await window.electronAPI.vaultBacklinks({ rootPaths, targetPath });
+  return res?.ok === false ? null : res;
+}
+
+/** Update the note header's "Linked from N" count (in the background after a note opens). */
+function scheduleBacklinksCount() {
+  clearTimeout(backlinksTimer);
+  const btn = $("noteDocBacklinksBtn");
+  if (!btn) return;
+  btn.textContent = "Linked from…";
+  backlinksTimer = setTimeout(async () => {
+    const seq = ++backlinksSeq;
+    const target = backlinksTargetPath();
+    const res = await fetchBacklinks(target).catch(() => null);
+    if (seq !== backlinksSeq || !res) return;
+    btn.textContent = res.notes.length ? `Linked from ${res.notes.length}` : "No backlinks";
+    btn.classList.toggle("isEmpty", !res.notes.length);
+  }, 600);
+}
+
+async function showBacklinksMenu(point) {
+  const target = backlinksTargetPath();
+  if (!target) {
+    status("Open a note or PDF first.");
+    return;
+  }
+  status("Finding notes that link here…");
+  const res = await fetchBacklinks(target).catch((error) => {
+    handleError(error, "Couldn't find backlinks.");
+    return null;
+  });
+  if (!res) return;
+  status("");
+  const name = target.replace(/\\/g, "/").split("/").pop();
+  if (!res.notes.length) {
+    showHomeMenu(point, [{ heading: true, label: `Nothing links to ${name} yet` }]);
+    return;
+  }
+  const items = [{ heading: true, label: `${res.total} link${res.total === 1 ? "" : "s"} from ${res.notes.length} note${res.notes.length === 1 ? "" : "s"}` }];
+  for (const n of res.notes.slice(0, 30)) {
+    const noteName = n.note.replace(/\\/g, "/").split("/").pop().replace(/\.md$/i, "");
+    for (const l of n.links.slice(0, 3)) {
+      items.push({
+        label: noteName,
+        icon: "doc",
+        hint: l.page ? `p. ${l.page} · line ${l.line}` : `line ${l.line}`,
+        title: l.context,
+        onClick: () => void noteSurfaces.openDoc(n.note, `L${l.line}`, { navigated: true }),
+      });
+    }
+  }
+  if (res.notes.length > 30) items.push({ heading: true, label: `…and ${res.notes.length - 30} more notes` });
+  showHomeMenu(point, items);
 }
 // Your own hotkeys: right-click any button → Set hotkey…, or More → Keyboard shortcuts.
 const hotkeys = createHotkeys({
@@ -13486,12 +13826,18 @@ async function handleDocChromeNavAction(action) {
     return;
   }
   if (action.type === "openPath" && action.path) {
+    // A search hit carries where it matched: a line for notes, a page for PDFs.
+    const at = Number(action.page) || 0;
     if (isNoteFile(action.path)) {
-      await noteSurfaces.openDoc(action.path, "", { navigated: true });
+      await noteSurfaces.openDoc(action.path, at ? `L${at}` : "", { navigated: true });
       syncDocFolderNav();
     } else {
       const tab = await ensureTabForChromePath(action.path, action.name);
       if (tab) await docTabs.activate(tab.id);
+      if (at && state.pdfDoc) {
+        scrollToPage(at);
+        if (action.term) revealSearchHit(at, action.term);
+      }
     }
     docChromeNav?.refresh();
     return;

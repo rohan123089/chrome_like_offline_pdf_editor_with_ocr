@@ -169,9 +169,27 @@ contextBridge.exposeInMainWorld("electronAPI", {
     return ipcRenderer.invoke("home-duplicate-entry", payload);
   },
   /** After a rename: count (apply false) or rewrite (apply true) links to the old name. */
+  /** Broken [[links]] in the pinned folders, with suggestions; fix one, or every link to a target. */
+  vaultBrokenLinks(payload) {
+    return ipcRenderer.invoke("vault-broken-links", payload);
+  },
+  vaultFixBrokenLink(payload) {
+    return ipcRenderer.invoke("vault-fix-broken-link", payload);
+  },
+  /** Notes in the pinned folders that link to a note or PDF: { notes: [{ note, links: [{ line, context, page }] }], total }. */
+  vaultBacklinks(payload) {
+    return ipcRenderer.invoke("vault-backlinks", payload);
+  },
+  vaultFixAllBrokenLinks(payload) {
+    return ipcRenderer.invoke("vault-fix-all-broken-links", payload);
+  },
   /** A note's printable HTML → PDF bytes ({ ok, bytes } | { ok: false, error }). */
   notePrintPdf(payload) {
     return ipcRenderer.invoke("note-print-pdf", payload);
+  },
+  /** Save exported bytes (docx / md / txt / html) through a Save dialog: { ok, path|null } . */
+  saveExportFile(payload) {
+    return ipcRenderer.invoke("save-export-file", payload);
   },
   /** A note's printable HTML → the system print dialog. */
   notePrint(payload) {
