@@ -159,6 +159,7 @@ export const BUILT_IN_SHORTCUTS = Object.freeze(
     ["Ctrl+M", "Minimize window"],
     ["F11", "Full screen"],
     ["F2", "Rename (Home)"],
+    ["Ctrl+,", "Settings"],
     ["Alt+F4", "Close window (Windows)"],
     ["Ctrl+Alt+Delete", "Windows"],
   ].map(([combo, label]) => Object.freeze({ combo: normalizeCombo(combo), label })),

@@ -16,6 +16,8 @@ function h(tag, attrs = {}, ...children) {
   return node;
 }
 
+import { saveBrokenLinksCount } from "./settingsPage.js";
+
 const baseName = (p) => String(p || "").replace(/\\/g, "/").split("/").pop().replace(/\.md$/i, "");
 
 /** Group broken links by target, biggest groups first. */
@@ -61,6 +63,7 @@ export function createBrokenLinksPanel({ rootPaths, openNoteAt, status }) {
       list.replaceChildren(h("p", { class: "hkSub", text: res.error || "Couldn't check the links." }));
       return;
     }
+    saveBrokenLinksCount(res); // Settings shows this count
     const groups = groupBrokenLinks(res.broken);
     summary.textContent = groups.length
       ? `${res.broken.length} broken link${res.broken.length === 1 ? "" : "s"} to ${groups.length} name${groups.length === 1 ? "" : "s"}, in ${res.notesScanned} notes checked.${res.truncated ? " (Stopped early: very large vault.)" : ""}`
