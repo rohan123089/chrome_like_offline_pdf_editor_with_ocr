@@ -31,8 +31,8 @@ assertEq(
 const templateIds = listNoteTemplates().map(({ id }) => id);
 assertEq(
   templateIds.join(","),
-  "capture,class-note,project-note,goal,rule,log,transcript,plan",
-  "lists the eight shipped templates in picker order",
+  "capture,class-note,project-note,goal,rule,log,transcript,plan,document,resume,bibliography",
+  "lists the shipped templates in picker order (printable kinds last)",
 );
 
 const now = new Date(2026, 10, 14, 23, 59);
@@ -40,7 +40,9 @@ for (const id of templateIds) {
   const body = templateBody(id, { title: "Renal Review", now });
   assert(body.startsWith(`---\ntype: ${id}\ndate: 2026-11-14\n`), `${id} has typed, locally dated frontmatter`);
   assert(body.includes(`tags: [type/${id}]\n---`), `${id} has its matching type tag`);
-  assert(body.includes("# Renal Review"), `${id} uses the prompted title as its heading`);
+  // A resume prints your name on top and a bibliography "References", whatever the file is called.
+  const heading = { resume: "# Your Name", bibliography: "# References" }[id] || "# Renal Review";
+  assert(body.includes(heading), `${id} starts with ${heading}`);
 }
 
 const plan = planNoteText({ title: "Studio v1", project: "Kula: editor", now });
@@ -57,7 +59,7 @@ assert(templateBody("transcript", { title: "Interview", now }).includes("status:
 
 let unknownFailed = false;
 try {
-  templateBody("resume", { title: "No", now });
+  templateBody("not-a-template", { title: "No", now });
 } catch {
   unknownFailed = true;
 }
@@ -73,7 +75,7 @@ const merged = mergeVaultTemplates(listNoteTemplates(), [
   { id: "class-note", label: "Vault class", body: "---\nvault\n---\n" },
   { id: "soap", label: "SOAP", body: "## Subjective\n" },
 ]);
-assertEq(merged.length, 9, "keeps all shipped templates and adds vault-only");
+assertEq(merged.length, templateIds.length + 1, "keeps all shipped templates and adds vault-only");
 assertEq(merged.find((t) => t.id === "class-note")?.label, "Vault class", "vault overlays matching id");
 assert(merged.find((t) => t.id === "class-note")?.body?.includes("vault"), "vault body attached");
 assert(merged.filter((t) => t.id === "plan").length, "shipped templates remain");

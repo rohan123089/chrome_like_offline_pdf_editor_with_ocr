@@ -12,6 +12,9 @@ const NOTE_TEMPLATES = Object.freeze([
   { id: "log", label: "Log", description: "Dated entries and follow-up" },
   { id: "transcript", label: "Transcript", description: "Transcript with notes and actions" },
   { id: "plan", label: "Plan", description: "Goal, build order, and open items" },
+  { id: "document", label: "Printable document", description: "A page to print or export as PDF" },
+  { id: "resume", label: "Resume / CV", description: "Prints as a one-page resume" },
+  { id: "bibliography", label: "Bibliography", description: "References with hanging indents" },
 ]);
 
 const TEMPLATE_DETAILS = Object.freeze({
@@ -46,6 +49,60 @@ const TEMPLATE_DETAILS = Object.freeze({
   plan: {
     frontmatter: ["project:", "status: draft"],
     headings: ["Goal", "Status", "Build order", "Open"],
+  },
+  // Printable kinds: open Print (note header) to see them as paper and export a PDF.
+  document: {
+    frontmatter: ["layout: document"],
+    headings: [],
+    body: "Write here. Headings, lists, tables and **bold** all print.\n\nA line with just \\pagebreak starts a new page.\n",
+  },
+  resume: {
+    frontmatter: ["layout: resume"],
+    headings: [],
+    title: "Your Name",
+    body: [
+      "City, ST · you@example.com · (555) 555-0100 · linkedin.com/in/you",
+      "",
+      "## Education",
+      "",
+      "**Doctor of Osteopathic Medicine**, College name | 2025 – 2029",
+      "",
+      "**B.S. in Biology**, University name | 2019 – 2023",
+      "- Honors, GPA or relevant coursework",
+      "",
+      "## Experience",
+      "",
+      "**Research Assistant**, Lab or department | 2023 – 2025",
+      "- What you did, and what came of it (numbers help)",
+      "- A second accomplishment",
+      "",
+      "## Leadership & Service",
+      "",
+      "**Role**, Organization | 2024 – Present",
+      "- The difference you made",
+      "",
+      "## Skills",
+      "",
+      "Languages · Lab techniques · Software",
+      "",
+      '<!-- The part after " | " prints on the right. Keep it to one page: Print shows where pages end. -->',
+      "",
+    ].join("\n"),
+  },
+  bibliography: {
+    frontmatter: ["layout: bibliography", "citation-style: APA 7"],
+    headings: [],
+    title: "References",
+    body: [
+      "Author, A. A., & Author, B. B. (2024). Title of the article. *Journal Name, 12*(3), 45–67. https://doi.org/10.0000/example",
+      "",
+      "Author, C. C. (2023). *Title of the book* (2nd ed.). Publisher.",
+      "",
+      "Organization Name. (2022). *Title of the report*. https://example.org/report",
+      "",
+      "<!-- One reference per paragraph, A–Z by first author. They print with hanging indents, double spaced. -->",
+      "",
+    ].join("\n"),
   },
 });
 
@@ -172,6 +229,12 @@ export function templateBody(id, { title = "", now = new Date(), project = "" } 
     return line;
   });
   const fields = [`type: ${id}`, `date: ${localDate(now)}`, ...frontmatter, `tags: [type/${id}]`];
+  if (details.body != null) {
+    // The file name ("Resume 2026") isn't what prints on top: a resume starts with your name,
+    // a bibliography with "References". A plain document uses the note's title.
+    const heading = details.title || oneLineTitle(title, label);
+    return `---\n${fields.join("\n")}\n---\n\n# ${heading}\n\n${details.body}`;
+  }
   const headings = details.headings.map((heading) => `## ${heading}`).join("\n\n");
   return `---\n${fields.join("\n")}\n---\n\n# ${oneLineTitle(title, label)}\n\n${headings}\n`;
 }
