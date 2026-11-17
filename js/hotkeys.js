@@ -146,6 +146,8 @@ export const BUILT_IN_SHORTCUTS = Object.freeze(
     ["Alt+Down", "Move page down"],
     ["Alt+Left", "Back / up a folder"],
     ["Alt+Right", "Forward"],
+    ["Ctrl+Alt+Left", "Back (works while typing)"],
+    ["Ctrl+Alt+Right", "Forward (works while typing)"],
     ["Ctrl+=", "Zoom in"],
     ["Ctrl+Shift+=", "Zoom in"],
     ["Ctrl+-", "Zoom out"],
