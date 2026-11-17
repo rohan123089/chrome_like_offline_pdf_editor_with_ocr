@@ -187,7 +187,11 @@ export function createComfortUi(deps) {
 
 /**
  * Tiny command palette — searchable app commands (Comfort, …).
- * @param {{ commands: Array<{ id: string, label: string, keywords?: string, when?: () => boolean, run: () => void }> }} opts
+ * @param {{
+ *   commands: Array<{ id: string, label: string, keywords?: string, when?: () => boolean, run: () => void }>,
+ *   dynamic?: (query: string) => { items: Array<{ id: string, label: string, hint?: string, run: () => void }>, only?: boolean },
+ * }} opts
+ * `dynamic` adds items made from what's typed (headings, a page number); `only` hides the commands.
  */
 export function createCommandPalette(opts) {
   const commands = opts.commands || [];
@@ -212,7 +216,7 @@ export function createCommandPalette(opts) {
     <div class="cmdPalettePanel" role="dialog" aria-modal="true" aria-label="Command palette">
       <input type="search" class="cmdPaletteInput" placeholder="Type a command…" aria-label="Command" autocomplete="off" spellcheck="false" />
       <div class="cmdPaletteList" role="listbox"></div>
-      <div class="cmdPaletteHint">↑/↓ · Enter run · Esc close · Try “Comfort”</div>
+      <div class="cmdPaletteHint">↑/↓ · Enter run · Esc close · “#” headings · a number goes to that page</div>
     </div>`;
   document.body.append(overlay);
   const input = overlay.querySelector(".cmdPaletteInput");
@@ -227,6 +231,12 @@ export function createCommandPalette(opts) {
         btn.setAttribute("role", "option");
         btn.setAttribute("aria-selected", i === active ? "true" : "false");
         btn.textContent = c.label;
+        if (c.hint) {
+          const hint = document.createElement("span");
+          hint.className = "cmdPaletteRowHint";
+          hint.textContent = c.hint;
+          btn.append(hint);
+        }
         btn.addEventListener("click", () => run(i));
         return btn;
       }),
@@ -235,10 +245,17 @@ export function createCommandPalette(opts) {
 
   function filter(q) {
     const needle = String(q || "").trim().toLowerCase();
-    const pool = availableCommands();
-    filtered = !needle
-      ? pool.slice()
-      : pool.filter((c) => `${c.label} ${c.keywords || ""} ${c.id}`.toLowerCase().includes(needle));
+    let extra = { items: [], only: false };
+    try {
+      extra = opts.dynamic?.(String(q || "")) || extra;
+    } catch {
+      /* a provider's problem never breaks the palette */
+    }
+    const pool = extra.only ? [] : availableCommands();
+    filtered = [
+      ...(extra.items || []),
+      ...(!needle ? pool.slice() : pool.filter((c) => `${c.label} ${c.keywords || ""} ${c.id}`.toLowerCase().includes(needle))),
+    ];
     active = 0;
     render();
   }

@@ -216,12 +216,40 @@ const foldIcon = (d) =>
 const COLLAPSE_ALL_ICON = foldIcon("M7 4l5 5 5-5M7 20l5-5 5 5");
 const EXPAND_ALL_ICON = foldIcon("M7 9l5-5 5 5M7 15l5 5 5-5");
 
-/** Where `#Heading` or `#^block` starts in a note's text, or -1. */
+/** `L42` (a search hit's line, 1-based) → 42, else 0. */
+export function lineOfSubpath(subpath) {
+  const m = /^L(\d+)$/.exec(String(subpath || "").trim());
+  return m ? Number(m[1]) : 0;
+}
+
+/**
+ * The heading a line sits under, as a subpath (`Heading`), for views that can only scroll to
+ * headings (Reading). "" when the line comes before any heading.
+ */
+export function headingSubpathForLine(text, line) {
+  const lines = String(text || "").split("\n");
+  let fence = false;
+  let found = "";
+  for (let i = 0; i < Math.min(line, lines.length); i += 1) {
+    if (/^(```|~~~)/.test(lines[i])) fence = !fence;
+    const h = !fence && /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(lines[i]);
+    if (h) found = h[2];
+  }
+  return found;
+}
+
+/** Where `#Heading`, `#^block` or `#L42` (a line) starts in a note's text, or -1. */
 export function subpathOffset(text, subpath) {
   const sub = String(subpath || "").trim();
   if (!sub) return -1;
   const lines = String(text || "").split("\n");
   let at = 0;
+  const lineNo = lineOfSubpath(sub);
+  if (lineNo) {
+    if (lineNo > lines.length) return -1;
+    for (let i = 0; i < lineNo - 1; i += 1) at += lines[i].length + 1;
+    return at;
+  }
   if (sub.startsWith("^")) {
     const re = new RegExp(`\\s\\^${sub.slice(1).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`);
     for (const line of lines) {
@@ -624,7 +652,7 @@ export function createNoteView(opts) {
     if (keepScroll) scroller.scrollTop = top;
     else {
       scroller.scrollTop = 0;
-      if (subpath) scrollToSubpath(body, subpath);
+      if (subpath) scrollToSubpath(body, readingSubpath(subpath));
     }
     opts.onContentChange?.();
   }
@@ -681,6 +709,12 @@ export function createNoteView(opts) {
   }
 
   /** `#Heading` / `#^block` in the note being edited: caret there, scrolled to the top. */
+  /** Reading can only scroll to headings and blocks: a line becomes the heading above it. */
+  function readingSubpath(subpath) {
+    const line = lineOfSubpath(subpath);
+    return line ? headingSubpathForLine(current.text, line) : subpath;
+  }
+
   function revealInEditor(subpath) {
     const at = subpathOffset(current.text, subpath);
     if (at < 0) return false;
@@ -1203,7 +1237,7 @@ export function createNoteView(opts) {
 
   function revealHere(subpath) {
     if (isMdLevel(mode) && mdEditor) return revealInEditor(subpath);
-    return scrollToSubpath(body, subpath);
+    return scrollToSubpath(body, readingSubpath(subpath));
   }
 
   async function follow(target, subpath, newWindow) {
@@ -1478,6 +1512,8 @@ export function createNoteView(opts) {
       return current.canWrite;
     },
     liveText: () => current.text,
+    /** Scroll to `Heading`, `^block` or `L42` in the note as it is (no reload). */
+    reveal: (subpath) => revealHere(subpath),
     applyExternalText,
     insertAtCursor,
     insertLineAfterHeading,

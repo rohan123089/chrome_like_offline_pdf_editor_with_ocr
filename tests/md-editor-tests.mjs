@@ -24,7 +24,7 @@ import {
   toggleWrap,
 } from "../js/editor/mdCommands.js";
 import { createCodeMirrorFind } from "../js/find/noteFind.js";
-import { subpathOffset } from "../js/noteView.js";
+import { headingSubpathForLine, lineOfSubpath, subpathOffset } from "../js/noteView.js";
 
 const { test, finish, assert, assertEq } = createNodeHarness("md-editor");
 
@@ -301,6 +301,18 @@ try {
     assertEq(subpathOffset(text, "Not a heading"), -1);
     assertEq(subpathOffset(text, "^b1"), text.indexOf("para ^b1"));
     assertEq(subpathOffset(text, "^missing"), -1);
+  });
+
+  await test("a search hit's line (#L8) opens on that line; Reading uses the heading above it", () => {
+    const text = "# Top\n\n```\n## Not a heading\n```\n\n## Causes of **Cushing**\ntext\n\npara ^b1\n";
+    assertEq(lineOfSubpath("L8"), 8);
+    assertEq(lineOfSubpath("Causes"), 0);
+    assertEq(subpathOffset(text, "L8"), text.indexOf("text\n"));
+    assertEq(subpathOffset(text, "L1"), 0);
+    assertEq(subpathOffset(text, "L99"), -1);
+    assertEq(headingSubpathForLine(text, 8), "Causes of **Cushing**");
+    assertEq(headingSubpathForLine(text, 4), "Top");
+    assertEq(headingSubpathForLine("plain\ntext", 2), "");
   });
 } finally {
   finish();
