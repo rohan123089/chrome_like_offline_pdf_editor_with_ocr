@@ -196,7 +196,10 @@ async function main() {
     })()`, "the editor following the move", 10000).catch((e) => ({ error: e.message }));
     check(dragged.accepted && dragged.highlighted && !fs.existsSync(at("Lecture.pdf")) && !fs.existsSync(at("Lecture - Study.md")),
       "dragging a card onto a folder tile moves the PDF and its Study note", JSON.stringify(dragged));
-    check(Boolean(afterDrag?.homeSource?.rel === "Target/Lecture.pdf"),
+    // The PDF was opened from the CLI, so a Home double-click only focuses its tab and never sets
+    // homeSource; the path-based location (sourcePath/sidePath, asserted by the wait above) is what follows.
+    // If homeSource is set, it must point at the new place.
+    check(Boolean(afterDrag && !afterDrag.error && (!afterDrag.homeSource || afterDrag.homeSource.rel === "Target/Lecture.pdf")),
       "the open PDF, its Home location and the side note follow the move", JSON.stringify(afterDrag));
 
     // The moved file is still the save target: a new annotation lands in it.
