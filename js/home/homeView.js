@@ -3,7 +3,7 @@
  * menu, file cards / rows and folder tiles. State lives in homeController.js.
  */
 
-import { folderHue, displayName, formatFileSize, formatWhen, countLabel, isNoteName, readingProgress } from "./homeModel.js";
+import { folderHue, displayName, formatFileSize, formatWhen, countLabel, isNoteName, isPdfName, extLabel, readingProgress } from "./homeModel.js";
 
 export function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -55,6 +55,7 @@ export const icons = {
   palette: `<svg ${SVG_ATTRS}><path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.2 0 1.8-.8 1.8-1.7 0-1.3-1.1-1.6-1.1-2.7 0-.9.7-1.6 1.6-1.6h2.1a4.1 4.1 0 0 0 4.1-4.1C20.5 6.8 16.7 3.5 12 3.5z"/><circle cx="7.8" cy="11" r="1"/><circle cx="10.5" cy="7.4" r="1"/><circle cx="15" cy="7.6" r="1"/></svg>`,
   link: `<svg ${SVG_ATTRS}><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>`,
   trash: `<svg ${SVG_ATTRS}><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/></svg>`,
+  keyboard: `<svg ${SVG_ATTRS}><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h.01M9.5 10h.01M13 10h.01M16.5 10h.01M7.5 14h9"/></svg>`,
   bundle: `<svg ${SVG_ATTRS}><path d="M3.5 7.5L12 3l8.5 4.5v9L12 21l-8.5-4.5z"/><path d="M3.5 7.5L12 12l8.5-4.5M12 12v9"/></svg>`,
   scan: `<svg ${SVG_ATTRS}><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M8 10h8M8 14h5"/></svg>`,
 };
@@ -436,8 +437,11 @@ function noteCardMeta(file, showFolder) {
  */
 export function fileCard(file, { thumbKey, thumb, noteMeta, selected, showFolder, tintName, stats = null }) {
   const isNote = isNoteName(file.name);
+  const isOther = !isNote && !isPdfName(file.name);
   let thumbBox;
-  if (isNote) {
+  if (isOther) {
+    thumbBox = el("span", { class: "homeThumb homeOtherThumb noimg", dataset: { key: thumbKey } }, iconSpan("doc", "homeThumbIco"), el("span", { class: "homeExt", text: extLabel(file.name) }));
+  } else if (isNote) {
     thumbBox = el("span", { class: `homeThumb homeNotePaper${noteMeta ? " loaded" : ""}`, dataset: { key: thumbKey } }, notePaperContent(noteMeta));
   } else if (file.cloud) {
     thumbBox = cloudThumb(file, thumbKey);
@@ -452,7 +456,7 @@ export function fileCard(file, { thumbKey, thumb, noteMeta, selected, showFolder
     "button",
     {
       type: "button",
-      class: `homeCard${isNote ? " homeNoteCard" : ""}${file.cloud ? " homeCloudCard" : ""}${selected ? " selected" : ""}`,
+      class: `homeCard${isNote ? " homeNoteCard" : ""}${isOther ? " homeOtherCard" : ""}${file.cloud ? " homeCloudCard" : ""}${selected ? " selected" : ""}`,
       dataset: { rel: file.rel },
       title: file.cloud ? `${file.name} — on Drive, not on this device yet` : file.name,
       draggable: isNote && file.cloud ? null : "true",
@@ -463,19 +467,21 @@ export function fileCard(file, { thumbKey, thumb, noteMeta, selected, showFolder
       { class: "homeThumbWrap" },
       thumbBox,
       file.cloud ? el("span", { class: "homeCloudBadge", title: "On Drive — opening downloads it into this folder", html: icons.cloudDown }) : null,
-      isNote ? null : statusDots(file, stats),
-      isNote ? null : progressBar(stats),
+      isNote || isOther ? null : statusDots(file, stats),
+      isNote || isOther ? null : progressBar(stats),
     ),
     el("span", { class: "homeCardName", text: noteMeta?.title || displayName(file.name) }),
-    el("span", { class: "homeCardMeta", text: isNote ? noteCardMeta(file, showFolder) : fileMeta(file, { pages: thumb?.pages || stats?.pageCount, showFolder }) }),
+    el("span", { class: "homeCardMeta", text: isNote ? noteCardMeta(file, showFolder) : isOther ? `${extLabel(file.name)} · ${formatFileSize(file.size)}` : fileMeta(file, { pages: thumb?.pages || stats?.pageCount, showFolder }) }),
   );
 }
 
 /** List row for a file (dense view). */
 export function fileRow(file, { thumbKey, thumb, noteMeta, selected, showFolder, stats = null }) {
   const isNote = isNoteName(file.name);
+  const isOther = !isNote && !isPdfName(file.name);
   let thumbBox;
-  if (isNote) thumbBox = el("span", { class: "homeRowThumb homeThumb noimg homeNoteIco" }, iconSpan("note", "homeThumbIco"));
+  if (isOther) thumbBox = el("span", { class: "homeRowThumb homeThumb noimg homeOtherThumb" }, iconSpan("doc", "homeThumbIco"));
+  else if (isNote) thumbBox = el("span", { class: "homeRowThumb homeThumb noimg homeNoteIco" }, iconSpan("note", "homeThumbIco"));
   else if (file.cloud) thumbBox = el("span", { class: "homeRowThumb homeThumb noimg homeCloudThumb" }, iconSpan("cloudDown", "homeThumbIco"));
   else {
     thumbBox = el(
@@ -484,12 +490,12 @@ export function fileRow(file, { thumbKey, thumb, noteMeta, selected, showFolder,
       thumb?.url ? el("img", { src: thumb.url, alt: "", draggable: "false" }) : iconSpan("doc", "homeThumbIco"),
     );
   }
-  const progress = isNote ? null : readingProgress(stats);
+  const progress = isNote || isOther ? null : readingProgress(stats);
   return el(
     "button",
     {
       type: "button",
-      class: `homeRow${isNote ? " homeNoteRow" : ""}${file.cloud ? " homeCloudRow" : ""}${selected ? " selected" : ""}`,
+      class: `homeRow${isNote ? " homeNoteRow" : ""}${isOther ? " homeOtherRow" : ""}${file.cloud ? " homeCloudRow" : ""}${selected ? " selected" : ""}`,
       dataset: { rel: file.rel },
       title: file.cloud ? `${file.name} — on Drive, not on this device yet` : file.name,
       draggable: isNote && file.cloud ? null : "true",
@@ -502,14 +508,14 @@ export function fileRow(file, { thumbKey, thumb, noteMeta, selected, showFolder,
         "span",
         { class: "homeRowNameLine" },
         el("span", { class: "homeRowName", text: noteMeta?.title || displayName(file.name) }),
-        isNote ? null : statusDots(file, stats, "homeDots inline"),
+        isNote || isOther ? null : statusDots(file, stats, "homeDots inline"),
       ),
       showFolder && file.dirRel ? el("span", { class: "homeRowFolder", text: file.dirRel.split("/").join(" / ") }) : null,
     ),
     el(
       "span",
       { class: "homeRowPages", title: progress != null ? `Read to page ${stats.lastPage} of ${stats.pageCount}` : null },
-      isNote ? "note" : file.cloud ? "Drive" : progress != null ? `p. ${stats.lastPage}/${stats.pageCount}` : thumb?.pages ? `${thumb.pages} p` : "",
+      isNote ? "note" : isOther ? extLabel(file.name).toLowerCase() : file.cloud ? "Drive" : progress != null ? `p. ${stats.lastPage}/${stats.pageCount}` : thumb?.pages ? `${thumb.pages} p` : "",
     ),
     el("span", { class: "homeRowWhen", text: formatWhen(file.mtime) }),
     el("span", { class: "homeRowSize", text: formatFileSize(file.size) }),

@@ -294,6 +294,8 @@ export function createCommandPalette(opts) {
     show,
     hide,
     isOpen: () => open,
+    /** Every command (with its `when` guard), for hotkeys. */
+    list: () => commands.slice(),
     openComfort: () => {
       const c = commands.find((x) => x.id === "comfort");
       if (c) c.run();
