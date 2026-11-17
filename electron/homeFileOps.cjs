@@ -268,6 +268,120 @@ async function trashEntries({ rootPath, rels } = {}, { trash, requireRoot = true
   return { results };
 }
 
+/** A file or folder name the user typed: trimmed, no path characters, no trailing dots/spaces (Windows drops them). */
+function cleanEntryName(name) {
+  const clean = String(name || "").trim().replace(/[. ]+$/, "");
+  if (!clean || clean === "..") throw new Error("Give it a name.");
+  if (/[\\/:*?"<>|]/.test(clean)) throw new Error('A name can\'t contain \\ / : * ? " < > |');
+  return clean;
+}
+
+/**
+ * Rename a file or folder in place. For files `newName` is the name without its extension
+ * (the extension is kept); companions ("<stem> - Study.md") follow the new stem.
+ * Never overwrites. Returns a move-shaped result so callers can reuse their move bookkeeping.
+ * @returns {Promise<{ ok: true, rel, toRel, isDir, fromPath, toPath, companions: { rel, toRel, fromPath, toPath }[] }>}
+ */
+async function renameEntry({ rootPath, rel, newName, companions = [] } = {}, { requireRoot = true } = {}) {
+  if (requireRoot && !isHomeRoot(rootPath)) throw new Error("Only files in folders shown on Home can be renamed.");
+  if (!rel) throw new Error("A pinned folder itself can't be renamed here.");
+  const base = path.resolve(rootPath);
+  const src = resolveInside(base, String(rel));
+  const st = await fs.promises.lstat(src).catch(() => null);
+  if (!st || st.isSymbolicLink() || !(st.isFile() || st.isDirectory())) throw new Error(`${path.basename(src)} isn't there anymore.`);
+  const isDir = st.isDirectory();
+  const name = path.basename(src);
+  const stem = stemOf(name, isDir);
+  const ext = isDir ? "" : path.extname(name);
+  let wanted = cleanEntryName(newName);
+  if (ext && wanted.toLowerCase().endsWith(ext.toLowerCase())) wanted = wanted.slice(0, -ext.length).trim();
+  if (!wanted) throw new Error("Give it a name.");
+  const target = wanted + ext;
+  const dir = path.dirname(src);
+  const dst = path.join(dir, target);
+  const caseOnly = dst.toLowerCase() === src.toLowerCase();
+  if (dst === src) return { ok: true, rel, toRel: rel, isDir, fromPath: src, toPath: src, companions: [] };
+  if (!caseOnly && (await exists(dst))) throw new Error(`“${target}” already exists in that folder.`);
+
+  const riders = [];
+  for (const cRel of Array.isArray(companions) ? companions : []) {
+    const cSrc = resolveInside(base, String(cRel || ""));
+    const cName = path.basename(cSrc);
+    if (path.dirname(cSrc).toLowerCase() !== dir.toLowerCase() || !cName.startsWith(stem) || cName === name) continue;
+    const cDst = path.join(dir, wanted + cName.slice(stem.length));
+    if ((await fs.promises.lstat(cSrc).catch(() => null))?.isFile() && (cDst.toLowerCase() === cSrc.toLowerCase() || !(await exists(cDst)))) {
+      riders.push({ rel: cRel, src: cSrc, dst: cDst });
+    }
+  }
+  try {
+    await moveOne(src, dst, isDir);
+  } catch (error) {
+    throw new Error(friendlyError(error, src));
+  }
+  const moved = [];
+  for (const c of riders) {
+    try {
+      await moveOne(c.src, c.dst, false);
+      moved.push({ rel: c.rel, toRel: relOf(base, c.dst), fromPath: c.src, toPath: c.dst });
+    } catch {
+      /* the main file is renamed; a companion that couldn't follow keeps its old name */
+    }
+  }
+  return { ok: true, rel, toRel: relOf(base, dst), isDir, fromPath: src, toPath: dst, companions: moved };
+}
+
+/**
+ * Copy a file next to itself as "name (copy).ext", "name (copy 2).ext", … Files only.
+ * @returns {Promise<{ ok: true, rel, toRel, path }>}
+ */
+async function duplicateEntry({ rootPath, rel } = {}, { requireRoot = true } = {}) {
+  if (requireRoot && !isHomeRoot(rootPath)) throw new Error("Only files in folders shown on Home can be duplicated.");
+  const base = path.resolve(rootPath);
+  const src = resolveInside(base, String(rel || ""));
+  const st = await fs.promises.lstat(src).catch(() => null);
+  if (!st?.isFile()) throw new Error(st ? "Only files can be duplicated." : `${path.basename(src)} isn't there anymore.`);
+  const ext = path.extname(src);
+  const stem = path.basename(src, ext);
+  for (let n = 1; n < 1000; n += 1) {
+    const dst = path.join(path.dirname(src), `${stem} (copy${n > 1 ? ` ${n}` : ""})${ext}`);
+    try {
+      markSelfWrite(dst);
+      await fs.promises.copyFile(src, dst, fs.constants.COPYFILE_EXCL);
+      markSelfWrite(dst);
+      return { ok: true, rel, toRel: relOf(base, dst), path: dst };
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw new Error(friendlyError(error, src));
+    }
+  }
+  throw new Error("Too many copies with that name.");
+}
+
+/**
+ * Create a new empty folder `name` inside `parentRel` of a pinned folder. Never reuses an
+ * existing name: a taken name becomes "name (2)". Returns the new folder's rel and path.
+ */
+async function makeFolder({ rootPath, parentRel = "", name = "" } = {}, { requireRoot = true } = {}) {
+  if (requireRoot && !isHomeRoot(rootPath)) throw new Error("Only folders shown on Home can get new folders.");
+  const clean = String(name || "").trim().replace(/[. ]+$/, "");
+  if (!clean) throw new Error("Give the folder a name.");
+  if (/[\\/:*?"<>|]/.test(clean) || clean === "." || clean === "..") throw new Error('A folder name can\'t contain \\ / : * ? " < > |');
+  const base = path.resolve(rootPath);
+  const parent = resolveInside(base, String(parentRel || ""));
+  const st = await fs.promises.stat(parent).catch(() => null);
+  if (!st?.isDirectory()) throw new Error("That folder isn't there anymore.");
+  for (let n = 1; n < 1000; n += 1) {
+    const target = path.join(parent, numberedName(clean, n, true));
+    try {
+      markSelfWrite(target);
+      await fs.promises.mkdir(target);
+      return { ok: true, rel: relOf(base, target), path: target, name: path.basename(target) };
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw new Error(friendlyError(error, clean));
+    }
+  }
+  throw new Error("Too many folders with that name.");
+}
+
 /** What a delete confirm needs to say: file or folder, and how much is inside a folder. */
 async function entryInfo({ rootPath, rel } = {}, { requireRoot = true } = {}) {
   if (requireRoot && !isHomeRoot(rootPath)) throw new Error("Only folders shown on Home can be checked.");
@@ -329,6 +443,9 @@ function registerHomeFileOps({ trash }) {
   const { ipcMain } = require("electron");
   ipcMain.handle("home-move-entries", (_event, payload = {}) => asResult(() => moveEntries(payload)));
   ipcMain.handle("home-trash-entries", (_event, payload = {}) => asResult(() => trashEntries(payload, { trash })));
+  ipcMain.handle("home-rename-entry", (_event, payload = {}) => asResult(() => renameEntry(payload)));
+  ipcMain.handle("home-duplicate-entry", (_event, payload = {}) => asResult(() => duplicateEntry(payload)));
+  ipcMain.handle("home-make-folder", (_event, payload = {}) => asResult(() => makeFolder(payload)));
   ipcMain.handle("home-entry-info", (_event, payload = {}) => asResult(() => entryInfo(payload)));
 }
 
@@ -341,6 +458,9 @@ module.exports = {
   numberedName,
   moveEntries,
   trashEntries,
+  makeFolder,
+  renameEntry,
+  duplicateEntry,
   entryInfo,
   trashIntoFolder,
   copyAcrossDrives,

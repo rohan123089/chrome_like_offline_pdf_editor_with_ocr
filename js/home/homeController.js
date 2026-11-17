@@ -41,6 +41,8 @@ import {
   clearPreloaded,
   canPickFolders,
   canShowInFolder,
+  canOpenWithDefaultApp,
+  openWithDefaultApp,
   canOpenInObsidian,
   openInObsidian,
   openExternalUrl,
@@ -55,6 +57,12 @@ import {
   openVaultNoteInObsidian,
   canChangeFiles,
   canChangeFolders,
+  canMakeFolders,
+  makeRootFolder,
+  canRenameEntries,
+  renameRootEntry,
+  duplicateRootEntry,
+  relinkAfterRename,
   canMoveBetween,
   moveRootEntries,
   deleteRootEntries,
@@ -67,6 +75,7 @@ import { quickStudyCounts } from "../studyStore.js";
 import { thumbKey, peekThumb, requestThumb, cancelThumb, peekNoteMeta, requestNoteMeta, preloadThumbMemo, renameThumbKeys, dropThumbKeys } from "./thumbnails.js";
 import { reconcileChildren, keyed, carryThumbnail } from "./reconcile.js";
 import { createQuickLook } from "./quickLook.js";
+import { homeConnections } from "./connections.js";
 import { createQuickOpen } from "./quickOpen.js";
 import { loadStats, getStats, onStatsChange, noteFingerprint, localFingerprints, allStats, updateStats, movedRel, renameStatsKeys, dropStatsKeys } from "./fileStats.js";
 import { configureTextIndex, syncRootText, searchText, scannedDocs, ocrDocuments, onTextIndexChange, textIndexProgress, renameTextKeys, dropTextKeys, documentPages, probeOcrHub, ocrHubReachable } from "./textIndex.js";
@@ -122,7 +131,8 @@ function loadUi() {
       views: raw.views && typeof raw.views === "object" ? raw.views : {},
       sort: raw.sort === "time" ? "time" : "az",
       deep: Boolean(raw.deep),
-      kind: raw.kind === "pdf" || raw.kind === "md" ? raw.kind : "all",
+      // The PDF / Notes / Other filter is per session: Home always opens showing everything.
+      kind: "all",
     };
   } catch {
     return { place: "", locations: {}, views: {}, sort: "az", deep: false, kind: "all" };
@@ -175,6 +185,7 @@ export function initHome(hooks) {
   const content = $("homeContent");
   const scrubber = $("homeScrubber");
   const preview = $("homePreview");
+  const subtitleEl = $("homeSubtitle");
   const statusLine = $("homeStatus");
   const syncBtn = $("driveLibraryConnectBtn");
   const newBtn = $("homeNewBtn");
@@ -348,12 +359,12 @@ export function initHome(hooks) {
 
   function countOf(node) {
     const c = countsOf(node);
-    return c.pdfCount + c.mdCount;
+    return c.pdfCount + c.mdCount + (c.otherCount || 0);
   }
 
   function countText(node) {
     const c = countsOf(node);
-    return model.countLabel(c.pdfCount, c.mdCount);
+    return model.countLabel(c.pdfCount, c.mdCount, c.otherCount || 0);
   }
 
   function saveUi() {
@@ -391,7 +402,7 @@ export function initHome(hooks) {
   /* ---------- scanning ---------- */
 
   function applyScan(root, entry, record) {
-    entry.base = model.prepareTree(record.tree, { kinds: ["pdf", "md"] });
+    entry.base = model.prepareTree(record.tree, { kinds: ["pdf", "md", "other"] });
     entry.baseIndex = model.indexTree(entry.base);
     entry.scannedAt = record.scannedAt || Date.now();
     entry.truncated = Boolean(record.truncated);
@@ -576,7 +587,7 @@ export function initHome(hooks) {
 
   function loadThumb(key) {
     const target = thumbTargets.get(key);
-    if (!target || target.file.cloud) return;
+    if (!target || target.file.cloud || model.isOtherName(target.file.name)) return;
     if (model.isNoteName(target.file.name)) {
       loadNoteMeta(target.root, target.file, key).then((meta) => applyNote(key, meta));
       return;
@@ -684,9 +695,21 @@ export function initHome(hooks) {
     }
   }
 
+  function openOther(root, file) {
+    if (file.cloud) {
+      hooks.status("This file is only on Drive. Download it into the folder first.");
+      return;
+    }
+    openWithDefaultApp(root, file.rel).catch((error) => hooks.handleError(error, `Could not open ${file.name}.`));
+  }
+
   function openLocal(root, file) {
     if (model.isNoteName(file.name)) {
       openNote(root, file);
+      return;
+    }
+    if (model.isOtherName(file.name)) {
+      openOther(root, file);
       return;
     }
     if (file.cloud) {
@@ -797,8 +820,13 @@ export function initHome(hooks) {
   });
 
   function openQuickLook(root, file, originEl) {
+    // Quick Look only knows PDFs and notes; anything else opens in its own app.
+    if (model.isOtherName(file.name)) {
+      openOther(root, file);
+      return;
+    }
     const entry = trees.get(root.id);
-    const files = [...content.querySelectorAll(FILE_ITEM_SEL)].map((n) => findFile(entry, n.dataset.rel)).filter(Boolean);
+    const files = [...content.querySelectorAll(FILE_ITEM_SEL)].map((n) => findFile(entry, n.dataset.rel)).filter((f) => f && !model.isOtherName(f.name));
     let index = files.findIndex((f) => f.rel === file.rel);
     if (index < 0) {
       files.unshift(file);
@@ -968,7 +996,7 @@ export function initHome(hooks) {
   }
 
   /** Asks for a name in a small dialog (window.prompt is unavailable in the desktop app). */
-  function askNoteName(folderLabel, kind = "note") {
+  function askNoteName(folderLabel, kind = "note", defaultValue = "Untitled") {
     return new Promise((resolve) => {
       const shade = document.createElement("div");
       shade.style.cssText = "position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center";
@@ -979,7 +1007,7 @@ export function initHome(hooks) {
       title.style.fontWeight = "600";
       const input = document.createElement("input");
       input.type = "text";
-      input.value = "Untitled";
+      input.value = defaultValue;
       input.style.cssText = "padding:8px;border:1px solid var(--color-divider,#ccc);border-radius:8px;font:inherit;background:transparent;color:inherit";
       const row = document.createElement("div");
       row.style.cssText = "display:flex;gap:8px;justify-content:flex-end";
@@ -1111,6 +1139,34 @@ export function initHome(hooks) {
     }
   }
 
+  /**
+   * Asks for a name and creates an empty folder inside `parentRel` (default: the folder
+   * being browsed), then shows it. Empty folders stay visible on Home.
+   */
+  async function newFolder(parentRel = null) {
+    const root = currentRoot();
+    if (!root) {
+      hooks.status("Open one of your folders on Home first, then make the folder there.");
+      return;
+    }
+    if (!canMakeFolders(root)) {
+      hooks.status("New folders can't be made in this folder here.");
+      return;
+    }
+    const parent = parentRel == null ? currentLocation(root) || "" : parentRel;
+    const label = parent ? `${root.name}/${parent}` : root.name;
+    const raw = await askNoteName(label, "folder", "New folder");
+    if (raw == null) return;
+    try {
+      const made = await makeRootFolder(root, parent, raw);
+      await ensureTree(root, { force: true }).catch(() => {});
+      navigate(made.rel);
+      hooks.status(`Made “${made.name}”.`);
+    } catch (error) {
+      hooks.handleError(error, "Couldn't create the folder.");
+    }
+  }
+
   /** Creates a minimally typed .md note in the folder being browsed and opens it. */
   async function newNote() {
     return createNamedNote();
@@ -1149,6 +1205,65 @@ export function initHome(hooks) {
       }
     }
     return names;
+  }
+
+  /**
+   * Tags used across scanned notes (the `tags:` property), most used first, for `#` autocomplete.
+   * Uses the card-metadata cache (memory, then IndexedDB); notes never shown on Home are read
+   * once, a few at a time, up to TAG_SCAN_MAX. Overlapping pinned folders count a note once.
+   */
+  const TAG_SCAN_MAX = 3000;
+  async function listTags() {
+    const files = [];
+    const seen = new Set();
+    for (const root of listRoots()) {
+      for (const file of allFilesOf(root)) {
+        if (file.cloud || !model.isNoteName(file.name)) continue;
+        const id = (absPathFor(root, file.rel) || `${root.id}|${file.rel}`).toLowerCase();
+        if (seen.has(id)) continue;
+        seen.add(id);
+        files.push({ root, file });
+        if (files.length >= TAG_SCAN_MAX) break;
+      }
+    }
+    const counts = new Map();
+    const add = (meta) => {
+      for (const raw of meta?.tags || []) {
+        const tag = String(raw).replace(/^#/, "").trim();
+        if (!tag) continue;
+        const key = tag.toLowerCase();
+        const hit = counts.get(key);
+        if (hit) hit.count += 1;
+        else counts.set(key, { tag, count: 1 });
+      }
+    };
+    let next = 0;
+    const worker = async () => {
+      while (next < files.length) {
+        const { root, file } = files[next++];
+        const key = thumbKey(root.id, file);
+        add(peekNoteMeta(key) || (await loadNoteMeta(root, file, key).catch(() => null)));
+      }
+    };
+    await Promise.all(Array.from({ length: 12 }, worker));
+    return [...counts.values()].sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+  }
+
+  /** Note types (`type:`) used by notes Home has already read, with counts, for `type:` autocomplete. */
+  function listNoteTypes() {
+    const counts = new Map();
+    const seen = new Set();
+    for (const root of listRoots()) {
+      for (const file of allFilesOf(root)) {
+        if (file.cloud || !model.isNoteName(file.name)) continue;
+        const id = (absPathFor(root, file.rel) || `${root.id}|${file.rel}`).toLowerCase();
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const type = peekNoteMeta(thumbKey(root.id, file))?.type;
+        if (type) counts.set(type, (counts.get(type) || 0) + 1);
+      }
+    }
+    return [...counts].map(([type, count]) => ({ type, count }));
   }
 
   /**
@@ -1959,8 +2074,8 @@ export function initHome(hooks) {
     const drive = hooks.getDriveState();
     if (syncBtn) {
       syncBtn.classList.toggle("connected", drive.connected);
-      syncBtn.innerHTML = drive.connected ? icons.cloud : icons.cloudOff;
-      syncBtn.title = drive.connected ? `Sync on${drive.email ? ` — ${drive.email}` : ""}` : "Sync is off — click to connect Google Drive";
+      syncBtn.innerHTML = icons.link;
+      syncBtn.title = drive.connected ? `Connections — Drive sync on${drive.email ? ` (${drive.email})` : ""}` : "Connections — Drive sync is off";
       syncBtn.setAttribute("aria-label", syncBtn.title);
     }
   }
@@ -1978,7 +2093,7 @@ export function initHome(hooks) {
     showMenu(anchor, [
       { heading: true, label: `In ${model.baseName(model.parentRel(seg.rel)) || root.name}` },
       ...sibs
-        .filter((d) => countOf(d) > 0 || d.rel === seg.rel)
+        
         .map((d) => ({
           label: d.name,
           hint: String(countOf(d)),
@@ -2079,36 +2194,55 @@ export function initHome(hooks) {
 
   function renderTools(root, rel) {
     const mode = viewModeFor(root, rel);
-    toolsEl.replaceChildren(
-      toolButton({
-        icon: "layers",
-        label: "Everything below",
-        pressed: ui.deep,
-        onClick: () => {
-          ui.deep = !ui.deep;
-          saveUi();
-          renderMain();
-        },
-      }),
-      el(
-        "span",
-        { class: "homeSeg" },
-        toolButton({ icon: "grid", label: "Grid", pressed: mode === "grid", onClick: () => setViewMode(root, rel, "grid") }),
-        toolButton({ icon: "list", label: "List", pressed: mode === "list", onClick: () => setViewMode(root, rel, "list") }),
-      ),
-      el(
-        "span",
-        { class: "homeSeg" },
-        el("button", { type: "button", class: `homeTool text${ui.sort === "az" ? " on" : ""}`, "aria-pressed": ui.sort === "az" ? "true" : "false", text: "A–Z", title: "Sort by name", onclick: () => setSort("az") }),
-        el("button", { type: "button", class: `homeTool text${ui.sort === "time" ? " on" : ""}`, "aria-pressed": ui.sort === "time" ? "true" : "false", text: "Recent", title: "Group by date modified", onclick: () => setSort("time") }),
-      ),
-      kindFilter(root),
+    // Calm toolbar: scope chip (only when on) · kind tabs · view switch · one Sort menu.
+    const sortBtn = el(
+      "button",
+      { type: "button", class: "homeTool homeSortBtn", title: "Sort and scope", "aria-haspopup": "menu" },
+      el("span", { text: ui.sort === "az" ? "A–Z" : "Recent" }),
+      el("span", { html: icons.chevDown }),
     );
+    sortBtn.onclick = () =>
+      showMenu(sortBtn, [
+        { heading: true, label: "Sort by" },
+        { label: "Recent", active: ui.sort !== "az", onClick: () => setSort("time") },
+        { label: "Name (A–Z)", active: ui.sort === "az", onClick: () => setSort("az") },
+        { divider: true },
+        { label: "Include everything below", icon: "layers", active: ui.deep, hint: ui.deep ? "On" : "", onClick: toggleDeep },
+      ]);
+    const deepChip = ui.deep
+      ? el(
+          "button",
+          { type: "button", class: "homeTool homeDeepChip", title: "Showing everything below this folder. Click to turn off.", onclick: toggleDeep },
+          el("span", { text: "Everything below" }),
+          el("span", { class: "x", text: "×", "aria-hidden": "true" }),
+        )
+      : null;
+    const kinds = kindFilter(root);
+    toolsEl.replaceChildren(
+      ...[
+        deepChip,
+        kinds,
+        kinds ? el("span", { class: "homeToolsDiv", "aria-hidden": "true" }) : null,
+        el(
+          "span",
+          { class: "homeSeg" },
+          toolButton({ icon: "grid", label: "Grid", pressed: mode === "grid", onClick: () => setViewMode(root, rel, "grid") }),
+          toolButton({ icon: "list", label: "List", pressed: mode === "list", onClick: () => setViewMode(root, rel, "list") }),
+        ),
+        sortBtn,
+      ].filter(Boolean),
+    );
+  }
+
+  function toggleDeep() {
+    ui.deep = !ui.deep;
+    saveUi();
+    renderMain();
   }
 
   function kindFilter(root) {
     const tree = trees.get(root.id)?.tree;
-    if (ui.kind === "all" && !tree?.mdCount) return null;
+    if (ui.kind === "all" && !tree?.mdCount && !tree?.otherCount) return null;
     const option = (kind, text, title) =>
       el("button", {
         type: "button",
@@ -2124,6 +2258,7 @@ export function initHome(hooks) {
       option("all", "All", "PDFs and notes"),
       option("pdf", "PDFs", "Only PDFs"),
       option("md", "Notes", "Only Markdown notes"),
+      tree?.otherCount || ui.kind === "other" ? option("other", "Other", "Everything that isn't a PDF or a note") : null,
     );
   }
 
@@ -2225,7 +2360,7 @@ export function initHome(hooks) {
       if (jump) parts.push(keyed(jump, "jump"));
     }
 
-    const dirs = (q ? matchingFoldersBelow(node, q) : deep ? [] : node.dirs).filter((d) => countOf(d) > 0);
+    const dirs = (q ? matchingFoldersBelow(node, q) : deep ? [] : node.dirs);
     if (dirs.length) {
       const dense = dirs.length > model.DENSE_FOLDER_MIN;
       parts.push(keyed(sectionHead(q ? "Matching folders" : "Folders", String(dirs.length)), "head:folders"));
@@ -2254,7 +2389,7 @@ export function initHome(hooks) {
     renderedGroups = groups;
     thumbTargets.clear();
 
-    const noun = ui.kind === "md" ? "notes" : ui.kind === "pdf" ? "PDFs" : "files";
+    const noun = ui.kind === "md" ? "notes" : ui.kind === "pdf" ? "PDFs" : ui.kind === "other" ? "other files" : "files";
     if (!files.length && !dirs.length) {
       if (q) {
         const empty = messageCard(`Nothing matches “${q}”`, `Searched names and text in ${node.rel ? model.baseName(node.rel) : root.name} and every folder inside it.`);
@@ -2651,44 +2786,55 @@ export function initHome(hooks) {
     fitJumpRows();
     renderScrubber(renderedGroups);
     observeThumbs();
-    if (slide) {
-      content.classList.remove("homeSlideIn");
-      void content.offsetWidth;
-      content.classList.add("homeSlideIn");
-    }
+    if (slide) slideInContent();
+  }
+
+  /**
+   * Folder-open slide. Uses the Web Animations API instead of re-adding a CSS class, which needed
+   * a forced layout of the whole grid (`offsetWidth`) on every folder open and stuttered on big folders.
+   * Only opacity/transform animate, so it stays on the compositor.
+   */
+  let slideAnim = null;
+  function slideInContent() {
+    const reduced =
+      document.body.classList.contains("prefers-reduced-motion") ||
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    slideAnim?.cancel();
+    slideAnim = null;
+    if (reduced || typeof content.animate !== "function") return;
+    slideAnim = content.animate(
+      [
+        { opacity: 0.35, transform: "translate3d(8px,0,0)" },
+        { opacity: 1, transform: "none" },
+      ],
+      { duration: 150, easing: "cubic-bezier(.2,.7,.3,1)" },
+    );
+    slideAnim.onfinish = () => {
+      slideAnim = null;
+    };
   }
 
   /* ---------- preview ---------- */
 
+  /** Folder facts live under the page title now, so the side panel can stay out of the way until a file is picked. */
+  function renderSubtitle(root) {
+    const node = root ? trees.get(root.id)?.index?.get(currentLocation(root)) : null;
+    const text = node ? `${countText(node)} · ${node.dirs.length} folder${node.dirs.length === 1 ? "" : "s"}` : "";
+    if (subtitleEl.textContent !== text) subtitleEl.textContent = text;
+  }
+
   function renderPreview() {
     const root = currentRoot();
-    const showPane = layout === "wide" && Boolean(root);
+    renderSubtitle(root);
+    const file = root ? findFile(trees.get(root.id), selectedRel) : null;
+    const showPane = layout === "wide" && Boolean(root) && Boolean(file);
     rootEl.classList.toggle("hasPreview", showPane);
+    preview.setAttribute("aria-hidden", showPane ? "false" : "true");
     if (!showPane) {
-      preview.replaceChildren();
+      // Keep the last preview in place while the panel slides out; just stop treating it as live.
+      if (layout !== "wide" || !root) preview.replaceChildren();
       delete preview.dataset.key;
       delete preview.dataset.rel;
-      return;
-    }
-    const entry = trees.get(root.id);
-    const rel = currentLocation(root);
-    const node = entry?.index?.get(rel);
-    const file = findFile(entry, selectedRel);
-    if (!file) {
-      delete preview.dataset.key;
-      delete preview.dataset.rel;
-      const name = rel ? model.baseName(rel) : root.name;
-      const style = styleFor(root.id, rel);
-      preview.replaceChildren(
-        el(
-          "div",
-          { class: "homePreviewFolder", style: tintStyle(name, style) },
-          style?.emoji ? el("span", { class: "homePreviewFolderIco homeEmoji", text: style.emoji }) : iconSpan("folder", "homePreviewFolderIco"),
-          el("div", { class: "homePreviewTitle", text: name }),
-          node ? el("div", { class: "homePreviewMeta", text: `${countText(node)} · ${node.dirs.length} folder${node.dirs.length === 1 ? "" : "s"}` }) : null,
-          el("div", { class: "homePreviewHint", text: "Select a file to preview it here. Enter opens it, Space shows it large, Ctrl+P jumps anywhere." }),
-        ),
-      );
       return;
     }
     const key = thumbKey(root.id, file);
@@ -2696,6 +2842,11 @@ export function initHome(hooks) {
     if (model.isNoteName(file.name)) {
       delete preview.dataset.rel;
       renderNotePreview(root, file, key);
+      return;
+    }
+    if (model.isOtherName(file.name)) {
+      delete preview.dataset.rel;
+      renderOtherPreview(root, file);
       return;
     }
     const thumb = file.cloud ? null : peekThumb(key);
@@ -2770,6 +2921,33 @@ export function initHome(hooks) {
       thumbTargets.set(key, thumbTargets.get(key) || { root, file, showFolder: false });
       loadThumb(key);
     }
+  }
+
+  function renderOtherPreview(root, file) {
+    const folderText = model.parentRel(file.rel) ? model.parentRel(file.rel).split("/").join(" / ") : root.name;
+    const ext = model.extLabel(file.name);
+    preview.replaceChildren(
+      el("div", { class: "homePreviewThumb homeThumb noimg homeOtherThumb" }, iconSpan("doc", "homeThumbIco"), el("span", { class: "homeExt", text: ext })),
+      el("div", { class: "homePreviewTitle", text: model.displayName(file.name) }),
+      el("div", { class: "homePreviewMeta", text: file.cloud ? `${folderText} · on Drive, not on this device yet` : folderText }),
+      el(
+        "dl",
+        { class: "homePreviewFacts" },
+        el("dt", { text: "Type" }),
+        el("dd", { text: `${ext} file` }),
+        el("dt", { text: "Modified" }),
+        el("dd", { text: file.mtime ? new Date(file.mtime).toLocaleString() : "—" }),
+        el("dt", { text: "Size" }),
+        el("dd", { text: model.formatFileSize(file.size) }),
+      ),
+      el(
+        "div",
+        { class: "homePreviewActions" },
+        canOpenWithDefaultApp(root) && !file.cloud ? actionButton("Open", () => openOther(root, file), true) : null,
+        canShowInFolder() && !file.cloud ? actionButton("Show in Explorer", () => showInFolder(root, file.rel), !canOpenWithDefaultApp(root)) : null,
+      ),
+      canOpenWithDefaultApp(root) ? null : el("div", { class: "homePreviewHint", text: "Opening this type of file needs the desktop app." }),
+    );
   }
 
   function renderNotePreview(root, file, key) {
@@ -3125,6 +3303,15 @@ export function initHome(hooks) {
       if (!targets.length) return;
       event.preventDefault();
       deleteItems(root, targets);
+      return;
+    }
+    if (k === "F2" && root && !mod && !event.altKey && !event.shiftKey) {
+      const target = item?.matches(".homeFolder[data-rel]")
+        ? { rel: item.dataset.rel, isDir: true }
+        : opTargets(root, item?.matches(FILE_ITEM_SEL) ? item.dataset.rel : selectedRel)[0];
+      if (!target) return;
+      event.preventDefault();
+      renameItem(root, target);
       return;
     }
     if (mod && !event.altKey && !event.shiftKey && k.toLowerCase() === "a" && root) {
@@ -3529,6 +3716,80 @@ export function initHome(hooks) {
     }
   }
 
+  /** Rename one file or folder in place; keeps the extension, companions follow, open tabs follow the path. */
+  async function renameItem(root, target) {
+    if (fileOpBusy || !target) return;
+    if (!canRenameEntries(root)) {
+      hooks.status("Renaming needs the desktop app.");
+      return;
+    }
+    const name = model.baseName(target.rel);
+    const ext = target.isDir ? "" : (name.match(/\.[^.]+$/) || [""])[0];
+    const raw = await askNoteName(model.parentRel(target.rel) ? `${root.name}/${model.parentRel(target.rel)}` : root.name, target.isDir ? "folder name" : "name", ext ? name.slice(0, -ext.length) : name);
+    if (raw == null || !raw.trim() || raw.trim() === (ext ? name.slice(0, -ext.length) : name)) return;
+    const [item] = withCompanions(root, [target]);
+    fileOpBusy = true;
+    try {
+      await hooks.beforeFileOps?.(affectedEntries(root, [item]));
+      const res = await renameRootEntry(root, target.rel, raw, item?.companions || []);
+      await forgetMoved(root, root, res);
+      for (const c of res.companions || []) await forgetMoved(root, root, { ...c, isDir: false });
+      unselect([target.rel]);
+      await rescan(root);
+      hooks.status(`Renamed to “${model.baseName(res.toRel)}”.`);
+      fileOpBusy = false;
+      if (!target.isDir && /\.(md|pdf)$/i.test(res.toRel)) await offerRelink(res.fromPath, res.toPath);
+    } catch (error) {
+      hooks.handleError(error, "Couldn't rename that.");
+    } finally {
+      fileOpBusy = false;
+    }
+  }
+
+  /** Links elsewhere still use the old name: offer to point them at the new one. */
+  async function offerRelink(fromPath, toPath) {
+    try {
+      const plan = await relinkAfterRename(fromPath, toPath, false);
+      if (!plan) return;
+      const oldName = model.baseName(fromPath.replace(/\\/g, "/")).replace(/\.md$/i, "");
+      const newName = model.baseName(toPath.replace(/\\/g, "/")).replace(/\.md$/i, "");
+      const skippedText = plan.skipped
+        ? `\n\n${plan.skipped} link${plan.skipped === 1 ? "" : "s"} written just as [[${oldName}]] will stay as they are, because another file is still called “${oldName}”.`
+        : "";
+      if (!plan.links) {
+        if (plan.skipped) hooks.status(`No links updated: another file is still called “${oldName}”.`);
+        return;
+      }
+      const ok = window.confirm(
+        `Update ${plan.links} link${plan.links === 1 ? "" : "s"} in ${plan.notes} note${plan.notes === 1 ? "" : "s"} from “${oldName}” to “${newName}”?${skippedText}\n\nEach change can be undone from the note's history.`,
+      );
+      if (!ok) {
+        hooks.status(`Links to “${oldName}” were left as they were.`);
+        return;
+      }
+      const done = await relinkAfterRename(fromPath, toPath, true);
+      const failed = done?.failed?.length ? ` Couldn't change ${done.failed.length}: ${done.failed[0]}` : "";
+      hooks.status(`Updated ${done?.links || 0} link${done?.links === 1 ? "" : "s"} in ${done?.written || 0} note${done?.written === 1 ? "" : "s"}.${failed}`);
+    } catch (error) {
+      hooks.handleError(error, "Couldn't update the links.");
+    }
+  }
+
+  /** Copy a file next to itself as "name (copy).ext". */
+  async function duplicateItem(root, target) {
+    if (fileOpBusy || !target || target.isDir) return;
+    fileOpBusy = true;
+    try {
+      const res = await duplicateRootEntry(root, target.rel);
+      await rescan(root);
+      hooks.status(`Made “${model.baseName(res.toRel)}”.`);
+    } catch (error) {
+      hooks.handleError(error, "Couldn't duplicate that.");
+    } finally {
+      fileOpBusy = false;
+    }
+  }
+
   function numberedExample(name) {
     const dot = name.lastIndexOf(".");
     return dot > 0 ? `${name.slice(0, dot)} (2)${name.slice(dot)}` : `${name} (2)`;
@@ -3628,8 +3889,11 @@ export function initHome(hooks) {
     const n = targets.length;
     const reason = cloud ? "On Drive only: download it first." : opBlockReason(root, targets);
     const desktop = root.kind === "electron";
+    const one = n === 1 && !cloud ? targets[0] : null;
     return [
       { divider: true },
+      one && canRenameEntries(root) ? { label: "Rename…", icon: "doc", hint: "F2", onClick: () => renameItem(root, one) } : null,
+      one && !one.isDir && canRenameEntries(root) ? { label: "Duplicate", icon: "doc", onClick: () => duplicateItem(root, one) } : null,
       { label: n > 1 ? `Move ${n} items to…` : "Move to…", icon: "folder", disabled: Boolean(reason), title: reason, onClick: () => pickMoveTarget(root, targets) },
       {
         label: `${desktop ? "Delete" : "Delete for good"}${n > 1 ? ` ${n} items` : ""}`,
@@ -3648,14 +3912,23 @@ export function initHome(hooks) {
     if (!root) return;
     const folder = event.target.closest?.(".homeFolder[data-rel]");
     const card = cardFromEvent(event);
-    if (!folder && !card) return;
-    event.preventDefault();
     const point = { x: event.clientX, y: event.clientY };
+    if (!folder && !card) {
+      if (event.target.closest?.("input, textarea, a, button")) return;
+      event.preventDefault();
+      showMenu(point, [
+        { label: "New note…", icon: "doc", onClick: () => newNote() },
+        canMakeFolders(root) ? { label: "New folder…", icon: "folder", onClick: () => newFolder() } : null,
+      ].filter(Boolean));
+      return;
+    }
+    event.preventDefault();
     if (folder) {
       const rel = folder.dataset.rel;
       const onDisk = Boolean(trees.get(root.id)?.baseIndex?.get(rel));
       showMenu(point, [
         { label: "Open folder", icon: "folder", onClick: () => navigate(rel) },
+        canMakeFolders(root) ? { label: "New folder inside…", icon: "folder", onClick: () => newFolder(rel) } : null,
         { label: "Set color or emoji…", icon: "palette", onClick: () => pickStyle(point, root, rel) },
         { label: "Make questions from this folder…", icon: "sparkle", title: "Questions and answers from every PDF and note in it, saved as one .md", onClick: () => openQuestionMaker(pickableFiles(root, rel)) },
         hooks.studyNotes
@@ -3671,11 +3944,12 @@ export function initHome(hooks) {
     if (!file) return;
     if (!isSelected(file.rel)) select(file.rel);
     const isNote = model.isNoteName(file.name);
+    const isOther = model.isOtherName(file.name);
     if (file.cloud) {
       showMenu(point, [
         { label: "Download and open", icon: "cloudDown", hint: "Enter", onClick: () => openLocal(root, file) },
         { label: "Quick Look", icon: "eye", hint: "Space", onClick: () => openQuickLook(root, file, card) },
-        isNote ? null : { label: "Add to board", icon: "boardAdd", hint: "Ctrl+Enter", onClick: () => addToBoard(root, file) },
+        isNote || isOther ? null : { label: "Add to board", icon: "boardAdd", hint: "Ctrl+Enter", onClick: () => addToBoard(root, file) },
         ...fileOpMenuItems(root, [{ rel: file.rel, isDir: false }], { cloud: true }),
       ].filter(Boolean));
       return;
@@ -3688,7 +3962,7 @@ export function initHome(hooks) {
         ? { label: "Open in Obsidian", icon: "external", hint: canViewInApp(root) ? "" : "Enter", onClick: () => openNoteInObsidian(root, file) }
         : null,
       { label: "Quick Look", icon: "eye", hint: "Space", onClick: () => openQuickLook(root, file, card) },
-      isNote ? null : { label: "Add to board", icon: "boardAdd", hint: "Ctrl+Enter", onClick: () => addToBoard(root, file) },
+      isNote || isOther ? null : { label: "Add to board", icon: "boardAdd", hint: "Ctrl+Enter", onClick: () => addToBoard(root, file) },
       questionTargets.length
         ? {
             label: questionTargets.length > 1 ? `Make questions from ${questionTargets.length} files…` : "Make questions…",
@@ -3782,21 +4056,55 @@ export function initHome(hooks) {
 
   addFolderBtn.addEventListener("click", () => addFolder());
   placesToggle?.addEventListener("click", () => setPlacesOpen(!rootEl.classList.contains("placesOpen")));
-  syncBtn?.addEventListener("click", () => hooks.openAccount());
-  newBtn?.addEventListener("click", (event) => {
+  // Connections button: Drive sync, device pairing, AI access and note bundles in one menu.
+  // Other modules add their own rows through connections.js.
+  syncBtn?.addEventListener("click", (event) => {
     event.stopPropagation();
+    const drive = hooks.getDriveState();
+    const rows = homeConnections().map((c) => ({ label: c.label, icon: c.icon || "link", onClick: c.onClick }));
     showMenu(event.currentTarget, [
-      { label: "Open a file…", icon: "doc", onClick: () => hooks.openFilePicker() },
-      canPickFolders() ? { label: "Add a folder to Home…", icon: "folder", onClick: () => addFolder() } : null,
-      { label: "New board", icon: "board", onClick: () => hooks.newBoard() },
-      { label: "New blank note", icon: "doc", onClick: () => newNote() },
-      { label: "New plan", icon: "doc", onClick: () => newPlan() },
-      { label: "New from template…", icon: "doc", onClick: () => newFromTemplate() },
-      hooks.ai ? { label: "Make questions from files…", icon: "sparkle", onClick: () => openQuestionMaker([]) } : null,
-      hooks.studyNotes ? { label: "Study from notes…", icon: "sparkle", title: "Quiz yourself on practice questions that are already in your notes", onClick: () => hooks.studyNotes([]) } : null,
+      { label: "Account & Drive sync…", icon: "cloud", hint: drive.connected ? "On" : "Off", onClick: () => hooks.openAccount() },
+      ...rows,
       canUseBundles() ? { divider: true } : null,
       canUseBundles() ? { label: "Import a note bundle (zip)…", icon: "bundle", onClick: () => importBundle("zip") } : null,
       canUseBundles() ? { label: "Import an extracted bundle folder…", icon: "bundle", onClick: () => importBundle("folder") } : null,
+    ].filter(Boolean));
+  });
+  // Study button: question-making and quizzing, out of the New menu.
+  if (hooks.ai || hooks.studyNotes) {
+    const studyBtn = el("button", {
+      type: "button",
+      id: "homeStudyBtn",
+      class: "homeAskToggle homeStudyBtn",
+      "aria-haspopup": "menu",
+      title: "Make questions from files, or quiz yourself from your notes",
+      text: "Study",
+    });
+    studyBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      showMenu(event.currentTarget, [
+        hooks.ai ? { label: "Make questions from files…", icon: "sparkle", onClick: () => openQuestionMaker([]) } : null,
+        hooks.studyNotes
+          ? { label: "Study from notes…", icon: "sparkle", title: "Quiz yourself on practice questions that are already in your notes", onClick: () => hooks.studyNotes([]) }
+          : null,
+      ].filter(Boolean));
+    });
+    newBtn?.after(studyBtn);
+  }
+  // New: only things that create a file. (Open a file = File menu; Add a folder = the rail; boards = the Boards page.)
+  newBtn?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    showMenu(event.currentTarget, [
+      { label: "New blank note", icon: "doc", onClick: () => newNote() },
+      {
+        label: "New plan",
+        icon: "doc",
+        title: "A note for a project: Goal, Build order and Open items sections, tagged type: plan in its properties",
+        onClick: () => newPlan(),
+      },
+      { label: "New from template…", icon: "doc", onClick: () => newFromTemplate() },
+      currentRoot() && canMakeFolders(currentRoot()) ? { divider: true } : null,
+      currentRoot() && canMakeFolders(currentRoot()) ? { label: "New folder", icon: "folder", onClick: () => newFolder() } : null,
     ].filter(Boolean));
   });
   rootEl.addEventListener("click", (event) => {
@@ -3891,9 +4199,42 @@ export function initHome(hooks) {
     openQuestionMaker,
     quizFiles,
     newNote,
+    newFolder,
+    /**
+     * File actions for an absolute path inside a pinned desktop folder (for the Documents drawer),
+     * reusing Home's confirms, companion handling and tab bookkeeping. Null when the path isn't
+     * inside a pinned folder.
+     */
+    fileActionsForPath(absPath, { isDir = false } = {}) {
+      const hit = absPath ? rootContaining(absPath) : null;
+      if (!hit?.rel) return null;
+      const { root, rel } = hit;
+      const target = { rel, isDir: Boolean(isDir) };
+      const blocked = opBlockReason(root, [target]);
+      return {
+        rename: canRenameEntries(root) ? () => renameItem(root, target) : null,
+        duplicate: !isDir && canRenameEntries(root) ? () => duplicateItem(root, target) : null,
+        move: blocked ? null : () => pickMoveTarget(root, [target]),
+        remove: blocked ? null : () => deleteItems(root, [target]),
+        newFolder: isDir && canMakeFolders(root) ? async () => {
+          const label = `${root.name}/${rel}`;
+          const raw = await askNoteName(label, "folder", "New folder");
+          if (raw == null) return;
+          try {
+            const made = await makeRootFolder(root, rel, raw);
+            await rescan(root);
+            hooks.status(`Made “${made.name}”.`);
+          } catch (error) {
+            hooks.handleError(error, "Couldn't create the folder.");
+          }
+        } : null,
+      };
+    },
     newPlan,
     newFromTemplate,
     listNoteNames,
+    listTags,
+    listNoteTypes,
     saveSiblingNote,
     /** The pinned folder (and subfolder) being browsed, or null on Recent / Drive / Boards. */
     currentFolder() {
@@ -3911,6 +4252,90 @@ export function initHome(hooks) {
       return allFilesOf(root)
         .filter((f) => !f.cloud && model.parentRel(f.rel) === parent)
         .map((f) => ({ name: f.name, rel: f.rel }));
+    },
+    /**
+     * One folder as last scanned: its subfolders and files (with size, date and any tags
+     * already read from notes), for the Documents drawer. Null until the root is scanned.
+     */
+    folderListing(rootId, folderRel = "") {
+      const root = getRoot(rootId);
+      const entry = trees.get(rootId);
+      if (!root || !entry?.tree) return null;
+      const node = model.indexTree(entry.tree).get(String(folderRel || ""));
+      if (!node) return null;
+      const files = (node.files || [])
+        .filter((f) => !f.cloud && model.isHomeDocName(f.name))
+        .map((f) => {
+          const meta = model.isNoteName(f.name) ? peekNoteMeta(thumbKey(root.id, f)) : null;
+          return { name: f.name, rel: f.rel, size: f.size || 0, mtime: f.mtime || 0, tags: meta?.tags || [] };
+        });
+      const dirs = (node.dirs || []).map((d) => ({ name: d.name, rel: d.rel }));
+      return { files, dirs };
+    },
+    /**
+     * Read tags for the notes in a folder in the background (Home only reads them for cards it
+     * has shown). Calls `done` once, after the batch, if anything new was learned.
+     */
+    warmFolderTags(rootId, folderRel = "", done) {
+      const root = getRoot(rootId);
+      const entry = trees.get(rootId);
+      if (!root || !entry?.tree) return;
+      const node = model.indexTree(entry.tree).get(String(folderRel || ""));
+      if (!node) return;
+      const todo = (node.files || [])
+        .filter((f) => !f.cloud && model.isNoteName(f.name) && !peekNoteMeta(thumbKey(root.id, f)))
+        .slice(0, 80);
+      if (!todo.length) return;
+      Promise.all(todo.map((f) => loadNoteMeta(root, f, thumbKey(root.id, f)).catch(() => null))).then(() => {
+        if (typeof done === "function") done();
+      });
+    },
+    /** { id, name, path } of a pinned folder, or null. */
+    rootInfo(rootId) {
+      const r = getRoot(rootId);
+      return r ? { id: r.id, name: r.name, path: r.path } : null;
+    },
+    /** Make sure every pinned folder has at least its cached scan loaded (cheap when already scanned). */
+    async warmAllRoots() {
+      await Promise.all(listRoots().map((r) => loadCache(r).catch(() => null)));
+    },
+    /**
+     * Search everywhere — every pinned folder (files and folders, fuzzy over name and path) plus Recent.
+     * Rows are plain data: { type: "file"|"folder"|"recent", name, label, sub, rootId, rel, isNote, isPdf, recent? }.
+     */
+    searchEverywhere(query, limit = 40) {
+      const q = String(query || "").trim();
+      if (!q) return [];
+      return model.rankFuzzy(quickOpenItems(), q, limit).map((it) => ({
+        type: it.type,
+        name: it.name,
+        label: it.label || it.name,
+        sub: it.sub || "",
+        rootId: it.rootId || "",
+        rel: it.rel || "",
+        isNote: Boolean(it.isNote),
+        isPdf: Boolean(it.isPdf),
+        recent: it.recent || null,
+      }));
+    },
+    /** Words found inside documents (the text index), one row per file at its best page. */
+    async searchInside(query) {
+      const q = String(query || "").trim();
+      if (q.length < 3) return [];
+      const items = await quickTextItems(q);
+      return items.map((it) => ({
+        type: "hit",
+        name: it.name,
+        label: it.label,
+        sub: it.sub,
+        rootId: it.rootId,
+        rel: it.rel,
+        isNote: it.isNote,
+        isPdf: it.isPdf,
+        page: it.page,
+        more: it.more,
+        segments: it.segments || [],
+      }));
     },
     rescanCurrent() {
       const root = currentRoot();

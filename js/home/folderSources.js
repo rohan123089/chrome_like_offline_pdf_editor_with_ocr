@@ -8,7 +8,7 @@
  */
 
 import { homeGet, homePut, homeDelete } from "./homeDb.js";
-import { frontmatterType, isHomeDocName, shouldSkipDir } from "./homeModel.js";
+import { frontmatterType, isScanFileName, shouldSkipDir } from "./homeModel.js";
 
 const ROOTS_KEY = "chromeLikePdf.home.roots";
 const BROWSER_SCAN_MAX_FILES = 20000;
@@ -184,7 +184,7 @@ async function walkHandle(dirHandle, rel, budget) {
     if (budget.truncated) break;
     if (child.kind === "directory") {
       if (!shouldSkipDir(name)) subdirs.push([name, child]);
-    } else if (isHomeDocName(name)) {
+    } else if (isScanFileName(name)) {
       try {
         const f = await child.getFile();
         node.files.push({ name, rel: rel ? `${rel}/${name}` : name, size: f.size, mtime: f.lastModified });
@@ -520,6 +520,16 @@ export async function vaultNotesFromRoot(root, pdfRel, linkTypes) {
   return { vaultRoot: root.name, pdfRel, notes, truncated: rels.length > VAULT_MAX_NOTES };
 }
 
+export function canOpenWithDefaultApp(root) {
+  return root?.kind === "electron" && Boolean(electron()?.openPathDefault);
+}
+
+/** Open any file in the app Windows picks for it (programs and scripts are refused by the desktop app). */
+export async function openWithDefaultApp(root, rel) {
+  if (!canOpenWithDefaultApp(root)) throw new Error("Opening this type of file needs the desktop app.");
+  await electron().openPathDefault(absPathFor(root, rel));
+}
+
 export function showInFolder(root, rel) {
   if (root.kind !== "electron") return false;
   electron()?.showInFolder?.(absPathFor(root, rel));
@@ -723,6 +733,78 @@ export async function moveRootEntries(root, items, destRoot, destDirRel, { onCon
     return res.results;
   }
   return moveInBrowser(root, items, destDirRel, onConflict);
+}
+
+/** Rename and duplicate in place: desktop only (the browser's file handles can't rename reliably). */
+export function canRenameEntries(root) {
+  return root?.kind === "electron" && Boolean(electron()?.homeRenameEntry);
+}
+
+/**
+ * Rename a file (new name without extension; it's kept) or folder in place. Never overwrites.
+ * @returns {Promise<{ rel, toRel, isDir, fromPath, toPath, companions: { rel, toRel, fromPath, toPath }[] }>}
+ */
+export async function renameRootEntry(root, rel, newName, companions = []) {
+  if (!canRenameEntries(root)) throw new Error("Renaming needs the desktop app.");
+  const res = await electron().homeRenameEntry({ rootPath: root.path, rel, newName, companions });
+  if (res?.ok === false) throw new Error(res.error || "Couldn't rename that.");
+  clearPreloaded(root.id);
+  return res;
+}
+
+/**
+ * After renaming a note or PDF: how many links in the pinned desktop folders still use the old
+ * name (`apply: false`), or rewrite them (`apply: true`). Null where the desktop app can't.
+ * @returns {Promise<{ notes: number, links: number, skipped: number, written?: number, failed?: string[] } | null>}
+ */
+export async function relinkAfterRename(oldPath, newPath, apply = false) {
+  if (!electron()?.homeRelinkAfterRename || !oldPath || !newPath) return null;
+  const rootPaths = listRoots().filter((r) => r.kind === "electron" && r.path).map((r) => r.path);
+  const res = await electron().homeRelinkAfterRename({ rootPaths, oldPath, newPath, apply });
+  if (res?.ok === false) throw new Error(res.error || "Couldn't update the links.");
+  return res;
+}
+
+/** Copy a file next to itself as "name (copy).ext". @returns {Promise<{ rel, toRel, path }>} */
+export async function duplicateRootEntry(root, rel) {
+  if (!canRenameEntries(root) || !electron()?.homeDuplicateEntry) throw new Error("Duplicating needs the desktop app.");
+  const res = await electron().homeDuplicateEntry({ rootPath: root.path, rel });
+  if (res?.ok === false) throw new Error(res.error || "Couldn't duplicate that.");
+  clearPreloaded(root.id);
+  return res;
+}
+
+/** Folders can be created here (desktop through the main process, browser with write permission). */
+export function canMakeFolders(root) {
+  if (root?.kind === "electron") return Boolean(electron()?.homeMakeFolder);
+  return root?.kind === "handle" && browserCanWrite();
+}
+
+/**
+ * Create an empty folder `name` inside `parentRel`. A taken name becomes "name (2)".
+ * @returns {Promise<{ rel: string, name: string }>}
+ */
+export async function makeRootFolder(root, parentRel, name) {
+  const clean = String(name || "").trim().replace(/[. ]+$/, "");
+  if (!clean) throw new Error("Give the folder a name.");
+  if (/[\\/:*?"<>|]/.test(clean) || clean === "..") throw new Error('A folder name can\'t contain \\ / : * ? " < > |');
+  if (!canMakeFolders(root)) throw new Error("New folders can't be made in this folder here.");
+  if (root.kind === "electron") {
+    const res = await electron().homeMakeFolder({ rootPath: root.path, parentRel: parentRel || "", name: clean });
+    if (res?.ok === false) throw new Error(res.error || "Couldn't create the folder.");
+    clearPreloaded(root.id);
+    return { rel: res.rel, name: res.name };
+  }
+  const parent = await dirHandleAt(await writableRootHandle(root), parentRel || "");
+  for (let n = 1; n < 1000; n += 1) {
+    const candidate = n < 2 ? clean : `${clean} (${n})`; // folders have no extension, so "Ch. 3" stays whole
+    const taken = await parent.getDirectoryHandle(candidate).then(() => true, () => false)
+      || await parent.getFileHandle(candidate).then(() => true, () => false);
+    if (taken) continue;
+    await parent.getDirectoryHandle(candidate, { create: true });
+    return { rel: parentRel ? `${parentRel}/${candidate}` : candidate, name: candidate };
+  }
+  throw new Error("Too many folders with that name.");
 }
 
 /** Desktop: to the Recycle Bin. Browser: removed for good (files only). */
