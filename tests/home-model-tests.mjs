@@ -24,6 +24,9 @@ import {
   shouldSkipDir,
   LETTER_GROUP_MIN,
   countLabel,
+  isOtherName,
+  isJunkFileName,
+  extLabel,
   filterByKind,
   kindCounts,
   fuzzyScore,
@@ -101,20 +104,20 @@ const sample = dir("", {
   files: [file("Syllabus 10.pdf"), file("Syllabus 2.pdf")],
 });
 
-await test("prepareTree prunes folders without shown files and counts deep", () => {
+await test("prepareTree keeps empty folders and counts deep", () => {
   const tree = prepareTree(sample);
   assertEq(tree.pdfCount, 4, "root pdf count");
-  assertEq(tree.dirs.length, 1, "only Year 2 survives (Empty, Notes only pruned)");
-  assertEq(tree.dirs[0].name, "Year 2");
+  assertEq(tree.dirs.length, 3, "empty folders are kept so they stay visible");
+  assertEq(tree.dirs.find((d) => d.name === "Year 2")?.name, "Year 2");
   assertEq(tree.files[0].name, "Syllabus 2.pdf", "natural sort puts 2 before 10");
   const withMd = prepareTree(sample, { kinds: ["pdf", "md"] });
-  assertEq(withMd.dirs.length, 2, "Notes only kept when md shown");
+  assertEq(withMd.dirs.length, 3, "all folders kept");
   assertEq(withMd.mdCount, 2);
 });
 
 await test("compactChain skips single-subfolder levels", () => {
   const tree = prepareTree(sample);
-  const chain = compactChain(tree.dirs[0]);
+  const chain = compactChain(tree.dirs.find((d) => d.name === "Year 2"));
   assertEq(chain.label, "Year 2 / Block 3");
   assertEq(chain.node.rel, "Year 2/Block 3");
   assertEq(chain.depth, 2);
@@ -592,6 +595,31 @@ await test("scanned detection", () => {
   assert(looksScanned(["", "", "Some real text on the only good page here."]));
   assert(!looksScanned(["Plenty of text on this page for sure.", "More text on this one as well, lots.", ""]));
   assert(!looksScanned([]));
+});
+
+await test("other files: counted, filtered, labelled; junk stays hidden", () => {
+  const raw = {
+    name: "root",
+    rel: "",
+    files: [
+      { name: "a.pdf", rel: "a.pdf" },
+      { name: "b.md", rel: "b.md" },
+      { name: "scan.docx", rel: "scan.docx" },
+      { name: "pic.PNG", rel: "pic.PNG" },
+    ],
+    dirs: [{ name: "only-other", rel: "only-other", files: [{ name: "x.zip", rel: "only-other/x.zip" }], dirs: [] }],
+  };
+  const tree = prepareTree(raw, { kinds: ["pdf", "md", "other"] });
+  assert(tree.pdfCount === 1 && tree.mdCount === 1 && tree.otherCount === 3, "deep counts");
+  assert(tree.dirs.length === 1, "a folder holding only other files is kept");
+  assert(prepareTree(raw, { kinds: ["pdf", "md"] }).dirs.length === 1, "empty-looking folders stay visible");
+  assert(filterByKind(tree.files, "other").length === 2 && filterByKind(tree.files, "all").length === 4);
+  const c = kindCounts(tree, "other");
+  assert(c.pdfCount === 0 && c.mdCount === 0 && c.otherCount === 3);
+  assert(countLabel(1, 1, 3) === "1 PDF · 1 note · 3 other" && countLabel(0, 0, 2) === "2 other");
+  assert(isOtherName("scan.docx") && !isOtherName("a.pdf") && !isOtherName("b.md"));
+  for (const junk of [".DS_Store", "Thumbs.db", "desktop.ini", "~$report.docx", "dl.crdownload", ".git"]) assert(isJunkFileName(junk) && !isOtherName(junk), junk);
+  assert(extLabel("scan.docx") === "DOCX" && extLabel("noext") === "FILE");
 });
 
 console.log("home-model tests done");

@@ -28,7 +28,8 @@ import { proofExtensions } from "./proofEditor.js";
 import { obsidianLanguage } from "./obsidianSyntax.js";
 import { livePreview, previewLevel, setPreviewLevel } from "./livePreview.js";
 import { createNoteSlashPalette } from "./noteSlash.js";
-import { createNoteWikilinkPalette } from "./wikilinkComplete.js";
+import { createNoteTagPalette, createNoteTypePalette, createNoteWikilinkPalette } from "./wikilinkComplete.js";
+import { currentNoteType, setNoteType } from "./noteTypes.js";
 import {
   continueMarkup,
   demoteHeading,
@@ -98,11 +99,15 @@ const TOOLBAR = [
  *   onChange?: (text: string) => void,
  *   onFollow?: (link: { wikilink?: string, subpath?: string, href?: string }, newWindow: boolean) => void,
  *   listNoteNames?: () => string[] | Promise<string[]>,
+ *   listTags?: () => ({ tag: string, count: number }[] | Promise<{ tag: string, count: number }[]>),
+ *   listTypes?: () => ({ type: string, count: number }[] | Promise<{ type: string, count: number }[]>),
  *   onSplitHeading?: (headingOffset: number) => void | Promise<void>,
  * }} opts
  */
 export function createNoteEditor(opts) {
   const listNoteNames = opts.listNoteNames ?? (() => []);
+  const listTags = opts.listTags ?? (() => []);
+  const listTypes = opts.listTypes ?? (() => []);
   const onSplitHeading = opts.onSplitHeading || null;
   const lp = livePreview(opts.hooks || {});
   const readOnlyConf = new Compartment();
@@ -111,6 +116,8 @@ export function createNoteEditor(opts) {
   let view = null;
   let slashPalette = null;
   let wikilinkPalette = null;
+  let tagPalette = null;
+  let typePalette = null;
   let selectionToolbarFrame = 0;
 
   function apply(fn, ...args) {
@@ -145,6 +152,14 @@ export function createNoteEditor(opts) {
     else if (command.action === "code") apply(toggleCode);
     else if (command.action === "promote") apply(promoteHeading);
     else if (command.action === "demote") apply(demoteHeading);
+    else if (command.action === "note-type") {
+      // Put the caret on `type:` (adding the properties block if needed); the type list opens there.
+      const doc = view.state.doc.toString();
+      const current = currentNoteType(doc);
+      const next = setNoteType(doc, current);
+      view.dispatch({ changes: { from: 0, to: doc.length, insert: next.text }, selection: { anchor: next.caret }, scrollIntoView: true, userEvent: "input.type-property" });
+      view.focus();
+    }
     else if (command.action === "split-heading") {
       const offset = view.state.doc.lineAt(view.state.selection.main.head).from;
       void Promise.resolve(onSplitHeading?.(offset));
@@ -272,6 +287,8 @@ export function createNoteEditor(opts) {
           }
           slashPalette?.update(u.view);
           wikilinkPalette?.update(u.view);
+          tagPalette?.update(u.view);
+          typePalette?.update(u.view);
           if (!u.docChanged) return;
           for (const fn of docListeners) fn();
           if (!u.transactions.some((t) => t.annotation(external))) opts.onChange?.(u.state.doc.toString());
@@ -442,6 +459,8 @@ export function createNoteEditor(opts) {
   opts.parent.append(selectionToolbar);
   slashPalette = createNoteSlashPalette({ parent: opts.parent, view, onPick: runSlash });
   wikilinkPalette = createNoteWikilinkPalette({ parent: opts.parent, view, listNoteNames });
+  tagPalette = createNoteTagPalette({ parent: opts.parent, view, listTags });
+  typePalette = createNoteTypePalette({ parent: opts.parent, view, listTypes });
   view.scrollDOM.addEventListener("scroll", scheduleSelectionToolbar, { passive: true });
   window.addEventListener("resize", scheduleSelectionToolbar);
   syncToolbar();
@@ -458,6 +477,8 @@ export function createNoteEditor(opts) {
       scheduleSelectionToolbar();
       slashPalette.update(view);
       wikilinkPalette.update(view);
+      tagPalette.update(view);
+      typePalette.update(view);
     },
     /** The file changed on disk: not an edit, not undoable; the caret stays where it can. */
     setText(text) {
@@ -487,6 +508,8 @@ export function createNoteEditor(opts) {
       scheduleSelectionToolbar();
       slashPalette.update(view);
       wikilinkPalette.update(view);
+      tagPalette.update(view);
+      typePalette.update(view);
     },
     focus: () => view.focus(),
     get hasFocus() {
@@ -538,6 +561,8 @@ export function createNoteEditor(opts) {
     /** Drop cached Home note names so the next `[[` open reloads the list. */
     invalidateWikilinkNames() {
       wikilinkPalette?.invalidateNames();
+      tagPalette?.invalidate();
+      typePalette?.invalidate();
     },
     destroy() {
       docListeners.clear();
@@ -546,6 +571,8 @@ export function createNoteEditor(opts) {
       window.removeEventListener("resize", scheduleSelectionToolbar);
       slashPalette.destroy();
       wikilinkPalette.destroy();
+      tagPalette.destroy();
+      typePalette.destroy();
       view.destroy();
       toolbar.remove();
       selectionToolbar.remove();

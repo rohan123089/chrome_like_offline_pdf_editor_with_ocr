@@ -19,6 +19,7 @@ export const NOTE_SLASH_COMMANDS = Object.freeze([
   { name: "wikilink", label: "Wikilink", hint: "Link to another note", action: "wikilink", keywords: "note internal link" },
   { name: "callout", label: "Callout", hint: "Insert a note callout", action: "callout", keywords: "admonition note" },
   { name: "code", label: "Code", hint: "Insert inline code", action: "code", keywords: "monospace fence" },
+  { name: "type", label: "Note type", hint: "Set what kind of note this is (plan, resume…)", action: "note-type", keywords: "kind property frontmatter template resume bibliography plan" },
 ]);
 
 /**

@@ -236,6 +236,24 @@ try {
     assertEq(count("source"), 0);
   });
 
+  await test("numbered list markers are styled in place, fresh ones included, caret on the line or not", () => {
+    const classesAt = (text, pos, at) => {
+      const { state, lp } = stateFor(text, "live");
+      const s = state.update({ selection: { anchor: pos } }).state;
+      const found = [];
+      lp.decorations(s).between(at, at + 1, (from, to, deco) => {
+        if (deco.spec.class) found.push(`${deco.spec.class}@${from}-${to}`);
+      });
+      return found;
+    };
+    const list = "1. first\n2. second\n";
+    assert(classesAt(list, list.length, 0).includes("cm-list-num@0-2"), "away from the line");
+    assert(classesAt(list, 4, 0).includes("cm-list-num@0-2"), "caret on the line: still styled, text unchanged");
+    assert(classesAt("Intro\n\n1. ", 10, 7).includes("cm-list-num@7-9"), "a fresh '1. ' right away");
+    const { state } = stateFor(list, "live");
+    assertEq(state.doc.toString(), list);
+  });
+
   await test("an edit through a command changes only its own bytes", () => {
     const raw = "# Title\r\n\r\nsome word here\r\n";
     const text = raw.replace(/\r\n?/g, "\n");

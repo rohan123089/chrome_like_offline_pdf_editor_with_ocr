@@ -19,7 +19,7 @@ try {
 
   await test("empty query returns the complete v1 command set", () => {
     const names = filterNoteSlashCommands("").map((command) => command.name);
-    assertEq(names.join(","), "h1,h2,h3,h4,promote,demote,split,bullet,number,task,quote,link,wikilink,callout,code");
+    assertEq(names.join(","), "h1,h2,h3,h4,promote,demote,split,bullet,number,task,quote,link,wikilink,callout,code,type");
     assertEq(names.length, NOTE_SLASH_COMMANDS.length);
   });
 

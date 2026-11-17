@@ -82,6 +82,8 @@ export function wireSidePaneResizer(pane, handle, storageKey) {
  *   onSplitContentChange?: () => void,  // the note in split view changed
  *   onRetidy?: (view: object) => void,   // Re-tidy on a recorder transcript note
  *   listNoteNames?: () => string[] | Promise<string[]>,
+ *   listTags?: () => ({ tag: string, count: number }[] | Promise<{ tag: string, count: number }[]>),
+ *   listTypes?: () => ({ type: string, count: number }[] | Promise<{ type: string, count: number }[]>),
  *   onSplitHeading?: (info: { view: object, headingOffset: number }) => void | Promise<void>,
  *   onDocTitle?: (info: { path: string, title: string }) => void,
  * }} deps
@@ -102,6 +104,8 @@ export function createNoteSurfaces({
   onSplitContentChange = () => {},
   onRetidy = null,
   listNoteNames = () => [],
+  listTags = () => [],
+  listTypes = () => [],
   onSplitHeading = null,
   onDocTitle = null,
 }) {
@@ -151,6 +155,8 @@ export function createNoteSurfaces({
       openExternal,
       status,
       listNoteNames,
+      listTags,
+      listTypes,
       onSplitHeading,
     });
     return view;

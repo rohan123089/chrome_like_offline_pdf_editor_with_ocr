@@ -53,6 +53,27 @@ export function isSyncthingTemp(name) {
   return /^~syncthing~.*\.tmp$/i.test(n) || /^\.syncthing\..*\.tmp$/i.test(n);
 }
 
+/** Hidden, system and temp files Home never lists. */
+export function isJunkFileName(name) {
+  const n = String(name || "");
+  return n.startsWith(".") || /^(desktop\.ini|thumbs\.db)$/i.test(n) || n.startsWith("~$") || /\.(tmp|crdownload|part|ope-tmp|swp)$/i.test(n) || isSyncthingTemp(n);
+}
+
+/** Anything that is neither a PDF nor a note: shown on Home, opened in its default app, never indexed or thumbnailed. */
+export function isOtherName(name) {
+  return !isPdfName(name) && !isNoteName(name) && !isJunkFileName(name);
+}
+
+export function isScanFileName(name) {
+  return !isJunkFileName(name);
+}
+
+/** Short extension label for icon tiles: "DOCX", "PNG". */
+export function extLabel(name) {
+  const m = /\.([a-z0-9]{1,6})$/i.exec(String(name || ""));
+  return m ? m[1].toUpperCase() : "FILE";
+}
+
 export function isHomeDocName(name) {
   return (isPdfName(name) || isNoteName(name)) && !isSyncthingTemp(name);
 }
@@ -85,33 +106,35 @@ export function baseName(rel) {
 }
 
 /**
- * Sort, count and prune a raw scan. Folders with nothing to show anywhere
- * inside are dropped. Adds `pdfCount` / `mdCount` (deep) to every folder.
- * @param {{ kinds?: ("pdf"|"md")[] }} [opts] which file kinds are shown
+ * Sort and count a raw scan. Empty folders are kept so they stay visible. Adds `pdfCount` / `mdCount` (deep) to every folder.
+ * @param {{ kinds?: ("pdf"|"md"|"other")[] }} [opts] which file kinds are shown
  */
 export function prepareTree(raw, { kinds = ["pdf"] } = {}) {
   const wantPdf = kinds.includes("pdf");
   const wantMd = kinds.includes("md");
+  const wantOther = kinds.includes("other");
   function visit(node) {
     const files = (node.files || [])
-      .filter((f) => (wantPdf && isPdfName(f.name)) || (wantMd && isNoteName(f.name)))
+      .filter((f) => (wantPdf && isPdfName(f.name)) || (wantMd && isNoteName(f.name)) || (wantOther && isOtherName(f.name)))
       .slice()
       .sort((a, b) => naturalCompare(a.name, b.name));
     const dirs = (node.dirs || [])
       .map(visit)
-      .filter((d) => d.pdfCount + d.mdCount > 0)
       .sort((a, b) => naturalCompare(a.name, b.name));
     let pdfCount = 0;
     let mdCount = 0;
+    let otherCount = 0;
     for (const f of files) {
       if (isPdfName(f.name)) pdfCount += 1;
-      else mdCount += 1;
+      else if (isNoteName(f.name)) mdCount += 1;
+      else otherCount += 1;
     }
     for (const d of dirs) {
       pdfCount += d.pdfCount;
       mdCount += d.mdCount;
+      otherCount += d.otherCount;
     }
-    return { name: node.name, rel: node.rel || "", dirs, files, pdfCount, mdCount };
+    return { name: node.name, rel: node.rel || "", dirs, files, pdfCount, mdCount, otherCount };
   }
   return visit(raw || { name: "", rel: "", dirs: [], files: [] });
 }
@@ -341,25 +364,28 @@ export function formatWhen(ms, now = Date.now()) {
   return new Date(t).toLocaleDateString();
 }
 
-export function countLabel(pdfCount, mdCount = 0) {
+export function countLabel(pdfCount, mdCount = 0, otherCount = 0) {
   const parts = [];
-  if (pdfCount || !mdCount) parts.push(`${pdfCount} PDF${pdfCount === 1 ? "" : "s"}`);
+  if (pdfCount || (!mdCount && !otherCount)) parts.push(`${pdfCount} PDF${pdfCount === 1 ? "" : "s"}`);
   if (mdCount) parts.push(`${mdCount} note${mdCount === 1 ? "" : "s"}`);
+  if (otherCount) parts.push(`${otherCount} other`);
   return parts.join(" · ");
 }
 
-/** @param {"all"|"pdf"|"md"} kind */
+/** @param {"all"|"pdf"|"md"|"other"} kind */
 export function filterByKind(files, kind) {
   if (kind === "pdf") return files.filter((f) => isPdfName(f.name));
   if (kind === "md") return files.filter((f) => isNoteName(f.name));
+  if (kind === "other") return files.filter((f) => isOtherName(f.name));
   return files;
 }
 
 /** Deep counts for a folder under the active kind filter. */
 export function kindCounts(node, kind) {
   return {
-    pdfCount: kind === "md" ? 0 : node.pdfCount,
-    mdCount: kind === "pdf" ? 0 : node.mdCount,
+    pdfCount: kind === "md" || kind === "other" ? 0 : node.pdfCount,
+    mdCount: kind === "pdf" || kind === "other" ? 0 : node.mdCount,
+    otherCount: kind === "pdf" || kind === "md" ? 0 : node.otherCount || 0,
   };
 }
 
@@ -399,12 +425,65 @@ function subsequenceScore(token, path) {
   return best;
 }
 
+/**
+ * Optimal-string-alignment distance (insert, delete, substitute, swap two neighbours) between
+ * `a` and `b`, or `max + 1` as soon as it can't be within `max`.
+ */
+export function editDistance(a, b, max = 2) {
+  const m = a.length;
+  const n = b.length;
+  if (Math.abs(m - n) > max) return max + 1;
+  let prev2 = null;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i += 1) {
+    const cur = [i];
+    let rowMin = i;
+    for (let j = 1; j <= n; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let v = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+      if (prev2 && i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) v = Math.min(v, prev2[j - 2] + 1);
+      cur.push(v);
+      if (v < rowMin) rowMin = v;
+    }
+    if (rowMin > max) return max + 1;
+    prev2 = prev;
+    prev = cur;
+  }
+  return prev[n];
+}
+
+/** Typos allowed for a typed token: none under 4 letters, 1 up to 6, then 2. */
+function typoBudget(token) {
+  return token.length < 4 ? 0 : token.length <= 6 ? 1 : 2;
+}
+
+/**
+ * Misspelled token ("pharmocology", "cardoi") against the start of each word in `text`:
+ * compares with the word's prefix of about the token's length. 0 when nothing is close.
+ */
+export function typoScore(token, text) {
+  const max = typoBudget(token);
+  if (!max) return 0;
+  let best = 0;
+  for (const word of String(text || "").toLowerCase().split(/[\s/_\-.()[\],]+/)) {
+    if (word.length < token.length - max) continue;
+    let d = max + 1;
+    for (let len = token.length - max; len <= token.length + max; len += 1) {
+      if (len < 1 || len > word.length) continue;
+      d = Math.min(d, editDistance(token, word.slice(0, len), max));
+      if (!d) break;
+    }
+    if (d <= max) best = Math.max(best, 24 - d * 8);
+  }
+  return best;
+}
+
 function tokenScore(token, name, path) {
   let i = name.indexOf(token);
   if (i >= 0) return 100 + (i === 0 ? 40 : isBoundary(name, i) ? 25 : 0);
   i = path.indexOf(token);
   if (i >= 0) return 55 + (isBoundary(path, i) ? 20 : 0);
-  return subsequenceScore(token, path);
+  return subsequenceScore(token, path) || typoScore(token, path);
 }
 
 /**
@@ -423,7 +502,8 @@ export function fuzzyScore(query, name, path = "") {
     if (!s) return 0;
     total += s;
   }
-  return total - Math.min(30, p.length / 8);
+  // Every token matched: rank long paths lower, but never drop a real (if weak) match.
+  return Math.max(1, total - Math.min(30, p.length / 8));
 }
 
 /**
@@ -572,6 +652,7 @@ export function parseMarkdownMeta(text, fileName) {
     title: title || displayName(fileName),
     excerpt,
     tags: normalizeTags(meta.tags ?? meta.tag),
+    type: typeof meta.type === "string" ? meta.type.trim().toLowerCase().slice(0, 40) : "",
   };
 }
 
@@ -743,7 +824,7 @@ export function mergeDriveCopies(tree, copies, { localFps = new Set(), kinds = [
     ensureDir(parentRel(rel)).files.push({ name, rel, size: Number(copy.size) || 0, mtime: Number(copy.mtime) || 0, cloud: copy.doc });
     cloudCount += 1;
   }
-  return { tree: prepareTree(root, { kinds }), cloudCount, onDriveCount };
+  return { tree: prepareTree(root, { kinds: [...new Set([...kinds, "other"])] }), cloudCount, onDriveCount };
 }
 
 /**

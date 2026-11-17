@@ -604,7 +604,16 @@ function build(state, hooks) {
         case "ListMark": {
           const item = ref.node.parent;
           const list = item?.parent?.name;
-          if (revealLine(from)) return false;
+          // A fresh, still-empty bullet ("- " / "* " + space) turns into a bullet right away,
+          // so typing the marker visibly starts a list instead of waiting for you to leave the line.
+          const freshBullet = list === "BulletList" && /^[ \t]*[-*+][ \t]*$/.test(doc.lineAt(from).text);
+          // Numbers are real text, so they stay put (no swap when the caret enters the line);
+          // they're styled as list markers from the moment "1. " is typed.
+          if (list === "OrderedList" && !item?.getChild("Task")) {
+            mark(from, to, { class: "cm-list-num" });
+            return false;
+          }
+          if (!freshBullet && revealLine(from)) return false;
           if (item?.getChild("Task")) hideMarker(from, to);
           else if (list === "BulletList") replaceWith(from, to, Object.assign(new BulletWidget(), { block: false }));
           return false;
@@ -679,5 +688,7 @@ export function livePreview(hooks) {
     ],
     /** Markup hidden in Word mode, which Backspace/Delete step over. */
     hiddenRanges: (state) => state.field(field).hidden,
+    /** Every preview decoration (tests). */
+    decorations: (state) => state.field(field).decorations,
   };
 }

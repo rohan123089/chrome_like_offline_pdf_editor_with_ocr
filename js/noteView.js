@@ -664,6 +664,8 @@ export function createNoteView(opts) {
           onChange: (text) => onEdit(text),
           onFollow: followFromEditor,
           listNoteNames: () => opts.listNoteNames?.() ?? [],
+          listTags: () => opts.listTags?.() ?? [],
+          listTypes: () => opts.listTypes?.() ?? [],
           onSplitHeading: opts.onSplitHeading
             ? (headingOffset) => opts.onSplitHeading({ view, headingOffset })
             : null,

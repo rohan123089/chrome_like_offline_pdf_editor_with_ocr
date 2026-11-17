@@ -1,13 +1,46 @@
 /**
- * Wikilink `[[note` autocomplete helpers (DOM-free filtering) and a caret palette
- * styled like the slash command list.
+ * Caret autocomplete for notes: `[[note` links and `#tags` (inline, or in the `tags:`
+ * property). DOM-free matching helpers plus a caret palette styled like the slash command list.
+ * Matching is typo tolerant: prefix, then word start / substring, then letters in order
+ * ("crdio"), then small misspellings ("cardoi", "pharmocology").
  */
+
+import { fuzzyScore } from "../home/homeModel.js";
+import { filterTypeSuggestions, setNoteType, typeHint, typeQueryAt } from "./noteTypes.js";
 
 const LIMIT = 12;
 
-/** Basenames without `.md`; prefix matches first, then substring; case-insensitive; max 12. */
-export function filterNoteSuggestions(query, names) {
+/**
+ * Rank `names` for `query`: prefix matches first, then substring, then fuzzy (missing letters
+ * or a small typo). Case-insensitive, deduped, max 12. `weight(name)` (e.g. use count) breaks
+ * ties inside a tier.
+ */
+function rankNames(query, names, weight = () => 0) {
   const q = String(query || "").trim().toLowerCase();
+  if (!q) return names.slice(0, LIMIT);
+  const prefix = [];
+  const related = [];
+  const fuzzy = [];
+  for (const name of names) {
+    const lower = name.toLowerCase();
+    if (lower.startsWith(q)) prefix.push(name);
+    else if (lower.includes(q)) related.push(name);
+    else {
+      const s = fuzzyScore(q, name);
+      if (s > 0) fuzzy.push({ name, s });
+    }
+  }
+  const byWeight = (a, b) => weight(b) - weight(a);
+  if (names.some((n) => weight(n))) {
+    prefix.sort(byWeight);
+    related.sort(byWeight);
+  }
+  fuzzy.sort((a, b) => b.s - a.s || weight(b.name) - weight(a.name));
+  return [...prefix, ...related, ...fuzzy.map((f) => f.name)].slice(0, LIMIT);
+}
+
+/** Basenames without `.md`; prefix matches first, then substring, then fuzzy; case-insensitive; max 12. */
+export function filterNoteSuggestions(query, names) {
   const seen = new Set();
   const list = [];
   for (const raw of names || []) {
@@ -16,15 +49,27 @@ export function filterNoteSuggestions(query, names) {
     seen.add(name);
     list.push(name);
   }
-  if (!q) return list.slice(0, LIMIT);
-  const prefix = [];
-  const related = [];
-  for (const name of list) {
-    const lower = name.toLowerCase();
-    if (lower.startsWith(q)) prefix.push(name);
-    else if (lower.includes(q)) related.push(name);
+  return rankNames(query, list);
+}
+
+/**
+ * Tags for a `#` query. `tags` is `{ tag, count }[]` (or plain strings). Most-used first within
+ * each tier; the exact tag already typed is left out (nothing to complete).
+ */
+export function filterTagSuggestions(query, tags) {
+  const q = String(query || "").replace(/^#/, "");
+  const counts = new Map();
+  const list = [];
+  for (const raw of tags || []) {
+    const tag = String(typeof raw === "string" ? raw : raw?.tag || "").replace(/^#/, "").trim();
+    const key = tag.toLowerCase();
+    if (!tag || counts.has(key)) continue;
+    counts.set(key, typeof raw === "string" ? 0 : Number(raw?.count) || 0);
+    list.push(tag);
   }
-  return [...prefix, ...related].slice(0, LIMIT);
+  const weight = (t) => counts.get(t.toLowerCase()) || 0;
+  const sorted = q ? list : [...list].sort((a, b) => weight(b) - weight(a) || a.localeCompare(b));
+  return rankNames(q, sorted, weight).filter((t) => t.toLowerCase() !== q.toLowerCase());
 }
 
 /**
@@ -39,8 +84,75 @@ export function wikilinkQueryAt(text, pos) {
   const close = source.indexOf("]]", open + 2);
   if (close >= 0 && close <= pos) return null;
   const inner = source.slice(open + 2, pos);
-  if (inner.includes("|")) return null;
+  if (inner.includes("|") || inner.includes("\n")) return null;
   return { from: open + 2, query: inner };
+}
+
+const TAG_CHAR = /[\p{L}\p{N}_/-]/u;
+const TAG_START = /[\p{L}_]/u;
+
+/** End of a leading `---` frontmatter block (index of its closing line start), or -1. */
+function frontmatterEnd(source) {
+  if (!/^---[ \t]*\n/.test(source)) return -1;
+  const m = /\n(?:---|\.\.\.)[ \t]*(?:\n|$)/.exec(source.slice(3));
+  return m ? m.index + 3 : -1;
+}
+
+/** Inside a ``` / ~~~ fence, or inside `inline code` on this line. */
+function inCode(source, pos, lineStart) {
+  let fenced = false;
+  const re = /^[ \t]*(```|~~~)/gm;
+  let m;
+  while ((m = re.exec(source)) && m.index < lineStart) fenced = !fenced;
+  if (fenced) return true;
+  const before = source.slice(lineStart, pos);
+  return (before.match(/`/g) || []).length % 2 === 1;
+}
+
+/**
+ * When the caret ends a tag being typed, where it starts and what's typed so far.
+ * - Inline: `#tag` after start-of-line, a space or `( , ;` (not in code, links, or a heading's `# `).
+ * - Frontmatter: an item in `tags: [a, b` / `tags: a, b` / a `- item` under `tags:`.
+ * @returns {{ from: number, query: string, where: "inline"|"frontmatter" } | null}
+ */
+export function tagQueryAt(text, pos) {
+  const source = String(text || "");
+  if (!Number.isInteger(pos) || pos < 0 || pos > source.length) return null;
+  let start = pos;
+  while (start > 0 && TAG_CHAR.test(source[start - 1])) start -= 1;
+  const query = source.slice(start, pos);
+  if (query && !TAG_START.test(query[0])) return null;
+  if (pos < source.length && TAG_CHAR.test(source[pos])) return null; // caret mid-word
+  const lineStart = source.lastIndexOf("\n", pos - 1) + 1;
+  const fmEnd = frontmatterEnd(source);
+
+  if (fmEnd >= 0 && pos <= fmEnd && pos > 3) {
+    const hashed = source[start - 1] === "#";
+    const from = start;
+    const tokenStart = hashed ? start - 1 : start;
+    const line = source.slice(lineStart, pos);
+    const lineHead = source.slice(lineStart, tokenStart);
+    // `tags: a, b` / `tags: [a, b`: the token must come after the colon.
+    if (/^tags?\s*:/i.test(line) && lineHead.includes(":")) return { from, query, where: "frontmatter" };
+    if (/^\s*-\s+$/.test(lineHead)) {
+      // A list item: the closest key above it must be `tags:`.
+      const above = source.slice(0, lineStart).split("\n").reverse();
+      for (const l of above) {
+        if (/^\s*-\s/.test(l) || !l.trim()) continue;
+        return /^tags?\s*:\s*$/i.test(l) ? { from, query, where: "frontmatter" } : null;
+      }
+    }
+    return null;
+  }
+
+  if (source[start - 1] !== "#") return null;
+  const hash = start - 1;
+  const prev = hash > 0 ? source[hash - 1] : "\n";
+  if (!/[\s(,;]/.test(prev)) return null;
+  if (hash === lineStart && !query) return null; // probably starting a heading
+  if (wikilinkQueryAt(source, pos)) return null;
+  if (inCode(source, pos, lineStart)) return null;
+  return { from: start, query, where: "inline" };
 }
 
 function makeElement(tag, attrs = {}, ...children) {
@@ -54,19 +166,23 @@ function makeElement(tag, attrs = {}, ...children) {
 }
 
 /**
+ * Generic caret palette: finds a token at the caret (`queryAt`), matches items (`filter`), and
+ * replaces the token with the pick. Arrow keys move, Enter/Tab pick, Escape dismisses.
  * @param {{
  *   parent: HTMLElement,
  *   view: import("../../libs/codemirror/codemirror.mjs").EditorView,
- *   listNoteNames: () => string[] | Promise<string[]>,
+ *   className: string,
+ *   ariaLabel: string,
+ *   queryAt: (text: string, pos: number) => ({ from: number, query: string } | null),
+ *   load: () => any[] | Promise<any[]>,
+ *   filter: (query: string, data: any[]) => string[],
+ *   describe: (item: string) => { label: string, hint: string },
+ *   userEvent: string,
+ *   cacheMs?: number,
  * }} opts
  */
-export function createNoteWikilinkPalette({ parent, view, listNoteNames }) {
-  const palette = makeElement("div", {
-    class: "noteSlashPalette noteWikilinkPalette",
-    role: "listbox",
-    "aria-label": "Note links",
-    hidden: "",
-  });
+function createCaretPalette({ parent, view, className, ariaLabel, queryAt, load, filter, describe, userEvent, cacheMs = 0, onPick = null }) {
+  const palette = makeElement("div", { class: `noteSlashPalette ${className}`, role: "listbox", "aria-label": ariaLabel, hidden: "" });
   parent.append(palette);
 
   let token = null;
@@ -74,8 +190,9 @@ export function createNoteWikilinkPalette({ parent, view, listNoteNames }) {
   let index = 0;
   let dismissed = "";
   let positionFrame = 0;
-  let namesCache = null;
-  let namesPromise = null;
+  let cache = null;
+  let cacheAt = 0;
+  let pending = null;
 
   const signature = (value) => (value ? `${value.from}:${value.to}:${value.query}` : "");
 
@@ -115,21 +232,27 @@ export function createNoteWikilinkPalette({ parent, view, listNoteNames }) {
     positionFrame = requestAnimationFrame(position);
   }
 
-  async function loadNames() {
-    if (namesCache) return namesCache;
-    if (!namesPromise) {
-      namesPromise = Promise.resolve(listNoteNames?.() ?? []).then((value) => {
-        namesCache = Array.isArray(value) ? value : [];
-        return namesCache;
-      });
+  async function loadData() {
+    if (cache && (!cacheMs || Date.now() - cacheAt < cacheMs)) return cache;
+    if (!pending) {
+      pending = Promise.resolve()
+        .then(() => load?.() ?? [])
+        .catch(() => [])
+        .then((value) => {
+          cache = Array.isArray(value) ? value : [];
+          cacheAt = Date.now();
+          pending = null;
+          return cache;
+        });
     }
-    return namesPromise;
+    return cache || pending;
   }
 
   function render() {
     palette.hidden = false;
     palette.replaceChildren(
-      ...items.map((name, itemIndex) => {
+      ...items.map((item, itemIndex) => {
+        const { label, hint } = describe(item);
         const button = makeElement(
           "button",
           {
@@ -138,9 +261,9 @@ export function createNoteWikilinkPalette({ parent, view, listNoteNames }) {
             role: "option",
             "aria-selected": itemIndex === index ? "true" : "false",
           },
-          makeElement("span", { class: "noteSlashName", text: name }),
-          makeElement("span", { class: "noteSlashLabel", text: "Link to note" }),
-          makeElement("span", { class: "noteSlashHint", text: `[[${name}]]` }),
+          makeElement("span", { class: "noteSlashName", text: item }),
+          makeElement("span", { class: "noteSlashLabel", text: label }),
+          makeElement("span", { class: "noteSlashHint", text: hint }),
         );
         button.addEventListener("mousedown", (event) => {
           event.preventDefault();
@@ -156,14 +279,17 @@ export function createNoteWikilinkPalette({ parent, view, listNoteNames }) {
     const selection = nextView.state.selection.main;
     const next =
       nextView.hasFocus && !nextView.state.readOnly && nextView.state.selection.ranges.length === 1 && selection.empty
-        ? wikilinkQueryAt(nextView.state.doc.toString(), selection.head)
+        ? queryAt(nextView.state.doc.toString(), selection.head)
         : null;
     const withTo = next ? { ...next, to: selection.head } : null;
     const nextSignature = signature(withTo);
     if (!withTo || nextSignature === dismissed) return hide();
     if (nextSignature !== signature(token)) dismissed = "";
-    const names = await loadNames();
-    const matches = filterNoteSuggestions(withTo.query, names);
+    const data = await loadData();
+    // The caret may have moved while loading.
+    const now = nextView.state.selection.main;
+    if (!now.empty || now.head !== withTo.to) return;
+    const matches = filter(withTo.query, data);
     if (!matches.length) return hide();
     token = withTo;
     items = matches;
@@ -172,16 +298,20 @@ export function createNoteWikilinkPalette({ parent, view, listNoteNames }) {
   }
 
   function pick(itemIndex = index) {
-    const name = items[itemIndex];
+    const item = items[itemIndex];
     const picked = token;
-    if (!name || !picked) return false;
+    if (!item || !picked) return false;
     hide();
     dismissed = "";
+    if (onPick) {
+      onPick(view, picked, item);
+      return true;
+    }
     view.dispatch({
-      changes: { from: picked.from, to: picked.to, insert: name },
-      selection: { anchor: picked.from + name.length },
+      changes: { from: picked.from, to: picked.to, insert: item },
+      selection: { anchor: picked.from + item.length },
       scrollIntoView: true,
-      userEvent: "input.wikilink",
+      userEvent,
     });
     return true;
   }
@@ -217,10 +347,11 @@ export function createNoteWikilinkPalette({ parent, view, listNoteNames }) {
 
   return {
     update,
+    isOpen: () => !palette.hidden,
     close: () => hide({ dismiss: true }),
-    invalidateNames() {
-      namesCache = null;
-      namesPromise = null;
+    invalidate() {
+      cache = null;
+      pending = null;
     },
     destroy() {
       hide();
@@ -231,4 +362,96 @@ export function createNoteWikilinkPalette({ parent, view, listNoteNames }) {
       palette.remove();
     },
   };
+}
+
+/**
+ * @param {{
+ *   parent: HTMLElement,
+ *   view: import("../../libs/codemirror/codemirror.mjs").EditorView,
+ *   listNoteNames: () => string[] | Promise<string[]>,
+ * }} opts
+ */
+export function createNoteWikilinkPalette({ parent, view, listNoteNames }) {
+  const palette = createCaretPalette({
+    parent,
+    view,
+    className: "noteWikilinkPalette",
+    ariaLabel: "Note links",
+    queryAt: wikilinkQueryAt,
+    load: () => listNoteNames?.() ?? [],
+    filter: filterNoteSuggestions,
+    describe: (name) => ({ label: "Link to note", hint: `[[${name}]]` }),
+    userEvent: "input.wikilink",
+  });
+  return { ...palette, invalidateNames: palette.invalidate };
+}
+
+/**
+ * `#tag` and `tags:` property autocomplete from tags already used in the vault.
+ * @param {{
+ *   parent: HTMLElement,
+ *   view: import("../../libs/codemirror/codemirror.mjs").EditorView,
+ *   listTags: () => ({ tag: string, count: number }[] | string[] | Promise<any>),
+ * }} opts
+ */
+export function createNoteTagPalette({ parent, view, listTags }) {
+  return createCaretPalette({
+    parent,
+    view,
+    className: "noteTagPalette",
+    ariaLabel: "Tags",
+    queryAt: tagQueryAt,
+    load: () => listTags?.() ?? [],
+    filter: filterTagSuggestions,
+    describe: (tag) => ({ label: "Tag", hint: `#${tag}` }),
+    userEvent: "input.tag",
+    cacheMs: 60_000, // new tags from other notes show up within a minute
+  });
+}
+
+/** The smallest single change turning `a` into `b` (common start and end kept). */
+function minimalChange(a, b) {
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start += 1;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA -= 1;
+    endB -= 1;
+  }
+  return { from: start, to: endA, insert: b.slice(start, endB) };
+}
+
+/**
+ * `type:` autocomplete in the properties block: built-in note types plus the ones your notes use.
+ * Picking one also keeps the `type/<value>` tag in step.
+ * @param {{
+ *   parent: HTMLElement,
+ *   view: import("../../libs/codemirror/codemirror.mjs").EditorView,
+ *   listTypes?: () => ({ type: string, count: number }[] | Promise<{ type: string, count: number }[]>),
+ * }} opts
+ */
+export function createNoteTypePalette({ parent, view, listTypes }) {
+  return createCaretPalette({
+    parent,
+    view,
+    className: "noteTypePalette",
+    ariaLabel: "Note types",
+    queryAt: typeQueryAt,
+    load: () => listTypes?.() ?? [],
+    filter: filterTypeSuggestions,
+    describe: (type) => ({ label: typeHint(type), hint: `type: ${type}` }),
+    userEvent: "input.type-property",
+    cacheMs: 60_000,
+    onPick: (v, _picked, type) => {
+      const doc = v.state.doc.toString();
+      const next = setNoteType(doc, type);
+      v.dispatch({
+        changes: minimalChange(doc, next.text),
+        selection: { anchor: next.caret },
+        scrollIntoView: true,
+        userEvent: "input.type-property",
+      });
+    },
+  });
 }
