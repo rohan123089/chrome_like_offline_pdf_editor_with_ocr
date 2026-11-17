@@ -26,6 +26,28 @@ function applyWindowChrome(win) {
 }
 
 function registerWindowChrome() {
+  // Script-driven window drag: a fallback for when CSS drag regions don't take (see js/topBar.js).
+  const drags = new WeakMap();
+  ipcMain.on("window-drag", (event, msg) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed()) return;
+    if (msg?.type === "start") {
+      if (win.isMaximized() || win.isFullScreen()) return;
+      const [x, y] = win.getPosition();
+      drags.set(win, { x, y });
+    } else if (msg?.type === "move") {
+      const from = drags.get(win);
+      if (!from) return;
+      const dx = Number(msg.dx);
+      const dy = Number(msg.dy);
+      if (Number.isFinite(dx) && Number.isFinite(dy)) win.setPosition(Math.round(from.x + dx), Math.round(from.y + dy));
+    } else if (msg?.type === "end") {
+      drags.delete(win);
+    } else if (msg?.type === "toggleMaximize") {
+      if (win.isMaximized()) win.unmaximize();
+      else win.maximize();
+    }
+  });
   ipcMain.handle("window-chrome-colors", (event, colors) => {
     const color = String(colors?.color || "");
     const symbolColor = String(colors?.symbolColor || "");

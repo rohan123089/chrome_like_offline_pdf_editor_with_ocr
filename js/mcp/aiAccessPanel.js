@@ -1,3 +1,4 @@
+import { registerHomeConnection } from "../home/connections.js";
 /**
  * Settings → AI Access: let AI apps (Claude, Cursor, Codex, ChatGPT…) use the editor.
  * - One connection per AI app, each with a Client ID + secret, permission switches, optional
@@ -882,12 +883,7 @@ export function initAiAccess({ status = () => {}, showUndoToast = () => {} } = {
     const pill = document.getElementById("saveStatusPill");
     if (pill) pill.before(dot);
 
-    const homeBtn = h("button", { type: "button", id: "homeAiAccessBtn", class: "icon-btn", title: "AI Access (connect Claude, ChatGPT…)", "aria-label": "AI Access", onclick: open });
-    homeBtn.innerHTML =
-      '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>';
-    const anchor = document.getElementById("homeDeviceSyncBtn") || document.getElementById("driveLibraryConnectBtn");
-    if (anchor) anchor.after(homeBtn);
-    else document.getElementById("homeHeader")?.append(homeBtn);
+    registerHomeConnection({ id: "ai-access", label: "AI Access (connect Claude, ChatGPT…)", icon: "sparkle", order: 30, onClick: open });
 
     api.onMcpEvent?.((event) => {
       if (event?.status && data) {

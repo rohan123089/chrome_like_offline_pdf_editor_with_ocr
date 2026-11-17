@@ -23,6 +23,51 @@ function toHex(cssColor) {
   return `#${m.slice(1, 4).map((n) => Number(n).toString(16).padStart(2, "0")).join("")}`;
 }
 
+/**
+ * Script-driven window drag for the top bar, tab row and Home header rows. CSS drag regions
+ * alone weren't taking on some setups, so empty space in these rows also moves the window
+ * through the main process. Double-click maximizes/restores.
+ */
+function initWindowDrag() {
+  const api = window.electronAPI;
+  if (!api?.windowDrag) return;
+  const ROWS = "#toolbar, #app > #statusStrip, #homeHeader, #homePathRow";
+  const INTERACTIVE = "button, input, select, textarea, a, label, summary, [role=tab], [role=menuitem], [contenteditable], [draggable=true], .docTab, .editBarGrip, #homePathBar, .homeSearchWrap";
+  let start = null;
+  const end = (event) => {
+    if (!start) return;
+    const snapTop = start.moved && event && event.type === "mouseup" && event.screenY <= 4;
+    start = null;
+    api.windowDrag({ type: "end" });
+    // Dropped on the top screen edge: fill the screen, like Windows' snap-to-top.
+    if (snapTop) api.windowDrag({ type: "toggleMaximize" });
+    window.removeEventListener("mousemove", move, true);
+    window.removeEventListener("mouseup", end, true);
+  };
+  const move = (event) => {
+    if (!start) return;
+    if (event.buttons !== 1) return end(null);
+    const dx = event.screenX - start.x;
+    const dy = event.screenY - start.y;
+    if (!start.moved && Math.abs(dx) + Math.abs(dy) < 3) return;
+    start.moved = true;
+    api.windowDrag({ type: "move", dx, dy });
+  };
+  const rowOf = (event) => (event.target instanceof Element ? event.target.closest(ROWS) : null);
+  document.addEventListener("mousedown", (event) => {
+    if (event.button !== 0 || !rowOf(event) || event.target.closest(INTERACTIVE)) return;
+    event.preventDefault(); // no text selection or drag ghost while moving the window
+    start = { x: event.screenX, y: event.screenY, moved: false };
+    api.windowDrag({ type: "start" });
+    window.addEventListener("mousemove", move, true);
+    window.addEventListener("mouseup", end, true);
+  });
+  document.addEventListener("dblclick", (event) => {
+    if (event.button !== 0 || !rowOf(event) || event.target.closest(INTERACTIVE)) return;
+    api.windowDrag({ type: "toggleMaximize" });
+  });
+}
+
 function syncWindowControls(toolbar) {
   const api = window.electronAPI;
   if (!api?.setTitleBarColors) return;
@@ -57,6 +102,7 @@ export function initTopBar({ $, actions = {} }) {
   const allBtn = $("menuAllBtn");
   if (!toolbar || !menubar || !menusRoot) return { closeMenus() {} };
   syncWindowControls(toolbar);
+  initWindowDrag();
 
   const triggers = [...menubar.querySelectorAll(".menubarBtn[data-menu]")];
   let openId = null;

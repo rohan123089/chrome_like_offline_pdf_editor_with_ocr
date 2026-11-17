@@ -16,6 +16,7 @@ import {
 } from "../js/core/docChromeNavDrag.js";
 import { buildDocChromeNavModel } from "../js/core/docChromeNavModel.js";
 import { filterRecentsForSheet } from "../js/core/docChromeNavRecents.js";
+import { buildBrowseModel, buildStructure, collapseTrail, pathId } from "../js/core/docChromeNavBrowse.js";
 import { tabKey } from "../js/docTabs.js";
 
 const { test, finish, assert, assertEq } = createNodeHarness("doc-chrome-nav");
@@ -124,6 +125,85 @@ await test("drag payload round-trip", () => {
   assert(DOC_CHROME_DRAG_MIME.includes("kula"));
   assertEq(parseDocChromeDrag("{nope"), null);
   assertEq(parseDocChromeDrag(JSON.stringify({ kind: "nope" })), null);
+});
+
+const BASE = "C:\\v\\Exam 4\\";
+const chap = (n) => ({ path: `${BASE}${n}.md`, name: `${n}.md` });
+const browseSnap = () => ({
+  surface: "note",
+  openTabs: [
+    { id: "t1", name: "A.md", kind: "note", sourcePath: `${BASE}A.md`, active: true },
+    { id: "t2", name: "B.pdf", kind: "pdf", sourcePath: `${BASE}B.pdf`, pinned: true },
+  ],
+  recents: [
+    { pdfName: "old.md", sourcePath: "C:\\o\\old.md", lastOpenedAt: "2026-01-01T00:00:00Z" },
+    { pdfName: "new.md", sourcePath: "C:\\o\\new.md", lastOpenedAt: "2026-02-01T00:00:00Z" },
+  ],
+  noteCurrentPath: `${BASE}Mumps.md`,
+  binder: { indexPath: `${BASE}Journey.md`, indexName: "Journey", chapters: [chap("Flora"), chap("Mumps"), chap("Eye")] },
+  browse: {
+    trail: [{ name: "Organized", rel: "" }, { name: "Micro", rel: "Micro" }, { name: "Exam 4", rel: "Micro/Exam 4" }],
+    files: [
+      { name: "Journey.md", path: `${BASE}Journey.md`, mtime: 5, tags: ["micro"] },
+      { name: "Flora.md", path: `${BASE}Flora.md`, mtime: 9, tags: ["oral", "micro"] },
+      { name: "Extra.md", path: `${BASE}Extra.md`, mtime: 1, tags: [] },
+    ],
+    dirs: [{ name: "Old", rel: "Micro/Exam 4/Old" }],
+    current: { name: "Mumps.md", path: `${BASE}Mumps.md`, tags: ["oral"], headings: [{ level: 1, text: "Mumps" }] },
+    tagsByPath: {},
+  },
+});
+
+await test("buildBrowseModel: Show lists, counts and pinned subset", () => {
+  const m = buildBrowseModel(browseSnap(), { show: "open" });
+  assertEq(m.items.length, 2);
+  assertEq(m.counts.pinned, 1);
+  assertEq(buildBrowseModel(browseSnap(), { show: "pinned" }).items[0].name, "B");
+  const r = buildBrowseModel(browseSnap(), { show: "recent" });
+  assertEq(r.items.map((i) => i.name).join("|"), "new|old"); // auto sort: newest first
+});
+
+await test("buildBrowseModel: folder show lists dirs first, tag filter and search narrow it", () => {
+  const all = buildBrowseModel(browseSnap(), { show: "folder" });
+  assertEq(all.items[0].kind, "dir");
+  assertEq(all.tagChips[0].tag.toLowerCase(), "micro");
+  const tagged = buildBrowseModel(browseSnap(), { show: "folder", tag: "oral" });
+  assertEq(tagged.items.map((i) => i.name).join("|"), "Flora");
+  const searched = buildBrowseModel(browseSnap(), { show: "folder", query: "extra" });
+  assertEq(searched.items.map((i) => i.name).join("|"), "Extra");
+  const byTime = buildBrowseModel(browseSnap(), { show: "folder", sort: "time" });
+  assertEq(byTime.items.filter((i) => i.kind === "file").map((i) => i.name).join("|"), "Flora|Journey|Extra");
+});
+
+await test("buildStructure: binder position, neighbours and siblings", () => {
+  const st = buildStructure(browseSnap());
+  assertEq(st.mode, "binder");
+  assertEq(st.index.name, "Journey");
+  assertEq(st.chapters.length, 3);
+  assertEq(st.position.n, 2);
+  assertEq(st.position.prev.name, "Flora");
+  assertEq(st.position.next.name, "Eye");
+  assertEq(st.siblings.map((s) => s.name).join("|"), "Extra");
+  assertEq(st.current.headings.length, 1);
+});
+
+await test("buildStructure: index note itself, solo note and no document", () => {
+  const onIndex = buildStructure({ ...browseSnap(), noteCurrentPath: `${BASE}Journey.md` });
+  assert(onIndex.index.isCurrent);
+  assertEq(onIndex.position.n, 0);
+  assertEq(onIndex.position.next.name, "Flora");
+  const solo = buildStructure({ ...browseSnap(), binder: null, noteKids: [], noteParent: null });
+  assertEq(solo.mode, "solo");
+  assertEq(buildStructure({ surface: "none" }).mode, "none");
+});
+
+await test("collapseTrail folds the middle and pathId normalises", () => {
+  const t = ["a", "b", "c", "d", "e", "f"].map((name) => ({ name, rel: name }));
+  const c = collapseTrail(t, 4);
+  assertEq(c.map((s) => s.type).join(","), "seg,ellipsis,seg,seg");
+  assertEq(c[1].hidden.length, 3);
+  assertEq(collapseTrail(t.slice(0, 3), 4).length, 3);
+  assertEq(pathId("C:\\A\\b.MD"), "c:/a/b.md");
 });
 
 finish();

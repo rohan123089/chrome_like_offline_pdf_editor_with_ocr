@@ -2,8 +2,9 @@
  * Device sync panel (desktop only): turn the shared Syncthing engine on, pair the tablet, choose
  * what to sync. Contract: Organized/Projects/_Shared/Device-Sync/Shared-Sync-Engine.md
  *
- * Self-contained: adds its own Home header button and modal, so app.js doesn't need to know about it.
+ * Self-contained: adds its own modal and a Connections menu entry, so app.js doesn't need to know about it.
  */
+import { registerHomeConnection } from "./home/connections.js";
 import {
   FOLDER_IDS,
   createSyncthingClient,
@@ -537,12 +538,7 @@ function init() {
   document.addEventListener("keydown", (e) => e.key === "Escape" && modal.style.display === "flex" && close());
   document.body.append(modal);
 
-  const button = h("button", { type: "button", id: "homeDeviceSyncBtn", class: "icon-btn homeSyncBtn", title: "Device sync (tablet)", "aria-label": "Device sync", onclick: open });
-  button.innerHTML =
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="13" height="10" rx="1.5"/><path d="M5 18h7"/><rect x="16" y="8" width="6" height="12" rx="1.5"/><path d="M18.5 17h1"/></svg>';
-  const anchor = document.getElementById("driveLibraryConnectBtn");
-  if (anchor) anchor.after(button);
-  else document.getElementById("homeHeader")?.append(button);
+  registerHomeConnection({ id: "device-sync", label: "Device sync (tablet)…", icon: "external", order: 20, onClick: open });
 }
 
 if (host?.syncApi) {
