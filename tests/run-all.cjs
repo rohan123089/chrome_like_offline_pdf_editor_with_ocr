@@ -54,6 +54,7 @@ const NODE_SUITES = [
   { name: "backlinks", file: "tests/backlinks-tests.mjs" },
   { name: "nav-history", file: "tests/nav-history-tests.mjs" },
   { name: "docx-export", file: "tests/docx-export-tests.mjs" },
+  { name: "rename-detect", file: "tests/rename-detect-tests.mjs" },
   { name: "proof-dict", file: "tests/proof-dict-tests.mjs" },
   { name: "note-files", file: "tests/note-files-tests.mjs" },
   { name: "note-home-layout", file: "tests/note-home-layout-tests.mjs" },

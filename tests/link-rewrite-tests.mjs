@@ -10,7 +10,7 @@ import { createRequire } from "node:module";
 import { createNodeHarness } from "./node-harness.mjs";
 
 const require = createRequire(import.meta.url);
-const { relinkAfterRename } = require("../electron/linkRewrite.cjs");
+const { relinkAfterRename, relinkMoves } = require("../electron/linkRewrite.cjs");
 const { test, finish, assertEq } = createNodeHarness("link-rewrite");
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "kula-relink-"));
@@ -72,6 +72,38 @@ try {
       noJournal,
     );
     assertEq(r("Table.md"), "| a | b |\n|---|---|\n| [[Cardio Basics\\|intro]] | x |\n");
+  });
+
+  await test("a move rewrites path links in their own style and leaves bare links alone", async () => {
+    w("Archive/Kidney.md", "# moved here");
+    w("Notes/Uses Kidney.md", "[[Kidney]] · [[Topics/Kidney]] · [[Topics/Kidney.md#GFR|gfr]] · [md](../Topics/Kidney.md) · [enc](../Topics/Kidney.md)\n");
+    const res = await relinkMoves(
+      { rootPaths: [root], moves: [{ oldPath: path.join(root, "Topics", "Kidney.md"), newPath: path.join(root, "Archive", "Kidney.md") }], apply: true },
+      noJournal,
+    );
+    assertEq(res.links, 4);
+    assertEq(r("Notes/Uses Kidney.md"), "[[Kidney]] · [[Archive/Kidney]] · [[Archive/Kidney.md#GFR|gfr]] · [md](../Archive/Kidney.md) · [enc](../Archive/Kidney.md)\n");
+  });
+
+  await test("moved and renamed at once: bare links get the new name too", async () => {
+    w("Archive/Liver Notes.md", "x");
+    w("L.md", "[[Liver]] and [[Topics/Liver|liver]]\n");
+    await relinkMoves(
+      { rootPaths: [root], moves: [{ oldPath: path.join(root, "Topics", "Liver.md"), newPath: path.join(root, "Archive", "Liver Notes.md") }], apply: true },
+      noJournal,
+    );
+    assertEq(r("L.md"), "[[Liver Notes]] and [[Archive/Liver Notes|liver]]\n");
+  });
+
+  await test("a moved folder relinks every file inside it in one pass", async () => {
+    w("Old Block/Week 1.md", "a");
+    w("Old Block/Slides/Lec 1.pdf", "%PDF");
+    fs.renameSync(path.join(root, "Old Block"), path.join(root, "Block 2026"));
+    w("Index2.md", "[[Old Block/Week 1]] · [[Old Block/Slides/Lec 1.pdf#page=3]] · [[Week 1]]\n");
+    const plan = await relinkMoves({ rootPaths: [root], moves: [{ oldPath: path.join(root, "Old Block"), newPath: path.join(root, "Block 2026") }] }, noJournal);
+    assertEq(plan.links, 2);
+    await relinkMoves({ rootPaths: [root], moves: [{ oldPath: path.join(root, "Old Block"), newPath: path.join(root, "Block 2026") }], apply: true }, noJournal);
+    assertEq(r("Index2.md"), "[[Block 2026/Week 1]] · [[Block 2026/Slides/Lec 1.pdf#page=3]] · [[Week 1]]\n");
   });
 
   await test("PDF links keep their extension", async () => {

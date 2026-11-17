@@ -182,6 +182,8 @@ import { createComfortUi, createCommandPalette } from "./comfortUi.js";
 import { createHotkeys } from "./hotkeys.js";
 import { createPrintPanel } from "./printPanel.js";
 import { createBrokenLinksPanel } from "./brokenLinksPanel.js";
+import { createSettingsPage } from "./settingsPage.js";
+import { homeConnections } from "./home/connections.js";
 import { renderObsidianHtml } from "./core/obsidianMarkdown.js";
 import { createWordLookup } from "./lookup/wordLookup.js";
 import { showMenu as showHomeMenu } from "./home/homeView.js";
@@ -204,7 +206,7 @@ import { pathKey as notePathKey, resolveLinkListItems, stepLinkList } from "./co
 import { collapseSegments, pathSegments, parentRel as homeParentRel, parseMarkdownMeta } from "./home/homeModel.js";
 import { listHeadings as listNoteHeadings } from "./core/headingNav.js";
 import { pathId as docNavPathId } from "./core/docChromeNavBrowse.js";
-import { loadUserDictionaryFromStorage } from "./editor/proof.js";
+import { autoFixEnabled, loadUserDictionaryFromStorage, setAutoFixEnabled } from "./editor/proof.js";
 import { peekBoardSessionMeta, loadBoardSession, markLastSessionLibrary } from "./board/boardSession.js";
 import { readClipboardPayload } from "./board/clipboard.js";
 import { initHome } from "./home/homeController.js";
@@ -10001,6 +10003,12 @@ const cmdPalette = createCommandPalette({
       run: () => homeBrowser?.newFromTemplate(),
     },
     {
+      id: "settings",
+      label: "Settings",
+      keywords: "settings preferences options configure broken links dark mode spelling hotkeys ai access sync account ctrl+,",
+      run: () => settingsPage.open(),
+    },
+    {
       id: "nav-back",
       label: "Go back",
       keywords: "back history previous document alt left",
@@ -10251,6 +10259,35 @@ var brokenLinksPanel = createBrokenLinksPanel({
   status,
 });
 
+// Settings: one page for what otherwise lives in menus and panels (broken-link count first).
+var settingsPage = createSettingsPage({
+  status,
+  rootPaths: () => listRoots().filter((r) => r.kind === "electron" && r.path).map((r) => r.path),
+  openBrokenLinks: () => brokenLinksPanel.open(),
+  hotkeys: { openSettings: () => hotkeys.openSettings(), count: () => Object.keys(hotkeys.bindings || {}).length },
+  autoFix: { get: autoFixEnabled, set: setAutoFixEnabled },
+  openComfort: () => comfortUi.open(),
+  openAiSettings: () => openAiTools("settings"),
+  openAccount: () => {
+    openModal("accountModal");
+    updateAccountStatus();
+  },
+  dark: $("darkBtn") ? { get: () => document.body.classList.contains("dark"), toggle: () => $("darkBtn").click() } : null,
+  connections: () => homeConnections(),
+  setDefaultPdfApp: window.electronAPI && $("setDefaultPdfBtn") ? () => $("setDefaultPdfBtn").click() : null,
+});
+// Ctrl+, opens Settings (as in most desktop apps).
+window.addEventListener(
+  "keydown",
+  (event) => {
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key === ",") {
+      event.preventDefault();
+      settingsPage.isOpen() ? settingsPage.close() : settingsPage.open();
+    }
+  },
+  true,
+);
+
 /** The open note's [[link]] name and the heading the caret is under (if any). */
 function noteLinkTarget() {
   const v = noteSurfaces.isDocOpen() ? noteSurfaces.view("doc") : null;
@@ -10458,6 +10495,22 @@ createWordLookup({
       hotkeys.openSettings();
     });
     after.after(row);
+  }
+  // More menu → Settings… at the top of that group.
+  if (after && !$("settingsMenuBtn")) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.id = "settingsMenuBtn";
+    row.className = "menu-row";
+    row.setAttribute("role", "menuitem");
+    row.title = "Settings: broken links, spelling, hotkeys, appearance, AI, connections (Ctrl+,)";
+    row.innerHTML =
+      '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"/></svg> <span>Settings…</span><kbd>Ctrl+,</kbd>';
+    row.addEventListener("click", () => {
+      setMoreMenuOpen(false);
+      settingsPage.open();
+    });
+    after.before(row);
   }
 }
 comfortUi.initFromStorage();

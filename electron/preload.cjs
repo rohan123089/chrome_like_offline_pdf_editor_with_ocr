@@ -195,6 +195,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
   notePrint(payload) {
     return ipcRenderer.invoke("note-print", payload);
   },
+  /** Moves / renames (folders too, or seen outside Kula): count or rewrite links to the old places. */
+  homeRelinkMoves(payload) {
+    return ipcRenderer.invoke("home-relink-moves", payload);
+  },
   homeRelinkAfterRename(payload) {
     return ipcRenderer.invoke("home-relink-after-rename", payload);
   },

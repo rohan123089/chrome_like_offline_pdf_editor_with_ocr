@@ -10,6 +10,7 @@ const { permissionError } = require("./mcpConnections.cjs");
 const { insertMarkdown, safeFileStem, McpFileError, NOTE_EXT } = require("./mcpFiles.cjs");
 const { listScripts } = require("./mcpScripts.cjs");
 const { findVaultRoot } = require("./studyFiles.cjs");
+const brokenLinks = require("./brokenLinks.cjs");
 
 const INSTRUCTIONS = `You're connected to **Kula** (MCP server name: kula — not the old "pdf-editor" name). Desktop PDF reader/annotator + Obsidian-style Markdown notes on this computer.
 - Start with editor_status (open PDF, selection, latestSnip). list_folders shows reachable roots; respect skips.
@@ -17,7 +18,7 @@ const INSTRUCTIONS = `You're connected to **Kula** (MCP server name: kula — no
 - Find notes: md_find_files, md_search, md_grep, list_tags, md_notes_by_tag, get_open_todos. Read: md_outline then md_read (optional heading or ^block slice; one path or many). Tags/frontmatter: md_get_frontmatter. Attachments: md_read_attachment. Daily: append_daily_note. Other files: file_read / json_get (not .md).
 - Small edits: md_replace_section, md_edit, md_append. Always pass expectMtime when you have it. dryRun: true → batchId; md_apply writes.
 - PDFs: pdf_read_text (ocr auto uses the shared OCR cache when a page's text layer is thin; ocr force prefers cache text; ocr off is the text layer only), pdf_search (one file, same ocr modes), search_pdfs (folder search, OCR cache included by default), pdf_render_page, pdf_coverage (pages with no highlight/note link), pdf_highlight (optional meaning: know|skip|tension|confusable).
-- Vault: vault_check (broken links + orphans), md_links / md_backlinks / md_broken_links. History: journal_list / changes_since. Evidence: find_evidence (ranked paragraph blocks from the S5 vault index — no composed answer).
+- Vault: vault_check (broken links + orphans), md_links / md_backlinks / md_broken_links. vault_broken_links = how many broken links, grouped by name, where they are, with suggested targets; vault_fix_broken_links { name, linkTo } fixes every link using that name at once (dryRun first). History: journal_list / changes_since. Evidence: find_evidence (ranked paragraph blocks from the S5 vault index — no composed answer).
 - Undo and rules: journal_history(path) lists a note's changes; journal_undo(batchId) reverts a batch; rules_list / rules_propose (proposals wait for the user in approvals_list).
 - Approvals: most writes apply at once (undoable). Writes into Rules/ (and, if the user chose it, edits to existing notes) return pendingApproval: true with an inboxId: nothing was written; the user decides in Kula.
 - Snips: user Copy image stages a PNG — snip_list / snip_get / snip_to_clipboard.
@@ -1017,6 +1018,121 @@ function registerTools(server, ctx) {
       input: { edits: z.array(batchEdit).min(1).max(80), dryRun: dryRunArg },
     },
     async ({ edits, dryRun }, c) => batchChanged(c, await ctx.files.mdBatch(edits, c, { dryRun, actor: actorOf(c) }), "changed"),
+  );
+
+  // ---------- broken links (report + fix every link to one name) ----------
+
+  /** The report over this connection's folders; its skipped folders are never shown or suggested. */
+  async function brokenLinksFor(c, folder) {
+    const view = await ctx.files.describeRoots(c);
+    const rootPaths = folder ? [await ctx.files.allowed(folder, c)] : view.roots.map((r) => r.path);
+    const exclude = view.skippedEverywhere || [];
+    return { rootPaths, exclude, report: await brokenLinks.findBrokenLinks({ rootPaths, exclude }, { requireRoot: false }) };
+  }
+
+  tool(
+    "vault_broken_links",
+    {
+      title: "Broken links report",
+      description:
+        "How many [[links]] / Markdown file links point at no file, grouped by the name they use, with where they are (note + line) and the closest real files as suggestions (folder hubs like CSI/README included). Fix all links to one name with vault_fix_broken_links.",
+      permission: "read",
+      readOnly: true,
+      input: {
+        folder: folderArg,
+        limit: z.number().int().min(1).max(200).optional().describe("Most names to list (default 40, biggest first)."),
+        perName: z.number().int().min(0).max(50).optional().describe("Locations to list per name (default 5)."),
+      },
+    },
+    async ({ folder, limit = 40, perName = 5 }, c) => {
+      const { report } = await brokenLinksFor(c, folder);
+      const groups = new Map();
+      for (const b of report.broken) {
+        let g = groups.get(b.target);
+        if (!g) groups.set(b.target, (g = { name: b.target, links: 0, notes: new Set(), suggestions: b.suggestions, where: [] }));
+        g.links += 1;
+        g.notes.add(b.note);
+        if (g.where.length < perName) g.where.push({ path: b.note, line: b.line, link: b.raw });
+      }
+      const sorted = [...groups.values()].sort((a, b) => b.links - a.links || a.name.localeCompare(b.name));
+      const out = {
+        brokenLinks: report.broken.length,
+        names: sorted.length,
+        notesScanned: report.notesScanned,
+        truncated: report.truncated,
+        groups: sorted.slice(0, limit).map((g) => ({
+          name: g.name,
+          links: g.links,
+          notes: g.notes.size,
+          suggestions: g.suggestions.map((s) => ({ linkTo: s.name, path: s.path })),
+          where: g.where,
+        })),
+        next: sorted.length ? "To fix every link to a name: vault_fix_broken_links { name, linkTo } (dryRun first to preview)." : "No broken links.",
+      };
+      return { result: text(out), summary: `${out.brokenLinks} broken link(s) to ${out.names} name(s)` };
+    },
+  );
+
+  tool(
+    "vault_fix_broken_links",
+    {
+      title: "Fix every broken link to one name",
+      description:
+        "Point every broken link that uses `name` (as vault_broken_links reports it) at `linkTo` (a note name, file name or partial path like CSI/README that exists). Keeps #headings and |aliases; with keepText (default) a bare [[Old]] becomes [[New|Old]] so notes read the same. Written in batches of up to 80 notes, each undoable. dryRun: true previews without writing.",
+      permission: "write",
+      input: {
+        name: z.string().min(1).describe("The broken link name, exactly as vault_broken_links lists it."),
+        linkTo: z.string().min(1).describe("What those links should point at: note name (no .md), file name, or partial path."),
+        keepText: z.boolean().optional().describe("Bare [[Old]] → [[New|Old]] so the visible text stays (default true)."),
+        folder: folderArg,
+        dryRun: z.boolean().optional().describe("true: count and preview, write nothing."),
+      },
+    },
+    async ({ name, linkTo, keepText = true, folder, dryRun = false }, c) => {
+      const { rootPaths, exclude, report } = await brokenLinksFor(c, folder);
+      const mine = report.broken.filter((b) => b.target === name);
+      if (!mine.length) throw new McpFileError(`No broken links use “${name}”. Run vault_broken_links for the current names.`, "no_match");
+      const targets = await brokenLinks.filesForLinkName({ rootPaths, exclude, name: linkTo });
+      if (!targets.length) throw new McpFileError(`“${linkTo}” isn't a file the links could reach. Use one of the suggestions or an existing note name.`, "not_found");
+      // One edit per distinct link text per note; every copy of it in that note is replaced.
+      const edits = [];
+      const seen = new Set();
+      for (const b of mine) {
+        const key = `${b.note}\u0000${b.raw}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        edits.push({ op: "edit", path: b.note, find: b.raw, replace: brokenLinks.fixedLinkText(b.raw, linkTo, { keepText }), all: true });
+      }
+      const notes = new Set(mine.map((b) => b.note));
+      if (dryRun) {
+        return {
+          result: text({
+            dryRun: true,
+            name,
+            linkTo,
+            resolvesTo: targets.slice(0, 3),
+            links: mine.length,
+            notes: notes.size,
+            preview: edits.slice(0, 8).map((e) => ({ path: e.path, from: e.find, to: e.replace })),
+            next: "Nothing was written. Call again without dryRun to fix them all.",
+          }),
+          summary: `previewed fixing ${mine.length} link(s) to ${name}`,
+        };
+      }
+      const batches = [];
+      let undo = null;
+      for (let i = 0; i < edits.length; i += 80) {
+        const res = await ctx.files.mdBatch(edits.slice(i, i + 80), c, { dryRun: false, actor: actorOf(c) });
+        batches.push(res.batchId);
+        if (res.backupId && !undo) undo = { kind: "note", backupId: res.backupId };
+      }
+      ctx.notify({ type: "note-changed", actor: c.name, message: `fixed ${mine.length} link(s) to ${name}`, path: [...notes][0] || "" });
+      return {
+        result: text({ fixed: mine.length, notes: notes.size, linkTo, batches, undo: "Each batch can be undone (md undo / journal) by its batchId." }),
+        summary: `fixed ${mine.length} link(s) to ${name} in ${notes.size} note(s)`,
+        ...(undo ? { undo } : {}),
+      };
+    },
   );
 
   tool(
