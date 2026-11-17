@@ -78,31 +78,63 @@ function renamedTarget(target, ctx) {
 }
 
 /**
- * Rewrite links to the renamed file inside one note's text.
+ * The link target for the file's new place, written in the link's own style, or null when the
+ * link needs no change. A rename changes the last part; a move rebuilds a path link from the
+ * folder it was relative to (the note's folder or the vault root). A bare [[Name]] survives a
+ * move (Obsidian finds notes by name), so it only changes when the name does.
+ */
+function retarget(target, ctx) {
+  if (!ctx.moved) return renamedTarget(target, ctx);
+  const { t, dir, base } = splitTarget(target);
+  const renamed = ctx.newName !== ctx.oldName;
+  if (!dir) return renamed ? renamedTarget(target, ctx) : null;
+  const raw = String(target);
+  const lead = raw.match(/^\s*/)[0];
+  const trail = raw.match(/\s*$/)[0];
+  const trimmed = raw.trim();
+  const escape = /\\$/.test(trimmed) ? "\\" : "";
+  const core = escape ? trimmed.slice(0, -1) : trimmed;
+  const encoded = /%[0-9a-f]{2}/i.test(core);
+  const hadExt = base.toLowerCase() === ctx.oldName.toLowerCase();
+  const withExt = hadExt ? t : `${t}${ctx.isMd ? ".md" : ""}`;
+  let from = null;
+  if (norm(path.resolve(ctx.noteDir, withExt)) === norm(ctx.oldAbs)) from = ctx.noteDir;
+  else from = ctx.vaultRoots.find((r) => norm(path.resolve(r, withExt)) === norm(ctx.oldAbs)) || null;
+  if (!from) return null;
+  let rel = path.relative(from, ctx.newAbs).split(path.sep).join("/");
+  if (!hadExt && ctx.isMd) rel = rel.replace(/\.md$/i, "");
+  if (/^\.\//.test(core) && !rel.startsWith(".")) rel = `./${rel}`;
+  if (encoded) rel = encodeURI(rel);
+  return `${lead}${rel}${escape}${trail}`;
+}
+
+/**
+ * Rewrite links to the renamed or moved file inside one note's text.
  * @returns {{ text: string, changed: number }}
  */
 function rewriteLinksInText(text, ctx) {
   let changed = 0;
-  let out = String(text).replace(/(!?\[\[)([^\]|#\n]*)((?:#[^\]|\n]*)?(?:\|[^\]\n]*)?\]\])/g, (whole, open, target, rest) => {
+  const swap = (whole, open, target, rest) => {
     if (!pointsAtOld(target, ctx)) return whole;
+    const next = retarget(target, ctx);
+    if (next == null || next === target) return whole;
     changed += 1;
-    return `${open}${renamedTarget(target, ctx)}${rest}`;
-  });
+    return `${open}${next}${rest}`;
+  };
+  let out = String(text).replace(/(!?\[\[)([^\]|#\n]*)((?:#[^\]|\n]*)?(?:\|[^\]\n]*)?\]\])/g, swap);
   out = out.replace(/(!?\[[^\]\n]*\]\(\s*<?)([^)>\s#]+)((?:#[^)>\s]*)?>?(?:\s+"[^"]*")?\s*\))/g, (whole, open, target, rest) => {
     if (/^[a-z][a-z0-9+.-]*:/i.test(target) && !/^file:/i.test(target)) return whole;
-    if (!pointsAtOld(target, ctx)) return whole;
-    changed += 1;
-    return `${open}${renamedTarget(target, ctx)}${rest}`;
+    return swap(whole, open, target, rest);
   });
   return { text: out, changed };
 }
 
-/** Every .md under the roots (overlapping roots counted once), and how many files share a name. */
-async function scan(roots, name) {
+/** Every .md under the roots (overlapping roots counted once), and how many files still carry each old name. */
+async function scan(roots, names) {
   const notes = [];
   const seen = new Set();
-  let sameName = 0;
-  const want = name.toLowerCase();
+  const sameNames = new Map();
+  const want = new Set((names || []).map((n) => String(n).toLowerCase()));
   const walk = async (dir) => {
     if (notes.length >= MAX_NOTES) return;
     const entries = await fs.promises.readdir(dir, { withFileTypes: true }).catch(() => []);
@@ -116,12 +148,13 @@ async function scan(roots, name) {
       const key = norm(p);
       if (seen.has(key)) continue;
       seen.add(key);
-      if (e.name.toLowerCase() === want) sameName += 1;
+      const lname = e.name.toLowerCase();
+      if (want.has(lname)) sameNames.set(lname, (sameNames.get(lname) || 0) + 1);
       if (/\.md$/i.test(e.name)) notes.push(p);
     }
   };
   for (const r of roots) await walk(r);
-  return { notes, sameName, truncated: notes.length >= MAX_NOTES };
+  return { notes, sameNames, truncated: notes.length >= MAX_NOTES };
 }
 
 /** The vault roots (folders with `.obsidian`) among and above the pinned roots, for vault-relative paths. */
@@ -140,29 +173,63 @@ function vaultRootsOf(roots) {
   return [...out];
 }
 
+const MAX_PAIRS = 3000;
+
+/** A moved or renamed folder becomes one pair per file inside it (it's already at its new place). */
+async function expandFolderMoves(moves) {
+  const pairs = [];
+  for (const m of moves) {
+    const oldAbs = path.resolve(m.oldPath);
+    const newAbs = path.resolve(m.newPath);
+    const st = await fs.promises.stat(newAbs).catch(() => null);
+    if (!st?.isDirectory()) {
+      pairs.push({ oldAbs, newAbs });
+      continue;
+    }
+    const walk = async (dir) => {
+      for (const e of await fs.promises.readdir(dir, { withFileTypes: true }).catch(() => [])) {
+        if (pairs.length >= MAX_PAIRS) return;
+        const p = path.join(dir, e.name);
+        if (e.isDirectory()) {
+          if (!SKIP_DIRS.has(e.name) && !e.name.startsWith(".")) await walk(p);
+        } else if (e.isFile()) pairs.push({ oldAbs: path.join(oldAbs, path.relative(newAbs, p)), newAbs: p });
+      }
+    };
+    await walk(newAbs);
+  }
+  return pairs;
+}
+
 /**
- * @param {{ rootPaths: string[], oldPath: string, newPath: string, apply?: boolean }} payload
+ * Point the links at files that were renamed or moved (folders included) at their new places.
+ * `apply: false` only counts. Bare [[Name]] links change only when the name changed; one is
+ * skipped when another file still has the old name (it may mean that one).
+ * @param {{ rootPaths: string[], moves: { oldPath: string, newPath: string }[], apply?: boolean, tool?: string }} payload
  * @returns {Promise<{ notes: number, links: number, skipped: number, written?: number, failed?: string[], truncated: boolean }>}
  */
-async function relinkAfterRename({ rootPaths = [], oldPath, newPath, apply = false } = {}, { requireRoot = true } = {}) {
-  if (!oldPath || !newPath || !path.isAbsolute(oldPath) || !path.isAbsolute(newPath)) throw new Error("Missing the old or new path.");
+async function relinkMoves({ rootPaths = [], moves = [], apply = false, tool = "home_relink" } = {}, { requireRoot = true } = {}) {
+  const list = (Array.isArray(moves) ? moves : []).filter((m) => m?.oldPath && m?.newPath && path.isAbsolute(m.oldPath) && path.isAbsolute(m.newPath));
+  if (!list.length) throw new Error("Missing the old or new path.");
   const roots = [...new Set((Array.isArray(rootPaths) ? rootPaths : []).filter((r) => typeof r === "string" && r && (!requireRoot || isHomeRoot(r))).map((r) => path.resolve(r)))];
   if (!roots.length) return { notes: 0, links: 0, skipped: 0, truncated: false };
-  const oldName = path.basename(oldPath);
-  const newName = path.basename(newPath);
-  const isMd = /\.md$/i.test(oldName);
-  const base = {
-    oldAbs: path.resolve(oldPath),
-    oldName,
-    oldStem: isMd ? oldName.replace(/\.md$/i, "") : oldName,
-    newName,
-    newStem: isMd ? newName.replace(/\.md$/i, "") : newName,
-    isMd,
-    vaultRoots: vaultRootsOf(roots),
-  };
-  const { notes, sameName, truncated } = await scan(roots, oldName);
-  // The renamed file no longer has the old name; anything still called that makes bare links ambiguous.
-  const bareOk = sameName === 0;
+  const vaultRoots = vaultRootsOf(roots);
+  const pairs = (await expandFolderMoves(list)).map(({ oldAbs, newAbs }) => {
+    const oldName = path.basename(oldAbs);
+    const newName = path.basename(newAbs);
+    const isMd = /\.md$/i.test(oldName);
+    return {
+      oldAbs,
+      newAbs,
+      oldName,
+      oldStem: isMd ? oldName.replace(/\.md$/i, "") : oldName,
+      newName,
+      newStem: isMd ? newName.replace(/\.md$/i, "") : newName,
+      isMd,
+      moved: norm(path.dirname(oldAbs)) !== norm(path.dirname(newAbs)),
+      vaultRoots,
+    };
+  });
+  const { notes, sameNames, truncated } = await scan(roots, pairs.map((p) => p.oldName));
   let links = 0;
   let skipped = 0;
   let touched = 0;
@@ -171,26 +238,40 @@ async function relinkAfterRename({ rootPaths = [], oldPath, newPath, apply = fal
   for (const note of notes) {
     const st = await fs.promises.stat(note).catch(() => null);
     if (!st || st.size > NOTE_MAX_BYTES) continue;
-    const text = await fs.promises.readFile(note, "utf8").catch(() => null);
-    const lower = text == null ? "" : text.toLowerCase();
-    const stem = base.oldStem.toLowerCase();
-    if (!lower.includes(stem) && !lower.includes(encodeURI(stem))) continue;
-    const ctx = { ...base, noteDir: path.dirname(note), bareOk };
-    const res = rewriteLinksInText(text, ctx);
-    if (!bareOk) skipped += rewriteLinksInText(text, { ...ctx, bareOk: true }).changed - res.changed;
-    if (!res.changed) continue;
-    links += res.changed;
+    const before = await fs.promises.readFile(note, "utf8").catch(() => null);
+    if (before == null) continue;
+    const lower = before.toLowerCase();
+    let text = before;
+    let changedHere = 0;
+    for (const pair of pairs) {
+      const stem = pair.oldStem.toLowerCase();
+      if (!lower.includes(stem) && !lower.includes(encodeURI(stem))) continue;
+      // The file no longer has the old name; anything still called that makes bare links ambiguous.
+      const bareOk = (sameNames.get(pair.oldName.toLowerCase()) || 0) === 0;
+      const ctx = { ...pair, noteDir: path.dirname(note), bareOk };
+      const res = rewriteLinksInText(text, ctx);
+      if (!bareOk && pair.newName !== pair.oldName) skipped += rewriteLinksInText(text, { ...ctx, bareOk: true }).changed - res.changed;
+      text = res.text;
+      changedHere += res.changed;
+    }
+    if (!changedHere) continue;
+    links += changedHere;
     touched += 1;
     if (!apply) continue;
     try {
-      await fs.promises.writeFile(note, res.text, "utf8");
+      await fs.promises.writeFile(note, text, "utf8");
       written += 1;
-      await journalVaultWrite({ absPath: note, before: text, after: res.text, created: false, client: "app-ui", tool: "home_rename_relink", op: "edit" }).catch(() => {});
+      await journalVaultWrite({ absPath: note, before, after: text, created: false, client: "app-ui", tool, op: "edit" }).catch(() => {});
     } catch (error) {
       failed.push(`${path.basename(note)}: ${error?.message || error}`);
     }
   }
   return apply ? { notes: touched, links, skipped, written, failed, truncated } : { notes: touched, links, skipped, truncated };
+}
+
+/** One file renamed in place (kept for callers and the rename flow). */
+function relinkAfterRename({ rootPaths = [], oldPath, newPath, apply = false } = {}, deps = {}) {
+  return relinkMoves({ rootPaths, moves: [{ oldPath, newPath }], apply, tool: "home_rename_relink" }, deps);
 }
 
 function registerLinkRewrite() {
@@ -202,6 +283,14 @@ function registerLinkRewrite() {
       return { ok: false, error: error?.message || String(error) };
     }
   });
+  // Moves (folders included) and renames noticed outside Kula: { moves: [{ oldPath, newPath }] }.
+  ipcMain.handle("home-relink-moves", async (_event, payload = {}) => {
+    try {
+      return await relinkMoves(payload);
+    } catch (error) {
+      return { ok: false, error: error?.message || String(error) };
+    }
+  });
 }
 
-module.exports = { registerLinkRewrite, relinkAfterRename, rewriteLinksInText, pointsAtOld };
+module.exports = { registerLinkRewrite, relinkAfterRename, relinkMoves, rewriteLinksInText, pointsAtOld };

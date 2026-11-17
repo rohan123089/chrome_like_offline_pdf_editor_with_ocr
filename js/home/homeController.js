@@ -5,6 +5,7 @@
  */
 
 import * as model from "./homeModel.js";
+import { detectRenames } from "./renameDetect.js";
 import {
   el,
   icons,
@@ -63,6 +64,7 @@ import {
   renameRootEntry,
   duplicateRootEntry,
   relinkAfterRename,
+  relinkMoves,
   canMoveBetween,
   moveRootEntries,
   deleteRootEntries,
@@ -401,6 +403,33 @@ export function initHome(hooks) {
 
   /* ---------- scanning ---------- */
 
+  /* Renames and moves made outside Kula: offer to fix the links that used the old places. */
+  const selfMoved = new Map();
+  function selfMovedRels(rootId) {
+    if (!selfMoved.has(rootId)) selfMoved.set(rootId, new Set());
+    return selfMoved.get(rootId);
+  }
+  const outsideMoves = [];
+  let outsideTimer = 0;
+  function noticeOutsideRenames(root, before, after) {
+    const ignore = selfMovedRels(root.id);
+    const pairs = detectRenames(before, after, { ignore });
+    // Folders whose files Kula moved itself: forget them once the scan has seen the result.
+    for (const f of after) ignore.delete(String(f.rel).toLowerCase());
+    if (!pairs.length) return;
+    for (const p of pairs) {
+      const oldPath = absPathFor(root, p.fromRel);
+      const newPath = absPathFor(root, p.toRel);
+      if (oldPath && newPath) outsideMoves.push({ oldPath, newPath });
+    }
+    clearTimeout(outsideTimer);
+    // Wait for a burst (a whole folder synced or moved) to settle, then ask once.
+    outsideTimer = setTimeout(() => {
+      const moves = outsideMoves.splice(0);
+      if (moves.length) void offerRelinkMoves(moves, { tool: "outside_rename_relink", outside: true });
+    }, 1500);
+  }
+
   function applyScan(root, entry, record) {
     entry.base = model.prepareTree(record.tree, { kinds: ["pdf", "md", "other"] });
     entry.baseIndex = model.indexTree(entry.base);
@@ -427,9 +456,12 @@ export function initHome(hooks) {
     if (fresh && !force && !(entry.error && interactive)) return undefined;
     const before = `${treeStamp(entry.base)}|${entry.error ? String(entry.error?.message || entry.error) : ""}`;
     scanCount += 1;
+    // What the folder looked like before this scan, to notice renames made outside Kula.
+    const previous = root.kind === "electron" && entry.base ? model.collectDeep(entry.base) : null;
     entry.scanning = (async () => {
       try {
         applyScan(root, entry, await scanRoot(root, { interactive }));
+        if (previous) noticeOutsideRenames(root, previous, model.collectDeep(entry.base));
         entry.error = null;
         clearPreloaded(root.id);
       } catch (error) {
@@ -3627,6 +3659,8 @@ export function initHome(hooks) {
 
   async function forgetMoved(fromRoot, toRoot, move) {
     const { rel, toRel, isDir } = move;
+    // Kula moved this itself (and already offered to fix links): not an outside rename.
+    selfMovedRels(toRoot.id).add(String(toRel || "").toLowerCase());
     await Promise.all(
       [renameStatsKeys, renameTextKeys, renameThumbKeys].map((fn) => fn(fromRoot.id, rel, toRoot.id, toRel).catch(() => {})),
     );
@@ -3755,7 +3789,8 @@ export function initHome(hooks) {
       await rescan(root);
       hooks.status(`Renamed to “${model.baseName(res.toRel)}”.`);
       fileOpBusy = false;
-      if (!target.isDir && /\.(md|pdf)$/i.test(res.toRel)) await offerRelink(res.fromPath, res.toPath);
+      // Notes, PDFs and folders (a renamed folder changes every path link through it).
+      if (target.isDir || /\.(md|pdf)$/i.test(res.toRel)) await offerRelink(res.fromPath, res.toPath);
     } catch (error) {
       hooks.handleError(error, "Couldn't rename that.");
     } finally {
@@ -3765,26 +3800,43 @@ export function initHome(hooks) {
 
   /** Links elsewhere still use the old name: offer to point them at the new one. */
   async function offerRelink(fromPath, toPath) {
+    return offerRelinkMoves([{ oldPath: fromPath, newPath: toPath }], { tool: "home_rename_relink" });
+  }
+
+  /**
+   * Files or folders changed place (renamed or moved, in Kula or outside it): if links elsewhere
+   * still use the old places, offer to point them at the new ones.
+   * @param {{ oldPath: string, newPath: string }[]} moves
+   * @param {{ tool?: string, outside?: boolean }} [opts]
+   */
+  async function offerRelinkMoves(moves, { tool = "home_relink", outside = false } = {}) {
     try {
-      const plan = await relinkAfterRename(fromPath, toPath, false);
+      const plan = await relinkMoves(moves, false, tool);
       if (!plan) return;
-      const oldName = model.baseName(fromPath.replace(/\\/g, "/")).replace(/\.md$/i, "");
-      const newName = model.baseName(toPath.replace(/\\/g, "/")).replace(/\.md$/i, "");
+      const nameOf = (p) => model.baseName(String(p).replace(/\\/g, "/")).replace(/\.md$/i, "");
+      const one = moves.length === 1;
+      const oldName = nameOf(moves[0].oldPath);
+      const newName = nameOf(moves[0].newPath);
+      const what = one
+        ? oldName === newName
+          ? `“${oldName}” (moved to ${model.parentRel(String(moves[0].newPath).replace(/\\/g, "/")).split("/").pop() || "a new folder"})`
+          : `“${oldName}” → “${newName}”`
+        : `${moves.length} moved or renamed items`;
       const skippedText = plan.skipped
-        ? `\n\n${plan.skipped} link${plan.skipped === 1 ? "" : "s"} written just as [[${oldName}]] will stay as they are, because another file is still called “${oldName}”.`
+        ? `\n\n${plan.skipped} link${plan.skipped === 1 ? "" : "s"} written just as [[${oldName}]] will stay as they are, because another file is still called that.`
         : "";
       if (!plan.links) {
         if (plan.skipped) hooks.status(`No links updated: another file is still called “${oldName}”.`);
         return;
       }
       const ok = window.confirm(
-        `Update ${plan.links} link${plan.links === 1 ? "" : "s"} in ${plan.notes} note${plan.notes === 1 ? "" : "s"} from “${oldName}” to “${newName}”?${skippedText}\n\nEach change can be undone from the note's history.`,
+        `${outside ? "Kula noticed a change made outside it.\n\n" : ""}Update ${plan.links} link${plan.links === 1 ? "" : "s"} in ${plan.notes} note${plan.notes === 1 ? "" : "s"} for ${what}?${skippedText}\n\nEach change can be undone from the note's history.`,
       );
       if (!ok) {
-        hooks.status(`Links to “${oldName}” were left as they were.`);
+        hooks.status(`Links to ${one ? `“${oldName}”` : "those items"} were left as they were.`);
         return;
       }
-      const done = await relinkAfterRename(fromPath, toPath, true);
+      const done = await relinkMoves(moves, true, tool);
       const failed = done?.failed?.length ? ` Couldn't change ${done.failed.length}: ${done.failed[0]}` : "";
       hooks.status(`Updated ${done?.links || 0} link${done?.links === 1 ? "" : "s"} in ${done?.written || 0} note${done?.written === 1 ? "" : "s"}.${failed}`);
     } catch (error) {
@@ -3859,6 +3911,13 @@ export function initHome(hooks) {
         : "";
       const skipText = skipped ? `Left ${skipped} where ${skipped === 1 ? "it was" : "they were"} (name already taken).` : "";
       hooks.status([doneText, skipText, failureText(failed, "move")].filter(Boolean).join(" "));
+      // Path links ([[Folder/Note]], [x](../Folder/Note.md)) break on a move; bare [[Note]] doesn't.
+      const moves = done
+        .flatMap((r) => [r, ...(r.companions || [])])
+        .filter((r) => r.fromPath && r.toPath)
+        .map((r) => ({ oldPath: r.fromPath, newPath: r.toPath }));
+      fileOpBusy = false;
+      if (moves.length) await offerRelinkMoves(moves, { tool: "home_move_relink" });
     } catch (error) {
       hooks.handleError(error, "Couldn't move that.");
     } finally {

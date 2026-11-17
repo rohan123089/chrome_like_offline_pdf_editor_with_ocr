@@ -765,6 +765,19 @@ export async function relinkAfterRename(oldPath, newPath, apply = false) {
   return res;
 }
 
+/**
+ * After files or folders were moved or renamed (in Kula or outside it): count (`apply: false`)
+ * or rewrite the links that used their old places. Null where the desktop app can't.
+ * @param {{ oldPath: string, newPath: string }[]} moves
+ */
+export async function relinkMoves(moves, apply = false, tool = "home_relink") {
+  if (!electron()?.homeRelinkMoves || !moves?.length) return null;
+  const rootPaths = listRoots().filter((r) => r.kind === "electron" && r.path).map((r) => r.path);
+  const res = await electron().homeRelinkMoves({ rootPaths, moves, apply, tool });
+  if (res?.ok === false) throw new Error(res.error || "Couldn't update the links.");
+  return res;
+}
+
 /** Copy a file next to itself as "name (copy).ext". @returns {Promise<{ rel, toRel, path }>} */
 export async function duplicateRootEntry(root, rel) {
   if (!canRenameEntries(root) || !electron()?.homeDuplicateEntry) throw new Error("Duplicating needs the desktop app.");
