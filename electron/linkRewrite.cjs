@@ -33,7 +33,8 @@ function decode(s) {
 
 /** How a link target names a file: its folder part and its last part, with and without extension. */
 function splitTarget(raw) {
-  const t = posix(decode(String(raw || "").trim())).replace(/^\.\//, "");
+  // In a table, [[Name\|alias]] escapes the pipe; the backslash isn't part of the name.
+  const t = posix(decode(String(raw || "").trim().replace(/\\$/, ""))).replace(/^\.\//, "");
   const slash = t.lastIndexOf("/");
   const dir = slash >= 0 ? t.slice(0, slash) : "";
   const base = slash >= 0 ? t.slice(slash + 1) : t;
@@ -62,7 +63,9 @@ function renamedTarget(target, ctx) {
   const raw = String(target);
   const lead = raw.match(/^\s*/)[0];
   const trail = raw.match(/\s*$/)[0];
-  const core = raw.trim();
+  const trimmed = raw.trim();
+  const escape = /\\$/.test(trimmed) ? "\\" : "";
+  const core = escape ? trimmed.slice(0, -1) : trimmed;
   const slash = Math.max(core.lastIndexOf("/"), core.lastIndexOf("\\"));
   const prefix = slash >= 0 ? core.slice(0, slash + 1) : "";
   const lastRaw = core.slice(slash + 1);
@@ -71,7 +74,7 @@ function renamedTarget(target, ctx) {
   const hadExt = last.toLowerCase() === ctx.oldName.toLowerCase();
   let next = hadExt ? ctx.newName : ctx.newStem;
   if (encoded) next = encodeURI(next);
-  return `${lead}${prefix}${next}${trail}`;
+  return `${lead}${prefix}${next}${escape}${trail}`;
 }
 
 /**

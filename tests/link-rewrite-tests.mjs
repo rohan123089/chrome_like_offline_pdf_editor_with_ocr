@@ -64,6 +64,16 @@ try {
     assertEq(r("Ref.md"), "[[Cardio]] and [[Topics/Cardio Notes]]\n");
   });
 
+  await test("table links ([[Name\\|alias]]) are renamed and keep their escape", async () => {
+    w("Topics/Cardio Basics.md", "x");
+    w("Table.md", "| a | b |\n|---|---|\n| [[Cardio Intro\\|intro]] | x |\n");
+    await relinkAfterRename(
+      { rootPaths: [root], oldPath: path.join(root, "Topics", "Cardio Intro.md"), newPath: path.join(root, "Topics", "Cardio Basics.md"), apply: true },
+      noJournal,
+    );
+    assertEq(r("Table.md"), "| a | b |\n|---|---|\n| [[Cardio Basics\\|intro]] | x |\n");
+  });
+
   await test("PDF links keep their extension", async () => {
     w("Lectures/Lec 5 Kidney.pdf", "%PDF");
     w("Study.md", "[[Lec 5.pdf#page=3]] and [[Lec 5]]\n");
