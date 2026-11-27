@@ -9,6 +9,8 @@
  * - journal-undo-batch     { batchId, resolve?, vaultRoot?, path? }
  *                          → { ok, batchId, restored[], conflicts[{ path, current, before, after }], skipped[], vaultRoot, error? }
  * - journal-blob           { path | vaultRoot, hash }     → text or null
+ * - journal-version-text   { path, hash? | batchId?, which? } → { text, hash, which, batchId, path, error? }
+ * - journal-restore-version { path, hash? | batchId?, which? } → { ok, path, batchId, error?, mtimeMs? }
  * - journal-health         ()                             → { failures, lastError, lastFailureTs }
  * - journal-last-ai-batch  { vaultRoot? }                 → { batchId, ts, actor, device, paths[], entries[], vaultRoot } or null
  * - journal-approvals      { state? = "pending", vaultRoot? }
@@ -62,7 +64,7 @@ async function vaultsOf(roots) {
  * }} deps
  */
 function createJournalApi({ getVaultRoots = () => [], getLiveNote = () => null, getApprovalPolicy = null, setApprovalPolicy = null } = {}) {
-  const { readMerged, getBlob, health, getJournal, undoBatch, batchEntries, historyFor, lastAiBatch, unifiedDiff } = mods();
+  const { readMerged, getBlob, health, getJournal, undoBatch, batchEntries, historyFor, lastAiBatch, unifiedDiff, versionText, restoreVersion } = mods();
   const liveNow = () => {
     try {
       return getLiveNote?.() || null;
@@ -131,6 +133,29 @@ function createJournalApi({ getVaultRoots = () => [], getLiveNote = () => null, 
     const [v] = await targetVaults({ vaultRoot, path: p });
     if (!v) return null;
     return getBlob(v, String(hash || ""));
+  }
+
+  /** Docs-style snapshot: full text for a blob hash or a batch's before/after image. */
+  async function version({ path: p = "", hash = "", batchId = "", which = "after", vaultRoot = "" } = {}) {
+    const [v] = await targetVaults({ vaultRoot, path: p });
+    if (!v) return { text: null, hash: "", which: which === "before" ? "before" : "after", batchId: "", path: "", error: "no_vault" };
+    const rel = p && path.isAbsolute(p) ? toPosix(path.relative(v, p)) : toPosix(p || "");
+    return versionText(v, { hash, batchId, path: rel.startsWith("..") ? "" : rel, which });
+  }
+
+  /** Write a historical snapshot into the note (live editor if open). */
+  async function restore({ path: p = "", hash = "", batchId = "", which = "after", vaultRoot = "" } = {}) {
+    if (typeof p !== "string" || !path.isAbsolute(p)) return { ok: false, path: "", batchId: "", error: "bad_path" };
+    const v = vaultRoot ? (await vaultAt(vaultRoot)) || (await vaultRootFor(p)) : await vaultRootFor(p);
+    if (!v) return { ok: false, path: "", batchId: "", error: "no_vault" };
+    return restoreVersion(v, p, {
+      hash,
+      batchId,
+      which,
+      actor: HUMAN_UI,
+      journal: getJournal(),
+      liveNote: liveNow(),
+    });
   }
 
   async function lastAi({ vaultRoot = "" } = {}) {
@@ -204,7 +229,20 @@ function createJournalApi({ getVaultRoots = () => [], getLiveNote = () => null, 
     return getPolicy();
   }
 
-  return { changes, history, undoBatch: undo, blob, health: () => health(), lastAiBatch: lastAi, approvals, resolveApproval, getPolicy, setPolicy };
+  return {
+    changes,
+    history,
+    undoBatch: undo,
+    blob,
+    versionText: version,
+    restoreVersion: restore,
+    health: () => health(),
+    lastAiBatch: lastAi,
+    approvals,
+    resolveApproval,
+    getPolicy,
+    setPolicy,
+  };
 }
 
 /**
@@ -218,6 +256,8 @@ function registerJournalIpc(ipcMain, deps = {}) {
   ipcMain.handle("journal-history", (_e, args) => api.history(args || {}));
   ipcMain.handle("journal-undo-batch", (_e, args) => api.undoBatch(args || {}));
   ipcMain.handle("journal-blob", (_e, args) => api.blob(args || {}));
+  ipcMain.handle("journal-version-text", (_e, args) => api.versionText(args || {}));
+  ipcMain.handle("journal-restore-version", (_e, args) => api.restoreVersion(args || {}));
   ipcMain.handle("journal-health", () => api.health());
   ipcMain.handle("journal-last-ai-batch", (_e, args) => api.lastAiBatch(args || {}));
   ipcMain.handle("journal-approvals", (_e, args) => api.approvals(args || {}));
@@ -234,6 +274,8 @@ function preloadApi(ipcRenderer) {
     history: (opts = {}) => ipcRenderer.invoke("journal-history", opts),
     undoBatch: (opts = {}) => ipcRenderer.invoke("journal-undo-batch", opts),
     blob: (opts = {}) => ipcRenderer.invoke("journal-blob", opts),
+    versionText: (opts = {}) => ipcRenderer.invoke("journal-version-text", opts),
+    restoreVersion: (opts = {}) => ipcRenderer.invoke("journal-restore-version", opts),
     health: () => ipcRenderer.invoke("journal-health"),
     lastAiBatch: (opts = {}) => ipcRenderer.invoke("journal-last-ai-batch", opts),
     approvals: (opts = {}) => ipcRenderer.invoke("journal-approvals", opts),

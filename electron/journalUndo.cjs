@@ -100,6 +100,107 @@ async function beforeOf(vaultRoot, entry) {
   return null;
 }
 
+/** After-image: new_hash blob (point-in-time after the write). Legacy entries without a blob have none. */
+async function afterOf(vaultRoot, entry) {
+  if (entry?.new_hash) {
+    const buf = await getBlobBuffer(vaultRoot, entry.new_hash);
+    if (buf) return buf;
+  }
+  return null;
+}
+
+/**
+ * Resolve snapshot text for a note version.
+ * Prefer `hash` (blob sha256). Else look up the note's journal entry by `batchId` (+ optional path)
+ * and return which: "after" (default, Docs point-in-time) or "before".
+ * @returns {Promise<{ text: string|null, hash: string, which: string, batchId: string, path: string, error?: string }>}
+ */
+async function versionText(vaultRoot, { hash = "", batchId = "", path: relPath = "", which = "after" } = {}) {
+  const side = which === "before" ? "before" : "after";
+  const empty = { text: null, hash: "", which: side, batchId: String(batchId || ""), path: toPosix(relPath || ""), error: "" };
+  if (!vaultRoot) return { ...empty, error: "no_vault" };
+
+  if (hash) {
+    const h = String(hash);
+    const buf = await getBlobBuffer(vaultRoot, h);
+    if (!buf) return { ...empty, hash: h, error: "not_found" };
+    return { text: buf.toString("utf8"), hash: h, which: side, batchId: String(batchId || ""), path: empty.path };
+  }
+
+  const id = String(batchId || "");
+  if (!id) return { ...empty, error: "need_hash_or_batch" };
+  const rel = toPosix(relPath || "").replace(/^\/+/, "");
+  const { entries } = await batchEntries(vaultRoot, id);
+  const noteEntries = entries.filter((e) => e.kind === "note" && (!rel || e.path === rel));
+  if (!noteEntries.length) return { ...empty, error: "not_found" };
+  // For a multi-path batch without a path, use the first note entry.
+  const entry = noteEntries[noteEntries.length - 1];
+  const buf = side === "before" ? await beforeOf(vaultRoot, entry) : await afterOf(vaultRoot, entry);
+  if (!buf) return { ...empty, batchId: id, path: entry.path || empty.path, error: "not_found" };
+  const resolvedHash = side === "before" ? entry.base_hash || "" : entry.new_hash || "";
+  return { text: buf.toString("utf8"), hash: resolvedHash, which: side, batchId: id, path: entry.path || empty.path };
+}
+
+/**
+ * Write a historical snapshot into the live note (Docs-style Restore).
+ * `hash` or (`batchId` + which) selects the text. Journals op "restore" with before/after blobs.
+ * @returns {Promise<{ ok: boolean, path: string, batchId: string, error?: string, mtimeMs?: number }>}
+ */
+async function restoreVersion(vaultRoot, absPath, {
+  hash = "",
+  batchId = "",
+  which = "after",
+  actor = null,
+  journal = null,
+  liveNote = null,
+} = {}) {
+  const rel = vaultRoot && absPath ? toPosix(path.relative(vaultRoot, absPath)) : "";
+  const empty = { ok: false, path: rel, batchId: "", error: "" };
+  if (!vaultRoot || !absPath || rel.startsWith("..")) return { ...empty, error: "no_vault" };
+
+  const snap = await versionText(vaultRoot, { hash, batchId, path: rel, which });
+  if (snap.text == null) return { ...empty, error: snap.error || "not_found" };
+
+  const next = String(snap.text).replace(/\r\n?/g, "\n");
+  const j = journal || createJournal();
+  const who = actor || { kind: "human", client: "app-ui", session: "" };
+  const undoId = newBatchId();
+  const current = await fs.promises.readFile(absPath).catch(() => null);
+  const beforeText = current == null ? null : current.toString("utf8");
+  const live = liveNote ? await liveNote.get(absPath).catch(() => null) : null;
+  const liveBase = live != null ? live : beforeText != null ? beforeText.replace(/\r\n?/g, "\n") : null;
+  if (liveBase === next) return { ok: true, path: rel, batchId: "", unchanged: true };
+
+  const baseHash = liveBase == null ? "" : await putBlob(vaultRoot, liveBase);
+  if (live != null) await liveNote.set(absPath, next);
+  else {
+    const crlf = beforeText != null && /\r\n/.test(beforeText);
+    await atomicWrite(absPath, crlf ? next.replace(/\n/g, "\r\n") : next);
+  }
+  const newHash = await putBlob(vaultRoot, next);
+  await j.append(vaultRoot, {
+    v: 1,
+    id: newBatchId(),
+    batch_id: undoId,
+    actor: who,
+    task_id: "",
+    rules_version: "",
+    kind: "note",
+    tool: "history_restore",
+    op: "restore",
+    path: rel,
+    created: current == null,
+    before_sha1: liveBase == null ? "" : sha1(liveBase),
+    after_sha1: sha1(next),
+    base_hash: baseHash,
+    new_hash: newHash,
+    restore_of: snap.batchId || snap.hash || "",
+    approval: { state: "auto" },
+  });
+  const st = await fs.promises.stat(absPath).catch(() => null);
+  return { ok: true, path: rel, batchId: undoId, mtimeMs: st?.mtimeMs || 0, hash: newHash };
+}
+
 /** Does the file still hold what the change wrote? (sha256, or sha1 for pre-J2 entries) */
 function stillAsWritten(entry, current) {
   if (entry.new_hash) return current != null && sha256(current) === entry.new_hash;
@@ -249,4 +350,15 @@ async function lastAiBatch(vaultRoot) {
   return { batchId: hit.batch_id, ts: hit.ts, actor: hit.actor, device: hit.device || "", paths: [...new Set(batch.map((e) => e.path))], entries: batch };
 }
 
-module.exports = { undoBatch, batchEntries, historyFor, lastAiBatch, isHumanActor, QUARANTINE_DIR };
+module.exports = {
+  undoBatch,
+  batchEntries,
+  historyFor,
+  lastAiBatch,
+  isHumanActor,
+  beforeOf,
+  afterOf,
+  versionText,
+  restoreVersion,
+  QUARANTINE_DIR,
+};

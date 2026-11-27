@@ -1,8 +1,8 @@
-import { approvalKindLabel, approvalTs, entryTs, filterBatches, findCollisions, groupBatches, normalizeActor, pathHistory, pendingCount, readLastSeen, sortApprovals, writeLastSeen } from "./journalModel.js";
+import { approvalKindLabel, approvalTs, coalesceVersions, entryTs, filterBatches, findCollisions, groupBatches, normalizeActor, pendingCount, readLastSeen, sortApprovals, writeLastSeen } from "./journalModel.js";
 
 /**
  * History + Changes panel (J3). Framework-free; no DOM access at import time.
- * api = window.electronAPI?.journal  { changes, history, undoBatch, blob, health, lastAiBatch }
+ * api = window.electronAPI?.journal  { changes, history, undoBatch, blob, versionText, restoreVersion, health, lastAiBatch }
  */
 
 function h(tag, attrs = {}, ...children) {
@@ -42,6 +42,8 @@ export function createHistoryPanel({ api, getOpenPath = () => "", onOpenPath = (
   const state = {
     tab: "note", entries: [], truncated: false, health: null, status: "", conflict: null,
     approvals: [], pending: 0, showResolved: false, policy: "", apprBusy: "", filter: "all", client: "", taskId: "", text: "", lastSeen: readLastSeen(store), notePath: "", busy: false, expanded: new Set(),
+    /** id → { loading, text, diff, error, hash } for Docs-style snapshot panes */
+    snapshots: {},
   };
   const el = h("div", { class: "kula-journal" });
   let destroyed = false;
@@ -191,18 +193,119 @@ export function createHistoryPanel({ api, getOpenPath = () => "", onOpenPath = (
     return h("span", { class: `kj-chip kj-${actor.kind}` }, actor.label);
   }
 
+  async function loadSnapshot(row) {
+    const id = row.id;
+    if (!api?.versionText && !api?.blob) {
+      state.snapshots[id] = { loading: false, text: "", diff: "", error: "Snapshot text isn't available in this build.", hash: "" };
+      render();
+      return;
+    }
+    state.snapshots[id] = { ...(state.snapshots[id] || {}), loading: true, error: "" };
+    render();
+    try {
+      let text = "";
+      let hash = row.hash || "";
+      let before = "";
+      if (api.versionText) {
+        const after = await api.versionText({
+          path: state.notePath,
+          hash: row.hash || undefined,
+          batchId: row.hash ? undefined : row.batchId,
+          which: "after",
+        });
+        if (after?.error && !after?.text) throw new Error(after.error === "not_found" ? "That snapshot is missing." : after.error);
+        text = after?.text ?? "";
+        hash = after?.hash || hash;
+        if (row.baseHash || row.batchId) {
+          const b = await api.versionText({
+            path: state.notePath,
+            hash: row.baseHash || undefined,
+            batchId: row.baseHash ? undefined : row.batchId,
+            which: "before",
+          });
+          before = b?.text ?? "";
+        }
+      } else {
+        text = (row.hash && await api.blob({ path: state.notePath, hash: row.hash })) || "";
+        before = (row.baseHash && await api.blob({ path: state.notePath, hash: row.baseHash })) || "";
+      }
+      let diff = "";
+      if (before || text) {
+        // Lightweight unified-ish preview (full LCS lives in main); enough to scan a version.
+        const a = String(before).split("\n");
+        const b = String(text).split("\n");
+        const lines = [];
+        const max = Math.max(a.length, b.length);
+        for (let i = 0; i < max && lines.length < 400; i += 1) {
+          if (a[i] === b[i]) continue;
+          if (a[i] != null && b[i] == null) lines.push(`-${a[i]}`);
+          else if (a[i] == null && b[i] != null) lines.push(`+${b[i]}`);
+          else if (a[i] !== b[i]) { lines.push(`-${a[i]}`); lines.push(`+${b[i]}`); }
+        }
+        diff = lines.join("\n");
+      }
+      state.snapshots[id] = { loading: false, text, diff, error: "", hash };
+    } catch (err) {
+      state.snapshots[id] = { loading: false, text: "", diff: "", error: err?.message || "Could not load snapshot", hash: row.hash || "" };
+    }
+    if (!destroyed) render();
+  }
+
+  async function restoreRow(row) {
+    if (state.busy || !api?.restoreVersion) return;
+    state.busy = true;
+    state.status = "Restoring…";
+    render();
+    try {
+      const snap = state.snapshots[row.id];
+      const r = await api.restoreVersion({
+        path: state.notePath,
+        hash: snap?.hash || row.hash || undefined,
+        batchId: (snap?.hash || row.hash) ? undefined : row.batchId,
+        which: "after",
+      });
+      if (r?.unchanged) state.status = "Already at this version.";
+      else if (r?.ok === false) state.status = r?.error ? `Could not restore: ${r.error}` : "Could not restore.";
+      else state.status = "Restored — you can undo from Changes.";
+    } catch (err) {
+      state.status = `Restore failed: ${err?.message || err}`;
+    }
+    state.busy = false;
+    await load();
+  }
+
   function renderNote() {
     if (!state.notePath) return h("p", { class: "kj-empty" }, "Open a note to see its history.");
-    const rows = pathHistory(state.entries, state.noteRel || state.notePath).reverse();
-    if (!rows.length) return h("p", { class: "kj-empty" }, "No recorded changes for this note yet.");
+    const rows = coalesceVersions(state.entries, state.noteRel || state.notePath);
+    if (!rows.length) return h("p", { class: "kj-empty" }, "No recorded versions for this note yet.");
     return h("ul", { class: "kj-list" }, rows.map((r) => {
       const open = state.expanded.has(r.id);
+      const snap = state.snapshots[r.id];
+      const label = r.coalesced && r.count > 1 ? "Editing" : (r.op === "restore" ? "Restored" : (r.op || "change"));
+      const reason = r.coalesced && r.count > 1 ? `${r.count} saves` : r.reason;
       return h("li", { class: "kj-row" },
         h("button", {
-          type: "button", class: "kj-rowhead", "aria-expanded": r.diff ? String(open) : null, disabled: !r.diff,
-          onclick: () => { open ? state.expanded.delete(r.id) : state.expanded.add(r.id); render(); },
-        }, actorChip(r.actor), h("span", { class: "kj-op" }, r.op || "change"), h("span", { class: "kj-reason" }, r.reason), h("time", { class: "kj-time", title: new Date(r.ts).toLocaleString() }, ago(r.ts))),
-        open && r.diff ? h("pre", { class: "kj-diff" }, r.diff) : null);
+          type: "button", class: "kj-rowhead", "aria-expanded": String(open),
+          onclick: () => {
+            if (open) state.expanded.delete(r.id);
+            else {
+              state.expanded.add(r.id);
+              if (!state.snapshots[r.id]) void loadSnapshot(r);
+            }
+            render();
+          },
+        }, actorChip(r.actor), h("span", { class: "kj-op" }, label), h("span", { class: "kj-reason" }, reason), h("time", { class: "kj-time", title: new Date(r.ts).toLocaleString() }, ago(r.ts))),
+        open ? h("div", { class: "kj-snap" },
+          snap?.loading ? h("p", { class: "kj-meta" }, "Loading snapshot…") : null,
+          snap?.error ? h("p", { class: "kj-empty" }, snap.error) : null,
+          snap && !snap.loading && !snap.error ? h("div", {},
+            h("div", { class: "kj-plabel" }, "Version text"),
+            h("pre", { class: "kj-pane kj-snaptext" }, snap.text || "(empty)"),
+            snap.diff ? h("div", {}, h("div", { class: "kj-plabel" }, "Changes in this version"), h("pre", { class: "kj-diff" }, snap.diff)) : h("p", { class: "kj-meta" }, "No line changes vs the previous version."),
+            r.restorable && api?.restoreVersion ? h("div", { class: "kj-actions" },
+              h("button", { type: "button", class: "kj-btn kj-primary", disabled: state.busy, onclick: () => restoreRow(r) }, "Restore this version")) : null,
+          ) : null,
+        ) : null);
     }));
   }
 

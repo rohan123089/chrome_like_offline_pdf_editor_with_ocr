@@ -3,7 +3,7 @@
  * menu, file cards / rows and folder tiles. State lives in homeController.js.
  */
 
-import { folderHue, displayName, formatFileSize, formatWhen, countLabel, isNoteName, isPdfName, extLabel, readingProgress } from "./homeModel.js";
+import { folderHue, displayName, formatFileSize, formatWhen, countLabel, isNoteName, isPdfName, isHtmlName, extLabel, readingProgress, rankFuzzy } from "./homeModel.js";
 
 export function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -352,6 +352,137 @@ export function showFolderPicker({ title, groups, whyNot, start = null, actionLa
     document.body.append(overlay);
     const first = rows.find((r) => !r.off && start && r.rootId === start.rootId && r.rel === start.rel) || null;
     setActive(first);
+    input.focus();
+  });
+}
+
+/**
+ * Typeahead file picker (fuzzy name/path). Resolves with the chosen item or null.
+ * @param {{
+ *   title: string,
+ *   files: { rel: string, name: string, path?: string, sub?: string }[],
+ *   placeholder?: string,
+ *   actionLabel?: string,
+ *   startRel?: string,
+ * }} opts
+ */
+export function showFilePicker({ title, files, placeholder = "Type a file name…", actionLabel = "Choose", startRel = "" }) {
+  return new Promise((resolve) => {
+    const returnFocus = document.activeElement;
+    const items = (files || []).map((f) => ({
+      ...f,
+      path: f.path || f.rel || "",
+      boost: isHtmlName(f.name) ? 8 : isNoteName(f.name) ? 2 : 0,
+    }));
+    let results = [];
+    let active = 0;
+    const input = el("input", {
+      type: "search",
+      class: "homeQOInput",
+      placeholder,
+      "aria-label": placeholder,
+      autocomplete: "off",
+      spellcheck: "false",
+    });
+    const list = el("div", { class: "homeQOList homeMoveList", role: "listbox", "aria-label": "Files" });
+    const goBtn = el("button", { type: "button", class: "homeMoveGo", text: actionLabel });
+    const cancelBtn = el("button", { type: "button", class: "homeMoveCancel", text: "Cancel" });
+    const panel = el(
+      "div",
+      { class: "homeQOPanel homeMovePanel", role: "dialog", "aria-modal": "true", "aria-label": title },
+      el("div", { class: "homeMoveTitle", text: title }),
+      el("div", { class: "homeQOInputWrap" }, iconSpan("search", "homeQOSearchIco"), input),
+      list,
+      el("div", { class: "homeMoveFoot" }, el("span", { class: "homeQOHint", text: "↑/↓ pick · Enter choose · Esc cancel" }), cancelBtn, goBtn),
+    );
+    const overlay = el("div", { class: "homeQO" }, panel);
+
+    function finish(pick) {
+      overlay.remove();
+      if (returnFocus?.isConnected) returnFocus.focus?.({ preventScroll: true });
+      resolve(pick || null);
+    }
+
+    function paint() {
+      const q = input.value.trim();
+      results = q ? rankFuzzy(items, q, 80) : [...items].sort((a, b) => (b.boost || 0) - (a.boost || 0) || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" })).slice(0, 80);
+      if (startRel && !q) {
+        const i = results.findIndex((r) => r.rel === startRel);
+        if (i > 0) {
+          const [hit] = results.splice(i, 1);
+          results.unshift(hit);
+        }
+      }
+      active = Math.min(active, Math.max(0, results.length - 1));
+      list.replaceChildren(
+        ...results.map((item, i) =>
+          el(
+            "button",
+            {
+              type: "button",
+              role: "option",
+              tabindex: "-1",
+              class: `homeQORow homeMoveRow${i === active ? " active" : ""}`,
+              "aria-selected": i === active ? "true" : "false",
+              dataset: { index: String(i) },
+              title: item.path || item.rel,
+            },
+            iconSpan(isHtmlName(item.name) ? "doc" : isNoteName(item.name) ? "note" : isPdfName(item.name) ? "doc" : "doc", "homeIco"),
+            el(
+              "span",
+              { class: "homeQOText" },
+              el("span", { class: "homeQOName", text: item.name }),
+              el("span", { class: "homeQOSub", text: item.sub || item.path || "" }),
+            ),
+          ),
+        ),
+      );
+      goBtn.disabled = !results.length;
+      list.querySelector(".homeQORow.active")?.scrollIntoView({ block: "nearest" });
+    }
+
+    function step(delta) {
+      if (!results.length) return;
+      active = (active + delta + results.length) % results.length;
+      paint();
+    }
+
+    function onKey(event) {
+      event.stopPropagation();
+      if (event.key === "Escape") {
+        event.preventDefault();
+        finish(null);
+      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        step(event.key === "ArrowDown" ? 1 : -1);
+      } else if (event.key === "Enter" && event.target !== cancelBtn && results[active]) {
+        event.preventDefault();
+        finish(results[active]);
+      }
+    }
+
+    input.addEventListener("input", () => {
+      active = 0;
+      paint();
+    });
+    list.addEventListener("click", (event) => {
+      const i = Number(event.target.closest?.(".homeQORow")?.dataset.index);
+      if (!Number.isFinite(i) || !results[i]) return;
+      active = i;
+      paint();
+    });
+    list.addEventListener("dblclick", (event) => {
+      const i = Number(event.target.closest?.(".homeQORow")?.dataset.index);
+      if (Number.isFinite(i) && results[i]) finish(results[i]);
+    });
+    goBtn.addEventListener("click", () => results[active] && finish(results[active]));
+    cancelBtn.addEventListener("click", () => finish(null));
+    overlay.addEventListener("pointerdown", (event) => {
+      if (event.target === overlay) finish(null);
+    });
+    overlay.addEventListener("keydown", onKey);
+    document.body.append(overlay);
+    paint();
     input.focus();
   });
 }

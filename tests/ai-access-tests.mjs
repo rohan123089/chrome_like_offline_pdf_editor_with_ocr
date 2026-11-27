@@ -266,14 +266,16 @@ try {
     assert(/can't see any folders/.test(none), "a limit outside the allowed folders grants nothing");
   });
 
-  await test("md_edit keeps CRLF line endings, saves the old text to .versions first, and Undo restores", async () => {
+  await test("md_edit keeps CRLF line endings, journals blobs (no new .versions), and Undo restores", async () => {
     const note = path.join(course, "Adrenal.md");
     const before = fs.readFileSync(note, "utf8");
     const res = await files.mdEdit(note, "none yet", "Figure 1", all);
     assertEq(res.replaced, 1);
     const after = fs.readFileSync(note, "utf8");
     assert(after.includes("Figure 1\r\n") && !/[^\r]\n/.test(after), "CRLF kept");
-    assert(res.version && fs.existsSync(res.version) && res.version.includes(`${path.sep}.versions${path.sep}`), "version snapshot written in the vault");
+    assert(!res.version, "no new .versions file for vault notes");
+    assert(!fs.existsSync(path.join(vault, ".versions")), "no .versions tree written");
+    assert(fs.existsSync(path.join(vault, ".journal", "blobs")), "history blobs written");
     assert(!fs.existsSync(backupDir), "the app's backup folder is only a fallback now");
     await files.undo(res.backupId);
     assertEq(fs.readFileSync(note, "utf8"), before, "restored");

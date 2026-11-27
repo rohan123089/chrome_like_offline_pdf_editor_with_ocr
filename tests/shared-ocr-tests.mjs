@@ -8,7 +8,17 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { createNodeHarness } from "./node-harness.mjs";
 import { carryEffect, mergeCachedOcr, textWithOcr } from "../js/core/sharedOcrCache.js";
-import { unrotateNorm, wordBoxesFromRecognition, structureFromRecognition, formatOcrBlocks } from "../js/core/ocrWords.js";
+import {
+  unrotateNorm,
+  rotateNorm,
+  wordBoxesFromRecognition,
+  structureFromRecognition,
+  formatOcrBlocks,
+  plainFromOcrMarkup,
+  sampleInkHex,
+  colorizeOcrBlocks,
+  blocksFromTextContent,
+} from "../js/core/ocrWords.js";
 import { horizontalScale, wordPdfRect, addInvisibleOcrText } from "../js/core/searchablePdf.js";
 
 const require = createRequire(import.meta.url);
@@ -130,6 +140,7 @@ await test("OCR keeps paragraphs, headings, and underline", async ({ assertEq })
   assertEq(structured.blocks[2].underline, true);
   assertEq(structured.blocks[2].bold, true);
   assertEq(formatOcrBlocks(structured.blocks), "# Adrenal <u>Cortex</u>\n\nThree <u>zones.</u> More\n\n# **<u>Must know</u>**");
+  assertEq(plainFromOcrMarkup("# **<u>Must know</u>**"), "Must know");
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ocr-blocks-"));
   const pdf = path.join(dir, "Scan.pdf");
@@ -144,7 +155,7 @@ await test("OCR keeps paragraphs, headings, and underline", async ({ assertEq })
         text: "ignored",
         words: [["Adrenal", 0, 0, 0.2, 0.1]],
         blocks: [
-          { type: "heading", text: "Adrenal <u>Cortex</u>" },
+          { type: "heading", text: "Adrenal <u>Cortex</u>", color: "#1d4ed8" },
           { type: "para", text: "See note.", underline: true },
           { type: "nope", text: "drop me" },
         ],
@@ -156,10 +167,55 @@ await test("OCR keeps paragraphs, headings, and underline", async ({ assertEq })
   const hit = await readSharedOcr({ filePath: pdf, root: dir });
   assertEq(hit.pages[1], "Adrenal Cortex\n\nSee note.");
   assertEq(hit.blocks[1][0].text, "Adrenal <u>Cortex</u>");
+  assertEq(hit.blocks[1][0].color, "#1d4ed8");
   assertEq(hit.blocks[1][1].underline, true);
   assertEq(hit.blocks[1].length, 2);
-  assertEq(formatOcrBlocks(hit.blocks[1]), "# Adrenal <u>Cortex</u>\n\n<u>See note.</u>");
+  assertEq(formatOcrBlocks(hit.blocks[1]), '# <span color="#1d4ed8">Adrenal <u>Cortex</u></span>\n\n<u>See note.</u>');
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+await test("ink colour sampling and text-layer blocks", ({ assertEq }) => {
+  const back = rotateNorm(...unrotateNorm(0.2, 0.1, 90), 90);
+  assertEq(Math.round(back[0] * 1e6) / 1e6, 0.2);
+  assertEq(Math.round(back[1] * 1e6) / 1e6, 0.1);
+  const w = 40;
+  const h = 20;
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < data.length; i += 4) {
+    data[i] = 255;
+    data[i + 1] = 255;
+    data[i + 2] = 255;
+    data[i + 3] = 255;
+  }
+  // Blue ink blob in the left half.
+  for (let y = 4; y < 16; y += 1) {
+    for (let x = 2; x < 18; x += 1) {
+      const i = (y * w + x) * 4;
+      data[i] = 29;
+      data[i + 1] = 78;
+      data[i + 2] = 216;
+    }
+  }
+  const imageData = { width: w, height: h, data };
+  assertEq(sampleInkHex(imageData, 0, 0, 0.5, 1), "#1d4ed8");
+  assertEq(sampleInkHex(imageData, 0.6, 0, 1, 1), "");
+  const colored = colorizeOcrBlocks(
+    [{ type: "heading", text: "INVOICE" }],
+    [["INVOICE", 0.05, 0.2, 0.45, 0.8]],
+    imageData,
+    0,
+  );
+  assertEq(colored[0].color, "#1d4ed8");
+  const fromLayer = blocksFromTextContent(
+    [
+      { str: "Title", fontName: "Helvetica-Bold", hasEOL: true },
+      { str: "Body text.", fontName: "Helvetica", hasEOL: true },
+    ],
+    { "Helvetica-Bold": { fontFamily: "Helvetica Bold" }, Helvetica: { fontFamily: "Helvetica" } },
+  );
+  assertEq(fromLayer[0].type, "heading");
+  assertEq(fromLayer[0].bold, true);
+  assertEq(fromLayer[1].type, "para");
 });
 
 await test("a word box maps through the crop box and Tz fits its width", ({ assertEq }) => {

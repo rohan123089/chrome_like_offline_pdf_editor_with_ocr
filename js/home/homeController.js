@@ -25,6 +25,7 @@ import {
   statusDots,
   textHitRow,
   showFolderPicker,
+  showFilePicker,
 } from "./homeView.js";
 import {
   listRoots,
@@ -70,6 +71,8 @@ import {
   deleteRootEntries,
   rootEntryInfo,
   writeNewRootFile,
+  listFolderRoots,
+  listWorkspaceRoots,
 } from "./folderSources.js";
 import { buildVaultIndex, resolveInIndex } from "../core/vaultLinks.js";
 import { studyFileName } from "../core/studyDeck.js";
@@ -88,6 +91,24 @@ import { isHomeAskMode, setHomeAskMode, runHomeAsk, citationActions } from "./ho
 import { readSourceTag } from "../core/driveSourceTag.js";
 import { canUseBundles, exportNoteBundle, importNoteBundle } from "./bundleActions.js";
 import {
+  canUseWorkspaces,
+  createWorkspace as createWorkspaceOnDisk,
+  addFileToWorkspace,
+  addNoteWithLinksToWorkspace,
+  applyWorkspaceMoves,
+  removeWorkspacePaths,
+  adoptWorkspaceFiles,
+  pickLinkedDepth,
+} from "./workspaceActions.js";
+import {
+  canUseSyncKit,
+  canUseLocalPack,
+  shareWorkspace,
+  joinWorkspaceInvite,
+  exportWorkspacePack,
+  importWorkspacePack,
+} from "./shareActions.js";
+import {
   blankNoteText,
   listNoteTemplates,
   mergeVaultTemplates,
@@ -99,6 +120,8 @@ import {
 
 const UI_KEY = "chromeLikePdf.home.ui";
 const STYLES_KEY = "chromeLikePdf.home.folderStyles";
+/** Folder → start file (HTML app, etc.): localStorage map "rootId:folderRel" → file rel. */
+const OPEN_AS_KEY = "chromeLikePdf.home.folderOpenAs";
 const DRIVE_CAP_BYTES = 5 * 1024 ** 3;
 const DRIVE_MAX_AGE_DAYS = 60;
 const AUTO_EVICT_KEY = "chromeLikePdf.home.driveAutoEvictAt";
@@ -113,13 +136,22 @@ function loadStyles() {
     return {};
   }
 }
+
+function loadOpenAs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(OPEN_AS_KEY) || "{}");
+    return raw && typeof raw === "object" ? raw : {};
+  } catch {
+    return {};
+  }
+}
 const RESCAN_MIN_MS = 15000;
 const WIDE_MIN = 1100;
 const MEDIUM_MIN = 700;
 const PRELOAD_DELAY_MS = 150;
 const JUMP_RESET_MS = 800;
 const DRAG_TYPE = "application/x-pdf-editor-home-file";
-const NAV_ITEM_SEL = ".homeJump[data-rel], .homeFolder[data-rel], .homeCard[data-rel], .homeRow[data-rel], .homeHit[data-rel], .homeItemCard, .homeContinue";
+const NAV_ITEM_SEL = ".homeJump[data-rel], .homeJump[data-recent],.homeFolder[data-rel], .homeCard[data-rel], .homeRow[data-rel], .homeHit[data-rel], .homeItemCard, .homeContinue";
 /** Seconds of Tesseract per scanned page, for the "this will take about…" estimate. */
 const OCR_SECONDS_PER_PAGE = 4;
 const FILE_ITEM_SEL = ".homeCard[data-rel], .homeRow[data-rel]";
@@ -218,6 +250,7 @@ export function initHome(hooks) {
   /** rootId → { scannedAt, files } flat file list for wikilink lookups */
   const flatFiles = new Map();
   const styles = loadStyles();
+  const openAsMap = loadOpenAs();
   /** Drive docs last merged into the trees, and what they became: rootId → copies, plus docs with no pinned folder here. */
   let mergedDocs = null;
   let mergedRemoteRoots = null;
@@ -269,6 +302,81 @@ export function initHome(hooks) {
   function pickStyle(anchor, root, rel) {
     const name = rel ? model.baseName(rel) : root.name;
     showStylePicker(anchor, { name, style: styleFor(root.id, rel), onPick: (style) => setStyle(root.id, rel, style) });
+  }
+
+  /* ---------- folder → start file (open HTML app instead of browsing) ---------- */
+
+  function openAsFor(rootId, folderRel) {
+    const rel = openAsMap[`${rootId}:${folderRel || ""}`];
+    return typeof rel === "string" && rel ? rel : "";
+  }
+
+  function setOpenAs(rootId, folderRel, fileRel) {
+    const key = `${rootId}:${folderRel || ""}`;
+    if (fileRel) openAsMap[key] = fileRel;
+    else delete openAsMap[key];
+    try {
+      localStorage.setItem(OPEN_AS_KEY, JSON.stringify(openAsMap));
+    } catch {
+      /* best-effort */
+    }
+  }
+
+  function filesForOpenAsPicker(root, folderRel) {
+    const prefix = folderRel ? `${folderRel}/` : "";
+    return allFilesOf(root)
+      .filter((f) => !f.cloud && (!prefix || f.rel.startsWith(prefix) || f.rel === folderRel))
+      .map((f) => ({
+        rel: f.rel,
+        name: f.name,
+        path: f.rel,
+        sub: model.parentRel(f.rel) === (folderRel || "") ? "" : model.parentRel(f.rel).replace(prefix, "") || "",
+      }));
+  }
+
+  async function pickOpenAsFile(root, folderRel) {
+    await ensureTree(root).catch(() => {});
+    const files = filesForOpenAsPicker(root, folderRel);
+    if (!files.length) {
+      hooks.status("No files in this folder to open with.");
+      return;
+    }
+    const folderName = folderRel ? model.baseName(folderRel) : root.name;
+    const pick = await showFilePicker({
+      title: `Open “${folderName}” with…`,
+      files,
+      placeholder: "Type to find a file (HTML apps first)…",
+      actionLabel: "Use this file",
+      startRel: openAsFor(root.id, folderRel),
+    });
+    if (!pick) return;
+    setOpenAs(root.id, folderRel, pick.rel);
+    hooks.status(`“${folderName}” opens “${pick.name}” instead of the file list. Right-click → Browse folder to see files.`);
+  }
+
+  /** Enter a folder: if wired to a start file, open that; otherwise show the file list. */
+  function openFolder(rel, { browse = false } = {}) {
+    const root = currentRoot();
+    if (!root) return;
+    const folderRel = rel || "";
+    if (!browse) {
+      const startRel = openAsFor(root.id, folderRel);
+      if (startRel) {
+        void (async () => {
+          await ensureTree(root).catch(() => {});
+          if (currentRootId() !== root.id) return;
+          const file = findFile(trees.get(root.id), startRel);
+          if (file) {
+            openLocal(root, file);
+            return;
+          }
+          hooks.status(`Start file “${model.baseName(startRel)}” is missing — showing the folder.`);
+          navigate(folderRel);
+        })();
+        return;
+      }
+    }
+    navigate(folderRel);
   }
 
   /* ---------- stats ---------- */
@@ -1956,13 +2064,196 @@ export function initHome(hooks) {
     ].filter(Boolean));
   }
 
+  async function saveSharePack(root) {
+    if (!root?.workspaceId || !canUseLocalPack()) {
+      hooks.status("Saving a share pack needs the desktop app.");
+      return;
+    }
+    try {
+      hooks.status(`Saving share pack for “${root.name}”…`);
+      const res = await exportWorkspacePack(root.workspaceId);
+      hooks.status(`Saved ${res.path} (${res.fileCount} file${res.fileCount === 1 ? "" : "s"}). Code ${res.verification}.`);
+      window.alert(
+        `Offline share pack saved:\n${res.path}\n\n` +
+          `Send that .kula-share file (USB, email, AirDrop). They open Kula → Join from share pack…\n\n` +
+          `Verification code: ${res.verification}`,
+      );
+    } catch (error) {
+      hooks.handleError(error, "Could not save that share pack.");
+    }
+  }
+
+  async function shareWorkspaceRoot(root) {
+    if (!root?.workspaceId || !canUseSyncKit()) {
+      hooks.status("Only workspaces can be shared this way. Create one with + → New workspace…");
+      return;
+    }
+    try {
+      hooks.status(`Sharing “${root.name}”…`);
+      const res = await shareWorkspace(root.workspaceId);
+      let copied = false;
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(res.invite);
+          copied = true;
+        }
+      } catch {
+        /* fall through to prompt */
+      }
+      if (!copied) {
+        window.prompt("Clipboard unavailable — select the invite link, copy it (Ctrl+C), then OK:", res.invite);
+      }
+      const where = res.localRelay
+        ? `Relay on this PC (${res.relayUrl}). Keep Kula open while they download. Code ${res.verification}.`
+        : `Uploaded ${res.fileCount} file${res.fileCount === 1 ? "" : "s"}. Code ${res.verification}.`;
+      hooks.status(`${copied ? "Invite copied." : "Copy the invite from the dialog."} ${where}`);
+      window.alert(
+        (copied
+          ? "Invite copied to the clipboard.\n\nShare that link with them. "
+          : "Copy the invite link from the previous dialog, then share it. ") +
+          `They open Kula → Join workspace invite… and paste it.\n\n` +
+          `Verification code (both should match): ${res.verification}\n` +
+          (res.localRelay
+            ? `\nUsing a local relay on this network. Leave Kula open until they finish downloading.\nRelay: ${res.relayUrl}`
+            : `\nRelay: ${res.relayUrl}`),
+      );
+    } catch (error) {
+      if (
+        canUseLocalPack() &&
+        window.confirm(`Live share failed (${error?.message || error}).\n\nSave an offline .kula-share pack instead?`)
+      ) {
+        await saveSharePack(root);
+        return;
+      }
+      hooks.handleError(error, "Could not share that workspace.");
+    }
+  }
+
+  async function joinInviteWithLink(inviteRaw) {
+    if (!canUseSyncKit()) {
+      hooks.status("Joining a share needs the desktop app.");
+      return;
+    }
+    const invite = String(inviteRaw || "").trim();
+    if (!invite) return;
+    try {
+      hooks.status("Downloading shared workspace…");
+      const pinnedRoots = listFolderRoots().filter((r) => r.kind === "electron" && r.path).map((r) => r.path);
+      const res = await joinWorkspaceInvite(invite, pinnedRoots);
+      const root = addRootPath(res.workspace.path, { workspaceId: res.workspace.id, name: res.workspace.name });
+      startWatching(root);
+      ui.place = `root:${root.id}`;
+      clearSelection();
+      saveUi();
+      render({ slide: true });
+      await ensureTree(root, { force: true, interactive: true });
+      hooks.status(
+        `Joined “${res.name}” (${res.fileCount} file${res.fileCount === 1 ? "" : "s"}). Verification ${res.verification}.`,
+      );
+    } catch (error) {
+      hooks.handleError(error, "Could not join that invite.");
+    }
+  }
+
+  async function joinInviteFlow() {
+    if (!canUseSyncKit()) {
+      hooks.status("Joining a share needs the desktop app.");
+      return;
+    }
+    const invite = window.prompt("Paste the Kula workspace invite link");
+    if (invite == null || !String(invite).trim()) return;
+    await joinInviteWithLink(invite);
+  }
+
+  async function joinPackWithPath(packPathRaw) {
+    if (!canUseLocalPack()) {
+      hooks.status("Opening a share pack needs the desktop app.");
+      return;
+    }
+    const packPath = String(packPathRaw || "").trim();
+    if (!packPath) return;
+    try {
+      hooks.status("Importing share pack…");
+      const pinnedRoots = listFolderRoots().filter((r) => r.kind === "electron" && r.path).map((r) => r.path);
+      const res = await importWorkspacePack(packPath, pinnedRoots);
+      const root = addRootPath(res.workspace.path, { workspaceId: res.workspace.id, name: res.workspace.name });
+      startWatching(root);
+      ui.place = `root:${root.id}`;
+      clearSelection();
+      saveUi();
+      render({ slide: true });
+      await ensureTree(root, { force: true, interactive: true });
+      hooks.status(
+        `Imported “${res.name}” (${res.fileCount} file${res.fileCount === 1 ? "" : "s"}). Verification ${res.verification}.`,
+      );
+    } catch (error) {
+      hooks.handleError(error, "Could not open that share pack.");
+    }
+  }
+
+  async function joinPackFlow() {
+    if (!canUseLocalPack()) {
+      hooks.status("Opening a share pack needs the desktop app.");
+      return;
+    }
+    const packPath = window.prompt("Path to the .kula-share file") || "";
+    if (!String(packPath).trim()) return;
+    await joinPackWithPath(packPath);
+  }
+
+  // Deep links / double-click .kula-share from the OS (main process → preload).
+  if (typeof window !== "undefined" && window.electronAPI?.onSyncKitOpenInvite) {
+    window.electronAPI.onSyncKitOpenInvite((invite) => {
+      void joinInviteWithLink(invite);
+    });
+  }
+  if (typeof window !== "undefined" && window.electronAPI?.onSyncKitOpenPack) {
+    window.electronAPI.onSyncKitOpenPack((packPath) => {
+      void joinPackWithPath(packPath);
+    });
+  }
+
   function rootMenu(root, anchor) {
     const canLink = hooks.getDriveState().connected && (linkChoices(root).length || root.linkId);
+    const wired = openAsFor(root.id, "");
+    const wiredName = wired ? model.baseName(wired) : "";
     showMenu(anchor, [
       { label: "Rescan now", icon: "layers", onClick: () => ensureTree(root, { force: true, interactive: true }) },
       canShowInFolder() ? { label: "Show in Explorer", icon: "folder", onClick: () => showInFolder(root, "") } : null,
       { label: "Set color or emoji…", icon: "palette", onClick: () => pickStyle(anchor, root, "") },
+      {
+        label: wired ? "Change start file…" : "Open a file…",
+        icon: "search",
+        title: "When you open this place, launch a chosen file (e.g. an HTML app) instead of the file list",
+        onClick: () => pickOpenAsFile(root, ""),
+      },
+      wired
+        ? {
+            label: `Clear start file (“${wiredName}”)`,
+            icon: "cloudOff",
+            onClick: () => {
+              setOpenAs(root.id, "", "");
+              hooks.status(`“${root.name}” opens as a normal folder again.`);
+            },
+          }
+        : null,
       canLink ? { label: root.linkId ? "Linked to another device…" : "Link with another device…", icon: "link", onClick: () => linkMenu(root, anchor) } : null,
+      root.workspaceId && canUseSyncKit()
+        ? {
+            label: "Share…",
+            icon: "cloud",
+            title: "Encrypt this workspace and copy an invite link (only these files — not your vault)",
+            onClick: () => shareWorkspaceRoot(root),
+          }
+        : null,
+      root.workspaceId && canUseLocalPack()
+        ? {
+            label: "Save share pack…",
+            icon: "download",
+            title: "Write an offline .kula-share file (USB / email when the relay is unreachable)",
+            onClick: () => saveSharePack(root),
+          }
+        : null,
       batchOcrMenuItem(root, ""),
       { divider: true },
       {
@@ -2003,9 +2294,28 @@ export function initHome(hooks) {
         onClick: () => goPlace("drive"),
       }),
     );
-    const roots = listRoots();
-    if (roots.length || canPickFolders()) items.push(el("div", { class: "homePlacesHeading", text: "Folders" }));
-    for (const root of roots) {
+    const workspaceRoots = listWorkspaceRoots();
+    const folderRoots = listFolderRoots();
+    if (workspaceRoots.length || canUseWorkspaces()) {
+      items.push(el("div", { class: "homePlacesHeading", text: "Workspaces" }));
+      for (const root of workspaceRoots) {
+        const entry = trees.get(root.id);
+        items.push(
+          placeButton({
+            id: `root:${root.id}`,
+            label: root.name,
+            tintName: root.name,
+            tint: styleFor(root.id, ""),
+            count: entry?.tree ? countOf(entry.tree) : null,
+            active: ui.place === `root:${root.id}`,
+            onClick: () => goPlace(`root:${root.id}`),
+            onMenu: (anchor) => rootMenu(root, anchor),
+          }),
+        );
+      }
+    }
+    if (folderRoots.length || canPickFolders()) items.push(el("div", { class: "homePlacesHeading", text: "Folders" }));
+    for (const root of folderRoots) {
       const entry = trees.get(root.id);
       items.push(
         placeButton({
@@ -2035,6 +2345,10 @@ export function initHome(hooks) {
     if (root) ensureTree(root);
     if (place === "drive") hooks.refreshDrive().catch(() => {}).finally(() => ui.place === "drive" && renderMain());
     render({ slide: true });
+    // Pinned folder wired to a start file: open that HTML/app instead of the root file list.
+    if (root && place.startsWith("root:") && openAsFor(root.id, "")) {
+      openFolder("", { browse: false });
+    }
   }
 
   function setPlacesOpen(open) {
@@ -2074,6 +2388,87 @@ export function initHome(hooks) {
     }
   }
 
+  async function newWorkspace() {
+    if (!canUseWorkspaces()) {
+      hooks.status("Workspaces need the desktop app.");
+      return;
+    }
+    const name = window.prompt("Name for the new workspace", "Shared work");
+    if (name == null) return;
+    const trimmed = String(name).trim();
+    if (!trimmed) {
+      hooks.status("Give the workspace a name.");
+      return;
+    }
+    try {
+      const pinnedRoots = listFolderRoots().filter((r) => r.kind === "electron" && r.path).map((r) => r.path);
+      const created = await createWorkspaceOnDisk(trimmed, { pinnedRoots });
+      const root = addRootPath(created.path, { workspaceId: created.id, name: created.name });
+      startWatching(root);
+      ui.place = `root:${root.id}`;
+      clearSelection();
+      saveUi();
+      render({ slide: true });
+      await ensureTree(root, { force: true, interactive: true });
+      hooks.status(`Created workspace “${created.name}”. Add files with right-click → Add to workspace.`);
+    } catch (error) {
+      hooks.handleError(error, "Could not create that workspace.");
+    }
+  }
+
+  async function addToWorkspace(workspaceRoot, sourceRoot, file, { withLinks = false } = {}) {
+    if (!workspaceRoot?.workspaceId) return;
+    if (sourceRoot?.workspaceId && sourceRoot.id === workspaceRoot.id) {
+      hooks.status("That file is already in this workspace.");
+      return;
+    }
+    try {
+      const abs = absPathFor(sourceRoot, file.rel);
+      if (withLinks && /\.md$/i.test(file.name)) {
+        const pick = await pickLinkedDepth({ noteName: file.name.replace(/\.md$/i, "") });
+        if (!pick) return;
+        const res = await addNoteWithLinksToWorkspace(workspaceRoot.workspaceId, abs, pick);
+        await ensureTree(workspaceRoot, { force: true });
+        const n = res.added?.length || 0;
+        hooks.status(`Added ${n} file${n === 1 ? "" : "s"} to “${workspaceRoot.name}” (copies; vault originals untouched).`);
+      } else {
+        await addFileToWorkspace(workspaceRoot.workspaceId, abs);
+        await ensureTree(workspaceRoot, { force: true });
+        hooks.status(`Added a copy of “${file.name}” to “${workspaceRoot.name}”.`);
+      }
+    } catch (error) {
+      hooks.handleError(error, `Could not add ${file.name} to the workspace.`);
+    }
+  }
+
+  function workspaceAddMenuItems(sourceRoot, file) {
+    if (!canUseWorkspaces() || sourceRoot?.kind !== "electron") return [];
+    const workspaces = listWorkspaceRoots().filter((w) => w.id !== sourceRoot.id);
+    if (!workspaces.length) {
+      return [
+        { divider: true },
+        { label: "New workspace…", icon: "folder", title: "Create a workspace, then add a copy of this file", onClick: () => newWorkspace() },
+      ];
+    }
+    const items = [{ divider: true }, { heading: true, label: "Add to workspace" }];
+    for (const ws of workspaces) {
+      items.push({
+        label: ws.name,
+        icon: "folder",
+        onClick: () => addToWorkspace(ws, sourceRoot, file, { withLinks: false }),
+      });
+      if (/\.md$/i.test(file.name)) {
+        items.push({
+          label: `${ws.name} (with linked files…)`,
+          icon: "bundle",
+          title: "Copy this note and the notes/PDFs it links into the workspace",
+          onClick: () => addToWorkspace(ws, sourceRoot, file, { withLinks: true }),
+        });
+      }
+    }
+    return items;
+  }
+
   /** The pinned folder an absolute path is in (and the path inside it), so imports into a pinned folder don't pin it twice. */
   function rootContaining(absPath) {
     const norm = (p) => String(p || "").replace(/[\\/]+$/, "").replace(/\//g, "\\").toLowerCase();
@@ -2085,6 +2480,13 @@ export function initHome(hooks) {
       if (target.startsWith(`${base}\\`)) return { root, rel: absPath.replace(/[\\/]+$/, "").slice(root.path.replace(/[\\/]+$/, "").length + 1).split(/[\\/]/).join("/") };
     }
     return null;
+  }
+
+  /** Posix rel of an absolute path inside a pinned root, or "". */
+  function pathRelInside(root, absPath) {
+    if (!root?.path || !absPath) return "";
+    const hit = rootContaining(absPath);
+    return hit?.root?.id === root.id ? hit.rel : "";
   }
 
   async function importBundle(source) {
@@ -2404,8 +2806,8 @@ export function initHome(hooks) {
       parts.push(keyed(el("div", { class: "homeBanner", text: "This folder is very large — showing the first 20,000 files." }), "banner"));
     }
 
-    if (!q && !deep && node.dirs.length) {
-      const jump = jumpBackInSection(root, node);
+    if (!q && !deep) {
+      const jump = jumpBackInSection();
       if (jump) parts.push(keyed(jump, "jump"));
     }
 
@@ -2484,41 +2886,49 @@ export function initHome(hooks) {
     return parts;
   }
 
-  /** Busiest subfolders and most-used files below this folder, from what's actually been opened. */
-  function jumpBackInSection(root, node) {
-    const { files, folders } = model.jumpBackIn(node, (f) => statsOf(root, f), { maxFiles: 5, maxFolders: 3 });
-    if (!files.length && !folders.length) return null;
-    const chips = [];
-    for (const { dir, week } of folders) {
-      const chain = model.compactChain(dir);
-      chips.push(
-        jumpChip({
-          label: chain.label,
-          sub: week ? `${week} opened this week` : "Opened recently",
-          icon: "folder",
-          style: styleFor(root.id, chain.node.rel),
-          tintName: chain.node.name,
-          dataset: { rel: chain.node.rel, jump: "folder" },
-          className: "folder",
-        }),
-      );
-    }
-    for (const { file, lastOpenedAt } of files) {
-      const key = thumbKey(root.id, file);
-      const stats = statsOf(root, file);
-      const isNote = model.isNoteName(file.name);
-      const where = file.dirRel ? file.dirRel.split("/").pop() : "";
-      chips.push(
-        jumpChip({
-          label: model.displayName(file.name),
-          sub: [where, model.formatWhen(lastOpenedAt)].filter(Boolean).join(" · "),
-          icon: isNote ? "note" : "doc",
-          thumbUrl: isNote ? "" : peekThumb(key)?.url || "",
-          dataset: { rel: file.rel, jump: "file" },
-          progress: isNote ? null : model.readingProgress(stats),
-        }),
-      );
-    }
+  /** Where a Recents entry lives: its pinned folder and file (for thumbnails and progress), when it's in one. */
+  function recentLocation(item) {
+    const path = item?.sourcePath || "";
+    const hit = path ? rootContaining(path) : null;
+    if (!hit?.rel) return null;
+    const file = findFile(trees.get(hit.root.id), hit.rel);
+    return file ? { root: hit.root, file } : null;
+  }
+
+  /** "Folder" a Recents entry sits in, from its path. */
+  function recentWhere(item) {
+    const parts = String(item?.sourcePath || "").split(/[\\/]/).filter(Boolean);
+    return parts.length > 1 ? parts[parts.length - 2] : "";
+  }
+
+  /** File name of a Recents entry (notes store their name; fall back to the path's last segment). */
+  function recentName(item) {
+    const raw = String(item?.pdfName || item?.sourcePath || "Untitled");
+    return raw.split(/[\\/]/).pop() || raw;
+  }
+
+  function recentIsNote(item) {
+    return !model.isPdfName(recentName(item));
+  }
+
+  /** Every file you've opened, most recent first — the same list as the Documents drawer's Recent. */
+  function jumpBackInSection() {
+    const items = hooks.listRecent().slice(0, 12);
+    if (!items.length) return null;
+    const chips = items.map((item, i) => {
+      const isNote = recentIsNote(item);
+      const loc = recentLocation(item);
+      const stats = loc ? statsOf(loc.root, loc.file) : null;
+      const name = recentName(item);
+      return jumpChip({
+        label: model.displayName(name),
+        sub: [recentWhere(item), model.formatWhen(Date.parse(item.lastEditedAt || item.lastOpenedAt || 0))].filter(Boolean).join(" · "),
+        icon: isNote ? "note" : "doc",
+        thumbUrl: !isNote && loc ? peekThumb(thumbKey(loc.root.id, loc.file))?.url || "" : "",
+        dataset: { recent: String(i) },
+        progress: !isNote && stats ? model.readingProgress(stats) : null,
+      });
+    });
     return el("section", { class: "homeJumpSection" }, sectionHead("Jump back in"), el("div", { class: "homeJumpRow" }, chips));
   }
 
@@ -2580,9 +2990,11 @@ export function initHome(hooks) {
           const badges = [];
           if (item.drivePdfFileId) badges.push("Drive");
           if (item.cached) badges.push("offline");
+          const isNote = recentIsNote(item);
           return itemCard({
-            title: model.displayName(item.pdfName || "Untitled.pdf"),
-            meta: when,
+            title: model.displayName(recentName(item)),
+            meta: [recentWhere(item), when].filter(Boolean).join(" · "),
+            icon: isNote ? "note" : "doc",
             badges,
             onClick: () => hooks.openRecent(item).catch((error) => hooks.handleError(error, "Could not reopen recent file.")),
           });
@@ -3187,10 +3599,15 @@ export function initHome(hooks) {
 
   /** A "Jump back in" chip goes straight there: into the folder, or opens the file. */
   function runJump(chip) {
+    if (chip.dataset.recent != null) {
+      const item = hooks.listRecent()[Number(chip.dataset.recent)];
+      if (item) hooks.openRecent(item).catch((error) => hooks.handleError(error, "Could not reopen recent file."));
+      return;
+    }
     const root = currentRoot();
     if (!root) return;
     if (chip.dataset.jump === "folder") {
-      navigate(chip.dataset.rel);
+      openFolder(chip.dataset.rel);
       return;
     }
     const file = findFile(trees.get(root.id), chip.dataset.rel);
@@ -3203,14 +3620,14 @@ export function initHome(hooks) {
       openHitNode(hit);
       return;
     }
-    const chip = event.target.closest?.(".homeJump[data-rel]");
+    const chip = event.target.closest?.(".homeJump[data-rel], .homeJump[data-recent]");
     if (chip) {
       runJump(chip);
       return;
     }
     const folder = event.target.closest?.(".homeFolder[data-rel]");
     if (folder) {
-      navigate(folder.dataset.rel);
+      openFolder(folder.dataset.rel);
       return;
     }
     const card = cardFromEvent(event);
@@ -3393,8 +3810,8 @@ export function initHome(hooks) {
       }
       if (item.classList.contains("homeFolder")) {
         event.preventDefault();
-        navigate(item.dataset.rel);
-        focusFirstItem();
+        openFolder(item.dataset.rel);
+        if (!openAsFor(root.id, item.dataset.rel)) focusFirstItem();
         return;
       }
       const file = fileOfItem(item);
@@ -3789,6 +4206,16 @@ export function initHome(hooks) {
       await rescan(root);
       hooks.status(`Renamed to “${model.baseName(res.toRel)}”.`);
       fileOpBusy = false;
+      if (root.workspaceId && res.fromPath && res.toPath) {
+        const relMoves = [
+          { oldRel: pathRelInside(root, res.fromPath), newRel: pathRelInside(root, res.toPath) },
+          ...(res.companions || []).map((c) => ({
+            oldRel: pathRelInside(root, c.fromPath),
+            newRel: pathRelInside(root, c.toPath),
+          })),
+        ].filter((m) => m.oldRel && m.newRel);
+        if (relMoves.length) await applyWorkspaceMoves(root.workspaceId, relMoves).catch(() => {});
+      }
       // Notes, PDFs and folders (a renamed folder changes every path link through it).
       if (target.isDir || /\.(md|pdf)$/i.test(res.toRel)) await offerRelink(res.fromPath, res.toPath);
     } catch (error) {
@@ -3917,6 +4344,29 @@ export function initHome(hooks) {
         .filter((r) => r.fromPath && r.toPath)
         .map((r) => ({ oldPath: r.fromPath, newPath: r.toPath }));
       fileOpBusy = false;
+      if (moves.length && root.workspaceId && same) {
+        const relMoves = moves
+          .map((m) => ({
+            oldRel: pathRelInside(root, m.oldPath),
+            newRel: pathRelInside(root, m.newPath),
+          }))
+          .filter((m) => m.oldRel && m.newRel);
+        if (relMoves.length) await applyWorkspaceMoves(root.workspaceId, relMoves).catch(() => {});
+      } else if (moves.length && !same) {
+        if (root.workspaceId) {
+          const left = moves.map((m) => pathRelInside(root, m.oldPath)).filter(Boolean);
+          if (left.length) await removeWorkspacePaths(root.workspaceId, left).catch(() => {});
+        }
+        if (destRoot.workspaceId) {
+          const adopted = moves
+            .map((m) => {
+              const rel = pathRelInside(destRoot, m.newPath);
+              return rel ? { absPath: m.newPath, rel, originPath: m.oldPath } : null;
+            })
+            .filter(Boolean);
+          if (adopted.length) await adoptWorkspaceFiles(destRoot.workspaceId, adopted).catch(() => {});
+        }
+      }
       if (moves.length) await offerRelinkMoves(moves, { tool: "home_move_relink" });
     } catch (error) {
       hooks.handleError(error, "Couldn't move that.");
@@ -4002,8 +4452,28 @@ export function initHome(hooks) {
     if (folder) {
       const rel = folder.dataset.rel;
       const onDisk = Boolean(trees.get(root.id)?.baseIndex?.get(rel));
+      const wired = openAsFor(root.id, rel);
+      const wiredName = wired ? model.baseName(wired) : "";
       showMenu(point, [
-        { label: "Open folder", icon: "folder", onClick: () => navigate(rel) },
+        { label: wired ? `Open “${wiredName}”` : "Open", icon: "doc", onClick: () => openFolder(rel) },
+        { label: "Browse folder", icon: "folder", onClick: () => openFolder(rel, { browse: true }) },
+        {
+          label: wired ? "Change start file…" : "Open a file…",
+          icon: "search",
+          title: "When you open this folder, launch a chosen file (e.g. an HTML app) instead of the file list",
+          onClick: () => pickOpenAsFile(root, rel),
+        },
+        wired
+          ? {
+              label: "Clear start file",
+              icon: "cloudOff",
+              title: `Stop opening “${wiredName}” when entering this folder`,
+              onClick: () => {
+                setOpenAs(root.id, rel, "");
+                hooks.status(`“${model.baseName(rel)}” opens as a normal folder again.`);
+              },
+            }
+          : null,
         canMakeFolders(root) ? { label: "New folder inside…", icon: "folder", onClick: () => newFolder(rel) } : null,
         { label: "Set color or emoji…", icon: "palette", onClick: () => pickStyle(point, root, rel) },
         { label: "Make questions from this folder…", icon: "sparkle", title: "Questions and answers from every PDF and note in it, saved as one .md", onClick: () => openQuestionMaker(pickableFiles(root, rel)) },
@@ -4061,6 +4531,7 @@ export function initHome(hooks) {
       root.kind === "electron" && canUseBundles() && /\.md$/i.test(file.name)
         ? { label: "Export with linked files…", icon: "bundle", title: "A zip with this note, the notes and PDFs it links, and a page that opens in any browser", onClick: () => exportBundle(root, file) }
         : null,
+      ...workspaceAddMenuItems(root, file),
       root.kind === "electron" ? { divider: true } : null,
       canShowInFolder() ? { label: "Show in Explorer", icon: "folder", onClick: () => showInFolder(root, file.rel) } : null,
       root.kind === "electron"
@@ -4188,6 +4659,31 @@ export function initHome(hooks) {
         onClick: () => newPlan(),
       },
       { label: "New from template…", icon: "doc", onClick: () => newFromTemplate() },
+      canUseWorkspaces() ? { divider: true } : null,
+      canUseWorkspaces()
+        ? {
+            label: "New workspace…",
+            icon: "folder",
+            title: "A folder of copies you can share later — separate from your vault",
+            onClick: () => newWorkspace(),
+          }
+        : null,
+      canUseSyncKit()
+        ? {
+            label: "Join workspace invite…",
+            icon: "cloud",
+            title: "Paste an invite link to download a shared workspace onto this computer",
+            onClick: () => joinInviteFlow(),
+          }
+        : null,
+      canUseLocalPack()
+        ? {
+            label: "Join from share pack…",
+            icon: "download",
+            title: "Import an offline .kula-share file (no relay needed)",
+            onClick: () => joinPackFlow(),
+          }
+        : null,
       currentRoot() && canMakeFolders(currentRoot()) ? { divider: true } : null,
       currentRoot() && canMakeFolders(currentRoot()) ? { label: "New folder", icon: "folder", onClick: () => newFolder() } : null,
     ].filter(Boolean));
@@ -4258,6 +4754,8 @@ export function initHome(hooks) {
   });
 
   return {
+    joinInviteWithLink,
+    joinPackWithPath,
     /** Home became visible: draw from cache, then refresh the current folder in the background. */
     show() {
       visible = true;

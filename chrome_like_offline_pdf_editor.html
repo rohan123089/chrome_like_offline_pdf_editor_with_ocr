@@ -866,6 +866,10 @@ body.narrow-ui #aiPanel,body.tablet-ui #aiPanel{
 .aiAgentThinking{margin:0 0 8px;border:1px solid var(--color-divider);border-radius:12px;padding:4px 8px;background:var(--color-surface)}
 .aiAgentThinking summary{cursor:pointer;font-size:12px;font-weight:600}
 .aiAgentThinking pre{margin:4px 0;white-space:pre-wrap;font:inherit;font-size:12px;color:var(--muted)}
+.aiAgentTools{display:flex;flex-direction:column;gap:6px;margin:0 0 8px}
+.aiAgentTool{border:1px solid var(--color-divider);border-radius:10px;padding:4px 8px;background:var(--color-surface)}
+.aiAgentTool summary{cursor:pointer;font-size:12px;font-weight:600;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.aiAgentTool pre,.aiAgentToolInput,.aiAgentToolResult{margin:4px 0;white-space:pre-wrap;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--muted);max-height:220px;overflow:auto}
 .aiPlanCard{
   background:var(--color-surface);border:1px solid var(--color-divider);border-radius:18px;padding:14px 14px 12px;
   display:flex;flex-direction:column;gap:0;box-shadow:var(--shadow-sm)
@@ -1082,6 +1086,22 @@ body.wco #toolbar{
   padding-right:calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 138px)) + 8px);
   -webkit-app-region:drag;
 }
+/* macOS hiddenInset: leave room for traffic lights on the left of the in-app toolbar. */
+body.macInset .appMark{display:block}
+body.macInset #toolbar{
+  height:48px;min-height:48px;padding-top:0;padding-bottom:0;padding-left:78px;padding-right:10px;
+  -webkit-app-region:drag;
+}
+body.macInset #toolbar :is(button,select,input,label,a),
+body.macInset #app > :not(#toolbar),
+body.macInset #workspace > *,
+body.macInset > :not(#app):not(#docChromeNavHost){-webkit-app-region:no-drag}
+body.macInset #docChromeNavHost > *{-webkit-app-region:no-drag}
+body.macInset #app > #statusStrip{-webkit-app-region:drag}
+body.macInset #statusStrip :is(.docTab,button,input,select,label,a,#toolOptions){-webkit-app-region:no-drag}
+body.macInset :is(#toolbar,#statusStrip,#homePathRow){user-select:none;-webkit-user-select:none}
+body.macInset #homeHeader,body.macInset #homePathRow{-webkit-app-region:drag}
+body.macInset :is(#homeHeader,#homePathRow) :is(button,input,select,label,a,nav,#homeViewTools,.homeSearchWrap){-webkit-app-region:no-drag}
 /* Drag regions ignore stacking, so anything that can cover the bar (sidebar drawer, modals, popovers) must opt out. */
 body.wco #toolbar :is(button,select,input,label,a),
 body.wco #app > :not(#toolbar),
@@ -1900,18 +1920,14 @@ body.note-doc-open #empty,body.note-doc-open #pages,body.note-doc-open #board{di
 body.note-doc-open #viewer{padding:0;overflow:hidden;display:flex;flex-direction:column}
 #noteDoc{flex:1;min-width:0;min-height:0;width:100%;height:100%;display:flex;flex-direction:column;background:var(--color-neutral-100);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);overflow:hidden;outline:none}
 #noteDoc[hidden]{display:none}
-/* HTML files open as a full-window app: no toolbar, tabs, sidebar or note chrome, just one Back button. */
+/* HTML files in Reading mode: full-window app (body.html-app-open from noteSurfaces). Back only. */
 #htmlTakeoverBar{display:none}
-body.note-doc-open:has(#noteDoc:not([hidden]) .noteView.htmlNote:not(.editing)) #toolbar,
-body.note-doc-open:has(#noteDoc:not([hidden]) .noteView.htmlNote:not(.editing)) #statusStrip,
-body.note-doc-open:has(#noteDoc:not([hidden]) .noteView.htmlNote:not(.editing)) #docBanner,
-body.note-doc-open:has(#noteDoc:not([hidden]) .noteView.htmlNote:not(.editing)) #noteDoc > .noteDocBar,
-body.note-doc-open:has(#noteDoc:not([hidden]) .noteView.htmlNote:not(.editing)) #noteDoc .noteOutline{display:none!important}
-body.note-doc-open:has(#noteDoc:not([hidden]) .noteView.htmlNote:not(.editing)) #noteDoc{position:fixed;inset:0;z-index:90;width:100vw;height:100vh;border-radius:0;box-shadow:none;background:var(--color-white)}
-body.note-doc-open:has(#noteDoc:not([hidden]) .noteView.htmlNote:not(.editing)) #noteDoc :is(.noteView,.noteScroll,.noteArticle,.noteBody){height:100%;max-width:none;padding:0;margin:0;overflow:hidden}
-body.note-doc-open:has(#noteDoc:not([hidden]) .noteView.htmlNote:not(.editing)) #noteDoc .noteHtmlPreview{height:100%;min-height:0}
-body.note-doc-open:has(#noteDoc:not([hidden]) .noteView.htmlNote:not(.editing)) #htmlTakeoverBar{
-  display:flex;position:fixed;top:0;left:0;z-index:100;align-items:center;padding:6px 14px 6px 8px;-webkit-app-region:drag}
+body.html-app-open :is(#toolbar,#statusStrip,#docBanner,#sidebar,#sidebarEdgeStrip,#sidebarBackdrop,#aiPanel,#studyPanel,#statusBubble,.docFolderNav,#editBarPalette,#noteDoc > .noteDocBar,#noteDoc .noteOutline){display:none!important}
+body.html-app-open #noteDoc{position:fixed;inset:0;z-index:110;width:100vw;height:100vh;border-radius:0;box-shadow:none;background:var(--color-white)}
+body.html-app-open #noteDoc :is(.noteView,.noteScroll,.noteArticle,.noteBody,.noteDocBody){height:100%;max-width:none;padding:0;margin:0;overflow:hidden}
+body.html-app-open #noteDoc .noteHtmlPreview{height:100%;min-height:0;width:100%;border:0;display:block}
+body.html-app-open #htmlTakeoverBar{
+  display:flex;position:fixed;top:0;left:0;z-index:120;align-items:center;padding:6px 14px 6px 8px;-webkit-app-region:drag}
 #htmlTakeoverBar button{-webkit-app-region:no-drag;display:inline-flex;align-items:center;gap:6px;padding:5px 12px 5px 8px;border-radius:999px;
   border:1px solid var(--color-divider);background:var(--color-bg);color:var(--color-text);font:inherit;font-size:12.5px;cursor:pointer;box-shadow:var(--shadow-lg)}
 #htmlTakeoverBar button:hover{background:var(--color-surface)}

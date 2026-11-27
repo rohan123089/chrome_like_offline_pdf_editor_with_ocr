@@ -146,9 +146,18 @@ export function showSaveState({ pill, modeSwitch = null, fontBtn = null, tidyBtn
   else if (s.saving) [text, state] = ["Saving…", "saving"];
   else if (s.dirty) [text, state] = [s.inPlace ? "Unsaved" : "Not saved · Ctrl+S downloads", "dirty"];
   else if (s.savedAt) [text, state] = ["Saved", "saved"];
+  if (s.collab === "live") {
+    text = text ? `${text} · Live` : "Live";
+    if (!state) state = "saved";
+  } else if (s.collab === "catching-up") {
+    text = text ? `${text} · Syncing` : "Syncing…";
+    if (!state || state === "saved") state = "saving";
+  } else if (s.collab === "offline" && s.collabActive) {
+    text = text ? `${text} · Offline` : "Offline";
+  }
   pill.textContent = text;
   pill.dataset.state = state;
-  pill.title = s.error || s.lock || "";
+  pill.title = s.error || s.lock || (s.collabActive ? `Shared note · ${s.collab || "offline"}` : "");
   const mdWritable = s.editable && s.kind === "md" && s.canWrite;
   const htmlWritable = s.editable && s.kind === "html" && s.canWrite;
   const mdEditing = mdWritable && isMdLevel(s.mode);
@@ -365,6 +374,84 @@ export function createNoteView(opts) {
   let aiProgress = null;
   /** The reading view's player for the note's embedded recording (notePlayer.js). */
   let player = null;
+  /** W3 Sync Kit Yjs session for shared workspace notes (null for vault notes). */
+  let collabSession = null;
+  let collabStatus = "";
+
+  async function dropCollab() {
+    const s = collabSession;
+    collabSession = null;
+    collabStatus = "";
+    mdEditor?.setCollab?.(null);
+    if (s) await s.destroy().catch(() => {});
+  }
+
+  async function relayYdocFetch(session, method, box) {
+    if (!session?.relayHttpUrl || !session.remoteWorkspaceId || !session.fileId) return null;
+    const base = String(session.relayHttpUrl).replace(/\/+$/, "");
+    const url = `${base}/v1/workspaces/${encodeURIComponent(session.remoteWorkspaceId)}/ydocs/${encodeURIComponent(session.fileId)}`;
+    const headers = {
+      ...(session.relayToken ? { authorization: `Bearer ${session.relayToken}` } : {}),
+      ...(box ? { "content-type": "application/json" } : {}),
+    };
+    const res = await fetch(url, {
+      method,
+      headers,
+      body: box ? JSON.stringify(box) : undefined,
+    });
+    if (method === "GET" && res.status === 404) return null;
+    if (!res.ok) throw new Error(`Relay ydoc ${res.status}`);
+    if (method === "GET") return res.json();
+    return true;
+  }
+
+  async function ensureCollab(notePath, seedText) {
+    await dropCollab();
+    if (!notePath || !api.syncKitCollabSession) return null;
+    let sessionInfo = null;
+    try {
+      sessionInfo = await api.syncKitCollabSession({ notePath });
+    } catch {
+      return null;
+    }
+    if (!sessionInfo?.keyB64) return null;
+    const { createYDocSession } = await import("./syncKit/yDocSession.js");
+    const session = await createYDocSession({
+      session: sessionInfo,
+      seedText,
+      onStatus: (st) => {
+        collabStatus = st;
+        emitState();
+      },
+      onRemoteText: (text) => {
+        if (destroyed || current.path !== notePath) return;
+        if (text === current.text) return;
+        current.text = text;
+        dirty = true;
+        emitState();
+        if (!saveTimer) saveTimer = setTimeout(() => save(), AUTOSAVE_MS);
+      },
+      persist: (updateB64) => api.syncKitYdocSave?.({ workspaceId: sessionInfo.workspaceId, fileId: sessionInfo.fileId, updateB64 }),
+      getRelayYdoc: () => relayYdocFetch(sessionInfo, "GET"),
+      putRelayYdoc: (box) => relayYdocFetch(sessionInfo, "PUT", box),
+    });
+    collabSession = session;
+    collabStatus = session.status || "offline";
+    await ensureMdEditor();
+    mdEditor?.setCollab?.({
+      ytext: session.ytext,
+      awareness: session.awareness,
+      undoManager: session.undoManager,
+    });
+    const merged = session.getText();
+    if (merged !== current.text) {
+      current.text = merged;
+      dirty = true;
+      if (!saveTimer) saveTimer = setTimeout(() => save(), AUTOSAVE_MS);
+    }
+    emitState();
+    return session;
+  }
 
   /** Stops the player; returns where it was, so a re-render of the same note can carry on. */
   function dropPlayer() {
@@ -391,6 +478,8 @@ export function createNoteView(opts) {
       conflict,
       error: saveError,
       savedAt,
+      collab: collabStatus || "",
+      collabActive: Boolean(collabSession),
       ai: aiJob ? aiProgress || { step: 0, total: 0, message: "" } : null,
     });
   }
@@ -694,6 +783,9 @@ export function createNoteView(opts) {
           listNoteNames: () => opts.listNoteNames?.() ?? [],
           listTags: () => opts.listTags?.() ?? [],
           listTypes: () => opts.listTypes?.() ?? [],
+          onCreateWikilinkNote: opts.onCreateWikilinkNote
+            ? (name) => opts.onCreateWikilinkNote({ view, name })
+            : null,
           onSplitHeading: opts.onSplitHeading
             ? (headingOffset) => opts.onSplitHeading({ view, headingOffset })
             : null,
@@ -795,6 +887,7 @@ export function createNoteView(opts) {
   // ---------- loading ----------
 
   function adopt({ path = "", name = "", raw = "", mtime = 0, truncated = false, handle = null }) {
+    void dropCollab();
     const text = String(raw).replace(/\r\n?/g, "\n");
     let lock = "";
     if (truncated) lock = "This file is over 2 MB. Only the start is shown, and editing is off.";
@@ -816,6 +909,9 @@ export function createNoteView(opts) {
     cmFind.clear();
     revokeEditorImages();
     mdEditor?.load(kind === "md" ? text : "", !current.canWrite);
+    if (kind === "md" && path && current.canWrite) {
+      void ensureCollab(path, text).catch(() => {});
+    }
   }
 
   async function show({ subpath = "" } = {}) {
@@ -1194,7 +1290,7 @@ export function createNoteView(opts) {
     try {
       const st = await api.noteStat(current.path);
       if (!st || !st.mtimeMs || Math.abs(st.mtimeMs - current.mtime) <= 1 || saving) return;
-      if (dirty) {
+      if (dirty && !collabSession) {
         showConflict();
         return;
       }
@@ -1202,6 +1298,16 @@ export function createNoteView(opts) {
       current.mtime = read.mtimeMs || st.mtimeMs;
       const text = read.text.replace(/\r\n?/g, "\n");
       if (text === current.text) return;
+      // Shared notes: fold outside edits (Obsidian / Claude) into Y.Text instead of a conflict bar.
+      if (collabSession) {
+        collabSession.replaceText(text);
+        current.text = collabSession.getText();
+        dirty = false;
+        if (mode === "preview") await render(current.text, { keepScroll: true });
+        else opts.onContentChange?.();
+        emitState();
+        return;
+      }
       current.text = text;
       if (current.kind === "md") mdEditor?.setText(text);
       if (mode === "edit") {
@@ -1538,6 +1644,7 @@ export function createNoteView(opts) {
       document.removeEventListener("visibilitychange", onWake);
       window.removeEventListener("focus", onWake);
       dropPlayer();
+      void dropCollab();
       revokeUrls();
       revokeEditorImages();
       if (currentRaf) cancelAnimationFrame(currentRaf);

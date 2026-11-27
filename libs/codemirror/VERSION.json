@@ -4,5 +4,8 @@
   "@codemirror/commands": "6.11.1",
   "@codemirror/language": "6.13.1",
   "@lezer/markdown": "1.8.0",
-  "@lezer/highlight": "1.2.5"
+  "@lezer/highlight": "1.2.5",
+  "yjs": "13.6.33",
+  "y-protocols": "1.0.7",
+  "y-codemirror.next": "0.3.6"
 }

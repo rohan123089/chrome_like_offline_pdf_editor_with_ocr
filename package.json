@@ -9,6 +9,7 @@
     "dist": "electron-builder --win",
     "dist:dir": "electron-builder --win --dir",
     "dist:portable": "electron-builder --win portable",
+    "dist:mac": "electron-builder --mac zip --dir --publish never",
     "build:app": "node scripts/ensure-build.cjs",
     "prepare:www": "node scripts/prepare-www.cjs",
     "test": "node tests/run-all.cjs",
@@ -57,21 +58,44 @@
     "asarUnpack": [
       "mcp/**"
     ],
+    "asar": true,
     "extraResources": [
       {
-        "from": "vendor/syncthing",
-        "to": "syncthing"
-      },
-      {
-        "from": "vendor/whisper",
-        "to": "whisper"
+        "from": "relay/cloudflare",
+        "to": "sync-kit-cf-relay",
+        "filter": [
+          "**/*",
+          "!node_modules",
+          "!node_modules/**",
+          "!dist-worker",
+          "!dist-worker/**",
+          "!.wrangler",
+          "!.wrangler/**"
+        ]
       }
     ],
-    "asar": true,
+    "protocols": [
+      {
+        "name": "Kula Sync Kit",
+        "schemes": [
+          "kula"
+        ]
+      }
+    ],
     "win": {
       "icon": "build/icon.ico",
       "target": [
         "nsis"
+      ],
+      "extraResources": [
+        {
+          "from": "vendor/syncthing",
+          "to": "syncthing"
+        },
+        {
+          "from": "vendor/whisper",
+          "to": "whisper"
+        }
       ],
       "fileAssociations": [
         {
@@ -97,6 +121,49 @@
           "description": "Text file",
           "role": "Editor",
           "icon": "build/icon.ico"
+        },
+        {
+          "ext": "kula-share",
+          "name": "Kula share pack",
+          "description": "Offline Sync Kit workspace pack",
+          "role": "Editor",
+          "icon": "build/icon.ico"
+        }
+      ]
+    },
+    "mac": {
+      "category": "public.app-category.productivity",
+      "identity": null,
+      "target": [
+        "zip",
+        "dir"
+      ],
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Kula uses the microphone when you record audio notes."
+      },
+      "fileAssociations": [
+        {
+          "ext": "pdf",
+          "name": "PDF Document",
+          "role": "Editor"
+        },
+        {
+          "ext": [
+            "md",
+            "markdown"
+          ],
+          "name": "Markdown note",
+          "role": "Editor"
+        },
+        {
+          "ext": "txt",
+          "name": "Text file",
+          "role": "Editor"
+        },
+        {
+          "ext": "kula-share",
+          "name": "Kula share pack",
+          "role": "Editor"
         }
       ]
     },
@@ -135,6 +202,10 @@
     "@sqlite.org/sqlite-wasm": "^3.54.1-build1",
     "mammoth": "^1.13.0",
     "ts-ebml": "^3.0.2",
+    "ws": "^8.23.0",
+    "y-codemirror.next": "^0.3.6",
+    "y-protocols": "^1.0.7",
+    "yjs": "^13.6.33",
     "zod": "^4.6.5"
   }
 }

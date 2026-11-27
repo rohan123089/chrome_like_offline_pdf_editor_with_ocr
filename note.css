@@ -275,6 +275,7 @@ body.dark :is(#noteBar,#noteDoc,.sidePane) .noteModeSwitch .noteModeBtn[aria-pre
 .noteSlashItem:focus-visible{outline:2px solid var(--color-accent-500);outline-offset:-2px}
 .noteSlashName{grid-area:name;align-self:center;font:600 13px ui-monospace,Consolas,monospace;color:var(--color-accent-700)}
 body.dark .noteSlashName{color:var(--color-accent-300)}
+.noteSlashItem.is-create .noteSlashName{color:var(--color-text)}
 .noteSlashLabel{grid-area:label;font:600 13px/1.25 var(--font-body)}
 .noteSlashHint{grid-area:hint;margin-top:2px;color:var(--muted);font:11.5px/1.25 var(--font-body);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .noteCmHost .cm-editor{

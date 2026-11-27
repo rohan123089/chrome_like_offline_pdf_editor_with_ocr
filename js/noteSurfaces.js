@@ -84,6 +84,7 @@ export function wireSidePaneResizer(pane, handle, storageKey) {
  *   listNoteNames?: () => string[] | Promise<string[]>,
  *   listTags?: () => ({ tag: string, count: number }[] | Promise<{ tag: string, count: number }[]>),
  *   listTypes?: () => ({ type: string, count: number }[] | Promise<{ type: string, count: number }[]>),
+ *   onCreateWikilinkNote?: (info: { view: object, name: string }) => void | Promise<void>,
  *   onSplitHeading?: (info: { view: object, headingOffset: number }) => void | Promise<void>,
  *   onDocTitle?: (info: { path: string, title: string }) => void,
  * }} deps
@@ -106,6 +107,7 @@ export function createNoteSurfaces({
   listNoteNames = () => [],
   listTags = () => [],
   listTypes = () => [],
+  onCreateWikilinkNote = null,
   onSplitHeading = null,
   onDocTitle = null,
 }) {
@@ -151,12 +153,16 @@ export function createNoteSurfaces({
       onOpenPdf,
       onOpenInNewWindow: canPop ? (notePath, subpath) => api.openNoteWindow(notePath, subpath) : null,
       onNavigateToNote: (info) => onDocNavigate(info),
-      onModeChange: (mode) => onNoteModeChange(mode),
+      onModeChange: (mode) => {
+        syncHtmlAppOpen();
+        onNoteModeChange(mode);
+      },
       openExternal,
       status,
       listNoteNames,
       listTags,
       listTypes,
+      onCreateWikilinkNote,
       onSplitHeading,
     });
     return view;
@@ -227,6 +233,15 @@ export function createNoteSurfaces({
     return !$("noteDoc").hidden;
   }
 
+  /** Main-window HTML file in Reading mode → full-window app chrome (body.html-app-open). */
+  function isHtmlPreviewDoc() {
+    return isDocOpen() && docView?.kind === "html" && docView?.mode === "preview";
+  }
+
+  function syncHtmlAppOpen() {
+    document.body.classList.toggle("html-app-open", isHtmlPreviewDoc());
+  }
+
   function showDoc() {
     if (!isDocOpen()) {
       const viewer = $("viewer");
@@ -234,6 +249,7 @@ export function createNoteSurfaces({
     }
     $("noteDoc").hidden = false;
     document.body.classList.add("note-doc-open");
+    syncHtmlAppOpen();
     syncObsidianMenu();
   }
 
@@ -299,6 +315,7 @@ export function createNoteSurfaces({
     docHandle = null;
     $("noteDoc").hidden = true;
     document.body.classList.remove("note-doc-open");
+    document.body.classList.remove("html-app-open");
     syncObsidianMenu();
     const viewer = $("viewer");
     requestAnimationFrame(() => {
@@ -483,6 +500,8 @@ export function createNoteSurfaces({
     openDocText,
     closeDoc,
     isDocOpen,
+    isHtmlPreviewDoc,
+    syncHtmlAppOpen,
     openSide,
     closeSide,
     isSideOpen,

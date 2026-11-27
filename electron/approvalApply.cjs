@@ -3,9 +3,9 @@
  * - kind "rule": rulesStore.setRuleStatus as the human (it resolves the inbox item itself).
  * - kind "batch" approved: every plan must still match its base (sha256 of the LF text the AI
  *   computed from; a created plan needs the file to still be absent). Any mismatch → conflicts,
- *   nothing written. Otherwise each note is written like mcpFiles.commitPlan does it: .versions
- *   snapshot, before/after blobs, liveNote for a note open in the app, a journal line under the
- *   ORIGINAL batch id with the AI actor and approval { state: "approved", by: "human", ts }.
+ *   nothing written. Otherwise each note is written like mcpFiles.commitPlan does it: before/after
+ *   blobs + journal (no new .versions files), liveNote for a note open in the app, a journal line
+ *   under the ORIGINAL batch id with the AI actor and approval { state: "approved", by: "human", ts }.
  * - rejected: resolve the item and journal a small `kind: "approval", op: "reject"` line.
  */
 
@@ -143,7 +143,6 @@ async function resolveApproval(vaultRoot, id, { state, by = null, liveNote = nul
   for (const { p, abs, cur, next } of ready) {
     try {
       const before = cur.text == null ? null : cur.live ?? cur.raw;
-      const version = before != null ? await j.writeVersion(vaultRoot, abs, before, { batchId, actor }) : null;
       const crlf = cur.live == null && cur.raw != null && /\r\n/.test(cur.raw);
       const written = crlf ? next.replace(/\n/g, "\r\n") : next;
       const baseHash = before != null ? await putBlob(vaultRoot, before) : "";
@@ -158,7 +157,7 @@ async function resolveApproval(vaultRoot, id, { state, by = null, liveNote = nul
         op: p.op || (p.created ? "create" : "edit"),
         path: toPosix(path.relative(vaultRoot, abs)),
         created: before == null,
-        version: version?.rel || "",
+        version: "",
         before_sha1: before == null ? "" : sha1(before),
         after_sha1: sha1(next),
         base_hash: baseHash,

@@ -32,6 +32,8 @@ const { registerAiAccess } = require("./aiAccessHost.cjs");
 const { registerAgentHost } = require("./agentHost.cjs");
 const { registerExportBundle } = require("./exportBundle.cjs");
 const { registerImportBundle } = require("./importBundle.cjs");
+const { registerWorkspaces } = require("./workspaces.cjs");
+const { registerSyncKit } = require("./syncKitHost.cjs");
 const { journalVaultWrite } = require("./vaultWrite.cjs");
 
 registerAiModelScheme();
@@ -123,6 +125,48 @@ function sendToEditorWindows(channel, ...args) {
 
 function isOpenableDocPath(filePath) {
   return typeof filePath === "string" && /\.(pdf|html?|md|markdown|txt|json|ya?ml|toml|csv)$/i.test(filePath);
+}
+
+function isKulaSharePath(filePath) {
+  return typeof filePath === "string" && /\.kula-share$/i.test(filePath);
+}
+
+function isKulaInviteUrl(value) {
+  const s = String(value || "").trim();
+  return /^kula:\/\//i.test(s) || /^kula:join\//i.test(s);
+}
+
+let pendingInviteUrl = "";
+let pendingPackPath = "";
+
+function sendSyncKitInvite(invite) {
+  const raw = String(invite || "").trim();
+  if (!raw) return;
+  const win = getEditorWindow();
+  if (win?.webContents && isWindowReady(win)) {
+    win.webContents.send("sync-kit-open-invite", raw);
+    return;
+  }
+  pendingInviteUrl = raw;
+}
+
+function sendSyncKitPack(packPath) {
+  const raw = String(packPath || "").trim();
+  if (!raw || !isKulaSharePath(raw)) return;
+  const win = getEditorWindow();
+  if (win?.webContents && isWindowReady(win)) {
+    win.webContents.send("sync-kit-open-pack", raw);
+    return;
+  }
+  pendingPackPath = raw;
+}
+
+function extractKulaInviteArg(argv) {
+  return [...(argv || [])].reverse().find((arg) => isKulaInviteUrl(arg)) || "";
+}
+
+function extractKulaShareArg(argv) {
+  return [...(argv || [])].reverse().find((arg) => isKulaSharePath(arg) && !arg.includes("electron")) || "";
 }
 
 function isPdfPath(filePath) {
@@ -554,6 +598,10 @@ if (!singleLock) {
       if (!mainWindow) createWindow({ background: true });
       return;
     }
+    const invite = extractKulaInviteArg(argv);
+    if (invite) sendSyncKitInvite(invite);
+    const pack = extractKulaShareArg(argv);
+    if (pack) sendSyncKitPack(pack);
     const filePath = extractPdfArg(argv);
     if (filePath) sendOpenPdfPath(filePath);
     if (mainWindow) {
@@ -563,6 +611,12 @@ if (!singleLock) {
     }
   });
 }
+
+// macOS: kula:// links (also registered after ready via setDefaultProtocolClient).
+app.on("open-url", (event, url) => {
+  event.preventDefault();
+  if (isKulaInviteUrl(url)) sendSyncKitInvite(url);
+});
 
 /**
  * The recorder's "computer audio": getDisplayMedia is answered with the primary screen plus
@@ -585,12 +639,32 @@ app.whenReady().then(() => {
   // It must not start AI Access: that would grab another port and overwrite mcp.json with a
   // pid that is about to exit, leaving the bridge pointed at a dead server.
   if (!singleLock) return;
+  try {
+    if (app.isPackaged) app.setDefaultProtocolClient("kula");
+    else if (process.defaultApp && process.argv.length >= 2) {
+      app.setDefaultProtocolClient("kula", process.execPath, [path.resolve(process.argv[1])]);
+    } else {
+      app.setDefaultProtocolClient("kula");
+    }
+  } catch {
+    /* protocol registration best-effort */
+  }
   registerAiModels();
   registerAiHost();
   registerLoopbackCapture();
   const fromArgv = extractPdfArg(process.argv);
   if (fromArgv && !pendingOpenPath) pendingOpenPath = fromArgv;
-  createWindow({ background: (process.argv.includes("--background") || process.env.OPE_BACKGROUND === "1") && !fromArgv });
+  const inviteArg = extractKulaInviteArg(process.argv);
+  if (inviteArg) pendingInviteUrl = inviteArg;
+  const packArg = extractKulaShareArg(process.argv);
+  if (packArg) pendingPackPath = packArg;
+  createWindow({
+    background:
+      (process.argv.includes("--background") || process.env.OPE_BACKGROUND === "1") &&
+      !fromArgv &&
+      !inviteArg &&
+      !packArg,
+  });
   setTimeout(() => startSyncIfWanted().catch(() => {}), 3000);
   startAiAccess();
 
@@ -601,6 +675,10 @@ app.whenReady().then(() => {
 
 app.on("open-file", (event, filePath) => {
   event.preventDefault();
+  if (isKulaSharePath(filePath)) {
+    sendSyncKitPack(filePath);
+    return;
+  }
   if (!isOpenableDocPath(filePath)) return;
   sendOpenPdfPath(filePath);
 });
@@ -621,6 +699,27 @@ registerSharedOcrCache();
 registerVocabIndex({ getWindow: () => getEditorWindow() });
 registerExportBundle({ getWindow: () => getEditorWindow() });
 registerImportBundle({ getWindow: () => getEditorWindow() });
+const { api: syncApi, readEngineInfo, health: syncHealth } = require("./syncEngine.cjs");
+const workspaceApi = registerWorkspaces({
+  app,
+  ipcMain,
+  // Lazy: aiAccess is created below; Home pushes roots into its settings via mcpSetHomeRoots.
+  getPinnedRoots: () => {
+    const s = aiAccess?.host?.settings || {};
+    return [...(s.homeRoots || []), ...(s.extraRoots || [])].filter(Boolean);
+  },
+  getSyncthingPaths: async () => {
+    try {
+      const info = readEngineInfo();
+      if (!info || !(await syncHealth(info.gui))) return [];
+      const folders = await syncApi("GET", "/rest/config/folders", undefined, info);
+      return (Array.isArray(folders) ? folders : []).map((f) => f?.path).filter(Boolean);
+    } catch {
+      return [];
+    }
+  },
+});
+registerSyncKit({ app, ipcMain, workspaceApi, safeStorage });
 // E2E runs delete into their own profile so test files never land in the real Recycle Bin.
 registerLinkRewrite();
 registerNotePrint();
@@ -651,6 +750,14 @@ const { createSnipStage } = require("./snipStage.cjs");
 const snipStage = createSnipStage({ userDataDir: app.getPath("userData") });
 snipStage.registerIpc(ipcMain);
 
+const agentSessions = require("./agentSessionHost.cjs");
+agentSessions.registerAgentSessionIpc(ipcMain, {
+  getVaultRoot: () => {
+    const s = aiAccess?.host?.settings || {};
+    return (s.homeRoots && s.homeRoots[0]) || (s.extraRoots && s.extraRoots[0]) || "";
+  },
+});
+
 const aiAccess = registerAiAccess({
   getMainWindow: () => getEditorWindow(),
   isRendererReady: () => isWindowReady(getEditorWindow()),
@@ -658,9 +765,13 @@ const aiAccess = registerAiAccess({
     if (!mainWindow) createWindow({ background: true });
   },
   snipStage,
+  getAgentTask: () => agentSessions.getActiveAgentTask(),
 });
 
-registerAgentHost({ getHost: () => aiAccess.host });
+registerAgentHost({
+  getHost: () => aiAccess.host,
+  onSession: (sessionId) => agentSessions.setCliSessionId(sessionId),
+});
 
 // S2 journal: history, changes feed, durable batch undo (vaults from Home pinned + AI Access folders).
 require("./journalHost.cjs").registerJournalIpc(ipcMain, {
@@ -690,6 +801,16 @@ ipcMain.handle("renderer-ready", (event) => {
     pendingOpenPath = null;
     pendingOpenOpts = {};
     win.webContents.send("open-pdf-path", filePath, opts);
+  }
+  if (pendingInviteUrl && win?.webContents) {
+    const invite = pendingInviteUrl;
+    pendingInviteUrl = "";
+    win.webContents.send("sync-kit-open-invite", invite);
+  }
+  if (pendingPackPath && win?.webContents) {
+    const pack = pendingPackPath;
+    pendingPackPath = "";
+    win.webContents.send("sync-kit-open-pack", pack);
   }
   return true;
 });
@@ -1023,6 +1144,15 @@ ipcMain.handle("save-pdf-file", async (_event, { defaultPath, buffer, filePath }
 });
 
 ipcMain.handle("register-as-default-pdf", async () => {
+  if (process.platform !== "win32") {
+    openWindowsDefaultAppsSettings();
+    return {
+      ok: false,
+      needsManual: true,
+      message:
+        "On Mac, choose Kula in Finder (Get Info → Open with) or System Settings → Desktop & Dock → Default web browser / File associations. The Windows registry helper does not run here.",
+    };
+  }
   // Prefer packaged Kula.exe (not electron.exe from npm start).
   const runningBareElectron =
     !app.isPackaged && /electron\.exe$/i.test(process.execPath || "");

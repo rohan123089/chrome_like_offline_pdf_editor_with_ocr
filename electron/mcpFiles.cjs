@@ -4,10 +4,10 @@
  * - Only paths inside the allowed folders (Home's pinned folders, the folders added in AI Access,
  *   and the Obsidian vaults around them), narrowed further by the connection's own folder limits,
  *   minus the folders skipped in Settings → AI Access (for every AI, or for one connection).
- * - Writes are .md / .markdown notes and .png attachments only. Before a note is changed, the
- *   old text is saved to the vault's `.versions/` (journal.cjs) and the change is logged in
- *   `.journal/` (so Undo can put it back); notes outside a vault fall back to the app's backup
- *   folder. Nothing is ever deleted, and undoing a newly created note moves it into the backups.
+ * - Writes are .md / .markdown notes and .png attachments only. Before a vault note is changed,
+ *   the old/new text is stored in `.journal/blobs/` and the change is logged in `.journal/`
+ *   (so Undo / Docs-style Restore can put it back). Notes outside a vault fall back to the app's
+ *   backup folder. Nothing is ever deleted; undoing a newly created note moves it aside.
  * - Write tools take dryRun (a diff and a pending batch id, nothing on disk) and applyPending.
  * - A note open in the app with unsaved edits is changed through the app (liveNote hooks), so the
  *   editor and the AI never overwrite each other.
@@ -19,7 +19,7 @@ const path = require("node:path");
 const { markSelfWrite } = require("./fileSave.cjs");
 const { findVaultRoot } = require("./studyFiles.cjs");
 const { resolveNoteLink } = require("./noteFiles.cjs");
-const { createJournal, newBatchId, unifiedDiff, sha1, putBlob } = require("./journal.cjs");
+const { createJournal, newBatchId, unifiedDiff, sha1, putBlob, getBlobBuffer } = require("./journal.cjs");
 const journalUndo = require("./journalUndo.cjs");
 const approvalTiers = require("./approvalTiers.cjs");
 const approvalInbox = require("./approvalInbox.cjs");
@@ -496,7 +496,7 @@ function titleOf(text, file) {
 function createMcpFiles(deps) {
   const now = deps.now || (() => Date.now());
   const journal = deps.journal || createJournal({ device: deps.device, now });
-  /** backup id → { target, version: .versions file|null, backup: string|null, batchId } for Undo. */
+  /** backup id → { target, version: legacy .versions file|null, backup: string|null, batchId } for in-session Undo. */
   const backups = new Map();
   /** batch id → backup ids of its notes (Undo on a batch id undoes them all). */
   const batches = new Map();
@@ -650,7 +650,7 @@ function createMcpFiles(deps) {
     markSelfWrite(abs);
   }
 
-  /** Vault the note lives in (where .versions and .journal go), or "" for a loose note. */
+  /** Vault the note lives in (where .journal goes), or "" for a loose note. */
   async function vaultOf(abs) {
     return (await findVaultRoot(abs).catch(() => null)) || "";
   }
@@ -692,45 +692,48 @@ function createMcpFiles(deps) {
   const planChanged = (plan) => plan.created || plan.next !== plan.base;
 
   /**
-   * Write one plan: save the old text to .versions, change the note, journal it.
-   * Returns { path, created, changed, backupId, batchId, version, mtimeMs, text }.
+   * Write one plan: snapshot before/after into .journal/blobs (vault) or mcp-backups (non-vault),
+   * change the note, journal it. Returns { path, created, changed, backupId, batchId, mtimeMs, text }.
    */
   async function commitPlan(plan, { batchId, actor, tool }) {
     const { abs, disk, live, next } = plan;
     const id = crypto.randomBytes(6).toString("hex");
     const vault = await vaultOf(abs);
     const before = disk ? (live ?? disk.raw) : null;
-    const version = disk && vault ? await journal.writeVersion(vault, abs, before, { batchId, actor }) : null;
-    // No vault (or the snapshot failed): fall back to the app's backup folder.
-    const backup = disk && !version ? await backupCopy(abs) : null;
-    backups.set(id, { target: abs, version: version?.file || null, backup, batchId, actor });
+    // Vault history = blobs + journal. Non-vault: copy into the app backup folder for Undo.
+    // Keep the before-bytes in memory so toast/session Undo works without a .versions file.
+    const backup = disk && !vault ? await backupCopy(abs) : null;
+    const beforeBuf = before == null ? null : Buffer.from(typeof before === "string" ? before : before);
     // What lands on disk (CRLF kept); a live note is saved by the app, so `next` is our best guess.
     const written = live == null && disk?.crlf ? next.replace(/\n/g, "\r\n") : next;
-    // J2: content-addressed before/after images so the batch can be undone after a restart.
     const baseHash = vault && before != null ? await putBlob(vault, before) : "";
     const newHash = vault ? await putBlob(vault, written) : "";
+    backups.set(id, { target: abs, version: null, backup, beforeBuf, baseHash, batchId, actor });
     if (live != null) {
       await deps.liveNote.set(abs, next);
     } else {
       await atomicWrite(abs, written);
     }
     const st = await fs.promises.stat(abs).catch(() => null);
+    const agentTask = typeof deps.getAgentTask === "function" ? deps.getAgentTask() || {} : {};
     await journal.append(vault, {
       batch_id: batchId,
       actor,
+      task_id: String(agentTask.task_id || ""),
+      rules_version: String(agentTask.rules_version || ""),
       kind: "note",
       tool: tool || plan.ops.join("+"),
       op: plan.ops.join("+"),
       path: relIn(vault, abs),
       created: !disk,
-      version: version?.rel || "",
+      version: "",
       before_sha1: before == null ? "" : sha1(before),
       after_sha1: sha1(next),
       base_hash: baseHash,
       new_hash: newHash,
       approval: { state: "auto" },
     });
-    return { path: abs, created: !disk, changed: true, backupId: id, batchId, version: version?.file || "", mtimeMs: st?.mtimeMs || 0, text: next };
+    return { path: abs, created: !disk, changed: true, backupId: id, batchId, version: "", mtimeMs: st?.mtimeMs || 0, text: next };
   }
 
   const unchangedResult = (plan) => ({ path: plan.abs, created: false, changed: false, backupId: "", mtimeMs: plan.disk?.mtimeMs || 0, text: plan.next });
@@ -872,9 +875,13 @@ function createMcpFiles(deps) {
     const vault = await vaultOf(entry.target);
     const log = (fields) => journal.append(vault, { batch_id: entry.batchId || "", undo_of: entry.batchId || "", actor: entry.actor || "", kind: "note", tool: "undo", op: "undo", path: relIn(vault, entry.target), ...fields });
     let data = null;
-    if (entry.version) data = await journal.readVersion(entry.version).then((v) => Buffer.from(v.body, "utf8")).catch(() => null);
+    if (entry.beforeBuf) data = Buffer.isBuffer(entry.beforeBuf) ? entry.beforeBuf : Buffer.from(String(entry.beforeBuf));
+    if (!data && entry.version) data = await journal.readVersion(entry.version).then((v) => Buffer.from(v.body, "utf8")).catch(() => null);
     if (!data && entry.backup) data = await fs.promises.readFile(entry.backup);
-    if (!data && (entry.version || entry.backup)) throw new McpFileError("The saved copy from before that change is missing, so it can't be undone.", "not_found");
+    if (!data && entry.baseHash && vault) data = await getBlobBuffer(vault, entry.baseHash).catch(() => null);
+    if (!data && (entry.version || entry.backup || entry.baseHash || entry.beforeBuf)) {
+      throw new McpFileError("The saved copy from before that change is missing, so it can't be undone.", "not_found");
+    }
     if (data) {
       const live = deps.liveNote ? await deps.liveNote.get(entry.target).catch(() => null) : null;
       if (live != null) await deps.liveNote.set(entry.target, data.toString("utf8").replace(/\r\n?/g, "\n"));
@@ -882,7 +889,8 @@ function createMcpFiles(deps) {
       await log({ restored: true, version: entry.version ? relIn(vault, entry.version) : "" });
       return { path: entry.target, restored: true };
     }
-    if (!entry.version && !entry.backup && (await exists(entry.target))) {
+    // Created note (no before-image): set aside, never delete.
+    if (await exists(entry.target)) {
       const aside = await backupCopy(entry.target);
       markSelfWrite(entry.target);
       await fs.promises.unlink(entry.target);

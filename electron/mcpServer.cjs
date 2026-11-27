@@ -106,6 +106,7 @@ function createMcpHost(opts) {
     backupDir: path.join(opts.userDataDir, "mcp-backups"),
     liveNote: opts.liveNote,
     getApprovalPolicy: () => settings.approvalPolicy,
+    getAgentTask: typeof opts.getAgentTask === "function" ? opts.getAgentTask : () => ({}),
   });
   /** sessionId → { transport, server, connectionId, clientName, lastAt } */
   const sessions = new Map();

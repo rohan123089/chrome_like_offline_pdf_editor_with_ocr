@@ -17,14 +17,15 @@ const INSTRUCTIONS = `You're connected to **Kula** (MCP server name: kula — no
 - **Bulk work (important):** For rewriting many notes (≈10+), do NOT call md_edit/md_write once per note. Use md_write_many (full bodies) or md_batch (up to 80 edits) with dryRun → md_apply. Pull PDF text once with pdf_read_text (page range), then rewrite notes from that. For huge mechanical transforms, list_scripts and tell the user a vault/repo script is faster — MCP does not run arbitrary shell.
 - Find notes: md_find_files, md_search, md_grep, list_tags, md_notes_by_tag, get_open_todos. Read: md_outline then md_read (optional heading or ^block slice; one path or many). Tags/frontmatter: md_get_frontmatter. Attachments: md_read_attachment. Daily: append_daily_note. Other files: file_read / json_get (not .md).
 - Small edits: md_replace_section, md_edit, md_append. Always pass expectMtime when you have it. dryRun: true → batchId; md_apply writes.
-- PDFs: pdf_read_text (ocr auto uses the shared OCR cache when a page's text layer is thin; ocr force prefers cache text; ocr off is the text layer only), pdf_search (one file, same ocr modes), search_pdfs (folder search, OCR cache included by default), pdf_render_page, pdf_coverage (pages with no highlight/note link), pdf_highlight (optional meaning: know|skip|tension|confusable).
-- Vault: vault_check (broken links + orphans), md_links / md_backlinks / md_broken_links. vault_broken_links = how many broken links, grouped by name, where they are, with suggested targets; vault_fix_broken_links { name, linkTo } fixes every link using that name at once (dryRun first). History: journal_list / changes_since. Evidence: find_evidence (ranked paragraph blocks from the S5 vault index — no composed answer).
-- Undo and rules: journal_history(path) lists a note's changes; journal_undo(batchId) reverts a batch; rules_list / rules_propose (proposals wait for the user in approvals_list).
+- PDFs: pdf_read_text (ocr auto uses the shared OCR cache when a page's text layer is thin; ocr force prefers cache text; ocr off is the text layer only; format markdown|plain|blocks — use blocks when you need heading/bold/underline/color), pdf_search (one file, same ocr modes), search_pdfs (folder search, OCR cache included by default), pdf_render_page, pdf_coverage (pages with no highlight/note link), pdf_highlight (optional meaning: know|skip|tension|confusable).
+- Vault: vault_check (broken links + orphans), md_links / md_backlinks / md_broken_links. vault_broken_links = how many broken links, grouped by name, where they are, with suggested targets; vault_fix_broken_links { name, linkTo } fixes every link using that name at once (dryRun first). Evidence: find_evidence (ranked paragraph blocks from the S5 vault index — no composed answer).
+- **Note history (already kept):** every vault note write is snapshotted into \`.journal\` + blobs. Use journal_history(path) for the timeline (metadata + batch_id), journal_version to read a past version's full text, journal_undo(batchId) to revert a batch, journal_list / changes_since for recent activity. Do NOT create side backup notes, copy files, or a parallel backup folder — history is already there.
+- Undo and rules: journal_undo; rules_list / rules_propose (proposals wait for the user in approvals_list).
 - Approvals: most writes apply at once (undoable). Writes into Rules/ (and, if the user chose it, edits to existing notes) return pendingApproval: true with an inboxId: nothing was written; the user decides in Kula.
 - Snips: user Copy image stages a PNG — snip_list / snip_get / snip_to_clipboard.
 - Figures: pdf_list_images then pdf_image_to_note (mode extract = PNG only).
 - Paths: full or relative to list_folders. Coordinates: points from page top-left. Errors: [not_found], [not_allowed], [stale], [ambiguous], [no_match], [too_large].
-- Every write is undoable (.versions + .journal). Prefer small patches; use write_many only when the whole note should change.`;
+- Prefer small patches; use write_many only when the whole note should change.`;
 
 function text(value) {
   return { content: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value, null, 2) }] };
@@ -285,7 +286,7 @@ function registerTools(server, ctx) {
     {
       title: "Read PDF text",
       description:
-        'The text of a PDF\'s pages, with each page\'s size in points. Pass `pages` (e.g. "30-65" or "1-3, 7") to read just part of a long deck; don\'t read the whole PDF to get a few pages. Long results come back in parts: call again from `nextPage`. `ocr` defaults to auto: a page with almost no text layer is filled from the shared OCR cache, and a miss is sent to the background hub. force prefers cache text; off is the text layer only.',
+        'The text of a PDF\'s pages, with each page\'s size in points. Pass `pages` (e.g. "30-65" or "1-3, 7") to read just part of a long deck; don\'t read the whole PDF to get a few pages. Long results come back in parts: call again from `nextPage`. `ocr` defaults to auto: a page with almost no text layer is filled from the shared OCR cache, and a miss is sent to the background hub. force prefers cache text; off is the text layer only. `format` defaults to markdown (`#` headings, `**bold**`, `<u>underline</u>`, and `<span color="#rrggbb">` when ink colour is known). Use `format: "blocks"` when you need structured heading/bold/underline/color fields; `plain` strips marks.',
       permission: "read",
       readOnly: true,
       input: {
@@ -293,12 +294,19 @@ function registerTools(server, ctx) {
         pages: z.string().optional().describe('Page range like "30-65" or "1-3, 7". Use this instead of reading the whole PDF. Leave out for all pages.'),
         maxChars: z.number().int().min(1000).max(200000).optional(),
         ocr: z.enum(["auto", "force", "off"]).optional().describe('auto (default): cache text when the text layer is thin. force: prefer cache text. off: text layer only.'),
+        format: z.enum(["markdown", "plain", "blocks"]).optional().describe('markdown (default) keeps heading/bold/underline/color marks in text. blocks returns structured {type,text,bold?,underline?,color?} per paragraph and samples coloured ink from OCR word boxes. plain strips marks.'),
       },
     },
-    async ({ path: p, pages, maxChars, ocr }, c) => {
+    async ({ path: p, pages, maxChars, ocr, format }, c) => {
       const abs = await pdfTarget(c, p);
-      const res = await rendererCall("pdf.text", { path: abs, pages: pages || "", maxChars, ocr: ocr || "auto" });
-      return { result: text(res), summary: `read ${res.name}${pages ? ` p. ${pages}` : ""}` };
+      const res = await rendererCall("pdf.text", {
+        path: abs,
+        pages: pages || "",
+        maxChars,
+        ocr: ocr || "auto",
+        format: format || "markdown",
+      });
+      return { result: text(res), summary: `read ${res.name}${pages ? ` p. ${pages}` : ""}${format === "blocks" ? " (blocks)" : ""}` };
     },
   );
 
@@ -870,7 +878,7 @@ function registerTools(server, ctx) {
     },
   );
 
-  /** Who made a change, for .versions and the journal: the connection's name and id. */
+  /** Who made a change, for the journal: the connection's name and id. */
   const actorOf = (c) => c.engine || (c.id ? `${c.name || "agent"} (${c.id})` : c.name || "agent");
 
   const dryRunArg = z.boolean().optional().describe("true: change nothing, return a diff and a pending batchId; apply it with md_apply.");
@@ -940,7 +948,7 @@ function registerTools(server, ctx) {
     "md_write",
     {
       title: "Write a note",
-      description: "Create a note, or replace a note's whole text. The old version is backed up first. Prefer md_replace_section, md_edit or md_append for changes to existing notes. Returns the full path and new mtimeMs.",
+      description: "Create a note, or replace a note's whole text. The previous text is snapshotted into the note's journal history (use journal_history / journal_version — do not create a side backup file). Prefer md_replace_section, md_edit or md_append for changes to existing notes. Returns the full path and new mtimeMs.",
       permission: "write",
       input: { path: noteArg("the note (ending in .md)"), content: z.string(), expectMtime: versionArg, dryRun: dryRunArg },
     },
@@ -1212,7 +1220,7 @@ function registerTools(server, ctx) {
     {
       title: "A note's change history",
       description:
-        "Every recorded change to one note, oldest first: when, which device, who made it (actor), the tool, the batch_id to pass to journal_undo, and undo links. Capped at the newest 200 entries.",
+        "Every recorded change to one note, oldest first: when, who, tool, batch_id (for journal_undo / journal_version), and new_hash. Metadata only — call journal_version with a batch_id to read that version's full text. Capped at the newest 200 entries.",
       permission: "read",
       readOnly: true,
       input: { path: noteArg() },
@@ -1233,12 +1241,46 @@ function registerTools(server, ctx) {
         tool: e.tool,
         path: e.path,
         batch_id: e.batch_id,
+        new_hash: e.new_hash || undefined,
+        base_hash: e.base_hash || undefined,
         reason: e.reason || e.summary || undefined,
         undo_of: e.undo_of || undefined,
       });
       return {
-        result: text({ path: rel, total: entries.length, truncated: entries.length > kept.length, entries: kept.map(trim) }),
+        result: text({ path: rel, total: entries.length, truncated: entries.length > kept.length, entries: kept.map(trim), next: "Use journal_version with batchId (and optional which) to read a past version's text." }),
         summary: `history of ${path.basename(abs)}`,
+      };
+    },
+  );
+
+  tool(
+    "journal_version",
+    {
+      title: "Read a past note version",
+      description:
+        "Full text of a historical snapshot for a vault note (Docs-style). Pass path plus batchId from journal_history (which: 'after' = note as it was after that write, default; 'before' = prior text). Or pass hash (new_hash / base_hash). Do not invent backup files — use this.",
+      permission: "read",
+      readOnly: true,
+      input: {
+        path: noteArg(),
+        batchId: z.string().optional().describe("batch_id from journal_history."),
+        hash: z.string().optional().describe("Blob sha256 (new_hash or base_hash) from journal_history."),
+        which: z.enum(["after", "before"]).optional().describe("Which side of the batch when using batchId. Default after."),
+      },
+    },
+    async ({ path: p, batchId, hash, which }, c) => {
+      const abs = await ctx.files.allowed(p, c, { exts: NOTE_EXT });
+      const vault = await vaultFor(c, abs);
+      if (!vault) throw noVaultError();
+      const rel = relInVault(vault, abs);
+      const { versionText } = require("./journalUndo.cjs");
+      const snap = await versionText(vault, { hash: hash || "", batchId: batchId || "", path: rel, which: which || "after" });
+      if (snap.text == null) throw new ToolError(snap.error === "not_found" ? "That version wasn't found in the journal history." : snap.error || "Could not load that version.", snap.error === "not_found" ? "not_found" : "invalid");
+      const max = 200_000;
+      const body = snap.text.length > max ? `${snap.text.slice(0, max)}\n… (truncated)` : snap.text;
+      return {
+        result: text({ path: rel, batchId: snap.batchId, hash: snap.hash, which: snap.which, chars: snap.text.length, truncated: snap.text.length > max, text: body }),
+        summary: `version of ${path.basename(abs)}`,
       };
     },
   );

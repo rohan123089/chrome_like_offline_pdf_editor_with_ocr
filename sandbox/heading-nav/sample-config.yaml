@@ -1,0 +1,6 @@
+# YAML open sandbox
+title: sample-config
+focus: true
+items:
+  - alpha
+  - beta

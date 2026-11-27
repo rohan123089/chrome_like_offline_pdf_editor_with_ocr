@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer, webUtils, webFrame } = require("electron");
 
 contextBridge.exposeInMainWorld("electronAPI", {
+  platform: process.platform,
   writePdfAtomic(payload) {
     return ipcRenderer.invoke("write-pdf-atomic", payload);
   },
@@ -223,6 +224,90 @@ contextBridge.exposeInMainWorld("electronAPI", {
   bundleImport(source) {
     return ipcRenderer.invoke("bundle-import", { source });
   },
+  /** Local share workspaces (W1): list / create / add copies / keep fileIds on move. */
+  workspaceList() {
+    return ipcRenderer.invoke("workspace-list");
+  },
+  workspaceCreate(payload) {
+    return ipcRenderer.invoke("workspace-create", payload || {});
+  },
+  workspaceAddFile(payload) {
+    return ipcRenderer.invoke("workspace-add-file", payload || {});
+  },
+  workspaceAddWithLinks(payload) {
+    return ipcRenderer.invoke("workspace-add-with-links", payload || {});
+  },
+  workspaceApplyMoves(payload) {
+    return ipcRenderer.invoke("workspace-apply-moves", payload || {});
+  },
+  workspaceRemovePaths(payload) {
+    return ipcRenderer.invoke("workspace-remove-paths", payload || {});
+  },
+  workspaceAdoptFiles(payload) {
+    return ipcRenderer.invoke("workspace-adopt-files", payload || {});
+  },
+  workspaceMeta(payload) {
+    return ipcRenderer.invoke("workspace-meta", payload || {});
+  },
+  workspaceDefaultParent() {
+    return ipcRenderer.invoke("workspace-default-parent");
+  },
+  /** Sync Kit W2: share workspace → invite; join invite → local workspace download. */
+  syncKitShare(payload) {
+    return ipcRenderer.invoke("sync-kit-share", payload || {});
+  },
+  syncKitJoin(payload) {
+    return ipcRenderer.invoke("sync-kit-join", payload || {});
+  },
+  syncKitDecode(payload) {
+    return ipcRenderer.invoke("sync-kit-decode", payload || {});
+  },
+  syncKitSettingsGet() {
+    return ipcRenderer.invoke("sync-kit-settings-get");
+  },
+  syncKitSettingsSet(patch) {
+    return ipcRenderer.invoke("sync-kit-settings-set", patch || {});
+  },
+  syncKitRelayEnsure() {
+    return ipcRenderer.invoke("sync-kit-relay-ensure");
+  },
+  syncKitCollabSession(payload) {
+    return ipcRenderer.invoke("sync-kit-collab-session", payload || {});
+  },
+  syncKitYdocSave(payload) {
+    return ipcRenderer.invoke("sync-kit-ydoc-save", payload || {});
+  },
+  syncKitExportPack(payload) {
+    return ipcRenderer.invoke("sync-kit-export-pack", payload || {});
+  },
+  syncKitImportPack(payload) {
+    return ipcRenderer.invoke("sync-kit-import-pack", payload || {});
+  },
+  syncKitRelayProbe() {
+    return ipcRenderer.invoke("sync-kit-relay-probe");
+  },
+  syncKitCanDeployCloudflare() {
+    return ipcRenderer.invoke("sync-kit-can-deploy-cloudflare");
+  },
+  syncKitDeployCloudflare(payload) {
+    return ipcRenderer.invoke("sync-kit-deploy-cloudflare", payload || {});
+  },
+  onSyncKitDeployProgress(callback) {
+    const handler = (_e, line) => callback?.(line);
+    ipcRenderer.on("sync-kit-deploy-progress", handler);
+    return () => ipcRenderer.removeListener("sync-kit-deploy-progress", handler);
+  },
+  onSyncKitOpenInvite(callback) {
+    const handler = (_e, invite) => callback?.(invite);
+    ipcRenderer.on("sync-kit-open-invite", handler);
+    return () => ipcRenderer.removeListener("sync-kit-open-invite", handler);
+  },
+  onSyncKitOpenPack(callback) {
+    const handler = (_e, packPath) => callback?.(packPath);
+    ipcRenderer.on("sync-kit-open-pack", handler);
+    return () => ipcRenderer.removeListener("sync-kit-open-pack", handler);
+  },
+
   registerAsDefaultPdf() {
     return ipcRenderer.invoke("register-as-default-pdf");
   },
@@ -678,6 +763,22 @@ contextBridge.exposeInMainWorld("electronAPI", {
   /** Apply a dryRun pending batch from the Agent tab Confirm button. */
   agentApplyBatch(payload) {
     return ipcRenderer.invoke("agent-apply-batch", payload || {});
+  },
+  /** Ensure / refresh the on-disk Agent session pack (task_id, open file, transcript file). */
+  agentSessionEnsure(payload) {
+    return ipcRenderer.invoke("agent-session-ensure", payload || {});
+  },
+  agentSessionAppend(payload) {
+    return ipcRenderer.invoke("agent-session-append", payload || {});
+  },
+  agentSessionSearch(payload) {
+    return ipcRenderer.invoke("agent-session-search", payload || {});
+  },
+  agentSessionClear() {
+    return ipcRenderer.invoke("agent-session-clear");
+  },
+  agentSessionStatus() {
+    return ipcRenderer.invoke("agent-session-status");
   },
 });
 

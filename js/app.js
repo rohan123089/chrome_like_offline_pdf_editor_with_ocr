@@ -203,6 +203,7 @@ import { BINDER_NAV_PALETTE_COMMANDS } from "./core/binderNavCommands.js";
 import { parseBinderFrontmatter, stepBinderChapter } from "./core/binderNav.js";
 import { splitHeadingNote } from "./core/splitHeadingNote.js";
 import { pathKey as notePathKey, resolveLinkListItems, stepLinkList } from "./core/linkListNav.js";
+import { blankNoteText } from "./home/newNote.js";
 import { collapseSegments, pathSegments, parentRel as homeParentRel, parseMarkdownMeta } from "./home/homeModel.js";
 import { listHeadings as listNoteHeadings } from "./core/headingNav.js";
 import { pathId as docNavPathId } from "./core/docChromeNavBrowse.js";
@@ -494,6 +495,7 @@ const noteSurfaces = createNoteSurfaces({
   listNoteNames: () => homeBrowser?.listNoteNames?.() || [],
   listTags: () => homeBrowser?.listTags?.() || [],
   listTypes: () => homeBrowser?.listNoteTypes?.() || [],
+  onCreateWikilinkNote: (info) => createWikilinkSiblingNote(info).catch((error) => handleError(error, "Couldn't create the note.")),
   onSplitHeading: (info) => splitHeadingToSiblingNote(info).catch((error) => handleError(error, "Couldn't split the heading.")),
   onDocTitle: ({ path }) => updateNoteDocCrumb(path || ""),
 });
@@ -1709,6 +1711,104 @@ function selectAnnotation(id, { focus = false } = {}) {
   scheduleRenderAnnotations();
 }
 
+/** Sync Kit live PDF ink (workspace PDFs only). */
+let annotCollab = null;
+let annotCollabApplying = false;
+
+async function dropAnnotCollab() {
+  const s = annotCollab;
+  annotCollab = null;
+  if (s) {
+    try {
+      await s.destroy();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+async function ensureAnnotCollab(sourcePath) {
+  await dropAnnotCollab();
+  const api = window.electronAPI;
+  if (!sourcePath || !api?.syncKitCollabSession) return null;
+  let sessionInfo = null;
+  try {
+    sessionInfo = await api.syncKitCollabSession({ filePath: sourcePath, kind: "pdf" });
+  } catch {
+    return null;
+  }
+  if (!sessionInfo?.keyB64) return null;
+  const { createAnnotSession } = await import("./syncKit/annotSession.js");
+  const relayYdocFetch = async (method, box) => {
+    const base = String(sessionInfo.relayHttpUrl || "").replace(/\/+$/, "");
+    if (!base) return null;
+    const url = `${base}/v1/workspaces/${encodeURIComponent(sessionInfo.remoteWorkspaceId)}/ydocs/${encodeURIComponent(sessionInfo.fileId)}`;
+    const headers = { ...(sessionInfo.relayToken ? { authorization: `Bearer ${sessionInfo.relayToken}` } : {}) };
+    if (method !== "GET") headers["content-type"] = "application/json";
+    const res = await fetch(url, {
+      method,
+      headers,
+      body: method === "GET" ? undefined : JSON.stringify(box),
+    });
+    if (method === "GET" && res.status === 404) return null;
+    if (!res.ok) throw new Error(`Relay ydoc ${res.status}`);
+    if (method === "GET") return res.json();
+    return true;
+  };
+  const session = await createAnnotSession({
+    session: sessionInfo,
+    seedAnnotations: state.annotations,
+    pageCount: state.pdfDoc?.numPages || 0,
+    onStatus: (st) => {
+      if (st === "live") status("Live ink sync");
+      else if (st === "catching-up") status("Syncing annotations…");
+      else if (st === "offline") status("Ink sync offline — edits stay local until reconnect");
+    },
+    onRemoteAnnotations: (annotations) => {
+      if (annotCollabApplying) return;
+      annotCollabApplying = true;
+      try {
+        state.annotations = (annotations || []).map(cleanAnnotation).filter(Boolean);
+        sanitizeAllAnnotations();
+        scheduleRenderAnnotations();
+        markDirty();
+      } finally {
+        annotCollabApplying = false;
+      }
+    },
+    persist: (updateB64) =>
+      api.syncKitYdocSave?.({
+        workspaceId: sessionInfo.workspaceId,
+        fileId: sessionInfo.fileId,
+        updateB64,
+      }),
+    getRelayYdoc: () => relayYdocFetch("GET"),
+    putRelayYdoc: (box) => relayYdocFetch("PUT", box),
+  });
+  annotCollab = session;
+  const merged = session.listAnnotations();
+  if (merged.length) {
+    annotCollabApplying = true;
+    try {
+      state.annotations = merged.map(cleanAnnotation).filter(Boolean);
+      sanitizeAllAnnotations();
+      scheduleRenderAnnotations();
+    } finally {
+      annotCollabApplying = false;
+    }
+  }
+  return session;
+}
+
+function syncAnnotCollabLocal() {
+  if (!annotCollab || annotCollabApplying) return;
+  try {
+    annotCollab.replaceAllAnnotations(state.annotations);
+  } catch {
+    /* ignore */
+  }
+}
+
 function executeCommand(command) {
   pushHistory();
   if (command.type === "add") {
@@ -1727,6 +1827,7 @@ function executeCommand(command) {
   }
   sanitizeAllAnnotations();
   scheduleRenderAnnotations();
+  syncAnnotCollabLocal();
 }
 
 const textStyleDefaults = { bold: false, italic: false, align: "left" };
@@ -2085,6 +2186,22 @@ function undoState() {
     if (boardUndo()) status("Board undo.");
     return true;
   }
+  // Shared PDFs: Yjs undo only reverts this client's ops (does not wipe peers).
+  if (annotCollab) {
+    annotCollabApplying = true;
+    try {
+      annotCollab.undo();
+      state.annotations = annotCollab.listAnnotations().map(cleanAnnotation).filter(Boolean);
+      state.selectedId = null;
+      pruneEmptyTextAnnotations();
+      scheduleRenderAnnotations();
+      markDirty();
+      schedulePersistSession();
+    } finally {
+      annotCollabApplying = false;
+    }
+    return true;
+  }
   if (!state.history.length) return false;
   textBurst = { id: null, at: 0 };
   styleBurst = { key: "", at: 0 };
@@ -2103,6 +2220,21 @@ function redoState() {
   cancelActiveInkGesture();
   if (isBoardMode()) {
     if (boardRedo()) status("Board redo.");
+    return true;
+  }
+  if (annotCollab) {
+    annotCollabApplying = true;
+    try {
+      annotCollab.redo();
+      state.annotations = annotCollab.listAnnotations().map(cleanAnnotation).filter(Boolean);
+      state.selectedId = null;
+      pruneEmptyTextAnnotations();
+      scheduleRenderAnnotations();
+      markDirty();
+      schedulePersistSession();
+    } finally {
+      annotCollabApplying = false;
+    }
     return true;
   }
   if (!state.redoStack.length) return false;
@@ -2160,6 +2292,7 @@ async function resetForNewPdf() {
   journalTimer = 0;
   docSave.reset("idle");
   hideDocBanner();
+  await dropAnnotCollab();
   await teardown;
 }
 
@@ -6849,6 +6982,28 @@ async function navigateBinderChapter(direction) {
   syncDocFolderNav();
 }
 
+async function createWikilinkSiblingNote({ view, name } = {}) {
+  const stem = String(name || "").trim();
+  if (!stem) return;
+  if (!view?.path || !view.canWrite) {
+    status("Open a writable note first.");
+    return;
+  }
+  const hit = matchSourcePath(view.path);
+  if (!hit?.root || !homeBrowser?.saveSiblingNote) {
+    status("That note isn't in a pinned Home folder.");
+    return;
+  }
+  const made = await homeBrowser.saveSiblingNote(hit.root.id, hit.rel, stem, blankNoteText());
+  if (!made) {
+    status("Couldn't create the note.");
+    return;
+  }
+  noteSurfaces.invalidateWikilinkNames?.();
+  status(`Created “${made.name.replace(/\.md$/i, "")}”.`);
+  docChromeNav?.refresh();
+}
+
 async function splitHeadingToSiblingNote({ view, headingOffset } = {}) {
   if (!view?.path || !view.canWrite) {
     status("Open a writable note first.");
@@ -9598,6 +9753,7 @@ async function openPdfFromArrayBuffer(
   openTimer.lap("persistSession");
   openTimer.end();
   if (stale()) return;
+  if (sourcePath) void ensureAnnotCollab(sourcePath);
   return true;
 }
 
@@ -11163,11 +11319,29 @@ $("libraryBtn")?.addEventListener("click", () => {
   back.title = "Back";
   back.setAttribute("aria-label", "Back");
   back.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>Back';
+  async function exitHtmlApp() {
+    const view = noteSurfaces.view?.("doc");
+    if (view?.canGoBack) {
+      await view.back();
+      noteSurfaces.syncHtmlAppOpen?.();
+      return;
+    }
+    await noteSurfaces.closeDoc({ dismiss: true });
+  }
   back.addEventListener("click", () => {
-    const history = $("noteDocBackBtn");
-    if (history && !history.disabled) history.click();
-    else $("libraryBtn")?.click();
+    void exitHtmlApp();
   });
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.repeat) return;
+      if (!document.body.classList.contains("html-app-open")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void exitHtmlApp();
+    },
+    true,
+  );
   bar.append(back);
   document.body.append(bar);
 }
@@ -12031,6 +12205,14 @@ const aiPanel = createAiPanel({
   getScopeContent: getAiScopeContent,
   getLiveSelection: () => normalizeAiCorpus(window.getSelection()?.toString() || ""),
   getDocumentKey: () => state.pdfFingerprint || state.pdfName || "",
+  getAgentContext: () => {
+    const note = activeNote();
+    const noteView = note ? noteSurfaces.view(note) : null;
+    const openPath = noteView?.path || state.pdfSourcePath || "";
+    const page = state.pdfDoc ? Number(getVisiblePage()) || 1 : null;
+    const selection = normalizeAiCorpus(window.getSelection()?.toString() || "");
+    return { openPath, page, selection };
+  },
   openExternal: (url) => Promise.resolve(openExternalUrl(url)).catch(() => status("Couldn't open that link.")),
   questionContext: (text) => studyPanel?.questionContext?.(text),
   // Questions written in AI land in this lecture's Study deck straight away.

@@ -36,6 +36,8 @@
 .kula-journal .kj-path{font:inherit;font-size:12px;background:none;border:0;padding:0;color:var(--accent);cursor:pointer;text-decoration:underline;text-underline-offset:2px;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .kula-journal .kj-meta,.kula-journal .kj-more{color:var(--muted);font-size:12px;margin:var(--s-1) 0 0}
 .kula-journal .kj-diff,.kula-journal .kj-pane{font-family:var(--font-mono);font-size:12px;white-space:pre-wrap;word-break:break-word;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-md);padding:var(--s-2);margin:var(--s-2) 0 0;max-height:260px;overflow:auto}
+.kula-journal .kj-snap{display:flex;flex-direction:column;gap:var(--s-2);margin-top:var(--s-2)}
+.kula-journal .kj-snaptext{max-height:360px}
 .kula-journal .kj-conflict{display:flex;flex-direction:column;gap:var(--s-3)}
 .kula-journal .kj-cpath{font-weight:700;word-break:break-all}
 .kula-journal .kj-panes{display:grid;grid-template-columns:1fr 1fr;gap:var(--s-2)}

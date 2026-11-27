@@ -1,4 +1,4 @@
-import { structureFromRecognition } from "./core/ocrWords.js";
+import { structureFromRecognition, colorizeOcrBlocks } from "./core/ocrWords.js";
 
 export function tesseractEngineName() {
   const v = String(typeof window !== "undefined" ? window.Tesseract?.version || "" : "");
@@ -35,7 +35,17 @@ function tesseractLocalOptions() {
 
 function shaped(data, canvas, rotate) {
   const s = structureFromRecognition(data, canvas?.width || 0, canvas?.height || 0, rotate);
-  return { text: s.text, words: s.words, blocks: s.blocks, engine: tesseractEngineName() };
+  let blocks = s.blocks;
+  if (canvas && Array.isArray(blocks) && blocks.length && Array.isArray(s.words) && s.words.length) {
+    try {
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      blocks = colorizeOcrBlocks(blocks, s.words, imageData, rotate);
+    } catch {
+      /* colour is optional */
+    }
+  }
+  return { text: s.text, words: s.words, blocks, engine: tesseractEngineName() };
 }
 
 async function recognizeData(worker, canvas) {

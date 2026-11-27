@@ -70,6 +70,10 @@ function initWindowDrag() {
 
 function syncWindowControls(toolbar) {
   const api = window.electronAPI;
+  // macOS hiddenInset: pad the toolbar for traffic lights (no WCO API).
+  if (api?.platform === "darwin" || /Mac/i.test(navigator.platform || "")) {
+    document.body.classList.add("macInset");
+  }
   if (!api?.setTitleBarColors) return;
   if (navigator.windowControlsOverlay?.visible) document.body.classList.add("wco");
   let lastKey = "";

@@ -144,6 +144,7 @@ function registerAiAccess(deps) {
       liveNote,
       notify,
       snipStage: deps.snipStage || null,
+      getAgentTask: typeof deps.getAgentTask === "function" ? deps.getAgentTask : () => ({}),
       encrypt: (s) => safeStorage.encryptString(s),
       decrypt: (b) => safeStorage.decryptString(b),
       canEncrypt: () => {

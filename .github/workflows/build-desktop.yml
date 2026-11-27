@@ -1,6 +1,5 @@
-# Builds the Windows installer for the desktop (Electron) app and puts it on the fixed
-# "Desktop app (Windows)" release, for installing on other Windows machines.
-# The PC this is developed on keeps using `npm run build:app` (dist/win-unpacked) instead.
+# Builds the Windows installer and an unsigned Mac arm64 zip for the desktop (Electron) app.
+# Dev PC keeps using `npm run build:app` (dist/win-unpacked). Mac classmates use desktop-mac-latest.
 
 name: Build desktop app
 
@@ -21,6 +20,7 @@ on:
       - "electron/**"
       - "build/**"
       - "scripts/fetch-syncthing.cjs"
+      - "relay/cloudflare/**"
       - ".github/workflows/build-desktop.yml"
   workflow_dispatch:
 
@@ -88,9 +88,70 @@ jobs:
           It can be set as the default app for PDFs. On the PC where this project is developed, keep using the local build instead of installing this, or you'd end up with two copies competing for PDF files.
 
           For the Android tablet app, see the **Tablet app (Android)** release.
+          For Mac, see the **Desktop app (Mac)** release (`desktop-mac-latest`).
           EOF
           if ! gh release view desktop-latest > /dev/null 2>&1; then
             gh release create desktop-latest --title "Desktop app (Windows)" --target "$GITHUB_SHA" --notes-file notes.md --latest=false
           fi
           gh release upload desktop-latest "$EXE_NAME" --clobber
           gh release edit desktop-latest --title "Desktop app (Windows)" --notes-file notes.md
+
+  build-mac:
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ZIP_NAME: Kula-mac-arm64.zip
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      # Do not fetch Syncthing/whisper — Windows-only vendor binaries stay out of the Mac zip.
+
+      - name: Build Mac zip
+        run: |
+          npx electron-builder --mac zip --publish never \
+            "-c.extraMetadata.version=1.0.${{ github.run_number }}"
+          ZIP=$(ls dist/*.zip 2>/dev/null | head -n1 || true)
+          if [ -z "$ZIP" ]; then
+            echo "::error::No Mac zip under dist/"
+            ls -la dist || true
+            exit 1
+          fi
+          cp "$ZIP" "$ZIP_NAME"
+          ls -la "$ZIP_NAME"
+
+      - name: Publish Mac release
+        run: |
+          VERSION="1.0.${{ github.run_number }}"
+          BUILT=$(date -u +"%Y-%m-%d %H:%M UTC")
+          COMMIT=$(git rev-parse --short HEAD)
+          cat > notes-mac.md <<EOF
+          ## Desktop app (Mac, unsigned arm64)
+
+          Version $VERSION, built $BUILT from commit $COMMIT.
+
+          ### Install
+          1. Download **$ZIP_NAME**, unzip, drag **Kula.app** to Applications (or run in place).
+          2. First launch: right-click → **Open** (Gatekeeper; the build is not notarized).
+          3. Join a Sync Kit invite via \`kula://…\` link or Home → Join workspace invite….
+
+          Device sync (Syncthing), whisper speech-to-text, and the shared OCR hub stay Windows-only.
+          Set a cloud relay URL in Settings → Sync Kit (or leave empty for LAN).
+          EOF
+          if ! gh release view desktop-mac-latest > /dev/null 2>&1; then
+            gh release create desktop-mac-latest --title "Desktop app (Mac)" --target "$GITHUB_SHA" --notes-file notes-mac.md --latest=false
+          fi
+          gh release upload desktop-mac-latest "$ZIP_NAME" --clobber
+          gh release edit desktop-mac-latest --title "Desktop app (Mac)" --notes-file notes-mac.md

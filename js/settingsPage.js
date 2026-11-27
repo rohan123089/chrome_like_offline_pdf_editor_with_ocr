@@ -124,6 +124,134 @@ export function createSettingsPage(deps) {
     badge.classList.toggle("isZero", Boolean(c && !c.broken));
   }
 
+  function syncKitRelayRows() {
+    const urlInput = h("input", {
+      type: "url",
+      class: "stInput",
+      placeholder: "https://… (Cloudflare, Fly, home server, …)",
+      style: "min-width:16rem;max-width:24rem",
+    });
+    const tokenInput = h("input", {
+      type: "password",
+      class: "stInput",
+      placeholder: "Relay bearer token (optional)",
+      style: "min-width:10rem;max-width:14rem",
+    });
+    const cfTokenInput = h("input", {
+      type: "password",
+      class: "stInput",
+      placeholder: "Cloudflare API token",
+      style: "min-width:16rem;max-width:24rem",
+    });
+    const progress = h("div", { class: "stSub", text: "" });
+    const hint = h("div", { class: "stSub", text: "Loading…" });
+    let unsubProgress = null;
+
+    void api.syncKitSettingsGet().then((s) => {
+      if (!layer) return;
+      urlInput.value = s?.relayUrl || "";
+      tokenInput.value = s?.relayToken || "";
+      const where = s?.relayUrl
+        ? `Using cloud: ${s.relayUrl}`
+        : s?.defaultRelayUrl
+          ? `Bundled default: ${s.defaultRelayUrl}`
+          : "Using LAN on this PC until you set up a cloud relay.";
+      hint.textContent = `${where} Classmates off your Wi‑Fi need a cloud URL.`;
+    });
+
+    const save = async () => {
+      try {
+        await api.syncKitSettingsSet({
+          relayUrl: urlInput.value.trim(),
+          relayToken: tokenInput.value.trim(),
+        });
+        deps.status("Sync Kit relay saved. New shares use this URL.");
+        hint.textContent = urlInput.value.trim()
+          ? `Using cloud: ${urlInput.value.trim()}`
+          : "Using LAN on this PC until you set up a cloud relay.";
+      } catch (err) {
+        deps.status(String(err?.message || err));
+      }
+    };
+
+    const deployCf = async () => {
+      const apiToken = cfTokenInput.value.trim();
+      if (!apiToken) {
+        deps.status("Paste a Cloudflare API token (Workers Edit) first.");
+        return;
+      }
+      const can = await api.syncKitCanDeployCloudflare?.();
+      if (!can) {
+        deps.status("Cloudflare relay files aren't in this install.");
+        return;
+      }
+      progress.textContent = "Starting deploy…";
+      unsubProgress?.();
+      unsubProgress = api.onSyncKitDeployProgress?.((line) => {
+        progress.textContent = String(line || "").slice(0, 160);
+      });
+      try {
+        const res = await api.syncKitDeployCloudflare({ apiToken });
+        urlInput.value = res.relayUrl || "";
+        tokenInput.value = res.relayToken || "";
+        hint.textContent = `Using cloud: ${res.relayUrl}`;
+        progress.textContent = "Deployed. New Share… invites use this relay.";
+        deps.status(`Cloudflare relay live at ${res.relayUrl}`);
+      } catch (err) {
+        progress.textContent = "";
+        deps.status(String(err?.message || err));
+      } finally {
+        unsubProgress?.();
+        unsubProgress = null;
+      }
+    };
+
+    return [
+      h(
+        "div",
+        { class: "stRow", style: "flex-wrap:wrap;align-items:flex-start" },
+        h(
+          "div",
+          { class: "stText" },
+          h("div", { class: "stTitle", text: "Set up Cloudflare (recommended)" }),
+          h(
+            "div",
+            { class: "stSub", text: "Free Cloudflare account → My Profile → API Tokens → Create Token → template “Edit Cloudflare Workers”. Paste the token; Kula deploys the relay and saves the URL." },
+          ),
+          progress,
+        ),
+        h(
+          "div",
+          { class: "stControls", style: "flex-wrap:wrap;gap:0.4rem" },
+          cfTokenInput,
+          button("Deploy cloud relay", () => void deployCf(), true),
+        ),
+      ),
+      h(
+        "div",
+        { class: "stRow", style: "flex-wrap:wrap;align-items:flex-start" },
+        h(
+          "div",
+          { class: "stText" },
+          h("div", { class: "stTitle", text: "Or paste any cloud relay URL" }),
+          hint,
+        ),
+        h(
+          "div",
+          { class: "stControls", style: "flex-wrap:wrap;gap:0.4rem" },
+          urlInput,
+          tokenInput,
+          button("Save", () => void save(), true),
+          button("Clear (use LAN)", () => {
+            urlInput.value = "";
+            tokenInput.value = "";
+            void save();
+          }),
+        ),
+      ),
+    ];
+  }
+
   function open() {
     if (layer) return;
     const count = readBrokenLinksCount();
@@ -176,6 +304,9 @@ export function createSettingsPage(deps) {
         // Everything Home's Connections menu offers (device sync, AI Access, …) registers itself there.
         ...(deps.connections?.() || []).map((c) => row(c.label.replace(/…$/, ""), CONNECTION_HINTS[c.id] || "", button("Open", go(c.onClick)))),
       ]],
+      api?.syncKitSettingsGet
+        ? ["Sync Kit", syncKitRelayRows()]
+        : null,
       deps.setDefaultPdfApp
         ? ["System", [row("Default PDF app", "Open PDFs from File Explorer and Canvas in Kula (Windows asks you to confirm).", button("Set up…", go(deps.setDefaultPdfApp)))]]
         : null,

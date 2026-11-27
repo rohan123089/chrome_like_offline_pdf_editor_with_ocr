@@ -74,6 +74,8 @@ async function recordWrite({
   journal = null,
   device,
   now,
+  task_id = "",
+  rules_version = "",
 } = {}) {
   if (!vaultRoot || !absPath) return null;
   const j = journal || getJournal({ device, now });
@@ -90,8 +92,8 @@ async function recordWrite({
       id,
       batch_id: id,
       actor: actor || humanActor(client),
-      task_id: "",
-      rules_version: "",
+      task_id: String(task_id || ""),
+      rules_version: String(rules_version || ""),
       kind: "note",
       tool: tool || client,
       op: resolvedOp,

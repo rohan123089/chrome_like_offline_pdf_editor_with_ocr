@@ -23,6 +23,8 @@ import {
   indentMore,
   indentUnit,
   keymap,
+  yCollab,
+  yUndoManagerKeymap,
 } from "../../libs/codemirror/codemirror.mjs";
 import { proofExtensions } from "./proofEditor.js";
 import { obsidianLanguage } from "./obsidianSyntax.js";
@@ -101,17 +103,22 @@ const TOOLBAR = [
  *   listNoteNames?: () => string[] | Promise<string[]>,
  *   listTags?: () => ({ tag: string, count: number }[] | Promise<{ tag: string, count: number }[]>),
  *   listTypes?: () => ({ type: string, count: number }[] | Promise<{ type: string, count: number }[]>),
+ *   onCreateWikilinkNote?: (name: string) => void | Promise<void>,
  *   onSplitHeading?: (headingOffset: number) => void | Promise<void>,
+ *   collab?: { ytext: import("yjs").Text, awareness: object, undoManager: object } | null,
  * }} opts
  */
 export function createNoteEditor(opts) {
   const listNoteNames = opts.listNoteNames ?? (() => []);
   const listTags = opts.listTags ?? (() => []);
   const listTypes = opts.listTypes ?? (() => []);
+  const onCreateWikilinkNote = opts.onCreateWikilinkNote || null;
   const onSplitHeading = opts.onSplitHeading || null;
+  let collab = opts.collab || null;
   const lp = livePreview(opts.hooks || {});
   const readOnlyConf = new Compartment();
   const spellConf = new Compartment();
+  const collabConf = new Compartment();
   const docListeners = new Set();
   let view = null;
   let slashPalette = null;
@@ -260,11 +267,21 @@ export function createNoteEditor(opts) {
     },
   });
 
-  function makeState(text, level, readOnly) {
+  function collabExtensions(c) {
+    if (!c?.ytext || !c?.awareness) return [];
+    return [
+      yCollab(c.ytext, c.awareness, { undoManager: c.undoManager || false }),
+      keymap.of(yUndoManagerKeymap),
+    ];
+  }
+
+  function makeState(text, level, readOnly, collabOpts = collab) {
+    const shared = Boolean(collabOpts?.ytext);
+    const docText = shared ? collabOpts.ytext.toString() : text;
     return EditorState.create({
-      doc: text,
+      doc: docText,
       extensions: [
-        history(),
+        ...(shared ? [] : [history()]),
         drawSelection(),
         EditorView.lineWrapping,
         indentUnit.of("\t"),
@@ -274,11 +291,12 @@ export function createNoteEditor(opts) {
         findField,
         proofExtensions(),
         hotkeys,
-        keymap.of([...defaultKeymap, ...historyKeymap]),
+        keymap.of(shared ? [...defaultKeymap] : [...defaultKeymap, ...historyKeymap]),
         followLinks,
         selectionFocus,
         readOnlyConf.of(readOnlyFor(readOnly)),
         spellConf.of(spellFor(level)),
+        collabConf.of(collabExtensions(collabOpts)),
         EditorView.contentAttributes.of({ "aria-label": "Note text" }),
         EditorView.updateListener.of((u) => {
           if (u.selectionSet || u.docChanged) {
@@ -458,7 +476,16 @@ export function createNoteEditor(opts) {
   view = new EditorView({ state: makeState(opts.text || "", opts.level || "live", Boolean(opts.readOnly)), parent: opts.parent });
   opts.parent.append(selectionToolbar);
   slashPalette = createNoteSlashPalette({ parent: opts.parent, view, onPick: runSlash });
-  wikilinkPalette = createNoteWikilinkPalette({ parent: opts.parent, view, listNoteNames });
+  wikilinkPalette = createNoteWikilinkPalette({
+    parent: opts.parent,
+    view,
+    listNoteNames,
+    onCreateNote: onCreateWikilinkNote
+      ? (name) => {
+          void Promise.resolve(onCreateWikilinkNote(name)).then(() => wikilinkPalette?.invalidateNames?.());
+        }
+      : null,
+  });
   tagPalette = createNoteTagPalette({ parent: opts.parent, view, listTags });
   typePalette = createNoteTypePalette({ parent: opts.parent, view, listTypes });
   view.scrollDOM.addEventListener("scroll", scheduleSelectionToolbar, { passive: true });
@@ -480,8 +507,26 @@ export function createNoteEditor(opts) {
       tagPalette.update(view);
       typePalette.update(view);
     },
+    /** Attach / detach Yjs collab (rebuilds state so yCollab owns the doc). */
+    setCollab(next) {
+      collab = next || null;
+      const text = collab?.ytext ? collab.ytext.toString() : view.state.doc.toString();
+      view.setState(makeState(text, previewLevel(view.state), view.state.readOnly, collab));
+      syncToolbar();
+      scheduleSelectionToolbar();
+    },
     /** The file changed on disk: not an edit, not undoable; the caret stays where it can. */
     setText(text) {
+      if (collab?.ytext) {
+        // Shared notes: disk bridge goes through Y.Text (caller should use collab.replaceText).
+        if (text === collab.ytext.toString()) return;
+        const y = collab.ytext;
+        y.doc.transact(() => {
+          y.delete(0, y.length);
+          if (text) y.insert(0, text);
+        }, "disk");
+        return;
+      }
       if (text === view.state.doc.toString()) return;
       const { anchor, head } = view.state.selection.main;
       view.dispatch({
@@ -492,6 +537,15 @@ export function createNoteEditor(opts) {
     },
     /** A whole-note rewrite (Tidy, AI paragraphs) as one undoable edit. */
     replaceAll(text) {
+      if (collab?.ytext) {
+        if (text === collab.ytext.toString()) return;
+        const y = collab.ytext;
+        y.doc.transact(() => {
+          y.delete(0, y.length);
+          if (text) y.insert(0, text);
+        });
+        return;
+      }
       if (text === view.state.doc.toString()) return;
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: 0 }, userEvent: "input.replace" });
     },
