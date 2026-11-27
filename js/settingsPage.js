@@ -1,14 +1,12 @@
 /**
- * Settings: one place for Kula's settings, which otherwise live in menus and panels. Shows the
- * broken-link count (checked in the background when stale), the spelling auto-fix switch,
- * custom hotkeys, and opens comfort, AI, AI Access and account panels.
+ * Settings: one place for Kula's settings. Sharing / cloud relay / device sync live together
+ * under Sharing & sync; AI Access sits with AI; system defaults stay separate.
  */
 
 const COUNT_KEY = "chromeLikePdf.brokenLinks.count.v1";
 
-/** One line for each known Connections entry; unknown ones just show their label. */
 const CONNECTION_HINTS = {
-  "device-sync": "Pair a tablet or another computer and keep folders in sync (Syncthing).",
+  "device-sync": "Pair a tablet or another of your computers (Syncthing). Not for classmates.",
   "ai-access": "Let Claude, Cursor or ChatGPT read and edit your notes and PDFs, and choose which folders they see.",
 };
 const STALE_MS = 10 * 60 * 1000;
@@ -94,7 +92,6 @@ export function createSettingsPage(deps) {
   const row = (title, sub, ...controls) =>
     h("div", { class: "stRow" }, h("div", { class: "stText" }, h("div", { class: "stTitle", text: title }), sub ? h("div", { class: "stSub", text: sub }) : null), h("div", { class: "stControls" }, ...controls));
   const button = (text, onclick, primary = false) => h("button", { type: "button", class: `hkBtn${primary ? " primary" : ""}`, text, onclick });
-  // Opening another panel closes Settings first, so the two don't stack.
   const go = (fn) => () => {
     close();
     fn?.();
@@ -124,132 +121,251 @@ export function createSettingsPage(deps) {
     badge.classList.toggle("isZero", Boolean(c && !c.broken));
   }
 
-  function syncKitRelayRows() {
-    const urlInput = h("input", {
-      type: "url",
-      class: "stInput",
-      placeholder: "https://… (Cloudflare, Fly, home server, …)",
-      style: "min-width:16rem;max-width:24rem",
-    });
-    const tokenInput = h("input", {
-      type: "password",
-      class: "stInput",
-      placeholder: "Relay bearer token (optional)",
-      style: "min-width:10rem;max-width:14rem",
-    });
-    const cfTokenInput = h("input", {
-      type: "password",
-      class: "stInput",
-      placeholder: "Cloudflare API token",
-      style: "min-width:16rem;max-width:24rem",
-    });
-    const progress = h("div", { class: "stSub", text: "" });
-    const hint = h("div", { class: "stSub", text: "Loading…" });
-    let unsubProgress = null;
+  function connectionById(id) {
+    return (deps.connections?.() || []).find((c) => c.id === id) || null;
+  }
 
-    void api.syncKitSettingsGet().then((s) => {
-      if (!layer) return;
-      urlInput.value = s?.relayUrl || "";
-      tokenInput.value = s?.relayToken || "";
-      const where = s?.relayUrl
-        ? `Using cloud: ${s.relayUrl}`
-        : s?.defaultRelayUrl
-          ? `Bundled default: ${s.defaultRelayUrl}`
-          : "Using LAN on this PC until you set up a cloud relay.";
-      hint.textContent = `${where} Classmates off your Wi‑Fi need a cloud URL.`;
-    });
+  /** One Sharing & sync block: name, cloud/LAN relay, your devices, Drive. */
+  function sharingAndSyncRows() {
+    const rows = [];
+    const hasSyncKit = Boolean(api?.syncKitSettingsGet);
 
-    const save = async () => {
-      try {
-        await api.syncKitSettingsSet({
-          relayUrl: urlInput.value.trim(),
-          relayToken: tokenInput.value.trim(),
-        });
-        deps.status("Sync Kit relay saved. New shares use this URL.");
-        hint.textContent = urlInput.value.trim()
-          ? `Using cloud: ${urlInput.value.trim()}`
-          : "Using LAN on this PC until you set up a cloud relay.";
-      } catch (err) {
-        deps.status(String(err?.message || err));
-      }
-    };
-
-    const deployCf = async () => {
-      const apiToken = cfTokenInput.value.trim();
-      if (!apiToken) {
-        deps.status("Paste a Cloudflare API token (Workers Edit) first.");
-        return;
-      }
-      const can = await api.syncKitCanDeployCloudflare?.();
-      if (!can) {
-        deps.status("Cloudflare relay files aren't in this install.");
-        return;
-      }
-      progress.textContent = "Starting deploy…";
-      unsubProgress?.();
-      unsubProgress = api.onSyncKitDeployProgress?.((line) => {
-        progress.textContent = String(line || "").slice(0, 160);
+    if (hasSyncKit) {
+      const nameInput = h("input", {
+        type: "text",
+        class: "stInput",
+        placeholder: "Name on shared notes and ink",
+        maxlength: "80",
+        style: "min-width:12rem;max-width:18rem",
       });
-      try {
-        const res = await api.syncKitDeployCloudflare({ apiToken });
-        urlInput.value = res.relayUrl || "";
-        tokenInput.value = res.relayToken || "";
-        hint.textContent = `Using cloud: ${res.relayUrl}`;
-        progress.textContent = "Deployed. New Share… invites use this relay.";
-        deps.status(`Cloudflare relay live at ${res.relayUrl}`);
-      } catch (err) {
-        progress.textContent = "";
-        deps.status(String(err?.message || err));
-      } finally {
-        unsubProgress?.();
-        unsubProgress = null;
-      }
-    };
+      const statusEl = h("div", { class: "stSub", text: "Loading…" });
+      const progress = h("div", { class: "stSub", text: "" });
 
-    return [
-      h(
+      const modeCloud = h("input", { type: "radio", name: "stRelayMode", value: "cloudflare" });
+      const modeCustom = h("input", { type: "radio", name: "stRelayMode", value: "custom" });
+      const modeLan = h("input", { type: "radio", name: "stRelayMode", value: "lan" });
+
+      const cfTokenInput = h("input", {
+        type: "password",
+        class: "stInput",
+        placeholder: "Cloudflare API token (Workers Edit)",
+        style: "min-width:16rem;max-width:22rem;width:100%",
+      });
+      const urlInput = h("input", {
+        type: "url",
+        class: "stInput",
+        placeholder: "https://your-relay.example",
+        style: "min-width:16rem;max-width:22rem;width:100%",
+      });
+      const bearerInput = h("input", {
+        type: "password",
+        class: "stInput",
+        placeholder: "Relay bearer token (optional)",
+        style: "min-width:12rem;max-width:16rem",
+      });
+
+      const cloudPanel = h("div", { class: "stRelayPanel", hidden: true }, cfTokenInput);
+      const customPanel = h(
         "div",
-        { class: "stRow", style: "flex-wrap:wrap;align-items:flex-start" },
+        { class: "stRelayPanel", hidden: true },
+        urlInput,
+        bearerInput,
+      );
+      const lanPanel = h(
+        "div",
+        { class: "stRelayPanel stSub", hidden: true, text: "Share… uses this PC on the same Wi‑Fi. Classmates off campus need Cloudflare or another cloud URL." },
+      );
+
+      let unsubProgress = null;
+
+      function setMode(mode) {
+        modeCloud.checked = mode === "cloudflare";
+        modeCustom.checked = mode === "custom";
+        modeLan.checked = mode === "lan";
+        cloudPanel.hidden = mode !== "cloudflare";
+        customPanel.hidden = mode !== "custom";
+        lanPanel.hidden = mode !== "lan";
+      }
+
+      function refreshStatus(s) {
+        const url = String(s?.relayUrl || "").trim();
+        if (url) {
+          statusEl.textContent = `Active cloud relay: ${url}`;
+          if (!modeCloud.checked && !modeCustom.checked) setMode("custom");
+        } else if (s?.defaultRelayUrl) {
+          statusEl.textContent = `Bundled default: ${s.defaultRelayUrl} (override below if you want)`;
+        } else {
+          statusEl.textContent = "Active: LAN on this PC (fine for same Wi‑Fi only).";
+          if (!modeCloud.checked && !modeCustom.checked) setMode("lan");
+        }
+      }
+
+      void api.syncKitSettingsGet().then((s) => {
+        if (!layer) return;
+        nameInput.value = s?.displayName || "";
+        urlInput.value = s?.relayUrl || "";
+        bearerInput.value = s?.relayToken || "";
+        if (s?.relayUrl) setMode("custom");
+        else setMode("lan");
+        refreshStatus(s);
+      });
+
+      modeCloud.onchange = () => setMode("cloudflare");
+      modeCustom.onchange = () => setMode("custom");
+      modeLan.onchange = () => setMode("lan");
+
+      const saveName = async () => {
+        try {
+          await api.syncKitSettingsSet({ displayName: nameInput.value.trim() });
+          deps.status("Share name saved.");
+        } catch (err) {
+          deps.status(String(err?.message || err));
+        }
+      };
+
+      const applyMode = async () => {
+        try {
+          if (modeLan.checked) {
+            await api.syncKitSettingsSet({ relayUrl: "", relayToken: "" });
+            urlInput.value = "";
+            bearerInput.value = "";
+            refreshStatus({ relayUrl: "" });
+            deps.status("Shares will use LAN on this PC.");
+            return;
+          }
+          if (modeCustom.checked) {
+            const relayUrl = urlInput.value.trim();
+            if (!relayUrl) {
+              deps.status("Paste a relay URL, or pick LAN / Cloudflare.");
+              return;
+            }
+            await api.syncKitSettingsSet({
+              relayUrl,
+              relayToken: bearerInput.value.trim(),
+            });
+            refreshStatus({ relayUrl });
+            deps.status("Cloud relay saved. New Share… invites use it.");
+            return;
+          }
+          // cloudflare mode → deploy button
+          deps.status("Paste a Cloudflare API token, then Deploy.");
+        } catch (err) {
+          deps.status(String(err?.message || err));
+        }
+      };
+
+      const deployCf = async () => {
+        const apiToken = cfTokenInput.value.trim();
+        if (!apiToken) {
+          deps.status("Paste a Cloudflare API token first.");
+          return;
+        }
+        const can = await api.syncKitCanDeployCloudflare?.();
+        if (!can) {
+          deps.status("Cloudflare relay files aren't in this install.");
+          return;
+        }
+        setMode("cloudflare");
+        progress.textContent = "Starting deploy…";
+        unsubProgress?.();
+        unsubProgress = api.onSyncKitDeployProgress?.((line) => {
+          progress.textContent = String(line || "").slice(0, 160);
+        });
+        try {
+          const res = await api.syncKitDeployCloudflare({ apiToken });
+          urlInput.value = res.relayUrl || "";
+          bearerInput.value = res.relayToken || "";
+          setMode("custom");
+          refreshStatus({ relayUrl: res.relayUrl });
+          progress.textContent = "Deployed. New Share… invites use this relay.";
+          deps.status(`Cloudflare relay live at ${res.relayUrl}`);
+        } catch (err) {
+          progress.textContent = "";
+          deps.status(String(err?.message || err));
+        } finally {
+          unsubProgress?.();
+          unsubProgress = null;
+        }
+      };
+
+      const probe = async () => {
+        try {
+          const res = await api.syncKitRelayProbe?.();
+          if (res?.ok) deps.status(`Relay OK${res.local ? " (LAN)" : ""}: ${res.relayUrl || ""}`);
+          else deps.status(res?.error || "Relay not reachable.");
+        } catch (err) {
+          deps.status(String(err?.message || err));
+        }
+      };
+
+      rows.push(
+        row(
+          "Name on shared docs",
+          "Shown as the author on live notes and ink when classmates co-edit.",
+          nameInput,
+          button("Save", () => void saveName()),
+        ),
         h(
           "div",
-          { class: "stText" },
-          h("div", { class: "stTitle", text: "Set up Cloudflare (recommended)" }),
+          { class: "stRow", style: "flex-direction:column;align-items:stretch;gap:8px" },
           h(
             "div",
-            { class: "stSub", text: "Free Cloudflare account → My Profile → API Tokens → Create Token → template “Edit Cloudflare Workers”. Paste the token; Kula deploys the relay and saves the URL." },
+            { class: "stText" },
+            h("div", { class: "stTitle", text: "How Share… reaches people" }),
+            statusEl,
+            h(
+              "div",
+              { class: "stSub", text: "Cloudflare is the easy off-campus path. Any host that speaks Sync Kit works the same — paste its HTTPS URL. LAN is only same Wi‑Fi." },
+            ),
           ),
+          h(
+            "div",
+            { class: "stRelayModes", style: "display:flex;flex-wrap:wrap;gap:12px 16px" },
+            h("label", { class: "stSub", style: "display:flex;gap:6px;align-items:center;cursor:pointer" }, modeCloud, h("span", { text: "Cloudflare" })),
+            h("label", { class: "stSub", style: "display:flex;gap:6px;align-items:center;cursor:pointer" }, modeCustom, h("span", { text: "Other cloud URL" })),
+            h("label", { class: "stSub", style: "display:flex;gap:6px;align-items:center;cursor:pointer" }, modeLan, h("span", { text: "LAN only" })),
+          ),
+          cloudPanel,
+          customPanel,
+          lanPanel,
           progress,
+          h(
+            "div",
+            { class: "stControls", style: "justify-content:flex-start;flex-wrap:wrap;gap:0.4rem" },
+            button("Deploy Cloudflare", () => void deployCf(), true),
+            button("Save choice", () => void applyMode()),
+            button("Test relay", () => void probe()),
+          ),
+          h(
+            "div",
+            { class: "stSub", text: "Cloudflare token: dash.cloudflare.com → My Profile → API Tokens → Create Token → “Edit Cloudflare Workers”." },
+          ),
         ),
-        h(
-          "div",
-          { class: "stControls", style: "flex-wrap:wrap;gap:0.4rem" },
-          cfTokenInput,
-          button("Deploy cloud relay", () => void deployCf(), true),
+      );
+    }
+
+    const deviceSync = connectionById("device-sync");
+    if (deviceSync) {
+      rows.push(
+        row(
+          "Your devices (tablet / second PC)",
+          CONNECTION_HINTS["device-sync"],
+          button("Open…", go(deviceSync.onClick)),
         ),
-      ),
-      h(
-        "div",
-        { class: "stRow", style: "flex-wrap:wrap;align-items:flex-start" },
-        h(
-          "div",
-          { class: "stText" },
-          h("div", { class: "stTitle", text: "Or paste any cloud relay URL" }),
-          hint,
+      );
+    }
+
+    if (deps.openAccount) {
+      rows.push(
+        row(
+          "Account & Google Drive",
+          "Sign-in and Drive. Situational Share option only — live co-edit uses Sync Kit above, not Drive.",
+          button("Open…", go(deps.openAccount)),
         ),
-        h(
-          "div",
-          { class: "stControls", style: "flex-wrap:wrap;gap:0.4rem" },
-          urlInput,
-          tokenInput,
-          button("Save", () => void save(), true),
-          button("Clear (use LAN)", () => {
-            urlInput.value = "";
-            tokenInput.value = "";
-            void save();
-          }),
-        ),
-      ),
-    ];
+      );
+    }
+
+    return rows;
   }
 
   function open() {
@@ -267,6 +383,11 @@ export function createSettingsPage(deps) {
         deps.status(e.target.checked ? "Spelling auto-fix is on." : "Spelling auto-fix is off.");
       },
     });
+
+    const aiAccess = connectionById("ai-access");
+    const otherConnections = (deps.connections?.() || []).filter((c) => c.id !== "device-sync" && c.id !== "ai-access");
+
+    const sharingRows = sharingAndSyncRows();
     const sections = [
       ["Links", [
         h(
@@ -298,19 +419,25 @@ export function createSettingsPage(deps) {
           : null,
         row("Reading comfort", "Font, size, spacing and page colour for notes.", deps.openComfort ? button("Open", go(deps.openComfort)) : null),
       ].filter(Boolean)],
-      ["AI", [row("AI engine", "Which AI answers questions and makes study material.", deps.openAiSettings ? button("Open", go(deps.openAiSettings)) : null)]],
-      ["Connections", [
-        row("Account & Drive sync", "Sign-in and Google Drive. (Drive sync is being redesigned along with workspaces and sharing.)", deps.openAccount ? button("Open", go(deps.openAccount)) : null),
-        // Everything Home's Connections menu offers (device sync, AI Access, …) registers itself there.
-        ...(deps.connections?.() || []).map((c) => row(c.label.replace(/…$/, ""), CONNECTION_HINTS[c.id] || "", button("Open", go(c.onClick)))),
-      ]],
-      api?.syncKitSettingsGet
-        ? ["Sync Kit", syncKitRelayRows()]
+      ["AI", [
+        row("AI engine", "Which AI answers questions and makes study material.", deps.openAiSettings ? button("Open", go(deps.openAiSettings)) : null),
+        aiAccess
+          ? row(aiAccess.label.replace(/…$/, ""), CONNECTION_HINTS["ai-access"], button("Open…", go(aiAccess.onClick)))
+          : deps.openAiAccess
+            ? row("AI Access", CONNECTION_HINTS["ai-access"], button("Open…", go(deps.openAiAccess)))
+            : null,
+      ].filter(Boolean)],
+      sharingRows.length
+        ? ["Sharing & sync", sharingRows]
+        : null,
+      otherConnections.length
+        ? ["More connections", otherConnections.map((c) => row(c.label.replace(/…$/, ""), CONNECTION_HINTS[c.id] || "", button("Open…", go(c.onClick))))]
         : null,
       deps.setDefaultPdfApp
         ? ["System", [row("Default PDF app", "Open PDFs from File Explorer and Canvas in Kula (Windows asks you to confirm).", button("Set up…", go(deps.setDefaultPdfApp)))]]
         : null,
     ].filter(Boolean);
+
     const panel = h(
       "div",
       { class: "hkDialog hkSettings stPage", role: "dialog", "aria-modal": "true", "aria-label": "Settings" },
@@ -320,7 +447,6 @@ export function createSettingsPage(deps) {
     layer = h("div", { class: "hkLayer", onmousedown: (e) => e.target === layer && close() }, panel);
     document.body.append(layer);
     document.addEventListener("keydown", onEsc, true);
-    // A stale or missing count is refreshed in the background.
     if (desktop && (!count || Date.now() - count.at > STALE_MS)) void checkLinks(countEl, badge);
   }
 
