@@ -202,7 +202,16 @@ async function discardTranscript({ id } = {}) {
   const before = await fs.promises.readFile(s.path, "utf8").catch(() => null);
   if (before != null) {
     try {
-      await journalVaultWrite({ absPath: s.path, before, after: "", created: false, client: "recorder", tool: "recorder", op: "discard" });
+      await journalVaultWrite({
+        absPath: s.path,
+        before,
+        after: "",
+        created: false,
+        removed: true,
+        client: "recorder",
+        tool: "recorder",
+        op: "discard",
+      });
     } catch {
       // History only.
     }
@@ -455,20 +464,32 @@ async function recoverPcm({ id } = {}) {
   if (!(await fs.promises.stat(paths.pcm).catch(() => null))) throw new Error("The recording's audio is gone.");
   const file = path.resolve(side.transcriptPath);
   let text = await fs.promises.readFile(file, "utf8").catch(() => null);
+  let recreated = false;
   if (text == null) {
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
     text = "";
+    recreated = true;
+    markSelfWrite(file);
+    try {
+      await fs.promises.writeFile(file, text, { encoding: "utf8", flag: "wx" });
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+      text = await fs.promises.readFile(file, "utf8");
+      recreated = false;
+    }
   }
   const transcriptId = crypto.randomUUID();
   sessions.set(transcriptId, { path: file, pdfPath: side.pdfPath || "" });
   pcmRecordings.set(validId(id), paths);
-  // Metadata only: the transcript was re-bound, its text is not part of this entry.
-  if (await fs.promises.stat(file).then((st) => st.isFile(), () => false)) {
-    try {
+  // Existing file: metadata-only re-bind. Missing file: full create line so undo can quarantine.
+  try {
+    if (recreated) {
+      await journalVaultWrite({ absPath: file, before: null, after: text, created: true, client: "recorder", tool: "recorder", op: "recover" });
+    } else {
       await journalVaultWrite({ absPath: file, before: null, after: "", created: false, client: "recorder", tool: "recorder", op: "recover" });
-    } catch {
-      // History only.
     }
+  } catch {
+    // History only.
   }
   return { ok: true, transcriptId, path: file, name: path.basename(file), text, sidecar: side };
 }
@@ -523,7 +544,9 @@ module.exports = {
   registerTranscriptFiles,
   listTranscripts,
   createTranscript,
+  appendTranscript,
   writeTranscript,
+  discardTranscript,
   stamp,
   safeName,
   beginPcm,

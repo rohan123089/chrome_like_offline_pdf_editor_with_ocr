@@ -6,7 +6,7 @@
  * Main column: breadcrumb → tag chips → the list (or the Structure map)
  */
 
-import { showMenu } from "./home/homeView.js";
+import { showMenu, isMenuOpen } from "./home/homeView.js";
 import { outlineParentFocusId } from "./core/docChromeNavChapters.js";
 import {
   DOC_CHROME_DRAG_MIME,
@@ -104,6 +104,7 @@ function whenLabel(ms, now = Date.now()) {
  *   getSnapshot: () => object,
  *   onAction: (action: object) => void | Promise<void>,
  *   paintTabPreview?: (el: HTMLElement, tab: object) => void,
+ *   paintItemPreview?: (el: HTMLElement, item: object) => void,
  *   getFolder?: (rel: string, rootId?: string) => ({ trail: Array, files: Array, dirs: Array }|null),
  *   getTrail?: () => { rootId?: string, trail: Array<{name:string, rel:string}> },
  *   searchAll?: (query: string) => Promise<object[]>|object[],
@@ -112,7 +113,7 @@ function whenLabel(ms, now = Date.now()) {
  * }} deps
  */
 export function createDocChromeNavPanel(deps) {
-  const { mount, trigger, getSnapshot, onAction, paintTabPreview, getFolder, getTrail, searchAll, searchInside, dropRoot, getFileActions } = deps;
+  const { mount, trigger, getSnapshot, onAction, paintTabPreview, paintItemPreview, getFolder, getTrail, searchAll, searchInside, dropRoot, getFileActions } = deps;
   const ui = { ...loadUi(), tag: "", query: "", folderRel: null, folderRootId: "", trailOpen: false };
   const sr = { q: "", names: [], inside: [], busy: false, insideBusy: false };
   let searchSeq = 0;
@@ -167,14 +168,35 @@ export function createDocChromeNavPanel(deps) {
     }
   }
 
+  function overlayOpen() {
+    // Right-click menus and Move-to pickers mount on document.body, outside the sheet.
+    return isMenuOpen() || Boolean(document.querySelector(".homeQO"));
+  }
+
   function scheduleClose(ms = LEAVE_MS) {
     clearLeave();
     leaveTimer = setTimeout(() => {
       leaveTimer = 0;
-      if (dragging) return;
+      if (dragging || overlayOpen()) return;
       if (sheet.contains(document.activeElement) && document.activeElement === searchInput) return;
       setOpen(false);
     }, ms);
+  }
+
+  /** Keep the drawer up while a body-mounted menu/dialog is open; resume leave-to-close after it goes. */
+  function holdOpenWhile(node) {
+    if (!node) return;
+    clearLeave();
+    const done = () => {
+      obs.disconnect();
+      if (!open) return;
+      if (sheet.matches(":hover") || trigger.matches(":hover") || overlayOpen()) return;
+      scheduleClose();
+    };
+    const obs = new MutationObserver(() => {
+      if (!node.isConnected) done();
+    });
+    obs.observe(document.body, { childList: true });
   }
 
   function setOpen(next) {
@@ -524,14 +546,15 @@ export function createDocChromeNavPanel(deps) {
 
     if (view === "cards") {
       const tile = el("div", { class: "dcnTile" });
-      if (it.kind === "tab" && paintTabPreview) {
+      if (it.kind !== "dir") {
         try {
-          paintTabPreview(tile, it.tab);
+          if (paintItemPreview) paintItemPreview(tile, it);
+          else if (it.kind === "tab" && paintTabPreview) paintTabPreview(tile, it.tab);
         } catch {
           /* host paint is best-effort */
         }
       }
-      if (!tile.childNodes.length || (it.kind === "tab" && tile.textContent === "MD")) {
+      if (!tile.querySelector("img, canvas, .dcnIcon")) {
         tile.replaceChildren(icon(it.type, 30));
       }
       const flags = el("span", { class: "dcnFlags" });
@@ -637,7 +660,8 @@ export function createDocChromeNavPanel(deps) {
       if (ops.move) items.push({ label: "Move to…", icon: "folder", onClick: run(ops.move) });
       if (ops.remove) items.push({ label: "Delete", icon: "trash", danger: true, title: "Moves to the Recycle Bin", onClick: run(ops.remove) });
     }
-    showMenu(point, items.filter((x, i, a) => !(x.divider && (i === a.length - 1 || i === 0))));
+    const menu = showMenu(point, items.filter((x, i, a) => !(x.divider && (i === a.length - 1 || i === 0))));
+    holdOpenWhile(menu);
   }
 
   /** What dragging this row carries; "Open in split" sends the same thing. */
@@ -1024,6 +1048,8 @@ export function createDocChromeNavPanel(deps) {
       }
     }
     if (e.key === "Escape" && open && !e.defaultPrevented) {
+      // First Esc dismisses an open right-click menu; a second Esc closes the drawer.
+      if (overlayOpen()) return;
       e.preventDefault();
       setOpen(false);
     }

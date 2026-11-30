@@ -117,6 +117,113 @@ async function resolveApproval(vaultRoot, id, { state, by = null, liveNote = nul
     return { ok: true, applied: [], conflicts: [], item: resolved };
   }
 
+  if (item.kind === "vault_op") {
+    const payload = item.payload || {};
+    const op = String(payload.op || "").toLowerCase();
+    const fromAbs = absIn(vaultRoot, payload.from) || (payload.fromAbs && path.resolve(payload.fromAbs));
+    if (!fromAbs || !(await fs.promises.stat(fromAbs).catch(() => null))) {
+      return { ...out, error: "conflict", conflicts: [payload.from || ""] };
+    }
+    const ts = new Date(now()).toISOString();
+    const approval = { state: "approved", by: "human", ts, inbox_id: id };
+    const actor = item.actor || "agent";
+    const batchId = item.batch_id || "";
+    let moved = false;
+    try {
+      if (op === "quarantine") {
+        const journalUndo = require("./journalUndo.cjs");
+        const rel = toPosix(path.relative(vaultRoot, fromAbs));
+        const toAbs = await journalUndo.quarantineTarget(vaultRoot, rel);
+        await fs.promises.mkdir(path.dirname(toAbs), { recursive: true });
+        markSelf(fromAbs);
+        markSelf(toAbs);
+        await fs.promises.rename(fromAbs, toAbs);
+        moved = true;
+        const toRel = toPosix(path.relative(vaultRoot, toAbs));
+        try {
+          await j.append(vaultRoot, {
+            batch_id: batchId,
+            actor,
+            kind: "note",
+            tool: payload.tool || "quarantine",
+            op: "quarantine",
+            path: rel,
+            path_from: rel,
+            path_to: toRel,
+            moved_to: toRel,
+            created: false,
+            approval,
+          });
+        } catch (error) {
+          noteFailure(error, "approval-vault-op-journal");
+        }
+        out.applied.push(rel, toRel);
+      } else if (op === "rename" || op === "move") {
+        const { renameEntry, moveEntries } = require("./homeFileOps.cjs");
+        const toAbs = payload.toAbs ? path.resolve(payload.toAbs) : absIn(vaultRoot, payload.to);
+        if (!toAbs) return { ...out, error: "outside_vault" };
+        const caseOnly = path.resolve(fromAbs).toLowerCase() === path.resolve(toAbs).toLowerCase() && fromAbs !== toAbs;
+        if (!caseOnly && (await fs.promises.stat(toAbs).catch(() => null))) {
+          return { ...out, error: "conflict", conflicts: [payload.to || ""] };
+        }
+        const fromRel = toPosix(path.relative(vaultRoot, fromAbs));
+        if (op === "rename") {
+          const stem = path.basename(toAbs, path.extname(toAbs));
+          await renameEntry({ rootPath: vaultRoot, rel: fromRel, newName: stem }, { requireRoot: false });
+        } else {
+          const destDirRel = toPosix(path.relative(vaultRoot, path.dirname(toAbs)));
+          const results = await moveEntries(
+            { rootPath: vaultRoot, items: [{ rel: fromRel }], destRootPath: vaultRoot, destDirRel: destDirRel === "." ? "" : destDirRel, onConflict: "ask" },
+            { requireRoot: false },
+          );
+          const hit = results.find((r) => r.ok) || results[0];
+          if (!hit?.ok) return { ...out, error: hit?.error || "move_failed" };
+        }
+        moved = true;
+        if (payload.relink !== false) {
+          try {
+            const { relinkMoves } = require("./linkRewrite.cjs");
+            await relinkMoves(
+              { rootPaths: [vaultRoot], moves: [{ oldPath: fromAbs, newPath: toAbs }], apply: true, tool: `${payload.tool || op}_relink` },
+              { requireRoot: false },
+            );
+          } catch {
+            /* link rewrite is best-effort after the move */
+          }
+        }
+        const toRel = toPosix(path.relative(vaultRoot, toAbs));
+        try {
+          await j.append(vaultRoot, {
+            batch_id: batchId,
+            actor,
+            kind: "note",
+            tool: payload.tool || op,
+            op,
+            path: fromRel,
+            path_from: fromRel,
+            path_to: toRel,
+            created: false,
+            approval,
+          });
+        } catch (error) {
+          noteFailure(error, "approval-vault-op-journal");
+        }
+        out.applied.push(fromRel, toRel);
+      } else {
+        return { ...out, error: "unknown_op" };
+      }
+    } catch (error) {
+      noteFailure(error, "approval-vault-op");
+      // If the file already moved but journaling failed earlier we still resolve below; here the
+      // filesystem op itself failed, so leave the item pending for a retry.
+      if (!moved) return { ...out, error: `write_failed: ${error?.message || error}` };
+    }
+    // Resolve even when journal append failed after a successful move — otherwise Approvals
+    // stays pending while the source path is already gone (retry → conflict).
+    const resolved = inbox.resolveItem(vaultRoot, id, { state: "approved", by: who, now: now() });
+    return { ok: true, applied: out.applied, conflicts: [], item: resolved };
+  }
+
   if (item.kind !== "batch") return { ...out, error: "unknown_kind" };
   const plans = Array.isArray(item.payload?.plans) ? item.payload.plans : [];
   if (!plans.length) return { ...out, error: "empty" };

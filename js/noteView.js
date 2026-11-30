@@ -19,7 +19,15 @@ import { createCodeMirrorFind, createDomFind, createTextareaFind } from "./find/
 import { registerLiveNoteView } from "./mcp/rendererInvoke.js";
 import { insertLineAfterHeading as insertLineAfterHeadingText } from "./core/recorderAnchor.js";
 import { listHeadings, nextHeading, prevHeading } from "./core/headingNav.js";
-import { blockSeconds, createNotePlayer, wireStamps } from "./notePlayer.js";
+import { blockSeconds, createNotePlayer, firstAudioEmbed, wireStamps } from "./notePlayer.js";
+import { drawingBounds, loadNoteInk, newInkId, saveNoteInk } from "./noteInk.js";
+import {
+  normalizePressure,
+  notePenActivity,
+  notePenPointerDown,
+  notePenPointerUp,
+  shouldAcceptInkPointer,
+} from "./core/stylus.js";
 
 const WATCH_MS = 2000;
 const HISTORY_MAX = 50;
@@ -321,7 +329,23 @@ export function createNoteView(opts) {
   const tagsEl = el("div", { class: "homeNoteTags noteTags" });
   const body = el("div", { class: "homeQLNoteBody obsMd noteBody" });
   const notice = el("p", { class: "noteNotice", hidden: "" });
-  const article = el("article", { class: "noteArticle" }, tagsEl, body, notice);
+  const playerDock = el("div", { class: "notePlayerDock", hidden: "" });
+  const inkSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  inkSvg.setAttribute("class", "noteInkSvg");
+  inkSvg.setAttribute("aria-hidden", "true");
+  const inkLayer = el("div", { class: "noteInkLayer", hidden: "" });
+  inkLayer.appendChild(inkSvg);
+  const inkBar = el("div", { class: "noteInkBar", hidden: "", role: "toolbar", "aria-label": "Note ink" });
+  for (const [modeName, label] of [
+    ["off", "Off"],
+    ["show", "Show"],
+    ["draw", "Draw"],
+  ]) {
+    const btn = el("button", { type: "button", class: "noteInkBtn", "data-ink": modeName, text: label });
+    btn.addEventListener("click", () => setInkMode(modeName));
+    inkBar.appendChild(btn);
+  }
+  const article = el("article", { class: "noteArticle" }, inkBar, tagsEl, body, notice, playerDock, inkLayer);
   const scroller = el("div", { class: "noteScroll", tabindex: "-1" }, article);
   const conflictMsg = el("span");
   const keepMineBtn = el("button", { type: "button", class: "primary", text: "Keep my version" });
@@ -362,6 +386,9 @@ export function createNoteView(opts) {
   let history = [];
   let urls = [];
   let token = 0;
+  /** Active kulafolder:// session for on-disk HTML apps. */
+  let folderApp = null;
+  let folderBridgeListening = false;
   let watchTimer = 0;
   let checking = false;
   let dirty = false;
@@ -377,6 +404,17 @@ export function createNoteView(opts) {
   /** W3 Sync Kit Yjs session for shared workspace notes (null for vault notes). */
   let collabSession = null;
   let collabStatus = "";
+  /** Kula-only Reading ink: "off" | "show" | "draw" (never written into the .md). */
+  let inkMode = "show";
+  let inkItems = [];
+  let inkKey = "";
+  let inkSaveTimer = 0;
+  let inkPointerId = null;
+  let inkStroke = null;
+  let inkHl = false;
+  let inkLayoutTimer = 0;
+  let inkLayoutRaf = 0;
+  let inkResizeObs = null;
 
   async function dropCollab() {
     const s = collabSession;
@@ -463,6 +501,60 @@ export function createNoteView(opts) {
     return was;
   }
 
+  function hidePlayerDock() {
+    playerDock.hidden = true;
+    playerDock.replaceChildren();
+  }
+
+  /** Jumps the recording to a transcript block id (`^t1230`). */
+  function seekFromSubpath(subpath) {
+    const raw = String(subpath || "").replace(/^\^/, "");
+    const sec = blockSeconds(raw);
+    if (sec == null || !player) return false;
+    player.seekTo(sec);
+    return true;
+  }
+
+  /** Reading view: load `![[x.webm]]`, show the bar, wire timestamp stamps. */
+  async function attachPlayer(text, container, resume) {
+    const audioName = firstAudioEmbed(text);
+    if (!audioName || !current.path || !api.readNoteMedia || mode !== "preview") {
+      hidePlayerDock();
+      if (player) dropPlayer();
+      return;
+    }
+    const my = token;
+    if (player?.name === audioName) {
+      playerDock.replaceChildren(player.el);
+      playerDock.hidden = false;
+      for (const node of container.querySelectorAll(".obsEmbedAudio[data-audio]")) {
+        if (node.dataset.audio === audioName) node.hidden = true;
+      }
+      wireStamps(container, player);
+      return;
+    }
+    const was = resume ?? dropPlayer();
+    const read = await api.readNoteMedia(current.path, audioName).catch(() => null);
+    if (my !== token) return;
+    if (!read?.buffer) {
+      hidePlayerDock();
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([read.buffer], { type: read.mime || "audio/webm" }));
+    urls.push(url);
+    player = createNotePlayer(url, audioName);
+    if (was?.path === current.path && was.name === audioName) {
+      player.seekTo(was.time, was.playing);
+      if (was.rate !== 1) player.setRate(was.rate);
+    }
+    playerDock.replaceChildren(player.el);
+    playerDock.hidden = false;
+    for (const node of container.querySelectorAll(".obsEmbedAudio[data-audio]")) {
+      if (node.dataset.audio === audioName) node.hidden = true;
+    }
+    wireStamps(container, player);
+  }
+
   function emitState() {
     opts.onState?.({
       kind: current.kind,
@@ -481,6 +573,7 @@ export function createNoteView(opts) {
       collab: collabStatus || "",
       collabActive: Boolean(collabSession),
       ai: aiJob ? aiProgress || { step: 0, total: 0, message: "" } : null,
+      inkMode,
     });
   }
 
@@ -490,11 +583,279 @@ export function createNoteView(opts) {
     root.classList.toggle("txtNote", current.kind === "txt");
     root.classList.toggle("htmlNote", current.kind === "html");
     root.classList.toggle("txtMono", txtFont === "mono");
+    syncInkUi();
   }
+
+  function inkStorageKey() {
+    return current.path || (current.name ? `name:${current.name}` : "");
+  }
+
+  function syncInkUi() {
+    const reading = mode === "preview" && (current.kind === "md" || current.kind === "txt");
+    inkBar.hidden = !reading;
+    const showLayer = reading && inkMode !== "off";
+    inkLayer.hidden = !showLayer;
+    inkLayer.classList.toggle("drawing", inkMode === "draw");
+    inkLayer.style.pointerEvents = inkMode === "draw" ? "auto" : "none";
+    for (const btn of inkBar.querySelectorAll("[data-ink]")) {
+      btn.setAttribute("aria-pressed", btn.dataset.ink === inkMode ? "true" : "false");
+    }
+  }
+
+  function paintInk(extra = null) {
+    const list = extra ? inkItems.concat([extra]) : inkItems;
+    while (inkSvg.firstChild) inkSvg.removeChild(inkSvg.firstChild);
+    for (const ann of list) {
+      if (!ann || ann.type !== "drawing" || !Array.isArray(ann.points) || ann.points.length < 2) continue;
+      const d = ann.points.map((p, i) => `${i ? "L" : "M"}${Number(p.x).toFixed(1)},${Number(p.y).toFixed(1)}`).join(" ");
+      const stroke = Number(ann.stroke) || 2;
+      const op = ann.highlighter ? Number(ann.opacity) || 0.38 : 1;
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", d);
+      path.setAttribute("fill", "none");
+      path.setAttribute("stroke", ann.color || "#111827");
+      path.setAttribute("stroke-width", String(stroke));
+      path.setAttribute("stroke-linecap", "round");
+      path.setAttribute("stroke-linejoin", "round");
+      path.setAttribute("opacity", String(op));
+      inkSvg.appendChild(path);
+    }
+    const h = Math.max(article.scrollHeight, body.scrollHeight, 1);
+    const w = Math.max(article.clientWidth, body.clientWidth, 1);
+    inkSvg.setAttribute("width", String(w));
+    inkSvg.setAttribute("height", String(h));
+    inkSvg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+    inkLayer.style.height = `${h}px`;
+  }
+
+  function scheduleInkLayoutPaint() {
+    if (destroyed) return;
+    if (inkLayoutRaf) cancelAnimationFrame(inkLayoutRaf);
+    inkLayoutRaf = requestAnimationFrame(() => {
+      inkLayoutRaf = 0;
+      clearTimeout(inkLayoutTimer);
+      inkLayoutTimer = setTimeout(() => {
+        inkLayoutTimer = 0;
+        if (destroyed) return;
+        if (inkStroke?.length >= 2) {
+          paintInk({
+            type: "drawing",
+            points: inkStroke,
+            color: inkHl ? "#fff200" : "#111827",
+            stroke: inkHl ? 8 : 2,
+            highlighter: inkHl,
+            opacity: inkHl ? 0.38 : 1,
+          });
+        } else {
+          paintInk();
+        }
+      }, 80);
+    });
+  }
+
+  function ensureInkLayoutObserver() {
+    if (inkResizeObs || typeof ResizeObserver !== "function") return;
+    inkResizeObs = new ResizeObserver(() => scheduleInkLayoutPaint());
+    inkResizeObs.observe(article);
+    inkResizeObs.observe(body);
+  }
+
+  function dropInkLayoutObserver() {
+    if (inkLayoutRaf) cancelAnimationFrame(inkLayoutRaf);
+    inkLayoutRaf = 0;
+    clearTimeout(inkLayoutTimer);
+    inkLayoutTimer = 0;
+    inkResizeObs?.disconnect();
+    inkResizeObs = null;
+  }
+
+  ensureInkLayoutObserver();
+
+  function scheduleInkSave() {
+    const key = inkKey;
+    if (!key) return;
+    clearTimeout(inkSaveTimer);
+    inkSaveTimer = setTimeout(() => {
+      void saveNoteInk(key, { inkVisible: inkMode !== "off", items: inkItems });
+    }, 400);
+  }
+
+  function flushInk() {
+    clearTimeout(inkSaveTimer);
+    inkSaveTimer = 0;
+    if (inkKey) void saveNoteInk(inkKey, { inkVisible: inkMode !== "off", items: inkItems });
+  }
+
+  async function refreshInk() {
+    const key = inkStorageKey();
+    flushInk();
+    inkKey = key;
+    inkItems = [];
+    inkMode = "show";
+    if (!key) {
+      paintInk();
+      syncInkUi();
+      return;
+    }
+    const doc = await loadNoteInk(key);
+    if (inkStorageKey() !== key) return;
+    inkItems = doc.items || [];
+    inkMode = doc.inkVisible === false ? "off" : "show";
+    paintInk();
+    syncInkUi();
+    emitState();
+  }
+
+  function setInkMode(next) {
+    if (next !== "off" && next !== "show" && next !== "draw") return;
+    inkMode = next;
+    syncInkUi();
+    scheduleInkSave();
+    emitState();
+  }
+
+  function articlePoint(event) {
+    const r = article.getBoundingClientRect();
+    return {
+      x: event.clientX - r.left,
+      y: event.clientY - r.top,
+      p: normalizePressure(event),
+    };
+  }
+
+  function onInkPointerDown(event) {
+    if (inkMode !== "draw") return;
+    if (!shouldAcceptInkPointer(event, { activePointerId: inkPointerId })) return;
+    if (event.pointerType === "touch") return;
+    if (event.pointerType === "pen") notePenPointerDown(event.pointerId);
+    event.preventDefault();
+    inkLayer.setPointerCapture?.(event.pointerId);
+    inkPointerId = event.pointerId;
+    inkHl = event.shiftKey || event.button === 2;
+    inkStroke = [articlePoint(event)];
+    paintInk({ type: "drawing", points: inkStroke, color: inkHl ? "#fff200" : "#111827", stroke: inkHl ? 8 : 2, highlighter: inkHl, opacity: inkHl ? 0.38 : 1 });
+  }
+
+  function onInkPointerMove(event) {
+    if (inkPointerId == null || event.pointerId !== inkPointerId || !inkStroke) return;
+    if (!shouldAcceptInkPointer(event, { activePointerId: inkPointerId })) return;
+    if (event.pointerType === "pen") notePenActivity();
+    event.preventDefault();
+    inkStroke.push(articlePoint(event));
+    paintInk({ type: "drawing", points: inkStroke, color: inkHl ? "#fff200" : "#111827", stroke: inkHl ? 8 : 2, highlighter: inkHl, opacity: inkHl ? 0.38 : 1 });
+  }
+
+  function onInkPointerUp(event) {
+    if (inkPointerId == null || event.pointerId !== inkPointerId) return;
+    if (event.pointerType === "pen") notePenPointerUp(event.pointerId);
+    event.preventDefault();
+    try {
+      inkLayer.releasePointerCapture?.(event.pointerId);
+    } catch {
+      /* already released */
+    }
+    inkPointerId = null;
+    if (inkStroke?.length >= 2) {
+      const stroke = inkHl ? 8 : 2;
+      const b = drawingBounds(inkStroke, stroke);
+      inkItems = inkItems.concat([
+        {
+          id: newInkId(),
+          type: "drawing",
+          x: b.x,
+          y: b.y,
+          w: b.w,
+          h: b.h,
+          color: inkHl ? "#fff200" : "#111827",
+          stroke,
+          highlighter: inkHl || undefined,
+          opacity: inkHl ? 0.38 : undefined,
+          points: inkStroke,
+        },
+      ]);
+      scheduleInkSave();
+    }
+    inkStroke = null;
+    paintInk();
+  }
+
+  inkLayer.addEventListener("pointerdown", onInkPointerDown);
+  inkLayer.addEventListener("pointermove", onInkPointerMove);
+  inkLayer.addEventListener("pointerup", onInkPointerUp);
+  inkLayer.addEventListener("pointercancel", onInkPointerUp);
+  inkLayer.addEventListener("contextmenu", (e) => {
+    if (inkMode === "draw") e.preventDefault();
+  });
 
   function revokeUrls() {
     for (const u of urls) URL.revokeObjectURL(u);
     urls = [];
+  }
+
+  async function releaseFolderApp() {
+    const sess = folderApp;
+    folderApp = null;
+    if (sess?.token && api.releaseFolderApp) {
+      try {
+        await api.releaseFolderApp(sess.token);
+      } catch {
+        /* best-effort */
+      }
+    }
+  }
+
+  async function onFolderBridgeMessage(event) {
+    const d = event?.data;
+    if (!d || d.source !== "kula-folder-bridge") return;
+    if (!folderApp?.token || d.token !== folderApp.token) return;
+    const reply = (payload) => {
+      try {
+        event.source?.postMessage({ source: "kula-folder-bridge-reply", id: d.id, ...payload }, "*");
+      } catch {
+        /* iframe gone */
+      }
+    };
+    if (!api.folderAppBridge) {
+      reply({ ok: false, error: "Folder bridge unavailable." });
+      return;
+    }
+    const res = await api.folderAppBridge(folderApp.token, d.op, d.args || {});
+    if (!res?.ok) {
+      reply({ ok: false, error: res?.error || "bridge failed" });
+      return;
+    }
+    if (d.op === "open" && res.result?.absPath) {
+      if (opts.onOpenPath) opts.onOpenPath(res.result.absPath);
+      else if (opts.onOpenPdf && /\.pdf$/i.test(res.result.absPath)) opts.onOpenPdf(res.result.absPath, 0);
+    }
+    reply({ ok: true, result: res.result });
+  }
+
+  function ensureFolderBridgeListener() {
+    if (folderBridgeListening) return;
+    folderBridgeListening = true;
+    window.addEventListener("message", onFolderBridgeMessage);
+  }
+
+  async function htmlFolderSrc(filePath) {
+    if (!filePath || !api.registerFolderApp) return "";
+    const s = String(filePath);
+    const cut = Math.max(s.lastIndexOf("/"), s.lastIndexOf("\\"));
+    if (cut < 0) return "";
+    const folder = s.slice(0, cut);
+    const name = s.slice(cut + 1);
+    if (!folder || !name) return "";
+    const sameFolder =
+      folderApp?.root &&
+      String(folderApp.root).replace(/\\/g, "/").toLowerCase() === folder.replace(/\\/g, "/").toLowerCase();
+    if (!sameFolder) {
+      await releaseFolderApp();
+      const reg = await api.registerFolderApp(folder);
+      if (!reg?.token || !reg?.baseUrl) return "";
+      folderApp = reg;
+    }
+    ensureFolderBridgeListener();
+    return `${folderApp.baseUrl}${name.split("/").map(encodeURIComponent).join("/")}`;
   }
 
   function revokeEditorImages() {
@@ -693,9 +1054,11 @@ export function createNoteView(opts) {
   async function render(text, { subpath = "", keepScroll = false } = {}) {
     const my = ++token;
     const top = scroller.scrollTop;
+    const resume = dropPlayer();
     renderedText = text;
     if (current.kind === "txt") {
       revokeUrls();
+      hidePlayerDock();
       body.replaceChildren(el("pre", { class: "notePlain", text }));
       tagsEl.hidden = true;
       buildOutline();
@@ -706,11 +1069,26 @@ export function createNoteView(opts) {
     }
     if (current.kind === "html") {
       revokeUrls();
-      body.replaceChildren(el("iframe", { class: "noteHtmlPreview", sandbox: "allow-scripts allow-forms", srcdoc: text }));
+      hidePlayerDock();
       tagsEl.hidden = true;
       buildOutline();
       opts.onTitle?.(titleOf(), current.path);
       scroller.scrollTop = keepScroll ? top : 0;
+      const src = current.path ? await htmlFolderSrc(current.path).catch(() => "") : "";
+      if (my !== token) return;
+      if (src) {
+        body.replaceChildren(
+          el("iframe", {
+            class: "noteHtmlPreview",
+            sandbox: "allow-scripts allow-forms allow-same-origin",
+            src,
+            title: titleOf(),
+          }),
+        );
+      } else {
+        await releaseFolderApp();
+        body.replaceChildren(el("iframe", { class: "noteHtmlPreview", sandbox: "allow-scripts allow-forms", srcdoc: text }));
+      }
       opts.onContentChange?.();
       return;
     }
@@ -723,6 +1101,7 @@ export function createNoteView(opts) {
     tagsEl.hidden = !meta.tags.length;
     const notePath = current.path;
     if (notePath || current.name) body.dataset.noteKey = notePath || current.name;
+    const audioName = firstAudioEmbed(text);
     await enhanceObsidian(body, {
       loadImage: notePath && api.readNoteImage
         ? async (src) => {
@@ -734,7 +1113,15 @@ export function createNoteView(opts) {
           }
         : null,
       loadNote: notePath && api.resolveNoteLink ? (target) => loadNote(notePath, target) : null,
+      mountAudio:
+        audioName && notePath && api.readNoteMedia
+          ? async (node, target) => {
+              if (target === audioName) node.hidden = true;
+            }
+          : undefined,
     });
+    if (my !== token) return;
+    await attachPlayer(text, body, resume);
     if (my !== token) return;
     buildOutline();
     opts.onTitle?.(meta.title || current.name.replace(/\.(md|markdown)$/i, ""), notePath);
@@ -743,6 +1130,8 @@ export function createNoteView(opts) {
       scroller.scrollTop = 0;
       if (subpath) scrollToSubpath(body, readingSubpath(subpath));
     }
+    paintInk();
+    syncInkUi();
     opts.onContentChange?.();
   }
 
@@ -965,15 +1354,22 @@ export function createNoteView(opts) {
     if (!filePath) return false;
     if (!api.readTextFile) throw new Error("Opening notes needs the desktop app.");
     if (!(await settle())) return false;
-    const read = await api.readTextFile(filePath);
-    const st = read.mtimeMs ? null : await api.noteStat?.(filePath).catch(() => null);
+    const isHtml = /\.html?$/i.test(filePath);
+    // Folder-hosted HTML: skip reading the file body and ink — the iframe loads via kulafolder://.
+    const folderHost = isHtml && Boolean(api.registerFolderApp);
+    const read = folderHost
+      ? { text: "", mtimeMs: 0, truncated: false }
+      : await api.readTextFile(filePath);
+    const st = folderHost || read.mtimeMs ? null : await api.noteStat?.(filePath).catch(() => null);
     if (push && current.path && current.path !== filePath) {
       history.push({ path: current.path, scroll: scroller.scrollTop });
       if (history.length > HISTORY_MAX) history.shift();
     }
     adopt({ path: filePath, name: baseName(filePath), raw: read.text, mtime: read.mtimeMs || st?.mtimeMs || 0, truncated: read.truncated });
+    if (!folderHost) await refreshInk();
     await show({ subpath });
-    startWatch();
+    if (!folderHost) startWatch();
+    else stopWatch();
     return true;
   }
 
@@ -983,6 +1379,7 @@ export function createNoteView(opts) {
     adopt({ name, raw: String(text || ""), handle });
     history = [];
     stopWatch();
+    await refreshInk();
     await show();
     return true;
   }
@@ -1044,6 +1441,10 @@ export function createNoteView(opts) {
     } else if (current.kind === "html") {
       rememberPathMode(current.path, mode);
     }
+    if (prev === "preview" && mode !== "preview") {
+      dropPlayer();
+      hidePlayerDock();
+    }
     applyRootClasses();
     opts.onModeChange?.(mode);
     if (mode === "edit") {
@@ -1060,6 +1461,7 @@ export function createNoteView(opts) {
       render(current.text, { keepScroll: true }).then(() => applyScrollRatio(scroller, ratio));
     } else {
       applyScrollRatio(scroller, ratio);
+      if (mode === "preview") await attachPlayer(current.text, body, null);
       scroller.focus({ preventScroll: true });
       opts.onContentChange?.();
     }
@@ -1107,6 +1509,9 @@ export function createNoteView(opts) {
     clearTimeout(saveTimer);
     saveTimer = 0;
     while (saving) await saving;
+    // Editor onChange is coalesced per frame; pull the live doc so Ctrl+S never races it.
+    if (mdEditor && isMdLevel(mode)) current.text = mdEditor.getText();
+    else if (mode === "edit" && current.kind === "txt") current.text = textarea.value;
     if (!dirty && !force) return { ok: true };
     if (!current.canWrite) return { ok: false, message: current.lock || "this file is read-only" };
     if (!current.path && !current.handle) {
@@ -1156,11 +1561,14 @@ export function createNoteView(opts) {
 
   function onEdit(text) {
     current.text = text;
+    const wasDirty = dirty;
+    const hadError = Boolean(saveError);
     dirty = true;
     saveError = "";
     clearTimeout(saveTimer);
     if (!conflict && (current.path || current.handle)) saveTimer = setTimeout(() => save(), AUTOSAVE_MS);
-    emitState();
+    // Chrome only needs a tick when dirty/error first flips — not on every key.
+    if (!wasDirty || hadError) emitState();
   }
 
   /** Writes the cleanup the preview shows into the file, through the editor so Ctrl+Z undoes it. */
@@ -1342,13 +1750,14 @@ export function createNoteView(opts) {
   // ---------- links ----------
 
   function revealHere(subpath) {
+    if (subpath) seekFromSubpath(subpath);
     if (isMdLevel(mode) && mdEditor) return revealInEditor(subpath);
-    return scrollToSubpath(body, readingSubpath(subpath));
+    return scrollToSubpath(body, readingSubpath(subpath)) || Boolean(subpath && player);
   }
 
   async function follow(target, subpath, newWindow) {
     if (!target) {
-      if (!revealHere(subpath)) status(`No “${subpath.replace(/^\^/, "")}” in this note.`);
+      if (!revealHere(subpath)) status(`No “${String(subpath || "").replace(/^\^/, "")}” in this note.`);
       return;
     }
     if (!current.path || !api.resolveNoteLink) {
@@ -1634,6 +2043,8 @@ export function createNoteView(opts) {
     invalidateWikilinkNames() {
       mdEditor?.invalidateWikilinkNames?.();
     },
+    setInkMode,
+    getInkMode: () => inkMode,
     destroy() {
       destroyed = true;
       unregisterLive();
@@ -1643,13 +2054,22 @@ export function createNoteView(opts) {
       stopWatch();
       document.removeEventListener("visibilitychange", onWake);
       window.removeEventListener("focus", onWake);
+      if (folderBridgeListening) {
+        window.removeEventListener("message", onFolderBridgeMessage);
+        folderBridgeListening = false;
+      }
+      void releaseFolderApp();
       dropPlayer();
+      hidePlayerDock();
       void dropCollab();
+      flushInk();
+      dropInkLayoutObserver();
       revokeUrls();
       revokeEditorImages();
       if (currentRaf) cancelAnimationFrame(currentRaf);
       currentRaf = 0;
       clearTimeout(saveTimer);
+      clearTimeout(inkSaveTimer);
       domFind.clear();
       textFind.clear();
       cmFind.clear();

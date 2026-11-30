@@ -8,12 +8,14 @@ const { registerPdfFileAssociation, openWindowsDefaultAppsSettings } = require("
 const { registerAiBridge } = require("./aiBridge.cjs");
 const { registerClaudeCode } = require("./claudeCodeHost.cjs");
 const { registerAiModelScheme, registerAiModels } = require("./aiModels.cjs");
+const { registerFolderAppScheme, registerFolderApps } = require("./folderApps.cjs");
 const { registerAiHost } = require("./aiHost.cjs");
 const { registerStudyFiles } = require("./studyFiles.cjs");
 const { registerFileSave, allowPath, isSelfWrite, statFile, writePdfAtomic } = require("./fileSave.cjs");
 const { registerSyncHost, startSyncIfWanted } = require("./syncHost.cjs");
 const { registerNoteFiles } = require("./noteFiles.cjs");
 const { registerTextFiles, isTextDocPath } = require("./textFiles.cjs");
+const { registerBinaryWrite } = require("./binaryWrite.cjs");
 const { registerHomeFileOps, registerHomeRoot, trashIntoFolder } = require("./homeFileOps.cjs");
 const { registerLinkRewrite } = require("./linkRewrite.cjs");
 const { registerNotePrint } = require("./notePrint.cjs");
@@ -35,8 +37,10 @@ const { registerImportBundle } = require("./importBundle.cjs");
 const { registerWorkspaces } = require("./workspaces.cjs");
 const { registerSyncKit } = require("./syncKitHost.cjs");
 const { journalVaultWrite } = require("./vaultWrite.cjs");
+const { shouldSkipDirName, findVaultRootSync, isIgnored } = require("./kulaIgnore.cjs");
 
 registerAiModelScheme();
+registerFolderAppScheme();
 
 const APP_ID = "com.rohanw.kula";
 const APP_TITLE = "Kula";
@@ -124,7 +128,31 @@ function sendToEditorWindows(channel, ...args) {
 }
 
 function isOpenableDocPath(filePath) {
-  return typeof filePath === "string" && /\.(pdf|html?|md|markdown|txt|json|ya?ml|toml|csv)$/i.test(filePath);
+  return (
+    typeof filePath === "string" &&
+    /\.(pdf|html?|md|markdown|txt|json|ya?ml|toml|csv|docx|pptx|xlsx|xls|ods|png|jpe?g|webp|gif|svg|bmp|ico|mp3|mp4|m4a|wav|webm|ogg|oga|aac|flac|mov)$/i.test(
+      filePath,
+    )
+  );
+}
+
+function isDocxPath(filePath) {
+  return typeof filePath === "string" && /\.docx$/i.test(filePath);
+}
+
+function isViewerBinaryPath(filePath) {
+  return (
+    typeof filePath === "string" &&
+    /\.(pptx|xlsx|xls|ods|png|jpe?g|webp|gif|svg|bmp|ico|mp3|mp4|m4a|wav|webm|ogg|oga|aac|flac|mov)$/i.test(filePath)
+  );
+}
+
+function viewerKindForPath(filePath) {
+  if (/\.pptx$/i.test(filePath)) return "pptx";
+  if (/\.(xlsx|xls|ods)$/i.test(filePath)) return "sheet";
+  if (/\.(png|jpe?g|webp|gif|svg|bmp|ico)$/i.test(filePath)) return "image";
+  if (/\.(mp3|mp4|m4a|wav|webm|ogg|oga|aac|flac|mov)$/i.test(filePath)) return "media";
+  return "";
 }
 
 function isKulaSharePath(filePath) {
@@ -650,6 +678,7 @@ app.whenReady().then(() => {
     /* protocol registration best-effort */
   }
   registerAiModels();
+  registerFolderApps();
   registerAiHost();
   registerLoopbackCapture();
   const fromArgv = extractPdfArg(process.argv);
@@ -688,6 +717,7 @@ registerClaudeCode();
 registerWindowChrome();
 registerStudyFiles();
 registerTextFiles();
+registerBinaryWrite();
 registerFileSave(() => getEditorWindow());
 registerSyncHost();
 registerWhisperModels();
@@ -821,18 +851,30 @@ ipcMain.handle("new-editor-window", () => {
 });
 
 ipcMain.handle("read-pdf-file", async (_event, filePath) => {
-  if (!isOpenableDocPath(filePath)) throw new Error("Only PDF, HTML, Markdown, text, JSON, YAML or TOML files are supported.");
+  if (!isOpenableDocPath(filePath)) {
+    throw new Error("That file type isn't opened in Kula. Use Home → Open with the default app, or pick a supported type.");
+  }
   const abs = path.resolve(filePath);
   const st = await statFile(abs);
   const fileName = path.basename(abs);
   // Text files are read (and size-capped) by read-text-file; don't pull a huge log through here.
   const bytes = isTextDocPath(abs) ? Buffer.alloc(0) : await fs.promises.readFile(abs);
-  if (isPdfPath(abs)) allowPath(abs);
+  if (isPdfPath(abs) || isDocxPath(abs) || isViewerBinaryPath(abs)) allowPath(abs);
+  const viewerKind = viewerKindForPath(abs);
+  const kind = isDocxPath(abs)
+    ? "docx"
+    : viewerKind
+      ? viewerKind
+      : isHtmlPath(abs)
+        ? "html"
+        : isTextDocPath(abs)
+          ? (/\.(txt|json|ya?ml|toml|csv)$/i.test(abs) ? "txt" : "md")
+          : "pdf";
   return {
     fileName,
     path: abs,
     buffer: bytes,
-    kind: isHtmlPath(abs) ? "html" : isTextDocPath(abs) ? (/\.(txt|json|ya?ml|toml|csv)$/i.test(abs) ? "txt" : "md") : "pdf",
+    kind,
     mtimeMs: st.mtimeMs,
     size: st.size,
     readOnly: st.readOnly,
@@ -844,8 +886,42 @@ ipcMain.handle("pick-pdf-file", async () => {
     title: "Open document",
     properties: ["openFile"],
     filters: [
-      { name: "Documents", extensions: ["pdf", "md", "markdown", "txt", "json", "yaml", "yml", "toml", "csv", "html", "htm"] },
+      {
+        name: "Documents",
+        extensions: [
+          "pdf",
+          "md",
+          "markdown",
+          "txt",
+          "json",
+          "yaml",
+          "yml",
+          "toml",
+          "csv",
+          "html",
+          "htm",
+          "docx",
+          "pptx",
+          "xlsx",
+          "xls",
+          "png",
+          "jpg",
+          "jpeg",
+          "webp",
+          "gif",
+          "mp3",
+          "mp4",
+          "wav",
+          "webm",
+          "m4a",
+        ],
+      },
       { name: "PDF", extensions: ["pdf"] },
+      { name: "Word", extensions: ["docx"] },
+      { name: "PowerPoint", extensions: ["pptx"] },
+      { name: "Excel", extensions: ["xlsx", "xls"] },
+      { name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "gif", "svg", "bmp"] },
+      { name: "Audio / video", extensions: ["mp3", "mp4", "m4a", "wav", "webm", "ogg", "mov"] },
       { name: "Markdown note", extensions: ["md", "markdown"] },
       { name: "Text / data", extensions: ["txt", "json", "yaml", "yml", "toml", "csv"] },
       { name: "HTML", extensions: ["html", "htm"] },
@@ -856,7 +932,6 @@ ipcMain.handle("pick-pdf-file", async () => {
   return result.filePaths[0];
 });
 
-const SCAN_SKIP_DIRS = new Set(["node_modules", "$recycle.bin", "system volume information"]);
 const SCAN_MAX_FILES = 60000;
 
 function isSyncthingTempName(name) {
@@ -882,12 +957,13 @@ function isScanFileName(name) {
   return !isJunkFileName(name);
 }
 
-function shouldSkipScanDir(name) {
-  return name.startsWith(".") || SCAN_SKIP_DIRS.has(name.toLowerCase());
+function shouldSkipScanDir(name, vaultRoot = "") {
+  return shouldSkipDirName(name, vaultRoot);
 }
 
 async function scanDocFolder(rootPath) {
   const root = path.resolve(rootPath);
+  const vaultRoot = findVaultRootSync(root);
   const budget = { count: 0, truncated: false, unreadable: 0 };
 
   async function walk(abs, rel) {
@@ -904,9 +980,11 @@ async function scanDocFolder(rootPath) {
     for (const ent of entries) {
       if (ent.isSymbolicLink()) continue;
       if (ent.isDirectory()) {
-        if (!shouldSkipScanDir(ent.name)) subdirs.push(ent.name);
+        const child = path.join(abs, ent.name);
+        if (!shouldSkipScanDir(ent.name, vaultRoot) && !isIgnored(child, vaultRoot, { isDir: true })) subdirs.push(ent.name);
       } else if (ent.isFile() && isScanFileName(ent.name)) {
-        docs.push(ent.name);
+        const child = path.join(abs, ent.name);
+        if (!isIgnored(child, vaultRoot, { isDir: false })) docs.push(ent.name);
       }
     }
     const stats = await Promise.all(
@@ -915,12 +993,16 @@ async function scanDocFolder(rootPath) {
     docs.forEach((name, i) => {
       const st = stats[i];
       if (!st || budget.truncated) return;
-      node.files.push({
+      const entry = {
         name,
         rel: rel ? `${rel}/${name}` : name,
         size: st.size,
         mtime: Math.round(st.mtimeMs),
-      });
+      };
+      // File identity for outside-move detection (inode/dev when the OS exposes them).
+      if (st.ino != null) entry.ino = Number(st.ino);
+      if (st.dev != null) entry.dev = Number(st.dev);
+      node.files.push(entry);
       budget.count += 1;
       if (budget.count >= SCAN_MAX_FILES) budget.truncated = true;
     });

@@ -387,7 +387,6 @@ const MODAL_OPENERS = [
   ["securityBtn", "securityModal", "securityCloseBtn"],
   ["compareBtn", "compareModal", "compareCloseBtn"],
   ["shareDriveBtn", "shareDriveModal", "shareDriveCloseBtn"],
-  ["accountBtn", "accountModal", "accountCloseBtn"],
   ["watermarkBtn", "watermarkModal", "watermarkCancelBtn"],
   ["makeSigBtn", "sigModal", "cancelSigBtn"],
 ];
@@ -412,6 +411,23 @@ for (const [openId, modalId, closeId] of MODAL_OPENERS) {
     assert(!isModalOpen(d, modalId), `${modalId} should close`);
   });
 }
+
+await test("accountBtn opens Settings (not Drive modal)", async () => {
+  const d = doc();
+  const openBtn = d.getElementById("accountBtn");
+  assert(openBtn, "accountBtn");
+  assert(openBtn.getAttribute("aria-label") === "Settings" || /settings/i.test(openBtn.title || ""), "accountBtn is Settings");
+  d.querySelectorAll(".hkLayer").forEach((n) => n.remove());
+  openBtn.click();
+  await waitFor(() => Boolean(d.querySelector(".hkSettings, .stPage")), 3000, "Settings open");
+  const layer = d.querySelector(".hkLayer");
+  assert(layer && layer.querySelector(".hkSettings, .stPage"), "Settings dialog visible");
+  assert(!isModalOpen(d, "accountModal"), "Drive modal stays closed");
+  const done = layer.querySelector(".hkBtn");
+  assert(done, "Settings Done button");
+  done.click();
+  await waitFor(() => !d.querySelector(".hkSettings, .stPage"), 3000, "Settings close");
+});
 
 await test("toolbar: zoom / theme / history buttons clickable", () => {
   const d = doc();

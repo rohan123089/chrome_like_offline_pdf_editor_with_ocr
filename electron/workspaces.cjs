@@ -183,7 +183,11 @@ function createWorkspaceApi({
   }
 
   function writeRegistry(list) {
-    fs.writeFileSync(settingsPath(), `${JSON.stringify({ workspaces: list }, null, 2)}\n`, "utf8");
+    const dest = settingsPath();
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    const tmp = path.join(path.dirname(dest), `.${SETTINGS_FILE}.tmp-${crypto.randomBytes(4).toString("hex")}`);
+    fs.writeFileSync(tmp, `${JSON.stringify({ workspaces: list }, null, 2)}\n`, "utf8");
+    fs.renameSync(tmp, dest);
   }
 
   function listWorkspaces() {
@@ -355,19 +359,39 @@ function createWorkspaceApi({
       if (!isSafeBundlePath(f.bundlePath)) {
         throw new WorkspaceError(`Unsafe path in bundle plan: ${f.bundlePath}`, "unsafe-path");
       }
-      const dest = path.join(workspace.path, ...f.bundlePath.split("/"));
+      let rel = f.bundlePath;
+      let dest = path.join(workspace.path, ...rel.split("/"));
+      const existing = meta.files.find((x) => x.path === rel);
+      // Same as addFile: rename on collision unless we're updating an existing meta row.
+      if (fs.existsSync(dest) && !existing) {
+        const baseName = path.basename(rel);
+        const ext = path.extname(baseName);
+        const stem = path.basename(baseName, ext);
+        const dirRel = path.dirname(rel) === "." ? "" : path.dirname(rel).replace(/\\/g, "/");
+        for (let n = 2; ; n += 1) {
+          const altName = `${stem} (${n})${ext}`;
+          const altRel = dirRel ? `${dirRel}/${altName}` : altName;
+          if (!isSafeBundlePath(altRel)) continue;
+          const candidate = path.join(workspace.path, ...altRel.split("/"));
+          if (!fs.existsSync(candidate)) {
+            dest = candidate;
+            rel = altRel;
+            break;
+          }
+        }
+      }
       await fs.promises.mkdir(path.dirname(dest), { recursive: true });
       if (f.data) await fs.promises.writeFile(dest, f.data);
       else await fs.promises.copyFile(f.abs, dest);
-      const existing = meta.files.find((x) => x.path === f.bundlePath);
       if (existing) {
         existing.sha256 = f.sha256;
         existing.origin = { path: f.abs, sha256: f.sha256 };
+        existing.path = rel;
         added.push(existing);
       } else {
         const rec = {
           fileId: makeId(),
-          path: f.bundlePath,
+          path: rel,
           kind: f.kind === "note" ? "note" : f.kind === "pdf" ? "pdf" : f.kind === "image" ? "image" : "file",
           sha256: f.sha256,
           addedAt: new Date().toISOString(),

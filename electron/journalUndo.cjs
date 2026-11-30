@@ -57,7 +57,10 @@ async function batchEntries(vaultRoot, batchId) {
   });
   // A batch's own changes (an undo batch's "restore" lines count, so an undo can be undone);
   // mcpFiles' in-memory "undo" lines reuse the original batch id and only mark it undone.
-  const entries = all.filter((e) => e.batch_id === id && e.kind === "note" && e.op !== "undo");
+  // Notes + binary Office files (F3 kind "file") share the same undo path.
+  const entries = all.filter(
+    (e) => e.batch_id === id && (e.kind === "note" || e.kind === "file") && e.op !== "undo",
+  );
   const undonePaths = new Set(all.filter((e) => e.undo_of === id || (e.batch_id === id && e.op === "undo")).map((e) => e.path));
   return { entries, undonePaths };
 }
@@ -203,8 +206,10 @@ async function restoreVersion(vaultRoot, absPath, {
 
 /** Does the file still hold what the change wrote? (sha256, or sha1 for pre-J2 entries) */
 function stillAsWritten(entry, current) {
+  // Recorder discard / quarantine: unchanged means the file is still gone.
+  if (entry.removed) return current == null;
   if (entry.new_hash) return current != null && sha256(current) === entry.new_hash;
-  // The change removed the file (a quarantining restore): unchanged means still absent.
+  // Legacy quarantine restore lines with no new_hash blob.
   if (entry.new_hash === "" && entry.removed) return current == null;
   if (entry.after_sha1) {
     if (current == null) return false;
@@ -253,6 +258,8 @@ async function undoBatch(vaultRoot, batchId, { resolve = "", actor = null, journ
   const who = actor || { kind: "human", client: "app-ui", session: "" };
   result.undoBatchId = undoId;
 
+  const VAULT_OPS = new Set(["rename", "move", "quarantine"]);
+
   for (const rel of paths) {
     const { first, last } = byPath.get(rel);
     const abs = absIn(vaultRoot, rel);
@@ -265,6 +272,57 @@ async function undoBatch(vaultRoot, batchId, { resolve = "", actor = null, journ
       continue;
     }
     try {
+      // Rename / move / quarantine: reverse the filesystem move using path_from → path_to / moved_to.
+      const vaultOp = String(last.op || first.op || "").toLowerCase();
+      if (VAULT_OPS.has(vaultOp)) {
+        const fromRel = toPosix(last.path_from || first.path_from || rel);
+        const toRel = toPosix(last.moved_to || last.path_to || first.moved_to || first.path_to || "");
+        const fromAbs = absIn(vaultRoot, fromRel);
+        const toAbs = toRel ? absIn(vaultRoot, toRel) : null;
+        if (!fromAbs || !toAbs) {
+          result.skipped.push({ path: rel, reason: "outside_vault" });
+          continue;
+        }
+        const atTo = await fs.promises.lstat(toAbs).catch(() => null);
+        if (!atTo) {
+          result.skipped.push({ path: rel, reason: "already_gone", message: `Nothing at ${toRel} to move back.` });
+          continue;
+        }
+        const atFrom = await fs.promises.lstat(fromAbs).catch(() => null);
+        const samePath = path.resolve(fromAbs).toLowerCase() === path.resolve(toAbs).toLowerCase();
+        if (atFrom && !samePath) {
+          result.conflicts.push({ path: fromRel, current: null, before: null, after: null });
+          continue;
+        }
+        await fs.promises.mkdir(path.dirname(fromAbs), { recursive: true });
+        markSelf(toAbs);
+        markSelf(fromAbs);
+        await fs.promises.rename(toAbs, fromAbs);
+        await j.append(vaultRoot, {
+          v: 1,
+          id: newBatchId(),
+          batch_id: undoId,
+          undo_of: id,
+          actor: who,
+          task_id: "",
+          rules_version: "",
+          kind: "note",
+          tool: "journal_undo",
+          op: "restore",
+          path: fromRel,
+          path_from: toRel,
+          path_to: fromRel,
+          created: false,
+          before_sha1: "",
+          after_sha1: "",
+          base_hash: "",
+          new_hash: "",
+          approval: { state: "auto" },
+        });
+        result.restored.push({ path: fromRel });
+        continue;
+      }
+
       const current = await fs.promises.readFile(abs).catch(() => null);
       const created = Boolean(first.created) || (!first.base_hash && !first.version && first.op === "create");
       const before = created ? null : await beforeOf(vaultRoot, first);
@@ -286,7 +344,7 @@ async function undoBatch(vaultRoot, batchId, { resolve = "", actor = null, journ
         actor: who,
         task_id: "",
         rules_version: "",
-        kind: "note",
+        kind: first.kind === "file" || last.kind === "file" ? "file" : "note",
         tool: "journal_undo",
         op: "restore",
         path: rel,
@@ -310,9 +368,14 @@ async function undoBatch(vaultRoot, batchId, { resolve = "", actor = null, journ
         result.restored.push({ path: rel, quarantinedTo });
         continue;
       }
-      const live = liveNote ? await liveNote.get(abs).catch(() => null) : null;
-      if (live != null) await liveNote.set(abs, before.toString("utf8").replace(/\r\n?/g, "\n"));
-      else await atomicWrite(abs, before);
+      // Binary Office restores skip the live-note UTF-8 path.
+      if (base.kind === "note") {
+        const live = liveNote ? await liveNote.get(abs).catch(() => null) : null;
+        if (live != null) await liveNote.set(abs, before.toString("utf8").replace(/\r\n?/g, "\n"));
+        else await atomicWrite(abs, before);
+      } else {
+        await atomicWrite(abs, before);
+      }
       const newHash = await putBlob(vaultRoot, before);
       await j.append(vaultRoot, { ...base, created: current == null, after_sha1: sha1(before), new_hash: newHash });
       result.restored.push({ path: rel });
@@ -360,5 +423,6 @@ module.exports = {
   afterOf,
   versionText,
   restoreVersion,
+  quarantineTarget,
   QUARANTINE_DIR,
 };

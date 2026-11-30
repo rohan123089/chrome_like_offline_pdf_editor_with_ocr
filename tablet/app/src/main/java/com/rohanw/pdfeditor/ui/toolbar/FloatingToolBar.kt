@@ -80,8 +80,10 @@ import com.rohanw.pdfeditor.editor.EraserMode
 import com.rohanw.pdfeditor.editor.PenPreset
 import com.rohanw.pdfeditor.editor.Tool
 import com.rohanw.pdfeditor.editor.ToolSettings
+import com.rohanw.pdfeditor.ink.PageRegistry
 import com.rohanw.pdfeditor.ui.AnnotationPainter
 import com.rohanw.pdfeditor.ui.ColorPickerDialog
+import com.rohanw.pdfeditor.ui.chromeHit
 import kotlin.math.roundToInt
 
 // The desktop's floating edit bar (#editBar:not([data-dock="topbar"]) in the HTML): the active
@@ -124,7 +126,7 @@ fun pickTool(vm: EditorViewModel, tool: Tool) {
  * grip moves it), and fills the whole page area so it can position itself; empty space passes touches through.
  */
 @Composable
-fun FloatingToolBar(vm: EditorViewModel, onImage: () -> Unit, onSignature: () -> Unit) {
+fun FloatingToolBar(vm: EditorViewModel, registry: PageRegistry, onImage: () -> Unit, onSignature: () -> Unit) {
     var pickingColor by remember { mutableStateOf(false) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
@@ -172,13 +174,15 @@ fun FloatingToolBar(vm: EditorViewModel, onImage: () -> Unit, onSignature: () ->
         Box(
             Modifier
                 .offset { IntOffset(pos.x.roundToInt(), pos.y.roundToInt()) }
-                .onSizeChanged { barSize = it },
+                .onSizeChanged { barSize = it }
+                .chromeHit(registry, "toolBar"),
         ) {
             if (vm.barCollapsed) {
                 CollapsedDot(vm, dragHandle) { vm.barCollapsed = false }
             } else {
                 Bar(
                     vm = vm,
+                    registry = registry,
                     vertical = placement.vertical,
                     maxLength = maxLen,
                     dragHandle = dragHandle,
@@ -212,7 +216,8 @@ fun FloatingToolBar(vm: EditorViewModel, onImage: () -> Unit, onSignature: () ->
                 modifier = Modifier
                     .offset { IntOffset(at.x.roundToInt(), at.y.roundToInt()) }
                     .onSizeChanged { panelSize = it }
-                    .widthIn(max = 320.dp),
+                    .widthIn(max = 320.dp)
+                    .chromeHit(registry, "toolOptions"),
             ) {
                 ToolOptionsPanel(vm)
             }
@@ -263,6 +268,7 @@ private fun optionsPosition(
 @Composable
 private fun Bar(
     vm: EditorViewModel,
+    registry: PageRegistry,
     vertical: Boolean,
     maxLength: androidx.compose.ui.unit.Dp,
     dragHandle: Modifier,
@@ -280,7 +286,7 @@ private fun Bar(
         shadowElevation = 8.dp,
     ) {
         val items: @Composable () -> Unit = {
-            BarTools(vm, vertical, onToolTapped, onToggleOptions, onImage, onSignature)
+            BarTools(vm, registry, vertical, onToolTapped, onToggleOptions, onImage, onSignature)
             if (vm.tool.isInk) {
                 BarDivider(vertical)
                 val palette = vm.activePalette
@@ -289,6 +295,7 @@ private fun Bar(
                         c,
                         selected = vm.activeColor.equals(c, ignoreCase = true),
                         onRemove = if (palette.size > 1) ({ vm.removePaletteColor(c) }) else null,
+                        registry = registry,
                     ) { vm.setActiveColor(c) }
                 }
                 BarButton(Icons.Outlined.Add, "Add a colour", selected = false, onClick = onAddColor)
@@ -297,7 +304,13 @@ private fun Bar(
                 BarDivider(vertical)
                 val current = vm.currentPreset()
                 vm.favorites.forEach { p ->
-                    FavoritePen(p, selected = p == current, onClick = { vm.applyFavorite(p) }, onRemove = { vm.removeFavorite(p) })
+                    FavoritePen(
+                        p,
+                        selected = p == current,
+                        registry = registry,
+                        onClick = { vm.applyFavorite(p) },
+                        onRemove = { vm.removeFavorite(p) },
+                    )
                 }
             }
         }
@@ -339,6 +352,7 @@ private fun Bar(
 @Composable
 private fun BarTools(
     vm: EditorViewModel,
+    registry: PageRegistry,
     vertical: Boolean,
     onToolTapped: (Tool) -> Unit,
     onToggleOptions: () -> Unit,
@@ -355,20 +369,24 @@ private fun BarTools(
     tool(Tool.Pen, Icons.Outlined.Edit, "Pen")
     tool(Tool.Highlighter, Icons.Outlined.Highlight, "Highlighter")
     tool(Tool.Eraser, Icons.Outlined.AutoFixHigh, "Eraser")
-    ShapeButton(vm, onToggleOptions)
+    ShapeButton(vm, registry, onToggleOptions)
     tool(Tool.Text, Icons.Outlined.TextFields, "Text")
     @Suppress("DEPRECATION")
     tool(Tool.Note, Icons.Outlined.StickyNote2, "Note")
     tool(Tool.ChangeText, Icons.Outlined.EditNote, "Change text")
-    MoreToolsButton(vm, onImage, onSignature)
+    MoreToolsButton(vm, registry, onImage, onSignature)
 }
 
 @Composable
-private fun ShapeButton(vm: EditorViewModel, onToggleOptions: () -> Unit) {
+private fun ShapeButton(vm: EditorViewModel, registry: PageRegistry, onToggleOptions: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         BarButton(Icons.Outlined.Category, "Shapes", selected = vm.tool == Tool.Shape) { open = true }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            modifier = Modifier.chromeHit(registry, "shapeMenu"),
+        ) {
             val labels = mapOf(
                 "line" to "Line", "arrow" to "Arrow", "doublearrow" to "Double arrow", "rect" to "Rectangle",
                 "ellipse" to "Ellipse", "triangle" to "Triangle", "diamond" to "Diamond", "star" to "Star",
@@ -389,7 +407,7 @@ private fun ShapeButton(vm: EditorViewModel, onToggleOptions: () -> Unit) {
 }
 
 @Composable
-private fun MoreToolsButton(vm: EditorViewModel, onImage: () -> Unit, onSignature: () -> Unit) {
+private fun MoreToolsButton(vm: EditorViewModel, registry: PageRegistry, onImage: () -> Unit, onSignature: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     val boxTools = listOf(
         Tool.Sticker to "Study sticker", Tool.Redact to "Redaction box", Tool.FormText to "Form text field",
@@ -397,7 +415,11 @@ private fun MoreToolsButton(vm: EditorViewModel, onImage: () -> Unit, onSignatur
     )
     Box {
         BarButton(Icons.Outlined.Widgets, "More tools", selected = vm.tool.dragRect) { open = true }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            modifier = Modifier.chromeHit(registry, "moreToolsMenu"),
+        ) {
             boxTools.forEach { (tool, label) ->
                 DropdownMenuItem(text = { Text(label) }, onClick = { pickTool(vm, tool); open = false })
             }
@@ -458,7 +480,13 @@ private fun BarDivider(vertical: Boolean) {
 
 /** Colour dot on the dark bar; long-press removes it when [onRemove] is set. */
 @Composable
-private fun BarSwatch(css: String, selected: Boolean, onRemove: (() -> Unit)?, onClick: () -> Unit) {
+private fun BarSwatch(
+    css: String,
+    selected: Boolean,
+    onRemove: (() -> Unit)?,
+    registry: PageRegistry,
+    onClick: () -> Unit,
+) {
     val color = AnnotationPainter.color(css, doubleArrayOf(0.0, 0.0, 0.0))
     var menu by remember { mutableStateOf(false) }
     Box {
@@ -472,7 +500,11 @@ private fun BarSwatch(css: String, selected: Boolean, onRemove: (() -> Unit)?, o
                 .combinedClickable(onClick = onClick, onLongClick = onRemove?.let { { menu = true } }, onClickLabel = "Use colour $css"),
         )
         if (onRemove != null) {
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenu(
+                expanded = menu,
+                onDismissRequest = { menu = false },
+                modifier = Modifier.chromeHit(registry, "swatchMenu-$css"),
+            ) {
                 DropdownMenuItem(text = { Text("Remove colour") }, onClick = { menu = false; onRemove() })
             }
         }
@@ -481,7 +513,13 @@ private fun BarSwatch(css: String, selected: Boolean, onRemove: (() -> Unit)?, o
 
 /** A saved pen: tap to switch to it, long-press to remove it. */
 @Composable
-private fun FavoritePen(p: PenPreset, selected: Boolean, onClick: () -> Unit, onRemove: () -> Unit) {
+private fun FavoritePen(
+    p: PenPreset,
+    selected: Boolean,
+    registry: PageRegistry,
+    onClick: () -> Unit,
+    onRemove: () -> Unit,
+) {
     var menu by remember { mutableStateOf(false) }
     val color = AnnotationPainter.color(p.color, doubleArrayOf(0.0, 0.0, 0.0))
     Box {
@@ -502,7 +540,11 @@ private fun FavoritePen(p: PenPreset, selected: Boolean, onClick: () -> Unit, on
                 Box(Modifier.size(d).background(color, CircleShape))
             }
         }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+        DropdownMenu(
+            expanded = menu,
+            onDismissRequest = { menu = false },
+            modifier = Modifier.chromeHit(registry, "favoriteMenu-${p.color}-${p.width}"),
+        ) {
             DropdownMenuItem(text = { Text("Remove favourite") }, onClick = { menu = false; onRemove() })
         }
     }

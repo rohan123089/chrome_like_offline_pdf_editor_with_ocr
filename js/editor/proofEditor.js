@@ -49,22 +49,33 @@ function closeMenu() {
   menuEl = null;
 }
 
+/** word → misspelled? Survives across paints so typing doesn't re-IPC every unique word. */
+const spellCache = new Map();
+
 function misspelledLookup(words, api, added) {
-  const unique = [];
+  const need = [];
   const seen = new Set();
   for (const w of words) {
-    if (added.has(w.toLowerCase()) || seen.has(w)) continue;
+    if (added.has(w.toLowerCase()) || seen.has(w) || spellCache.has(w)) continue;
     seen.add(w);
-    unique.push(w);
+    need.push(w);
   }
-  const known = unique.length ? api.knownWords?.(unique) : null;
-  if (!known) return () => false;
-  const bad = new Set();
-  unique.forEach((word, i) => {
-    // Words from your own lecture PDFs and notes aren't misspellings, whatever Windows thinks.
-    if (!known[i] && !knownByVocabulary(word, api)) bad.add(word);
-  });
-  return (word) => bad.has(word);
+  if (need.length) {
+    const known = api.knownWords?.(need);
+    need.forEach((word, i) => {
+      // Words from your own lecture PDFs and notes aren't misspellings, whatever Windows thinks.
+      const bad = Boolean(known && !known[i] && !knownByVocabulary(word, api));
+      spellCache.set(word, bad);
+      if (spellCache.size > 8000) {
+        const drop = spellCache.keys().next().value;
+        spellCache.delete(drop);
+      }
+    });
+  }
+  return (word) => {
+    if (added.has(word.toLowerCase())) return false;
+    return spellCache.get(word) === true;
+  };
 }
 
 async function localEngine() {
@@ -285,8 +296,11 @@ function autocorrectFilter(api) {
       if (hit || fromA !== toA) return;
       const text = inserted.toString();
       if (text.length !== 1 || !BOUNDARY.test(text)) return;
-      const fix = autocorrectWordBefore(tr.startState.sliceDoc(0, fromA), api);
-      if (!fix) return;
+      // Only the word before the caret matters — don't allocate the whole note on every space.
+      const lookFrom = Math.max(0, fromA - 128);
+      const local = autocorrectWordBefore(tr.startState.sliceDoc(lookFrom, fromA), api);
+      if (!local) return;
+      const fix = { from: local.from + lookFrom, to: local.to + lookFrom, insert: local.insert };
       const original = tr.startState.sliceDoc(fix.from, fix.to);
       if (keep?.has(original.toLowerCase())) return;
       hit = { fix, fromA, toA, text, original };
@@ -532,7 +546,8 @@ export function proofExtensions(api = systemProofApi()) {
       schedule() {
         clearTimeout(this.spellTimer);
         clearTimeout(this.grammarTimer);
-        this.spellTimer = setTimeout(() => this.rebuild(), 60);
+        // 60ms was re-scanning tens of thousands of chars mid-burst; wait for a real pause.
+        this.spellTimer = setTimeout(() => this.rebuild(), 280);
         this.grammarTimer = setTimeout(() => this.checkGrammar(), 1400);
       }
 

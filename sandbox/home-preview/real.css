@@ -704,7 +704,9 @@ body.focusMode :is(#noteDoc,#sidePane,#splitPane) > .noteDocBar{display:none}
 .recChoice{border:1px solid var(--color-accent-300,var(--color-divider));border-radius:10px;padding:8px 10px;background:var(--color-accent-100,transparent)}
 .recChoiceText{margin:0 0 6px;font-size:13px}
 .recIndicator{display:flex;align-items:center;gap:2px;padding:2px 4px 2px 2px;border-radius:999px;background:color-mix(in srgb,var(--color-red-600) 12%,transparent)}
-.recIndicator[hidden],.transcriptsBtn[hidden],.recStartBtn[hidden]{display:none}
+.recIndicator[hidden],.transcriptsBtn[hidden],.recStartBtn[hidden],#recRecoverBtn[hidden]{display:none}
+.recRecover{border:1px solid var(--color-accent-300,var(--color-divider));border-radius:10px;padding:8px 10px;margin-bottom:6px;background:color-mix(in srgb,var(--color-accent) 8%,transparent)}
+.recRecoverList{display:flex;flex-direction:column;gap:6px}
 .recStartBtn{display:grid;place-items:center;width:30px;height:30px;padding:0;border:0;border-radius:999px;background:transparent;color:var(--color-text);cursor:pointer}
 .recStartBtn:hover{background:var(--color-neutral-200);color:var(--color-red-600)}
 .recIndShow{display:flex;align-items:center;gap:6px;border:0;background:transparent;padding:4px 8px;border-radius:999px;font:600 12.5px var(--font-body);color:var(--color-text);cursor:pointer}

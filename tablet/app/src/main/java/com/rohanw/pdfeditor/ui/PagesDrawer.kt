@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.rohanw.pdfeditor.editor.DocState
 import com.rohanw.pdfeditor.editor.EditorViewModel
+import com.rohanw.pdfeditor.ink.PageRegistry
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -51,6 +52,7 @@ fun PagesDrawer(
     open: Boolean,
     vm: EditorViewModel,
     state: DocState.Ready,
+    registry: PageRegistry,
     onPageMenu: (Int) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -61,6 +63,7 @@ fun PagesDrawer(
                 Modifier
                     .fillMaxSize()
                     .background(Color(0x4D201E1D))
+                    .chromeHit(registry, "pagesDrawerScrim")
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -83,6 +86,7 @@ fun PagesDrawer(
                     .offset { IntOffset(dragX.coerceAtMost(0f).roundToInt(), 0) }
                     .padding(12.dp)
                     .shadow(16.dp, RoundedCornerShape(28.dp))
+                    .chromeHit(registry, "pagesDrawer")
                     .pointerInput(Unit) {
                         val closeAt = 72.dp.toPx()
                         detectHorizontalDragGestures(

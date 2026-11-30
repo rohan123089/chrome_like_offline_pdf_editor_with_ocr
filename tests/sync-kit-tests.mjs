@@ -228,6 +228,39 @@ try {
     await host2.stop({ force: true });
   });
 
+  await test("opening a workspace file does not start the LAN relay", async () => {
+    const api = createWorkspaceApi({
+      userDataDir: path.join(tmp, "quiet-user"),
+      documentsDir: path.join(tmp, "quiet-docs"),
+      getPinnedRoots: () => [],
+      getSyncthingPaths: async () => [],
+    });
+    fs.mkdirSync(path.join(tmp, "quiet-user"), { recursive: true });
+    fs.mkdirSync(path.join(tmp, "quiet-docs"), { recursive: true });
+    const host = createSyncKitHost({
+      userDataDir: path.join(tmp, "quiet-user"),
+      documentsDir: path.join(tmp, "quiet-docs"),
+      workspaceApi: api,
+      ...mockCrypto,
+    });
+    const created = await api.createWorkspace({ name: "Quiet open" });
+    const notePath = path.join(created.path, "open-me.md");
+    write(notePath, "# Quiet\n");
+    await api.adoptPresentFiles(created.id, [{ absPath: notePath, rel: "open-me.md" }]);
+    assertEq(await host.resolveRelay({ startLocal: false }), null, "no relay before open");
+    const session = await host.collabSessionForFile(notePath, { kind: "note" });
+    assert(session?.keyB64, "collab session still prepared");
+    assert(session.offline, "offline without a running relay");
+    assertEq(session.relayWsUrl, "", "no websocket url");
+    assertEq(await host.resolveRelay({ startLocal: false }), null, "still no LAN relay after open");
+    await host.shareWorkspace(created.id);
+    const after = await host.resolveRelay({ startLocal: false });
+    assert(after?.local && after.relayUrl, "Share… starts the LAN relay");
+    const live = await host.collabSessionForFile(notePath, { kind: "note" });
+    assert(!live.offline && live.relayWsUrl, "collab can use the relay after Share");
+    await host.stop({ force: true });
+  });
+
   await test("local relay share → join downloads workspace", async () => {
     const apiA = createWorkspaceApi({
       userDataDir: userData,
@@ -391,6 +424,75 @@ try {
     assert(localPack.EXT === ".kula-share");
     await hostA.stop({ force: true });
     await hostB.stop({ force: true });
+  });
+
+  await test("failed local pack import removes the orphan workspace folder", async () => {
+    const localPack = requireCjs("../electron/syncKit/localPack.cjs");
+    const apiA = createWorkspaceApi({
+      userDataDir: path.join(tmp, "orphanA-user"),
+      documentsDir: path.join(tmp, "orphanA-docs"),
+      getPinnedRoots: () => [],
+      getSyncthingPaths: async () => [],
+    });
+    fs.mkdirSync(path.join(tmp, "orphanA-user"), { recursive: true });
+    fs.mkdirSync(path.join(tmp, "orphanA-docs"), { recursive: true });
+    const hostA = createSyncKitHost({
+      userDataDir: path.join(tmp, "orphanA-user"),
+      documentsDir: path.join(tmp, "orphanA-docs"),
+      workspaceApi: apiA,
+      ...mockCrypto,
+    });
+    const created = await apiA.createWorkspace({ name: "Orphan source" });
+    write(path.join(created.path, "note.md"), "# hi\n");
+    await apiA.adoptPresentFiles(created.id, [{ absPath: path.join(created.path, "note.md"), rel: "note.md" }]);
+    const exported = await hostA.exportLocalPack(created.id, path.join(tmp, "orphan-good.kula-share"));
+    const raw = JSON.parse(fs.readFileSync(exported.path, "utf8"));
+    raw.blobs = [];
+    const badPath = path.join(tmp, "orphan-bad.kula-share");
+    fs.writeFileSync(badPath, `${JSON.stringify(raw)}\n`);
+
+    const docsB = path.join(tmp, "orphanB-docs");
+    const parent = path.join(docsB, "PDF Editor Workspaces");
+    fs.mkdirSync(parent, { recursive: true });
+    const before = new Set(fs.readdirSync(parent));
+    const apiB = createWorkspaceApi({
+      userDataDir: path.join(tmp, "orphanB-user"),
+      documentsDir: docsB,
+      getPinnedRoots: () => [],
+      getSyncthingPaths: async () => [],
+    });
+    fs.mkdirSync(path.join(tmp, "orphanB-user"), { recursive: true });
+    const hostB = createSyncKitHost({
+      userDataDir: path.join(tmp, "orphanB-user"),
+      documentsDir: docsB,
+      workspaceApi: apiB,
+      ...mockCrypto,
+    });
+    let failed = false;
+    try {
+      await hostB.importLocalPack(badPath);
+    } catch {
+      failed = true;
+    }
+    assert(failed, "import should fail");
+    const after = fs.readdirSync(parent);
+    assertEq(after.filter((n) => !before.has(n)).join(","), "", "no orphan folder left behind");
+    assertEq(apiB.listWorkspaces().length, 0, "registry empty");
+    await hostA.stop({ force: true });
+    await hostB.stop({ force: true });
+    assert(localPack.EXT === ".kula-share");
+  });
+
+  await test("Y.Text replace keeps shared prefix/suffix (Tidy-safe)", async () => {
+    const Y = requireCjs("yjs");
+    const { replaceYText } = await import("../js/syncKit/yTextReplace.js");
+    const doc = new Y.Doc();
+    const ytext = doc.getText("content");
+    ytext.insert(0, "Hello world!");
+    replaceYText(ytext, "Hello there!");
+    assertEq(ytext.toString(), "Hello there!");
+    replaceYText(ytext, "Hi there!");
+    assertEq(ytext.toString(), "Hi there!");
   });
 
   await test("W5: Cloudflare deploy helper finds relay project + parses workers URL", () => {

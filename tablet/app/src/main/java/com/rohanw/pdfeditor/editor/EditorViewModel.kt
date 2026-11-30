@@ -19,6 +19,7 @@ import com.rohanw.pdfeditor.core.PageText
 import android.provider.DocumentsContract
 import com.rohanw.pdfeditor.core.PageGeometry
 import com.rohanw.pdfeditor.library.FolderFile
+import com.rohanw.pdfeditor.library.FolderNode
 import com.rohanw.pdfeditor.library.Library
 import com.rohanw.pdfeditor.library.LibraryHit
 import com.rohanw.pdfeditor.library.TextIndex
@@ -151,6 +152,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     var folders by mutableStateOf(library.folders())
         private set
+    /** Scanned folder trees keyed by root tree URI. */
+    val folderTrees = mutableStateMapOf<String, FolderNode>()
+    /** Flat PDF list per root (for indexing / counts). Derived from [folderTrees]. */
     val folderFiles = mutableStateMapOf<String, List<FolderFile>>()
     var folderLoading by mutableStateOf<String?>(null)
         private set
@@ -169,13 +173,18 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun removeFolder(uri: String) {
         library.removeFolder(uri)
         folders = library.folders()
+        folderTrees.remove(uri)
         folderFiles.remove(uri)
     }
 
     fun loadFolder(uri: String) {
         viewModelScope.launch {
             folderLoading = uri
-            folderFiles[uri] = library.listPdfs(Uri.parse(uri))
+            val root = folders.firstOrNull { it.uri == uri }
+            val name = root?.name ?: "Folder"
+            val tree = library.scanTree(Uri.parse(uri), name)
+            folderTrees[uri] = tree
+            folderFiles[uri] = tree.allFiles()
             if (folderLoading == uri) folderLoading = null
         }
     }

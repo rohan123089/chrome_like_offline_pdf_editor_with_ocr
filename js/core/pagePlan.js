@@ -89,6 +89,27 @@ export function oldToNewMap(plan) {
   return (page) => map.get(Number(page)) || 0;
 }
 
+/**
+ * Apply a page plan to stable Sync Kit pageIds (first use of `from` keeps the id;
+ * copies and blanks get new ids so annotations stay on the original page).
+ * @param {string[]} pageIds
+ * @param {{ from?: number, blank?: unknown }[]} plan
+ * @param {() => string} [newId]
+ */
+export function applyPlanToPageIds(pageIds, plan, newId = () => `p${crypto.randomUUID()}`) {
+  const ids = (pageIds || []).map(String);
+  const usedFrom = new Set();
+  return (plan || []).map((e, i) => {
+    if (e?.blank) return newId();
+    const from = Number(e?.from);
+    if (!Number.isFinite(from) || from < 1) return newId();
+    const src = ids[from - 1] || `p${from}`;
+    if (usedFrom.has(from)) return newId();
+    usedFrom.add(from);
+    return src;
+  });
+}
+
 /** New position → the old page it shows (copies included), or 0 for a blank page. */
 export function sourceOf(plan, newPage) {
   return plan[newPage - 1]?.from || 0;

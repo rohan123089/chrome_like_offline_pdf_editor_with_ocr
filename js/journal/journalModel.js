@@ -190,6 +190,12 @@ export function approvalKindLabel(item) {
   if (!item) return "Change";
   if (item.kind === "rule") return "Rule proposal";
   const text = `${item.title || ""} ${item.reason || ""}`.toLowerCase();
+  if (item.kind === "vault_op") {
+    const op = String(item.payload?.op || "").toLowerCase();
+    if (op === "quarantine" || /\bquarantine\b/.test(text)) return "Quarantine";
+    return "Rename/move";
+  }
+  if (/\bquarantine\b/.test(text)) return "Quarantine";
   if (/\b(rename|renamed|move|moved|moving)\b/.test(text)) return "Rename/move";
   if (item.kind === "batch") {
     const paths = (item.paths || []).map((p) => String(p).replace(/\\/g, "/"));

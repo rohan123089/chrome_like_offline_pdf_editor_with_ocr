@@ -16,12 +16,14 @@ import {
   fileCard,
   fileRow,
   folderTile,
+  mapCell,
+  mapFileTile,
   itemCard,
   skeletonCards,
   notePaperContent,
   showStylePicker,
-  jumpChip,
-  fitSingleRow,
+  showArrangeSheet,
+  refreshArrangeSheet,
   statusDots,
   textHitRow,
   showFolderPicker,
@@ -80,7 +82,6 @@ import { quickStudyCounts } from "../studyStore.js";
 import { thumbKey, peekThumb, requestThumb, cancelThumb, peekNoteMeta, requestNoteMeta, preloadThumbMemo, renameThumbKeys, dropThumbKeys } from "./thumbnails.js";
 import { reconcileChildren, keyed, carryThumbnail } from "./reconcile.js";
 import { createQuickLook } from "./quickLook.js";
-import { homeConnections } from "./connections.js";
 import { createQuickOpen } from "./quickOpen.js";
 import { loadStats, getStats, onStatsChange, noteFingerprint, localFingerprints, allStats, updateStats, movedRel, renameStatsKeys, dropStatsKeys } from "./fileStats.js";
 import { configureTextIndex, syncRootText, searchText, scannedDocs, ocrDocuments, onTextIndexChange, textIndexProgress, renameTextKeys, dropTextKeys, documentPages, probeOcrHub, ocrHubReachable } from "./textIndex.js";
@@ -117,6 +118,16 @@ import {
   planNoteText,
   templateBody,
 } from "./newNote.js";
+import {
+  spaceMdRel,
+  viewAbsRel,
+  parseSpaceMd,
+  buildSpaceMd,
+  patchSpaceMd,
+  clearSpaceView,
+  fingerprintEntry,
+  isSpaceSuggestDismissed,
+} from "./spaceApps.js";
 
 const UI_KEY = "chromeLikePdf.home.ui";
 const STYLES_KEY = "chromeLikePdf.home.folderStyles";
@@ -151,10 +162,12 @@ const MEDIUM_MIN = 700;
 const PRELOAD_DELAY_MS = 150;
 const JUMP_RESET_MS = 800;
 const DRAG_TYPE = "application/x-pdf-editor-home-file";
-const NAV_ITEM_SEL = ".homeJump[data-rel], .homeJump[data-recent],.homeFolder[data-rel], .homeCard[data-rel], .homeRow[data-rel], .homeHit[data-rel], .homeItemCard, .homeContinue";
+const NAV_ITEM_SEL = ".homeJump[data-rel], .homeJump[data-recent], .homeFolder[data-rel], .homeMapFolder[data-rel], .homeMapFile[data-rel], .homeCard[data-rel], .homeRow[data-rel], .homeHit[data-rel], .homeItemCard, .homeContinue";
 /** Seconds of Tesseract per scanned page, for the "this will take about…" estimate. */
 const OCR_SECONDS_PER_PAGE = 4;
-const FILE_ITEM_SEL = ".homeCard[data-rel], .homeRow[data-rel]";
+const FILE_ITEM_SEL = ".homeCard[data-rel], .homeRow[data-rel], .homeMapFile[data-rel]";
+const MAP_BOX_W = 1000;
+const MAP_BOX_H = 640;
 
 function loadUi() {
   try {
@@ -165,11 +178,12 @@ function loadUi() {
       views: raw.views && typeof raw.views === "object" ? raw.views : {},
       sort: raw.sort === "time" ? "time" : "az",
       deep: Boolean(raw.deep),
+      mapMetric: raw.mapMetric === "recency" ? "recency" : "size",
       // The PDF / Notes / Other filter is per session: Home always opens showing everything.
       kind: "all",
     };
   } catch {
-    return { place: "", locations: {}, views: {}, sort: "az", deep: false, kind: "all" };
+    return { place: "", locations: {}, views: {}, sort: "az", deep: false, mapMetric: "size", kind: "all" };
   }
 }
 
@@ -221,7 +235,6 @@ export function initHome(hooks) {
   const preview = $("homePreview");
   const subtitleEl = $("homeSubtitle");
   const statusLine = $("homeStatus");
-  const syncBtn = $("driveLibraryConnectBtn");
   const newBtn = $("homeNewBtn");
   const placesToggle = $("homePlacesToggle");
 
@@ -272,6 +285,10 @@ export function initHome(hooks) {
   let lastContentSig = "";
   let statsRev = 0;
   let styleRev = 0;
+  /** Coalesce localStorage writes so folder clicks aren't blocked on stringify. */
+  let saveUiTimer = 0;
+  /** Cancels a pending rAF content paint when the user clicks another folder quickly. */
+  let navToken = 0;
   let askBusy = false;
   let askController = null;
   /** @type {{ question: string, answer: string, citations: object[], meta: string, found: boolean }|null} */
@@ -304,7 +321,7 @@ export function initHome(hooks) {
     showStylePicker(anchor, { name, style: styleFor(root.id, rel), onPick: (style) => setStyle(root.id, rel, style) });
   }
 
-  /* ---------- folder → start file (open HTML app instead of browsing) ---------- */
+  /* ---------- folder → space.md / start file (open HTML app instead of browsing) ---------- */
 
   function openAsFor(rootId, folderRel) {
     const rel = openAsMap[`${rootId}:${folderRel || ""}`];
@@ -334,49 +351,152 @@ export function initHome(hooks) {
       }));
   }
 
-  async function pickOpenAsFile(root, folderRel) {
+  function htmlFilesForPicker(root, folderRel) {
+    const all = filesForOpenAsPicker(root, folderRel);
+    const html = all.filter((f) => model.isHtmlName(f.name));
+    return html.length ? html : all;
+  }
+
+  async function readSpaceView(root, folderRel) {
+    const rel = spaceMdRel(folderRel);
+    try {
+      const { text } = await readRootText(root, rel, { maxBytes: 64 * 1024 });
+      const parsed = parseSpaceMd(text);
+      if (!parsed?.view) return { rel, text, viewRel: "" };
+      return { rel, text, viewRel: viewAbsRel(folderRel, parsed.view) };
+    } catch {
+      return { rel, text: "", viewRel: "" };
+    }
+  }
+
+  async function writeSpaceView(root, folderRel, fileRel) {
+    const spaceRel = spaceMdRel(folderRel);
+    const view = folderRel && fileRel.startsWith(`${folderRel}/`) ? fileRel.slice(folderRel.length + 1) : fileRel;
+    let existing = "";
+    try {
+      existing = (await readRootText(root, spaceRel, { maxBytes: 64 * 1024 })).text;
+    } catch {
+      existing = "";
+    }
+    const next = existing ? patchSpaceMd(existing, view) : buildSpaceMd(view);
+    if (existing) {
+      const abs = absPathFor(root, spaceRel);
+      if (window.electronAPI?.writeTextFile) await window.electronAPI.writeTextFile(abs, next, null);
+      else throw new Error("Saving space.md needs the desktop app.");
+    } else {
+      await writeNewRootFile(root, spaceRel, new TextEncoder().encode(next));
+    }
+    setOpenAs(root.id, folderRel, fileRel);
+    await ensureTree(root, { force: true }).catch(() => {});
+  }
+
+  async function clearSpaceApp(root, folderRel) {
+    const spaceRel = spaceMdRel(folderRel);
+    let existing = "";
+    try {
+      existing = (await readRootText(root, spaceRel, { maxBytes: 64 * 1024 })).text;
+    } catch {
+      existing = "";
+    }
+    if (existing) {
+      const next = clearSpaceView(existing);
+      const abs = absPathFor(root, spaceRel);
+      if (next) {
+        if (window.electronAPI?.writeTextFile) await window.electronAPI.writeTextFile(abs, next, null);
+      } else if (window.electronAPI?.writeTextFile) {
+        // Leave an empty-ish space.md removed by writing a stub clear — delete via home if available.
+        await window.electronAPI.writeTextFile(abs, "---\ntype: space\n---\n", null);
+      }
+    }
+    setOpenAs(root.id, folderRel, "");
+  }
+
+  /** Remember which folder should Browse on HTML Back (space auto-open). */
+  function markHtmlBrowseBack(root, folderRel) {
+    try {
+      sessionStorage.setItem(
+        "chromeLikePdf.htmlBrowseBack",
+        JSON.stringify({ rootId: root.id, folderRel: folderRel || "", at: Date.now() }),
+      );
+    } catch {
+      /* best-effort */
+    }
+  }
+
+  async function pickOpenAsFile(root, folderRel, { makeApp = true } = {}) {
     await ensureTree(root).catch(() => {});
-    const files = filesForOpenAsPicker(root, folderRel);
+    const files = htmlFilesForPicker(root, folderRel);
     if (!files.length) {
       hooks.status("No files in this folder to open with.");
       return;
     }
     const folderName = folderRel ? model.baseName(folderRel) : root.name;
+    const space = await readSpaceView(root, folderRel);
     const pick = await showFilePicker({
-      title: `Open “${folderName}” with…`,
+      title: makeApp ? `Make “${folderName}” an app…` : `Open “${folderName}” with…`,
       files,
       placeholder: "Type to find a file (HTML apps first)…",
-      actionLabel: "Use this file",
-      startRel: openAsFor(root.id, folderRel),
+      actionLabel: makeApp ? "Use as app" : "Use this file",
+      startRel: space.viewRel || openAsFor(root.id, folderRel),
     });
     if (!pick) return;
-    setOpenAs(root.id, folderRel, pick.rel);
-    hooks.status(`“${folderName}” opens “${pick.name}” instead of the file list. Right-click → Browse folder to see files.`);
+    try {
+      if (makeApp && root.kind === "electron") await writeSpaceView(root, folderRel, pick.rel);
+      else setOpenAs(root.id, folderRel, pick.rel);
+      hooks.status(
+        `“${folderName}” opens “${pick.name}” instead of the file list. Right-click → Browse folder to see files.`,
+      );
+      openLocal(root, findFile(trees.get(root.id), pick.rel) || { name: pick.name, rel: pick.rel });
+      markHtmlBrowseBack(root, folderRel);
+    } catch (error) {
+      hooks.handleError(error, "Couldn't save space.md for that folder.");
+    }
   }
 
-  /** Enter a folder: if wired to a start file, open that; otherwise show the file list. */
+  function maybeSuggestSpace(root, folderRel) {
+    if (isSpaceSuggestDismissed(root.id, folderRel)) return;
+    const hit = fingerprintEntry(folderRel, allFilesOf(root).filter((f) => !f.cloud));
+    if (!hit) return;
+    const name = model.baseName(hit);
+    hooks.status(`Make “${folderRel ? model.baseName(folderRel) : root.name}” an app with ${name}? Right-click → Make this an app…`);
+  }
+
+  /** Enter a folder: space.md → localStorage start file → file list (+ optional suggest). */
   function openFolder(rel, { browse = false } = {}) {
     const root = currentRoot();
     if (!root) return;
     const folderRel = rel || "";
-    if (!browse) {
-      const startRel = openAsFor(root.id, folderRel);
-      if (startRel) {
-        void (async () => {
-          await ensureTree(root).catch(() => {});
-          if (currentRootId() !== root.id) return;
-          const file = findFile(trees.get(root.id), startRel);
-          if (file) {
-            openLocal(root, file);
-            return;
-          }
-          hooks.status(`Start file “${model.baseName(startRel)}” is missing — showing the folder.`);
-          navigate(folderRel);
-        })();
+    if (browse) {
+      navigate(folderRel);
+      return;
+    }
+    void (async () => {
+      // Fast path: space.md / start-file → open the HTML without waiting on a full tree scan.
+      const cachedStart = openAsFor(root.id, folderRel);
+      const spacePromise = readSpaceView(root, folderRel);
+      const space = await spacePromise;
+      if (currentRootId() !== root.id) return;
+      let startRel = space.viewRel || cachedStart;
+      if (space.rel && space.text && !space.viewRel) {
+        await ensureTree(root).catch(() => {});
+        hooks.status(`space.md has no view — showing the folder.`);
+        navigate(folderRel);
+        maybeSuggestSpace(root, folderRel);
         return;
       }
-    }
-    navigate(folderRel);
+      if (startRel) {
+        if (space.viewRel) setOpenAs(root.id, folderRel, space.viewRel);
+        markHtmlBrowseBack(root, folderRel);
+        const known = findFile(trees.get(root.id), startRel);
+        openLocal(root, known || { name: model.baseName(startRel), rel: startRel });
+        void ensureTree(root).catch(() => {});
+        return;
+      }
+      await ensureTree(root).catch(() => {});
+      if (currentRootId() !== root.id) return;
+      navigate(folderRel);
+      maybeSuggestSpace(root, folderRel);
+    })();
   }
 
   /* ---------- stats ---------- */
@@ -478,11 +598,22 @@ export function initHome(hooks) {
   }
 
   function saveUi() {
+    clearTimeout(saveUiTimer);
+    saveUiTimer = 0;
     try {
       localStorage.setItem(UI_KEY, JSON.stringify(ui));
     } catch {
       /* quota: UI prefs are best-effort */
     }
+  }
+
+  /** Folder clicks fire this a lot — write after paint so nav stays snappy. */
+  function scheduleSaveUi() {
+    clearTimeout(saveUiTimer);
+    saveUiTimer = setTimeout(() => {
+      saveUiTimer = 0;
+      saveUi();
+    }, 280);
   }
 
   function currentRootId() {
@@ -581,11 +712,19 @@ export function initHome(hooks) {
           if (currentRootId() === root.id) renderMain();
           renderPlaces();
         } else if (currentRootId() === root.id && visible) {
+          renderHeader();
           renderStatus();
+        }
+        if (currentRootId() === root.id && visible && !entry.error) {
+          hooks.status(`Updated “${root.name}”.`);
         }
       }
     })();
-    if (currentRootId() === root.id) renderStatus();
+    if (currentRootId() === root.id) {
+      hooks.status(`Updating “${root.name}”…`);
+      if (visible) renderHeader();
+      renderStatus();
+    }
     return entry.scanning;
   }
 
@@ -785,7 +924,7 @@ export function initHome(hooks) {
 
   function observeThumbs() {
     if (!thumbObserver) return;
-    thumbObserver.disconnect();
+    // Don't disconnect: detached nodes drop out of the observer; re-observing is cheap.
     for (const box of content.querySelectorAll(".homeThumb[data-key]:not(.loaded):not(.noimg)")) thumbObserver.observe(box);
   }
 
@@ -843,9 +982,56 @@ export function initHome(hooks) {
     openWithDefaultApp(root, file.rel).catch((error) => hooks.handleError(error, `Could not open ${file.name}.`));
   }
 
+  /** Word → Markdown note tab (Studio locked v1). Falls back to Quick Look if the shell hook is missing. */
+  async function openDocx(root, file) {
+    try {
+      if (!hooks.openDocxBytes) {
+        openQuickLook(root, file, null);
+        return;
+      }
+      const bytes = await readFileBytes(root, file);
+      await hooks.openDocxBytes(file.name, bytes);
+    } catch (error) {
+      hooks.handleError(error, `Could not open ${file.name}.`);
+    }
+  }
+
+  /** Media / slides / sheets / images → in-app file viewer (P5). */
+  async function openViewerFile(root, file, kind) {
+    try {
+      if (!hooks.openViewerBytes) {
+        openOther(root, file);
+        return;
+      }
+      const bytes = await readFileBytes(root, file);
+      const path = root.kind === "electron" ? absPathFor(root, file.rel) : "";
+      await hooks.openViewerBytes(file.name, bytes, { path, kind });
+    } catch (error) {
+      hooks.handleError(error, `Could not open ${file.name}.`);
+    }
+  }
+
   function openLocal(root, file) {
     if (model.isNoteName(file.name)) {
       openNote(root, file);
+      return;
+    }
+    if (/\.docx$/i.test(file.name)) {
+      openDocx(root, file);
+      return;
+    }
+    const viewerKind =
+      /\.pptx$/i.test(file.name)
+        ? "pptx"
+        : /\.(xlsx|xls|ods)$/i.test(file.name)
+          ? "sheet"
+          : /\.(mp3|mp4|m4a|wav|webm|ogg|oga|aac|flac|mov)$/i.test(file.name)
+            ? "media"
+            : /\.(png|jpe?g|webp|gif|svg|bmp|ico)$/i.test(file.name)
+              ? "image"
+              : "";
+    if (viewerKind) {
+      openViewerFile(root, file, viewerKind);
       return;
     }
     if (model.isOtherName(file.name)) {
@@ -976,6 +1162,15 @@ export function initHome(hooks) {
   });
 
   function openQuickLook(root, file, originEl) {
+    // Slides / sheets / media / images: Space opens the in-app viewer (same as Enter).
+    if (
+      /\.(pptx|xlsx|xls|ods|mp3|mp4|m4a|wav|webm|ogg|oga|aac|flac|mov|png|jpe?g|webp|gif|svg|bmp|ico)$/i.test(
+        file.name,
+      )
+    ) {
+      openLocal(root, file);
+      return;
+    }
     // Quick Look knows PDFs, notes and Word files; anything else opens in its own app.
     const previewable = (f) => !model.isOtherName(f.name) || /\.docx$/i.test(f.name);
     if (!previewable(file)) {
@@ -1152,26 +1347,31 @@ export function initHome(hooks) {
     throw new Error("Couldn't find a free file name for the questions.");
   }
 
-  /** Asks for a name in a small dialog (window.prompt is unavailable in the desktop app). */
-  function askNoteName(folderLabel, kind = "note", defaultValue = "Untitled") {
+  /**
+   * Asks for text in a small dialog. window.prompt is unavailable in the desktop app
+   * (Electron returns null immediately), so every typed prompt must use this.
+   * @returns {Promise<string|null>}
+   */
+  function askText({ title, defaultValue = "", okLabel = "OK", placeholder = "" } = {}) {
     return new Promise((resolve) => {
       const shade = document.createElement("div");
       shade.style.cssText = "position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center";
       const box = document.createElement("form");
-      box.style.cssText = "background:var(--color-surface,#fff);color:inherit;border-radius:12px;padding:18px;width:min(380px,90vw);box-shadow:0 10px 40px rgba(0,0,0,.3);display:grid;gap:10px";
-      const title = document.createElement("div");
-      title.textContent = `New ${kind} in ${folderLabel}`;
-      title.style.fontWeight = "600";
+      box.style.cssText = "background:var(--color-surface,#fff);color:inherit;border-radius:12px;padding:18px;width:min(420px,90vw);box-shadow:0 10px 40px rgba(0,0,0,.3);display:grid;gap:10px";
+      const heading = document.createElement("div");
+      heading.textContent = title || "Enter a value";
+      heading.style.fontWeight = "600";
       const input = document.createElement("input");
       input.type = "text";
       input.value = defaultValue;
+      if (placeholder) input.placeholder = placeholder;
       input.style.cssText = "padding:8px;border:1px solid var(--color-divider,#ccc);border-radius:8px;font:inherit;background:transparent;color:inherit";
       const row = document.createElement("div");
       row.style.cssText = "display:flex;gap:8px;justify-content:flex-end";
       const cancel = Object.assign(document.createElement("button"), { type: "button", textContent: "Cancel" });
-      const ok = Object.assign(document.createElement("button"), { type: "submit", textContent: "Create" });
+      const ok = Object.assign(document.createElement("button"), { type: "submit", textContent: okLabel });
       row.append(cancel, ok);
-      box.append(title, input, row);
+      box.append(heading, input, row);
       shade.append(box);
       const done = (value) => {
         shade.remove();
@@ -1188,6 +1388,11 @@ export function initHome(hooks) {
       input.focus();
       input.select();
     });
+  }
+
+  /** Asks for a name in a small dialog (window.prompt is unavailable in the desktop app). */
+  function askNoteName(folderLabel, kind = "note", defaultValue = "Untitled") {
+    return askText({ title: `New ${kind} in ${folderLabel}`, defaultValue, okLabel: "Create" });
   }
 
   /** Vault `_templates/*.md` files across pinned folders (best-effort; empty when none scanned). */
@@ -2002,6 +2207,7 @@ export function initHome(hooks) {
   }
 
   function placeButton({ id, label, icon, count, tintName, tint, active, onClick, onMenu, sub }) {
+    const safeLabel = label == null || label === "" ? "Untitled" : String(label);
     const btn = el(
       "button",
       {
@@ -2010,7 +2216,7 @@ export function initHome(hooks) {
         "aria-current": active ? "page" : null,
         dataset: { place: id },
         style: tintName ? tintStyle(tintName, tint) : null,
-        title: sub ? `${label} — ${sub}` : label,
+        title: sub ? `${safeLabel} — ${sub}` : safeLabel,
         onclick: onClick,
         oncontextmenu: onMenu
           ? (event) => {
@@ -2020,8 +2226,8 @@ export function initHome(hooks) {
           : null,
       },
       tint?.emoji ? el("span", { class: "homeTintEmoji", text: tint.emoji }) : tintName ? el("span", { class: "homeTintDot" }) : iconSpan(icon),
-      el("span", { class: "homePlaceText" }, el("span", { class: "homePlaceLabel", text: label }), sub ? el("span", { class: "homePlaceSub", text: sub }) : null),
-      count != null ? el("span", { class: "homePlaceCount", text: String(count) }) : null,
+      el("span", { class: "homePlaceText" }, el("span", { class: "homePlaceLabel", text: safeLabel }), sub ? el("span", { class: "homePlaceSub", text: sub }) : null),
+      count != null && Number.isFinite(Number(count)) ? el("span", { class: "homePlaceCount", text: String(count) }) : null,
     );
     if (onMenu) {
       btn.append(
@@ -2101,7 +2307,11 @@ export function initHome(hooks) {
         /* fall through to prompt */
       }
       if (!copied) {
-        window.prompt("Clipboard unavailable — select the invite link, copy it (Ctrl+C), then OK:", res.invite);
+        await askText({
+          title: "Copy this invite link (Ctrl+C), then Done",
+          defaultValue: res.invite,
+          okLabel: "Done",
+        });
       }
       const where = res.localRelay
         ? `Relay on this PC (${res.relayUrl}). Keep Kula open while they download. Code ${res.verification}.`
@@ -2145,7 +2355,7 @@ export function initHome(hooks) {
       ui.place = `root:${root.id}`;
       clearSelection();
       saveUi();
-      render({ slide: true });
+      render();
       await ensureTree(root, { force: true, interactive: true });
       hooks.status(
         `Joined “${res.name}” (${res.fileCount} file${res.fileCount === 1 ? "" : "s"}). Verification ${res.verification}.`,
@@ -2160,7 +2370,11 @@ export function initHome(hooks) {
       hooks.status("Joining a share needs the desktop app.");
       return;
     }
-    const invite = window.prompt("Paste the Kula workspace invite link");
+    const invite = await askText({
+      title: "Paste the Kula workspace invite link",
+      placeholder: "kula://join/…",
+      okLabel: "Join",
+    });
     if (invite == null || !String(invite).trim()) return;
     await joinInviteWithLink(invite);
   }
@@ -2181,7 +2395,7 @@ export function initHome(hooks) {
       ui.place = `root:${root.id}`;
       clearSelection();
       saveUi();
-      render({ slide: true });
+      render();
       await ensureTree(root, { force: true, interactive: true });
       hooks.status(
         `Imported “${res.name}” (${res.fileCount} file${res.fileCount === 1 ? "" : "s"}). Verification ${res.verification}.`,
@@ -2196,8 +2410,12 @@ export function initHome(hooks) {
       hooks.status("Opening a share pack needs the desktop app.");
       return;
     }
-    const packPath = window.prompt("Path to the .kula-share file") || "";
-    if (!String(packPath).trim()) return;
+    const packPath = await askText({
+      title: "Path to the .kula-share file",
+      placeholder: "C:\\…\\something.kula-share",
+      okLabel: "Open",
+    });
+    if (packPath == null || !String(packPath).trim()) return;
     await joinPackWithPath(packPath);
   }
 
@@ -2222,18 +2440,20 @@ export function initHome(hooks) {
       canShowInFolder() ? { label: "Show in Explorer", icon: "folder", onClick: () => showInFolder(root, "") } : null,
       { label: "Set color or emoji…", icon: "palette", onClick: () => pickStyle(anchor, root, "") },
       {
-        label: wired ? "Change start file…" : "Open a file…",
+        label: wired ? "Change app file…" : "Make this an app…",
         icon: "search",
-        title: "When you open this place, launch a chosen file (e.g. an HTML app) instead of the file list",
+        title: "When you open this place, launch a chosen HTML app (writes space.md)",
         onClick: () => pickOpenAsFile(root, ""),
       },
       wired
         ? {
-            label: `Clear start file (“${wiredName}”)`,
+            label: `Clear app (“${wiredName}”)`,
             icon: "cloudOff",
             onClick: () => {
-              setOpenAs(root.id, "", "");
-              hooks.status(`“${root.name}” opens as a normal folder again.`);
+              void clearSpaceApp(root, "").then(
+                () => hooks.status(`“${root.name}” opens as a normal folder again.`),
+                (error) => hooks.handleError(error, "Couldn't clear the app."),
+              );
             },
           }
         : null,
@@ -2339,12 +2559,30 @@ export function initHome(hooks) {
     clearSelection();
     setQuery("", { render: false });
     validatePlace();
-    saveUi();
+    scheduleSaveUi();
     setPlacesOpen(false);
     const root = currentRoot();
-    if (root) ensureTree(root);
     if (place === "drive") hooks.refreshDrive().catch(() => {}).finally(() => ui.place === "drive" && renderMain());
-    render({ slide: true });
+    const token = ++navToken;
+    content.classList.add("is-navigating");
+    content.scrollTop = 0;
+    // Sidebar + crumbs first; file grid on the next frame (same split as navigate).
+    renderPlaces();
+    if (visible) {
+      syncDriveCopies();
+      renderHeader();
+      renderPathRow();
+    }
+    requestAnimationFrame(() => {
+      if (token !== navToken || !visible) return;
+      if (root) ensureTree(root);
+      renderContent();
+      renderPreview();
+      renderStatus();
+      requestAnimationFrame(() => {
+        if (token === navToken) content.classList.remove("is-navigating");
+      });
+    });
     // Pinned folder wired to a start file: open that HTML/app instead of the root file list.
     if (root && place.startsWith("root:") && openAsFor(root.id, "")) {
       openFolder("", { browse: false });
@@ -2371,7 +2609,7 @@ export function initHome(hooks) {
       ui.place = `root:${root.id}`;
       clearSelection();
       saveUi();
-      render({ slide: true });
+      render();
       await ensureTree(root, { force: true, interactive: true });
       const entry = trees.get(root.id);
       if (entry?.tree) hooks.status(`Added “${root.name}” — ${model.countLabel(entry.tree.pdfCount, entry.tree.mdCount)} found.`);
@@ -2393,7 +2631,11 @@ export function initHome(hooks) {
       hooks.status("Workspaces need the desktop app.");
       return;
     }
-    const name = window.prompt("Name for the new workspace", "Shared work");
+    const name = await askText({
+      title: "Name for the new workspace",
+      defaultValue: "Shared work",
+      okLabel: "Create",
+    });
     if (name == null) return;
     const trimmed = String(name).trim();
     if (!trimmed) {
@@ -2408,7 +2650,7 @@ export function initHome(hooks) {
       ui.place = `root:${root.id}`;
       clearSelection();
       saveUi();
-      render({ slide: true });
+      render();
       await ensureTree(root, { force: true, interactive: true });
       hooks.status(`Created workspace “${created.name}”. Add files with right-click → Add to workspace.`);
     } catch (error) {
@@ -2501,7 +2743,7 @@ export function initHome(hooks) {
       ui.locations[root.id] = folderRel;
       clearSelection();
       saveUi();
-      render({ slide: true });
+      render();
       await ensureTree(root, { force: true, interactive: true });
       navigate(folderRel);
       hooks.status(
@@ -2520,15 +2762,13 @@ export function initHome(hooks) {
 
   function renderHeader() {
     const label = placeLabel(ui.place);
-    titleEl.textContent = label;
+    const root = currentRoot();
+    const scanning = Boolean(root && trees.get(root.id)?.scanning);
+    titleEl.textContent = label || "";
+    titleEl.classList.toggle("is-scanning", scanning);
+    if (scanning) titleEl.dataset.scanLabel = "Updating…";
+    else delete titleEl.dataset.scanLabel;
     syncAskToggle();
-    const drive = hooks.getDriveState();
-    if (syncBtn) {
-      syncBtn.classList.toggle("connected", drive.connected);
-      syncBtn.innerHTML = icons.link;
-      syncBtn.title = drive.connected ? `Connections — Drive sync on${drive.email ? ` (${drive.email})` : ""}` : "Connections — Drive sync is off";
-      syncBtn.setAttribute("aria-label", syncBtn.title);
-    }
   }
 
   function crumbMenu(root, entry, seg, anchor) {
@@ -2630,36 +2870,32 @@ export function initHome(hooks) {
     renderTools(root, rel);
   }
 
-  function toolButton({ icon, label, pressed, onClick }) {
-    return el(
-      "button",
-      { type: "button", class: `homeTool${pressed ? " on" : ""}`, "aria-pressed": pressed ? "true" : "false", title: label, onclick: onClick },
-      iconSpan(icon),
-      el("span", { class: "homeToolLabel", text: label }),
-    );
+  function normalizeViewMode(mode) {
+    return mode === "list" || mode === "map" ? mode : mode === "grid" ? "grid" : "";
   }
 
+  /** Per-folder mode, then this pin's root mode, then last-used default. */
   function viewModeFor(root, rel) {
-    return ui.views[`${root.id}:${rel}`] || ui.views.default || "grid";
+    const exact = normalizeViewMode(ui.views[`${root.id}:${rel}`]);
+    if (exact) return exact;
+    if (rel) {
+      const pin = normalizeViewMode(ui.views[`${root.id}:`]);
+      if (pin) return pin;
+    }
+    return normalizeViewMode(ui.views.default) || "grid";
+  }
+
+  function kindOptions(root) {
+    const tree = trees.get(root.id)?.tree;
+    return {
+      show: ui.kind !== "all" || Boolean(tree?.mdCount || tree?.otherCount),
+      other: Boolean(tree?.otherCount) || ui.kind === "other",
+    };
   }
 
   function renderTools(root, rel) {
     const mode = viewModeFor(root, rel);
-    // Calm toolbar: scope chip (only when on) · kind tabs · view switch · one Sort menu.
-    const sortBtn = el(
-      "button",
-      { type: "button", class: "homeTool homeSortBtn", title: "Sort and scope", "aria-haspopup": "menu" },
-      el("span", { text: ui.sort === "az" ? "A–Z" : "Recent" }),
-      el("span", { html: icons.chevDown }),
-    );
-    sortBtn.onclick = () =>
-      showMenu(sortBtn, [
-        { heading: true, label: "Sort by" },
-        { label: "Recent", active: ui.sort !== "az", onClick: () => setSort("time") },
-        { label: "Name (A–Z)", active: ui.sort === "az", onClick: () => setSort("az") },
-        { divider: true },
-        { label: "Include everything below", icon: "layers", active: ui.deep, hint: ui.deep ? "On" : "", onClick: toggleDeep },
-      ]);
+    // Path row stays crumbs + one Arrange control (and a deep chip only while that scope is on).
     const deepChip = ui.deep
       ? el(
           "button",
@@ -2668,49 +2904,42 @@ export function initHome(hooks) {
           el("span", { class: "x", text: "×", "aria-hidden": "true" }),
         )
       : null;
-    const kinds = kindFilter(root);
-    toolsEl.replaceChildren(
-      ...[
-        deepChip,
-        kinds,
-        kinds ? el("span", { class: "homeToolsDiv", "aria-hidden": "true" }) : null,
-        el(
-          "span",
-          { class: "homeSeg" },
-          toolButton({ icon: "grid", label: "Grid", pressed: mode === "grid", onClick: () => setViewMode(root, rel, "grid") }),
-          toolButton({ icon: "list", label: "List", pressed: mode === "list", onClick: () => setViewMode(root, rel, "list") }),
-        ),
-        sortBtn,
-      ].filter(Boolean),
+    const arrangeBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "homeTool homeArrangeBtn",
+        title: "Arrange layout, filters, and sort",
+        "aria-haspopup": "dialog",
+        "aria-label": "Arrange",
+      },
+      iconSpan(mode === "list" ? "list" : mode === "map" ? "map" : "grid"),
+      el("span", { class: "homeArrangeBtnLabel", text: "Arrange" }),
+      el("span", { html: icons.chevDown }),
     );
+    arrangeBtn.onclick = () =>
+      showArrangeSheet(arrangeBtn, {
+        mode: () => viewModeFor(root, currentLocation(root)),
+        kind: () => ui.kind,
+        sort: () => ui.sort,
+        deep: () => ui.deep,
+        mapMetric: () => ui.mapMetric,
+        showKinds: () => kindOptions(root).show,
+        showOther: () => kindOptions(root).other,
+        onMode: (next) => setViewMode(root, currentLocation(root), next),
+        onKind: setKind,
+        onSort: setSort,
+        onDeep: toggleDeep,
+        onMapMetric: setMapMetric,
+      });
+    toolsEl.replaceChildren(...[deepChip, arrangeBtn].filter(Boolean));
   }
 
   function toggleDeep() {
     ui.deep = !ui.deep;
     saveUi();
     renderMain();
-  }
-
-  function kindFilter(root) {
-    const tree = trees.get(root.id)?.tree;
-    if (ui.kind === "all" && !tree?.mdCount && !tree?.otherCount) return null;
-    const option = (kind, text, title) =>
-      el("button", {
-        type: "button",
-        class: `homeTool text${ui.kind === kind ? " on" : ""}`,
-        "aria-pressed": ui.kind === kind ? "true" : "false",
-        text,
-        title,
-        onclick: () => setKind(kind),
-      });
-    return el(
-      "span",
-      { class: "homeSeg homeKindSeg", role: "group", "aria-label": "Show" },
-      option("all", "All", "PDFs and notes"),
-      option("pdf", "PDFs", "Only PDFs"),
-      option("md", "Notes", "Only Markdown notes"),
-      tree?.otherCount || ui.kind === "other" ? option("other", "Other", "Everything that isn't a PDF or a note") : null,
-    );
+    refreshArrangeSheet();
   }
 
   function setKind(kind) {
@@ -2718,19 +2947,31 @@ export function initHome(hooks) {
     saveUi();
     renderPlaces();
     renderMain();
+    refreshArrangeSheet();
   }
 
   function setViewMode(root, rel, mode) {
-    ui.views[`${root.id}:${rel}`] = mode;
-    ui.views.default = mode;
+    const next = mode === "list" || mode === "map" ? mode : "grid";
+    ui.views[`${root.id}:${rel}`] = next;
+    if (!rel) ui.views[`${root.id}:`] = next;
+    ui.views.default = next;
     saveUi();
     renderMain();
+    refreshArrangeSheet();
+  }
+
+  function setMapMetric(metric) {
+    ui.mapMetric = metric === "recency" ? "recency" : "size";
+    saveUi();
+    renderMain();
+    refreshArrangeSheet();
   }
 
   function setSort(sort) {
     ui.sort = sort;
     saveUi();
     renderMain();
+    refreshArrangeSheet();
   }
 
   function navigate(rel) {
@@ -2739,9 +2980,34 @@ export function initHome(hooks) {
     ui.locations[root.id] = rel;
     clearSelection();
     setQuery("", { render: false });
-    saveUi();
-    renderMain({ slide: true });
+    scheduleSaveUi();
     content.scrollTop = 0;
+    // Phase A: update crumbs/title immediately so the click feels answered.
+    const token = ++navToken;
+    content.classList.add("is-navigating");
+    if (visible) {
+      syncDriveCopies();
+      renderHeader();
+      renderPathRow();
+      // Big folders: swap the old grid for a skeleton this frame so it doesn't sit frozen.
+      const entry = trees.get(root.id);
+      const node = entry?.index?.get(rel) || (rel === "" ? entry?.tree : null);
+      const heavy = ((node?.files?.length || 0) + (node?.dirs?.length || 0)) > 48;
+      if (heavy) {
+        lastContentSig = "";
+        reconcileChildren(content, [keyed(skeletonCards(10), "nav-skeleton")]);
+      }
+    }
+    // Phase B: build the file grid after the browser paints the chrome (no slide — instant swap).
+    requestAnimationFrame(() => {
+      if (token !== navToken || !visible) return;
+      renderContent();
+      renderPreview();
+      renderStatus();
+      requestAnimationFrame(() => {
+        if (token === navToken) content.classList.remove("is-navigating");
+      });
+    });
   }
 
   /* ---------- content ---------- */
@@ -2806,9 +3072,10 @@ export function initHome(hooks) {
       parts.push(keyed(el("div", { class: "homeBanner", text: "This folder is very large — showing the first 20,000 files." }), "banner"));
     }
 
-    if (!q && !deep) {
-      const jump = jumpBackInSection();
-      if (jump) parts.push(keyed(jump, "jump"));
+    if (mode === "map" && !deep) {
+      parts.push(...renderMapContent(root, node, q));
+      if (q) parts.push(textSection(root, node, q, null));
+      return parts;
     }
 
     const dirs = (q ? matchingFoldersBelow(node, q) : deep ? [] : node.dirs);
@@ -2886,6 +3153,88 @@ export function initHome(hooks) {
     return parts;
   }
 
+  /** Folder mosaic on top; file squares below (scroll the page to see them). */
+  function renderMapContent(root, node, q) {
+    thumbTargets.clear();
+    renderedGroups = [];
+    const statsFor = (f) => statsOf(root, f);
+    const raw = model.mapChildren(node, statsFor, { kind: ui.kind, query: q, metric: ui.mapMetric });
+    const folders = model.prepareMapItems(raw);
+    const files = model.prepareMapFiles(raw);
+    if (!folders.length && !files.length) {
+      if (q) return [messageCard(`Nothing matches “${q}”`, `Searched names in ${node.rel ? model.baseName(node.rel) : root.name}.`)];
+      return [messageCard("Nothing here", "This folder is empty.")];
+    }
+    const parts = [];
+    const metricLabel =
+      ui.mapMetric === "recency"
+        ? "Folders sized by recent use · file squares below · scroll for more"
+        : "Folders sized by space · file squares below · scroll for more";
+    parts.push(keyed(el("div", { class: "homeMapHint", text: metricLabel }), "map-hint"));
+
+    if (folders.length) {
+      const touches = folders.map((it) => it.lastTouch).filter(Boolean);
+      const minTouch = touches.length ? Math.min(...touches) : 0;
+      const maxTouch = touches.length ? Math.max(...touches) : 0;
+      const boxH = model.mapBoardHeight(folders.length, MAP_BOX_H);
+      const gap = 4;
+      const laid = model.layoutTreemap(folders, MAP_BOX_W, boxH).map((cell) => ({
+        ...cell,
+        x: cell.x + gap / 2,
+        y: cell.y + gap / 2,
+        w: Math.max(0, cell.w - gap),
+        h: Math.max(0, cell.h - gap),
+      }));
+      const board = el("div", {
+        class: "homeMap",
+        role: "img",
+        "aria-label": "Map of folders here",
+        style: { aspectRatio: `${MAP_BOX_W} / ${boxH}` },
+      });
+      for (const cell of laid) {
+        const sub = [model.formatFileSize(cell.bytes), model.countLabel(cell.pdfCount, cell.mdCount, cell.otherCount)].filter(Boolean).join(" · ");
+        board.append(
+          keyed(
+            mapCell(cell, {
+              rect: cell,
+              boxW: MAP_BOX_W,
+              boxH,
+              brightness: model.mapBrightness(cell.lastTouch, minTouch, maxTouch),
+              style: styleFor(root.id, cell.rel),
+              sub,
+            }),
+            `map:${root.id}|${cell.rel}`,
+          ),
+        );
+      }
+      parts.push(keyed(sectionHead("Folders", String(folders.length)), "head:map-folders"));
+      parts.push(keyed(board, "map", { box: true }));
+    }
+
+    if (files.length) {
+      const touches = files.map((it) => it.lastTouch).filter(Boolean);
+      const minTouch = touches.length ? Math.min(...touches) : 0;
+      const maxTouch = touches.length ? Math.max(...touches) : 0;
+      const strip = el("div", { class: "homeMapFiles", role: "list", "aria-label": "Files in this folder" });
+      for (const file of files) {
+        const sub = [model.formatFileSize(file.bytes), model.formatWhen(file.lastTouch)].filter(Boolean).join(" · ");
+        strip.append(
+          keyed(
+            mapFileTile(file, {
+              brightness: model.mapBrightness(file.lastTouch, minTouch, maxTouch),
+              selected: isSelected(file.rel),
+              sub,
+            }),
+            `mapfile:${root.id}|${file.rel}`,
+          ),
+        );
+      }
+      parts.push(keyed(sectionHead("Files", String(files.length)), "head:map-files"));
+      parts.push(keyed(strip, "map-files", { box: true }));
+    }
+    return parts;
+  }
+
   /** Where a Recents entry lives: its pinned folder and file (for thumbnails and progress), when it's in one. */
   function recentLocation(item) {
     const path = item?.sourcePath || "";
@@ -2909,31 +3258,6 @@ export function initHome(hooks) {
 
   function recentIsNote(item) {
     return !model.isPdfName(recentName(item));
-  }
-
-  /** Every file you've opened, most recent first — the same list as the Documents drawer's Recent. */
-  function jumpBackInSection() {
-    const items = hooks.listRecent().slice(0, 12);
-    if (!items.length) return null;
-    const chips = items.map((item, i) => {
-      const isNote = recentIsNote(item);
-      const loc = recentLocation(item);
-      const stats = loc ? statsOf(loc.root, loc.file) : null;
-      const name = recentName(item);
-      return jumpChip({
-        label: model.displayName(name),
-        sub: [recentWhere(item), model.formatWhen(Date.parse(item.lastEditedAt || item.lastOpenedAt || 0))].filter(Boolean).join(" · "),
-        icon: isNote ? "note" : "doc",
-        thumbUrl: !isNote && loc ? peekThumb(thumbKey(loc.root.id, loc.file))?.url || "" : "",
-        dataset: { recent: String(i) },
-        progress: !isNote && stats ? model.readingProgress(stats) : null,
-      });
-    });
-    return el("section", { class: "homeJumpSection" }, sectionHead("Jump back in"), el("div", { class: "homeJumpRow" }, chips));
-  }
-
-  function fitJumpRows() {
-    for (const row of content.querySelectorAll(".homeJumpRow")) fitSingleRow(row);
   }
 
   function renderScrubber(groups) {
@@ -2985,16 +3309,32 @@ export function initHome(hooks) {
       el(
         "div",
         { class: "homeGrid" },
-        items.map((item) => {
+        items.map((item, i) => {
           const when = model.formatWhen(Date.parse(item.lastEditedAt || item.lastOpenedAt || 0));
           const badges = [];
           if (item.drivePdfFileId) badges.push("Drive");
           if (item.cached) badges.push("offline");
           const isNote = recentIsNote(item);
+          const loc = recentLocation(item);
+          const key = !isNote && loc ? thumbKey(loc.root.id, loc.file) : "";
+          const thumbUrl = key ? peekThumb(key)?.url || "" : "";
+          if (key && loc && !thumbUrl) {
+            requestThumb(key, () => readRootFile(loc.root, loc.file.rel), { size: loc.file.size }).then((thumb) => {
+              if (!thumb?.url || ui.place !== "recent") return;
+              const card = content.querySelectorAll(".homeItemCard")[i];
+              const box = card?.querySelector(".homeThumb");
+              if (box && !box.classList.contains("loaded")) {
+                box.classList.add("loaded");
+                box.classList.remove("noimg");
+                box.replaceChildren(el("img", { src: thumb.url, alt: "", draggable: "false" }));
+              }
+            });
+          }
           return itemCard({
             title: model.displayName(recentName(item)),
             meta: [recentWhere(item), when].filter(Boolean).join(" · "),
             icon: isNote ? "note" : "doc",
+            thumbUrl,
             badges,
             onClick: () => hooks.openRecent(item).catch((error) => hooks.handleError(error, "Could not reopen recent file.")),
           });
@@ -3212,9 +3552,9 @@ export function initHome(hooks) {
     return [key, entry?.rev || 0, entry?.error ? 1 : 0, statsRev, styleRev, selectedRel || "", viewModeFor(root, rel), layout].join("\u0001");
   }
 
-  function renderContent({ slide = false, passive = false } = {}) {
+  function renderContent({ passive = false } = {}) {
     const root = currentRoot();
-    const key = root ? `${ui.place}|${currentLocation(root)}|${ui.deep}|${ui.sort}|${ui.kind}|${query}` : `${ui.place}|${query}`;
+    const key = root ? `${ui.place}|${currentLocation(root)}|${ui.deep}|${ui.sort}|${ui.kind}|${ui.mapMetric}|${query}` : `${ui.place}|${query}`;
     const sig = contentSignature(root, key);
     if (passive && sig && sig === lastContentSig && content.childElementCount) return false;
     lastContentSig = sig || "";
@@ -3244,44 +3584,19 @@ export function initHome(hooks) {
       content.focus({ preventScroll: true });
     }
     lastContentKey = key;
-    fitJumpRows();
-    renderScrubber(renderedGroups);
-    observeThumbs();
-    if (slide) slideInContent();
-  }
-
-  /**
-   * Folder-open slide. Uses the Web Animations API instead of re-adding a CSS class, which needed
-   * a forced layout of the whole grid (`offsetWidth`) on every folder open and stuttered on big folders.
-   * Only opacity/transform animate, so it stays on the compositor.
-   */
-  let slideAnim = null;
-  function slideInContent() {
-    const reduced =
-      document.body.classList.contains("prefers-reduced-motion") ||
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    slideAnim?.cancel();
-    slideAnim = null;
-    if (reduced || typeof content.animate !== "function") return;
-    slideAnim = content.animate(
-      [
-        { opacity: 0.35, transform: "translate3d(8px,0,0)" },
-        { opacity: 1, transform: "none" },
-      ],
-      { duration: 150, easing: "cubic-bezier(.2,.7,.3,1)" },
-    );
-    slideAnim.onfinish = () => {
-      slideAnim = null;
-    };
+    // Fit/observe after paint so the grid appears before layout thrash / IO wiring.
+    requestAnimationFrame(() => {
+      fitJumpRows();
+      renderScrubber(renderedGroups);
+      observeThumbs();
+    });
   }
 
   /* ---------- preview ---------- */
 
-  /** Folder facts live under the page title now, so the side panel can stay out of the way until a file is picked. */
-  function renderSubtitle(root) {
-    const node = root ? trees.get(root.id)?.index?.get(currentLocation(root)) : null;
-    const text = node ? `${countText(node)} · ${node.dirs.length} folder${node.dirs.length === 1 ? "" : "s"}` : "";
-    if (subtitleEl.textContent !== text) subtitleEl.textContent = text;
+  /** Counts under the title were removed (declutter); keep a no-op so call sites stay simple. */
+  function renderSubtitle(_root) {
+    if (subtitleEl && subtitleEl.textContent) subtitleEl.textContent = "";
   }
 
   function renderPreview() {
@@ -3349,10 +3664,11 @@ export function initHome(hooks) {
     preview.dataset.rel = file.rel;
     const dots = statusDots(file, stats, "homeDots inline homePreviewDots");
     preview.replaceChildren(
+      ...[
       thumbBox,
       el("div", { class: "homePreviewTitle", text: model.displayName(file.name) }),
       el("div", { class: "homePreviewMeta", text: file.cloud ? `${folderText} · on Drive, not on this device yet` : folderText }),
-      ...(dots ? [dots] : []),
+      dots || null,
       el(
         "dl",
         { class: "homePreviewFacts" },
@@ -3377,7 +3693,7 @@ export function initHome(hooks) {
         actionButton("Add to board", () => addToBoard(root, file)),
         canShowInFolder() && !file.cloud ? actionButton("Show in Explorer", () => showInFolder(root, file.rel)) : null,
       ),
-    );
+    ].filter(Boolean));
     if (!thumb && !file.cloud) {
       thumbTargets.set(key, thumbTargets.get(key) || { root, file, showFolder: false });
       loadThumb(key);
@@ -3388,6 +3704,7 @@ export function initHome(hooks) {
     const folderText = model.parentRel(file.rel) ? model.parentRel(file.rel).split("/").join(" / ") : root.name;
     const ext = model.extLabel(file.name);
     preview.replaceChildren(
+      ...[
       el("div", { class: "homePreviewThumb homeThumb noimg homeOtherThumb" }, iconSpan("doc", "homeThumbIco"), el("span", { class: "homeExt", text: ext })),
       el("div", { class: "homePreviewTitle", text: model.displayName(file.name) }),
       el("div", { class: "homePreviewMeta", text: file.cloud ? `${folderText} · on Drive, not on this device yet` : folderText }),
@@ -3404,11 +3721,24 @@ export function initHome(hooks) {
       el(
         "div",
         { class: "homePreviewActions" },
-        canOpenWithDefaultApp(root) && !file.cloud ? actionButton("Open", () => openOther(root, file), true) : null,
-        canShowInFolder() && !file.cloud ? actionButton("Show in Explorer", () => showInFolder(root, file.rel), !canOpenWithDefaultApp(root)) : null,
+        /\.docx$/i.test(file.name)
+          ? actionButton("Open", () => openDocx(root, file), true)
+          : canOpenWithDefaultApp(root) && !file.cloud
+            ? actionButton("Open", () => openOther(root, file), true)
+            : null,
+        /\.docx$/i.test(file.name) && canOpenWithDefaultApp(root) && !file.cloud
+          ? actionButton("Open with Word", () => openOther(root, file))
+          : null,
+        canShowInFolder() && !file.cloud
+          ? actionButton("Show in Explorer", () => showInFolder(root, file.rel), !canOpenWithDefaultApp(root) && !/\.docx$/i.test(file.name))
+          : null,
       ),
-      canOpenWithDefaultApp(root) ? null : el("div", { class: "homePreviewHint", text: "Opening this type of file needs the desktop app." }),
-    );
+      /\.docx$/i.test(file.name)
+        ? el("div", { class: "homePreviewHint", text: "Opens as editable text in Kula. Save as a .md note to keep it — Word round-trip edit is not supported yet." })
+        : canOpenWithDefaultApp(root)
+          ? null
+          : el("div", { class: "homePreviewHint", text: "Opening this type of file needs the desktop app." }),
+    ].filter(Boolean));
   }
 
   function renderNotePreview(root, file, key) {
@@ -3416,6 +3746,7 @@ export function initHome(hooks) {
     const folderText = model.parentRel(file.rel) ? model.parentRel(file.rel).split("/").join(" / ") : root.name;
     const paper = el("div", { class: `homePreviewThumb homeThumb homeNotePaper${meta ? " loaded" : ""}`, dataset: { key } }, notePaperContent(meta));
     preview.replaceChildren(
+      ...[
       paper,
       el("div", { class: "homePreviewTitle", text: meta?.title || model.displayName(file.name) }),
       el("div", { class: "homePreviewMeta", text: folderText }),
@@ -3438,7 +3769,7 @@ export function initHome(hooks) {
         canShowInFolder() ? actionButton("Show in Explorer", () => showInFolder(root, file.rel)) : null,
       ),
       canViewInApp(root) || obsidianFor(root, file) ? null : el("div", { class: "homePreviewHint", text: "Opening notes needs the desktop app." }),
-    );
+    ].filter(Boolean));
     if (!meta) {
       loadNoteMeta(root, file, key).then((loaded) => {
         if (preview.dataset.key !== key || !loaded) return;
@@ -3508,39 +3839,17 @@ export function initHome(hooks) {
 
   /* ---------- status ---------- */
 
+  /** Status strip removed from Home; indexing / OCR still run without a live line. */
   function renderStatus() {
-    const root = currentRoot();
-    if (root) {
-      const entry = trees.get(root.id);
-      let text = "";
-      if (entry?.scanning && !entry.tree) text = `Scanning ${root.name}…`;
-      else if (entry?.scanning) text = `${countText(entry.tree)} · checking for changes…`;
-      else if (entry?.tree) text = `${countText(entry.tree)} in ${root.name} · updated ${model.formatWhen(entry.scannedAt).toLowerCase()}`;
-      const extra = batchOcr ? batchOcr.text : indexStatusText();
-      const bits = [text, extra].filter(Boolean);
-      const stopBtn = batchOcr && !batchOcr.cancelled ? [el("button", { type: "button", class: "homeStatusBtn", text: "Stop", onclick: () => stopBatchOcr() })] : [];
-      statusLine.replaceChildren(bits.join(" · "), ...stopBtn);
-      import("../study/librarian/indexBridge.js")
-        .then(({ vaultIndexStats }) => vaultIndexStats())
-        .then((st) => {
-          if (!statusLine.isConnected || !st || !(st.chunks > 0 || st.documents > 0)) return;
-          const label = `vault index ${st.documents} docs · ${st.chunks} paragraphs`;
-          statusLine.replaceChildren([...bits, label].filter(Boolean).join(" · "), ...stopBtn);
-        })
-        .catch(() => {});
-      return;
-    }
-    if (ui.place === "drive") {
-      statusLine.textContent = hooks.getDriveState().statusText || "";
-      return;
-    }
-    statusLine.textContent = "";
+    if (!statusLine) return;
+    if (statusLine.textContent) statusLine.textContent = "";
+    if (statusLine.childNodes.length) statusLine.replaceChildren();
   }
 
   /* ---------- render ---------- */
 
   /** `passive`: a background refresh (rescan, stats) — skipped when nothing it shows changed. */
-  function renderMain({ slide = false, passive = false } = {}) {
+  function renderMain({ passive = false } = {}) {
     if (!visible) return;
     syncDriveCopies();
     if (passive && contentSignature(currentRoot(), null) !== null) {
@@ -3557,15 +3866,15 @@ export function initHome(hooks) {
     }
     renderHeader();
     renderPathRow();
-    renderContent({ slide });
+    renderContent();
     renderPreview();
     renderStatus();
   }
 
-  function render({ slide = false } = {}) {
+  function render() {
     validatePlace();
     renderPlaces();
-    renderMain({ slide });
+    renderMain();
   }
 
   function setQuery(value, { render: doRender = true } = {}) {
@@ -3594,24 +3903,7 @@ export function initHome(hooks) {
   /* ---------- events ---------- */
 
   function cardFromEvent(event) {
-    return event.target.closest?.(".homeCard[data-rel], .homeRow[data-rel]");
-  }
-
-  /** A "Jump back in" chip goes straight there: into the folder, or opens the file. */
-  function runJump(chip) {
-    if (chip.dataset.recent != null) {
-      const item = hooks.listRecent()[Number(chip.dataset.recent)];
-      if (item) hooks.openRecent(item).catch((error) => hooks.handleError(error, "Could not reopen recent file."));
-      return;
-    }
-    const root = currentRoot();
-    if (!root) return;
-    if (chip.dataset.jump === "folder") {
-      openFolder(chip.dataset.rel);
-      return;
-    }
-    const file = findFile(trees.get(root.id), chip.dataset.rel);
-    if (file) openLocal(root, file);
+    return event.target.closest?.(".homeCard[data-rel], .homeRow[data-rel], .homeMapFile[data-rel]");
   }
 
   content.addEventListener("click", (event) => {
@@ -3620,12 +3912,7 @@ export function initHome(hooks) {
       openHitNode(hit);
       return;
     }
-    const chip = event.target.closest?.(".homeJump[data-rel], .homeJump[data-recent]");
-    if (chip) {
-      runJump(chip);
-      return;
-    }
-    const folder = event.target.closest?.(".homeFolder[data-rel]");
+    const folder = event.target.closest?.(".homeFolder[data-rel], .homeMapFolder[data-rel]");
     if (folder) {
       openFolder(folder.dataset.rel);
       return;
@@ -3735,7 +4022,7 @@ export function initHome(hooks) {
   }
 
   function itemLabel(node) {
-    return (node.querySelector(".homeCardName, .homeRowName, .homeFolderName, .homeContinueTitle, .homeHitName")?.textContent || "").trim();
+    return (node.querySelector(".homeCardName, .homeRowName, .homeFolderName, .homeMapName, .homeContinueTitle, .homeHitName")?.textContent || "").trim();
   }
 
   function jumpActive() {
@@ -3763,7 +4050,7 @@ export function initHome(hooks) {
     const item = currentItem();
     const root = currentRoot();
     if (k === "Delete" && root && !mod && !event.altKey && !event.shiftKey) {
-      const targets = item?.matches(".homeFolder[data-rel]")
+      const targets = item?.matches(".homeFolder[data-rel], .homeMapFolder[data-rel]")
         ? [{ rel: item.dataset.rel, isDir: true }]
         : opTargets(root, item?.matches(FILE_ITEM_SEL) ? item.dataset.rel : selectedRel);
       if (!targets.length) return;
@@ -3772,7 +4059,7 @@ export function initHome(hooks) {
       return;
     }
     if (k === "F2" && root && !mod && !event.altKey && !event.shiftKey) {
-      const target = item?.matches(".homeFolder[data-rel]")
+      const target = item?.matches(".homeFolder[data-rel], .homeMapFolder[data-rel]")
         ? { rel: item.dataset.rel, isDir: true }
         : opTargets(root, item?.matches(FILE_ITEM_SEL) ? item.dataset.rel : selectedRel)[0];
       if (!target) return;
@@ -3802,13 +4089,7 @@ export function initHome(hooks) {
         openHitNode(item);
         return;
       }
-      if (item.classList.contains("homeJump")) {
-        event.preventDefault();
-        runJump(item);
-        if (item.dataset.jump === "folder") focusFirstItem();
-        return;
-      }
-      if (item.classList.contains("homeFolder")) {
+      if (item.classList.contains("homeFolder") || item.classList.contains("homeMapFolder")) {
         event.preventDefault();
         openFolder(item.dataset.rel);
         if (!openAsFor(root.id, item.dataset.rel)) focusFirstItem();
@@ -3885,7 +4166,7 @@ export function initHome(hooks) {
 
   content.addEventListener("dragstart", (event) => {
     const root = currentRoot();
-    const folder = event.target.closest?.(".homeFolder[data-rel]");
+    const folder = event.target.closest?.(".homeFolder[data-rel], .homeMapFolder[data-rel]");
     if (folder) {
       if (!root || !event.dataTransfer || !canChangeFolders(root)) {
         event.preventDefault();
@@ -3925,7 +4206,7 @@ export function initHome(hooks) {
   /** The folder under the pointer that the dragged files could move into, or null. */
   function moveDropTarget(event) {
     if (!dragging?.rels.length || !event.dataTransfer?.types?.includes(DRAG_TYPE)) return null;
-    const node = event.target.closest?.('.homeFolder[data-rel], .homeCrumb[data-rel], .homePlace[data-place^="root:"]');
+    const node = event.target.closest?.('.homeFolder[data-rel], .homeMapFolder[data-rel], .homeCrumb[data-rel], .homePlace[data-place^="root:"]');
     if (!node) return null;
     const fromRoot = getRoot(dragging.rootId);
     const destRoot = node.dataset.place ? getRoot(node.dataset.place.slice(5)) : currentRoot();
@@ -4243,29 +4524,36 @@ export function initHome(hooks) {
       const nameOf = (p) => model.baseName(String(p).replace(/\\/g, "/")).replace(/\.md$/i, "");
       const one = moves.length === 1;
       const oldName = nameOf(moves[0].oldPath);
-      const newName = nameOf(moves[0].newPath);
-      const what = one
-        ? oldName === newName
-          ? `“${oldName}” (moved to ${model.parentRel(String(moves[0].newPath).replace(/\\/g, "/")).split("/").pop() || "a new folder"})`
-          : `“${oldName}” → “${newName}”`
-        : `${moves.length} moved or renamed items`;
-      const skippedText = plan.skipped
-        ? `\n\n${plan.skipped} link${plan.skipped === 1 ? "" : "s"} written just as [[${oldName}]] will stay as they are, because another file is still called that.`
-        : "";
       if (!plan.links) {
         if (plan.skipped) hooks.status(`No links updated: another file is still called “${oldName}”.`);
         return;
       }
-      const ok = window.confirm(
-        `${outside ? "Kula noticed a change made outside it.\n\n" : ""}Update ${plan.links} link${plan.links === 1 ? "" : "s"} in ${plan.notes} note${plan.notes === 1 ? "" : "s"} for ${what}?${skippedText}\n\nEach change can be undone from the note's history.`,
-      );
-      if (!ok) {
-        hooks.status(`Links to ${one ? `“${oldName}”` : "those items"} were left as they were.`);
-        return;
+      // Outside moves (Explorer / Obsidian): auto-apply so links heal within seconds.
+      // In-app moves still confirm so the user can decline.
+      if (!outside) {
+        const newName = nameOf(moves[0].newPath);
+        const what = one
+          ? oldName === newName
+            ? `“${oldName}” (moved to ${model.parentRel(String(moves[0].newPath).replace(/\\/g, "/")).split("/").pop() || "a new folder"})`
+            : `“${oldName}” → “${newName}”`
+          : `${moves.length} moved or renamed items`;
+        const skippedText = plan.skipped
+          ? `\n\n${plan.skipped} link${plan.skipped === 1 ? "" : "s"} written just as [[${oldName}]] will stay as they are, because another file is still called that.`
+          : "";
+        const ok = window.confirm(
+          `Update ${plan.links} link${plan.links === 1 ? "" : "s"} in ${plan.notes} note${plan.notes === 1 ? "" : "s"} for ${what}?${skippedText}\n\nEach change can be undone from the note's history.`,
+        );
+        if (!ok) {
+          hooks.status(`Links to ${one ? `“${oldName}”` : "those items"} were left as they were.`);
+          return;
+        }
       }
       const done = await relinkMoves(moves, true, tool);
       const failed = done?.failed?.length ? ` Couldn't change ${done.failed.length}: ${done.failed[0]}` : "";
-      hooks.status(`Updated ${done?.links || 0} link${done?.links === 1 ? "" : "s"} in ${done?.written || 0} note${done?.written === 1 ? "" : "s"}.${failed}`);
+      const prefix = outside ? "Outside move: " : "";
+      hooks.status(
+        `${prefix}Updated ${done?.links || 0} link${done?.links === 1 ? "" : "s"} in ${done?.written || 0} note${done?.written === 1 ? "" : "s"}.${failed}${done?.batchId ? ` Undo: ${done.batchId}` : ""}`,
+      );
     } catch (error) {
       hooks.handleError(error, "Couldn't update the links.");
     }
@@ -4436,7 +4724,7 @@ export function initHome(hooks) {
   content.addEventListener("contextmenu", (event) => {
     const root = currentRoot();
     if (!root) return;
-    const folder = event.target.closest?.(".homeFolder[data-rel]");
+    const folder = event.target.closest?.(".homeFolder[data-rel], .homeMapFolder[data-rel]");
     const card = cardFromEvent(event);
     const point = { x: event.clientX, y: event.clientY };
     if (!folder && !card) {
@@ -4458,19 +4746,21 @@ export function initHome(hooks) {
         { label: wired ? `Open “${wiredName}”` : "Open", icon: "doc", onClick: () => openFolder(rel) },
         { label: "Browse folder", icon: "folder", onClick: () => openFolder(rel, { browse: true }) },
         {
-          label: wired ? "Change start file…" : "Open a file…",
+          label: wired ? "Change app file…" : "Make this an app…",
           icon: "search",
-          title: "When you open this folder, launch a chosen file (e.g. an HTML app) instead of the file list",
+          title: "When you open this folder, launch a chosen HTML app (writes space.md)",
           onClick: () => pickOpenAsFile(root, rel),
         },
         wired
           ? {
-              label: "Clear start file",
+              label: "Clear app",
               icon: "cloudOff",
               title: `Stop opening “${wiredName}” when entering this folder`,
               onClick: () => {
-                setOpenAs(root.id, rel, "");
-                hooks.status(`“${model.baseName(rel)}” opens as a normal folder again.`);
+                void clearSpaceApp(root, rel).then(
+                  () => hooks.status(`“${model.baseName(rel)}” opens as a normal folder again.`),
+                  (error) => hooks.handleError(error, "Couldn't clear the app."),
+                );
               },
             }
           : null,
@@ -4502,10 +4792,14 @@ export function initHome(hooks) {
     }
     const targets = opTargets(root, file.rel);
     const questionTargets = targets.filter((t) => !t.isDir && (model.isPdfName(t.rel) || model.isNoteName(t.rel)));
+    const isDocx = /\.docx$/i.test(file.name);
     showMenu(point, [
       !isNote || canViewInApp(root) ? { label: "Open", icon: "doc", hint: "Enter", onClick: () => openLocal(root, file) } : null,
       isNote && obsidianFor(root, file)
         ? { label: "Open in Obsidian", icon: "external", hint: canViewInApp(root) ? "" : "Enter", onClick: () => openNoteInObsidian(root, file) }
+        : null,
+      isDocx && canOpenWithDefaultApp(root)
+        ? { label: "Open with Word", icon: "external", onClick: () => openOther(root, file) }
         : null,
       { label: "Quick Look", icon: "eye", hint: "Space", onClick: () => openQuickLook(root, file, card) },
       isNote || isOther ? null : { label: "Add to board", icon: "boardAdd", hint: "Ctrl+Enter", onClick: () => addToBoard(root, file) },
@@ -4612,20 +4906,7 @@ export function initHome(hooks) {
 
   addFolderBtn.addEventListener("click", () => addFolder());
   placesToggle?.addEventListener("click", () => setPlacesOpen(!rootEl.classList.contains("placesOpen")));
-  // Connections button: Drive sync, device pairing, AI access and note bundles in one menu.
-  // Other modules add their own rows through connections.js.
-  syncBtn?.addEventListener("click", (event) => {
-    event.stopPropagation();
-    const drive = hooks.getDriveState();
-    const rows = homeConnections().map((c) => ({ label: c.label, icon: c.icon || "link", onClick: c.onClick }));
-    showMenu(event.currentTarget, [
-      { label: "Account & Drive sync…", icon: "cloud", hint: drive.connected ? "On" : "Off", onClick: () => hooks.openAccount() },
-      ...rows,
-      canUseBundles() ? { divider: true } : null,
-      canUseBundles() ? { label: "Import a note bundle (zip)…", icon: "bundle", onClick: () => importBundle("zip") } : null,
-      canUseBundles() ? { label: "Import an extracted bundle folder…", icon: "bundle", onClick: () => importBundle("folder") } : null,
-    ].filter(Boolean));
-  });
+  // Connections / Drive / bundles live in Settings (gear) — no header Connections button.
   // Study button: question-making and quizzing, out of the New menu.
   if (hooks.ai || hooks.studyNotes) {
     const studyBtn = el("button", {
@@ -4694,12 +4975,6 @@ export function initHome(hooks) {
 
   if (typeof ResizeObserver === "function") {
     new ResizeObserver(() => updateLayout()).observe(rootEl);
-    let contentWidth = 0;
-    new ResizeObserver(() => {
-      if (content.clientWidth === contentWidth) return;
-      contentWidth = content.clientWidth;
-      fitJumpRows();
-    }).observe(content);
   }
   watchRoots((rootId, { changed = [], structural = true } = {}) => {
     const root = getRoot(rootId);
@@ -4815,6 +5090,8 @@ export function initHome(hooks) {
     },
     newPlan,
     newFromTemplate,
+    importBundle,
+    canImportBundles: canUseBundles,
     listNoteNames,
     listTags,
     listNoteTypes,
@@ -4878,6 +5155,25 @@ export function initHome(hooks) {
       const r = getRoot(rootId);
       return r ? { id: r.id, name: r.name, path: r.path } : null;
     },
+    /** Cached first-page thumb for an absolute path inside a pinned folder (Documents drawer cards). */
+    peekThumbForPath(absPath) {
+      const hit = absPath ? rootContaining(absPath) : null;
+      if (!hit?.rel) return null;
+      const file = findFile(trees.get(hit.root.id), hit.rel);
+      if (!file || file.cloud || model.isNoteName(file.name) || model.isOtherName(file.name)) return null;
+      return peekThumb(thumbKey(hit.root.id, file));
+    },
+    /** Render (or return cached) thumb for a path; resolves with { url, pages } or null. */
+    ensureThumbForPath(absPath) {
+      const hit = absPath ? rootContaining(absPath) : null;
+      if (!hit?.rel) return Promise.resolve(null);
+      const file = findFile(trees.get(hit.root.id), hit.rel);
+      if (!file || file.cloud || model.isNoteName(file.name) || model.isOtherName(file.name)) return Promise.resolve(null);
+      const key = thumbKey(hit.root.id, file);
+      const cached = peekThumb(key);
+      if (cached) return Promise.resolve(cached);
+      return requestThumb(key, () => readRootFile(hit.root, file.rel), { size: file.size });
+    },
     /** Make sure every pinned folder has at least its cached scan loaded (cheap when already scanned). */
     async warmAllRoots() {
       await Promise.all(listRoots().map((r) => loadCache(r).catch(() => null)));
@@ -4929,6 +5225,15 @@ export function initHome(hooks) {
       const root = getRoot(rootId);
       if (root) return ensureTree(root, { force: true });
       return undefined;
+    },
+    /** After leaving a space HTML app: show that folder's file list (no auto-open). */
+    openFolderBrowse(rootId, folderRel = "") {
+      const root = getRoot(rootId);
+      if (!root) return;
+      ui.place = `root:${root.id}`;
+      saveUiSoon();
+      openFolder(folderRel || "", { browse: true });
+      render();
     },
     /** Size and date of a pinned-folder file as last scanned (null when unknown or only on Drive). */
     fileInfo(rootId, rel) {

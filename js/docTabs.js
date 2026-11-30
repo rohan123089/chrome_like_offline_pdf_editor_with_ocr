@@ -238,21 +238,28 @@ export function createDocTabs(deps) {
     return Boolean(tab.dirty);
   }
 
-  function buildTabEl(tab, { isActive, dirty }) {
+  function buildTabEl(tab, { isActive, dirty, loading }) {
     const el = document.createElement("div");
-    el.className = `docTab${isActive ? " active" : ""}${tab.pinned ? " pinned" : ""}`;
+    el.className = `docTab${isActive ? " active" : ""}${tab.pinned ? " pinned" : ""}${loading ? " loading" : ""}`;
     el.dataset.tabId = tab.id;
     el.setAttribute("role", "tab");
     el.setAttribute("aria-selected", isActive ? "true" : "false");
     el.tabIndex = isActive ? 0 : -1;
-    el.title = tab.sourcePath || (tab.fileHandleKey ? tab.name : `${tab.name} (not linked to a file)`);
+    el.title = loading
+      ? `Opening ${tab.name}…`
+      : tab.sourcePath || (tab.fileHandleKey ? tab.name : `${tab.name} (not linked to a file)`);
+    if (loading) el.setAttribute("aria-busy", "true");
     const name = document.createElement("span");
     name.className = "docTabName";
     name.textContent = tab.name;
     const dot = document.createElement("span");
     dot.className = "docTabDot";
     dot.title = "Unsaved changes";
-    dot.hidden = !dirty;
+    dot.hidden = !dirty || loading;
+    const spinner = document.createElement("span");
+    spinner.className = "docTabSpinner";
+    spinner.setAttribute("aria-hidden", "true");
+    spinner.hidden = !loading;
     const close = document.createElement("span");
     close.className = "docTabClose";
     close.dataset.tabClose = tab.id;
@@ -261,7 +268,7 @@ export function createDocTabs(deps) {
     close.title = "Close tab (Ctrl+W)";
     close.innerHTML =
       '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>';
-    el.append(name, dot, close);
+    el.append(name, spinner, dot, close);
     return el;
   }
 
@@ -369,12 +376,14 @@ export function createDocTabs(deps) {
     const slots = maxSlotsForWidth(width, tabs.length);
     const { visible, overflow } = planStripTabs(tabs, { shownId: onScreen, maxSlots: slots });
 
+    const loadingId = busy ? pendingId || pendingNoteId : null;
     const frag = document.createDocumentFragment();
     for (const tab of visible) {
       frag.append(
         buildTabEl(tab, {
           isActive: tab.id === onScreen,
           dirty: tabIsDirty(tab, cur, onScreen),
+          loading: loadingId === tab.id,
         }),
       );
     }
@@ -527,6 +536,8 @@ export function createDocTabs(deps) {
     if (busy || !deps.openNote) return false;
     busy = true;
     pendingNoteId = tab.id;
+    status(`Opening ${tab.name}…`);
+    render();
     try {
       const res = await deps.openNote(tab);
       if (res?.opened) return true;
@@ -553,6 +564,8 @@ export function createDocTabs(deps) {
     if (busy) return false;
     busy = true;
     pendingId = tab.id;
+    status(`Opening ${tab.name}…`);
+    render();
     try {
       const res = await openTab(tab);
       if (res?.opened) return true;

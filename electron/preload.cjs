@@ -56,6 +56,13 @@ contextBridge.exposeInMainWorld("electronAPI", {
   writePdfFile(payload) {
     return ipcRenderer.invoke("write-pdf-file", payload);
   },
+  /** P5 F3: Office/spreadsheet bytes — save-as-copy by default (`replace: true` overwrites). */
+  saveOfficeBinary(payload) {
+    return ipcRenderer.invoke("save-office-binary", payload);
+  },
+  officeCopyPath(filePath) {
+    return ipcRenderer.invoke("office-copy-path", { filePath });
+  },
   pickFolder() {
     return ipcRenderer.invoke("pick-folder");
   },
@@ -84,6 +91,16 @@ contextBridge.exposeInMainWorld("electronAPI", {
   },
   writeTextFile(filePath, text, expectMtime) {
     return ipcRenderer.invoke("write-text-file", { filePath, text, expectMtime });
+  },
+  /** Register a folder for kulafolder:// HTML apps; returns { token, baseUrl, root }. */
+  registerFolderApp(folderPath) {
+    return ipcRenderer.invoke("folder-app-register", { folderPath });
+  },
+  releaseFolderApp(token) {
+    return ipcRenderer.invoke("folder-app-release", { token });
+  },
+  folderAppBridge(token, op, args) {
+    return ipcRenderer.invoke("folder-app-bridge", { token, op, args });
   },
   openInObsidian(filePath) {
     return ipcRenderer.invoke("open-in-obsidian", filePath);

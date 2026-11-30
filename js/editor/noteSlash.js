@@ -146,10 +146,14 @@ export function createNoteSlashPalette({ parent, view, onPick }) {
 
   function update(nextView = view) {
     const selection = nextView.state.selection.main;
-    const next =
-      nextView.hasFocus && !nextView.state.readOnly && nextView.state.selection.ranges.length === 1 && selection.empty
-        ? slashTokenAt(nextView.state.doc.toString(), selection.head)
-        : null;
+    let next = null;
+    if (nextView.hasFocus && !nextView.state.readOnly && nextView.state.selection.ranges.length === 1 && selection.empty) {
+      // Only the current line can hold a slash token — never stringify the whole note.
+      const line = nextView.state.doc.lineAt(selection.head);
+      const prefix = nextView.state.sliceDoc(line.from, selection.head);
+      const hit = slashTokenAt(prefix, prefix.length);
+      if (hit) next = { from: hit.from + line.from, to: selection.head, query: hit.query };
+    }
     const nextSignature = signature(next);
     if (!next || nextSignature === dismissed) return hide();
     if (nextSignature !== signature(token)) dismissed = "";

@@ -3,7 +3,7 @@
  * menu, file cards / rows and folder tiles. State lives in homeController.js.
  */
 
-import { folderHue, displayName, formatFileSize, formatWhen, countLabel, isNoteName, isPdfName, isHtmlName, extLabel, readingProgress, rankFuzzy } from "./homeModel.js";
+import { folderHue, mapHue, displayName, formatFileSize, formatWhen, countLabel, isNoteName, isPdfName, isHtmlName, extLabel, readingProgress, rankFuzzy } from "./homeModel.js";
 
 export function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -43,6 +43,7 @@ export const icons = {
   more: `<svg ${SVG_ATTRS}><circle cx="6" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="18" cy="12" r="1.3"/></svg>`,
   grid: `<svg ${SVG_ATTRS}><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>`,
   list: `<svg ${SVG_ATTRS}><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/></svg>`,
+  map: `<svg ${SVG_ATTRS}><rect x="3.5" y="3.5" width="10" height="10" rx="1.5"/><rect x="15" y="3.5" width="5.5" height="5" rx="1"/><rect x="15" y="10" width="5.5" height="10.5" rx="1"/><rect x="3.5" y="15" width="10" height="5.5" rx="1"/></svg>`,
   layers: `<svg ${SVG_ATTRS}><path d="M12 4l8.5 4.5L12 13 3.5 8.5z"/><path d="M3.5 12.5L12 17l8.5-4.5"/><path d="M3.5 16.5L12 21l8.5-4.5"/></svg>`,
   menu: `<svg ${SVG_ATTRS}><path d="M4 7h16M4 12h16M4 17h10"/></svg>`,
   search: `<svg ${SVG_ATTRS}><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>`,
@@ -176,11 +177,19 @@ export function closeMenu() {
   openMenu = null;
 }
 
+/** True while a floating homeMenu (right-click / overflow) is on screen. */
+export function isMenuOpen() {
+  return Boolean(openMenu?.isConnected);
+}
+
 document.addEventListener("pointerdown", (event) => {
   if (openMenu && !openMenu.contains(event.target)) closeMenu();
 }, true);
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") closeMenu();
+  if (event.key === "Escape" && openMenu) {
+    event.preventDefault();
+    closeMenu();
+  }
 });
 window.addEventListener("resize", closeMenu);
 
@@ -191,7 +200,8 @@ window.addEventListener("resize", closeMenu);
 export function showMenu(anchor, items) {
   closeMenu();
   const menu = el("div", { class: "homeMenu", role: "menu" });
-  for (const item of items) {
+  for (const item of items || []) {
+    if (item == null || item === false) continue;
     if (item.divider) {
       menu.append(el("div", { class: "homeMenuDivider" }));
       continue;
@@ -242,6 +252,157 @@ export function showMenu(anchor, items) {
   openMenu = menu;
   menu.querySelector(".homeMenuItem")?.focus({ preventScroll: true });
   return menu;
+}
+
+/**
+ * Arrange sheet: layout miniatures, kind filter, sort, and scope in one quiet panel.
+ * Stays open across tweaks; `refreshArrangeSheet()` repaints after state changes.
+ * @param {HTMLElement} anchor
+ * @param {{
+ *   mode: () => "grid"|"list"|"map",
+ *   kind: () => string,
+ *   sort: () => string,
+ *   deep: () => boolean,
+ *   mapMetric: () => string,
+ *   showKinds: () => boolean,
+ *   showOther: () => boolean,
+ *   onMode: (mode: string) => void,
+ *   onKind: (kind: string) => void,
+ *   onSort: (sort: string) => void,
+ *   onDeep: () => void,
+ *   onMapMetric: (metric: string) => void,
+ * }} opts
+ */
+export function showArrangeSheet(anchor, opts) {
+  closeMenu();
+  const menu = el("div", { class: "homeMenu homeArrange", role: "dialog", "aria-label": "Arrange" });
+  const paint = () => {
+    const mode = opts.mode();
+    const kind = opts.kind();
+    const sort = opts.sort();
+    const deep = opts.deep();
+    const mapMetric = opts.mapMetric();
+    const kids = [];
+
+    kids.push(el("div", { class: "homeMenuHeading", text: "Layout" }));
+    kids.push(
+      el(
+        "div",
+        { class: "homeArrangeViews", role: "group", "aria-label": "Layout" },
+        arrangeViewBtn({ mode: "grid", label: "Grid", current: mode, preview: "grid", onClick: () => opts.onMode("grid") }),
+        arrangeViewBtn({ mode: "list", label: "List", current: mode, preview: "list", onClick: () => opts.onMode("list") }),
+        arrangeViewBtn({ mode: "map", label: "Map", current: mode, preview: "map", onClick: () => opts.onMode("map") }),
+      ),
+    );
+
+    if (mode === "map") {
+      kids.push(
+        el(
+          "div",
+          { class: "homeArrangeRow", role: "group", "aria-label": "Map sizing" },
+          arrangeChip({ label: "By recent", active: mapMetric === "recency", onClick: () => opts.onMapMetric("recency") }),
+          arrangeChip({ label: "By size", active: mapMetric === "size", onClick: () => opts.onMapMetric("size") }),
+        ),
+      );
+    }
+
+    if (opts.showKinds()) {
+      kids.push(el("div", { class: "homeMenuHeading", text: "Show" }));
+      kids.push(
+        el(
+          "div",
+          { class: "homeArrangeRow", role: "group", "aria-label": "Show" },
+          arrangeChip({ label: "All", active: kind === "all", onClick: () => opts.onKind("all") }),
+          arrangeChip({ label: "PDFs", active: kind === "pdf", onClick: () => opts.onKind("pdf") }),
+          arrangeChip({ label: "Notes", active: kind === "md", onClick: () => opts.onKind("md") }),
+          opts.showOther() || kind === "other"
+            ? arrangeChip({ label: "Other", active: kind === "other", onClick: () => opts.onKind("other") })
+            : null,
+        ),
+      );
+    }
+
+    kids.push(el("div", { class: "homeMenuHeading", text: "Sort" }));
+    kids.push(
+      el(
+        "div",
+        { class: "homeArrangeRow", role: "group", "aria-label": "Sort" },
+        arrangeChip({ label: "Recent", active: sort !== "az", onClick: () => opts.onSort("time") }),
+        arrangeChip({ label: "A–Z", active: sort === "az", onClick: () => opts.onSort("az") }),
+      ),
+    );
+
+    kids.push(el("div", { class: "homeMenuDivider" }));
+    kids.push(
+      el(
+        "button",
+        {
+          type: "button",
+          class: `homeArrangeScope${deep ? " on" : ""}`,
+          "aria-pressed": deep ? "true" : "false",
+          onclick: () => opts.onDeep(),
+        },
+        iconSpan("layers"),
+        el("span", { class: "homeArrangeScopeText" }, el("span", { text: "Everything below" }), el("span", { class: "homeArrangeScopeHint", text: deep ? "On" : "This folder only" })),
+      ),
+    );
+
+    menu.replaceChildren(...kids.filter(Boolean));
+  };
+  menu._arrangePaint = paint;
+  paint();
+  document.body.append(menu);
+  const rect = anchor.getBoundingClientRect();
+  const mw = menu.offsetWidth;
+  const mh = menu.offsetHeight;
+  let left = rect.right - mw;
+  let top = rect.bottom + 6;
+  if (left < 8) left = 8;
+  if (left + mw > window.innerWidth - 8) left = Math.max(8, window.innerWidth - mw - 8);
+  if (top + mh > window.innerHeight - 8) top = Math.max(8, rect.top - mh - 6);
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+  openMenu = menu;
+  menu.querySelector(".homeArrangeView, .homeArrangeChip")?.focus({ preventScroll: true });
+  return menu;
+}
+
+/** Repaint the open Arrange sheet after Home state changes (keeps it open). */
+export function refreshArrangeSheet() {
+  if (openMenu?.classList.contains("homeArrange") && typeof openMenu._arrangePaint === "function") {
+    openMenu._arrangePaint();
+  }
+}
+
+function arrangeViewBtn({ mode, label, current, preview, onClick }) {
+  const cells =
+    preview === "list"
+      ? [el("i"), el("i"), el("i")]
+      : preview === "map"
+        ? [el("i", { class: "a" }), el("i", { class: "b" }), el("i", { class: "c" }), el("i", { class: "d" })]
+        : [el("i"), el("i"), el("i"), el("i")];
+  return el(
+    "button",
+    {
+      type: "button",
+      class: `homeArrangeView${current === mode ? " on" : ""}`,
+      "aria-pressed": current === mode ? "true" : "false",
+      title: label,
+      onclick: onClick,
+    },
+    el("span", { class: `homeArrangePreview ${preview}`, "aria-hidden": "true" }, ...cells),
+    el("span", { class: "homeArrangeViewLabel", text: label }),
+  );
+}
+
+function arrangeChip({ label, active, onClick }) {
+  return el("button", {
+    type: "button",
+    class: `homeArrangeChip${active ? " on" : ""}`,
+    "aria-pressed": active ? "true" : "false",
+    text: label,
+    onclick: onClick,
+  });
 }
 
 /**
@@ -665,6 +826,65 @@ export function folderTile(dir, { label, dense, pdfCount = dir.pdfCount, mdCount
   );
 }
 
+/**
+ * One Map folder cell (`.homeMapFolder`). Every box is a real folder you can open.
+ * `rect` is in the same units as `boxW`/`boxH` (laid out as percentages).
+ */
+export function mapCell(item, { rect, boxW, boxH, brightness = 0.7, style = null, sub = "" }) {
+  const label = item.name;
+  const title = [label, sub].filter(Boolean).join(" — ");
+  const hue = Number.isFinite(style?.hue) ? style.hue : Number.isFinite(item.colorIndex) ? mapHue(item.colorIndex) : folderHue(item.name);
+  const pct = (n, den) => `${(100 * Math.max(0, n)) / den}%`;
+  const roomy = rect.w / boxW > 0.1 && rect.h / boxH > 0.1;
+  return el(
+    "button",
+    {
+      type: "button",
+      class: "homeMapCell homeMapFolder",
+      dataset: { rel: item.rel },
+      title,
+      draggable: "true",
+      style: {
+        left: pct(rect.x, boxW),
+        top: pct(rect.y, boxH),
+        width: pct(rect.w, boxW),
+        height: pct(rect.h, boxH),
+        "--map-b": String(brightness),
+        "--tint-h": String(hue),
+      },
+    },
+    el(
+      "span",
+      { class: "homeMapInner" },
+      folderGlyph(style, "homeMapIco"),
+      el("span", { class: "homeMapName", text: label }),
+      sub && roomy ? el("span", { class: "homeMapSub", text: sub }) : null,
+    ),
+  );
+}
+
+/** Equal colored square for a file under the Map folder mosaic. */
+export function mapFileTile(item, { brightness = 0.7, selected = false, sub = "" } = {}) {
+  const label = displayName(item.name);
+  const title = [label, sub].filter(Boolean).join(" — ");
+  const hue = Number.isFinite(item.colorIndex) ? mapHue(item.colorIndex) : folderHue(item.name);
+  const ico = isPdfName(item.name) ? "doc" : isNoteName(item.name) ? "note" : "doc";
+  return el(
+    "button",
+    {
+      type: "button",
+      class: `homeMapFile${selected ? " selected" : ""}`,
+      dataset: { rel: item.rel },
+      title,
+      draggable: "true",
+      style: { "--map-b": String(brightness), "--tint-h": String(hue) },
+    },
+    iconSpan(ico, "homeMapIco"),
+    el("span", { class: "homeMapName", text: label }),
+    sub ? el("span", { class: "homeMapSub", text: sub }) : null,
+  );
+}
+
 /** Compact "Jump back in" chip for a busy folder or a frequently opened file. */
 export function jumpChip({ label, sub, icon = "doc", thumbUrl = "", style = null, tintName = "", dataset = {}, progress = null, className = "" }) {
   return el(
@@ -732,12 +952,15 @@ export function textHitRow({ rel, name, label, where, kind, hits, pageCount, thu
   );
 }
 
-/** Generic card for Recent / Drive / Boards items (no local thumbnail). */
-export function itemCard({ title, meta, badges = [], icon = "doc", onClick, className = "", tintName }) {
+/** Generic card for Recent / Drive / Boards items. Pass thumbUrl when a first-page preview is known. */
+export function itemCard({ title, meta, badges = [], icon = "doc", thumbUrl = "", onClick, className = "", tintName }) {
+  const thumb = thumbUrl
+    ? el("span", { class: "homeThumb loaded" }, el("img", { src: thumbUrl, alt: "", draggable: "false" }))
+    : el("span", { class: "homeThumb noimg" }, iconSpan(icon, "homeThumbIco"));
   return el(
     "button",
     { type: "button", class: `homeCard homeItemCard ${className}`.trim(), title, onclick: onClick, style: tintName ? tintStyle(tintName) : null },
-    el("span", { class: "homeThumb noimg" }, iconSpan(icon, "homeThumbIco")),
+    thumb,
     el("span", { class: "homeCardName", text: title }),
     el(
       "span",

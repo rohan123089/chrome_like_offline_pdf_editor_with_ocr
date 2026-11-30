@@ -157,7 +157,14 @@ function createSyncKitHost({
     return localRelayInfo;
   }
 
-  async function resolveRelay() {
+  /**
+   * Resolve the active relay. Cloud settings/default never bind a port.
+   * LAN local relay: reuse one already running; only start it when `startLocal` is true
+   * (Share…, Settings probe / ensure) — not when merely opening a workspace file.
+   * @param {{ startLocal?: boolean }} [opts]
+   * @returns {Promise<{ relayUrl: string, local: boolean, token: string, urls: string[], source: string }|null>}
+   */
+  async function resolveRelay({ startLocal = true } = {}) {
     const settings = readSettings();
     const configured = String(settings.relayUrl || "").trim();
     if (configured) {
@@ -172,6 +179,16 @@ function createSyncKitHost({
       const token = String(settings.relayToken || baked.token || "");
       return { relayUrl, local: false, token, urls: [relayUrl], source: "default" };
     }
+    if (localRelayInfo?.primaryUrl && localRelayInfo?.token) {
+      return {
+        relayUrl: localRelayInfo.primaryUrl,
+        local: true,
+        token: localRelayInfo.token,
+        urls: localRelayInfo.urls || [localRelayInfo.primaryUrl],
+        source: "local",
+      };
+    }
+    if (!startLocal) return null;
     const info = await ensureLocalRelay();
     return {
       relayUrl: info.primaryUrl,
@@ -275,10 +292,17 @@ function createSyncKitHost({
       for (let n = 2; fs.existsSync(dest); n += 1) dest = path.join(parent, `${folderName} ${n}`);
       await workspaceApi.assertAllowedWorkspacePath(dest, { pinnedRoots });
       await fs.promises.mkdir(dest, { recursive: true });
-      const { meta, fileCount } = await unpackWorkspace(dest, decoded.key, {
-        manifestBox,
-        getBlob: (blobId) => client.getBlob(decoded.workspaceId, blobId),
-      });
+      let meta;
+      let fileCount;
+      try {
+        ({ meta, fileCount } = await unpackWorkspace(dest, decoded.key, {
+          manifestBox,
+          getBlob: (blobId) => client.getBlob(decoded.workspaceId, blobId),
+        }));
+      } catch (err) {
+        await fs.promises.rm(dest, { recursive: true, force: true }).catch(() => {});
+        throw err;
+      }
       const registry = await workspaceApi.registerExisting({
         id: meta.id,
         name: meta.name,
@@ -348,14 +372,14 @@ function createSyncKitHost({
     if (kind === "note" && !isNote) return null;
     if (kind === "pdf" && !isPdf) return null;
     if (kind === "any" && !isNote && !isPdf) return null;
-    // Prepare a workspace key on first open so your own devices can sync before Share….
+    // Prepare a workspace key on first open (local ydoc / later Share). Do not start the LAN relay here.
     let key = loadWorkspaceKey(workspace.id) || loadWorkspaceKey(meta.share?.remoteWorkspaceId);
     if (!key) key = await keyForWorkspace(workspace.id, workspace.path);
     const remoteId = meta.share?.remoteWorkspaceId || meta.id;
     let relay = null;
     let relayError = "";
     try {
-      relay = await resolveRelay();
+      relay = await resolveRelay({ startLocal: false });
     } catch (err) {
       relayError = String(err?.message || err);
     }
@@ -456,7 +480,13 @@ function createSyncKitHost({
       for (let n = 2; fs.existsSync(dest); n += 1) dest = path.join(parent, `${folderName} ${n}`);
       await workspaceApi.assertAllowedWorkspacePath(dest, { pinnedRoots });
       await fs.promises.mkdir(dest, { recursive: true });
-      const unpacked = await unpackLocalPack(dest, packObj, { allowLoopback: true });
+      let unpacked;
+      try {
+        unpacked = await unpackLocalPack(dest, packObj, { allowLoopback: true });
+      } catch (err) {
+        await fs.promises.rm(dest, { recursive: true, force: true }).catch(() => {});
+        throw err;
+      }
       const registry = await workspaceApi.registerExisting({
         id: unpacked.meta.id,
         name: unpacked.meta.name,
@@ -526,7 +556,7 @@ function createSyncKitHost({
     persistYdoc,
     probeRelay,
     decodeInvite: (raw) => decodeInvite(raw, { allowLoopback: loopbackAllowed() }),
-    resolveRelayUrl: async () => (await resolveRelay()).relayUrl,
+    resolveRelayUrl: async () => (await resolveRelay())?.relayUrl || "",
     resolveRelay,
     getDefaultRelay: readDefaultRelay,
     ensureLocalRelay,

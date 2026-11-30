@@ -14,6 +14,7 @@ import {
   removeAwarenessStates,
 } from "../../libs/codemirror/codemirror.mjs";
 import { encrypt, decrypt, keyFromB64url, bytesToB64url } from "./cryptoBrowser.js";
+import { replaceYText } from "./yTextReplace.js";
 
 const COLORS = ["#e67e22", "#2980b9", "#27ae60", "#8e44ad", "#c0392b", "#16a085", "#d35400"];
 
@@ -239,14 +240,9 @@ export async function createYDocSession(opts) {
     reconnectTimer = setTimeout(connect, 1500);
   }
 
-  /** Replace whole doc from outside (Obsidian / disk) as one Yjs edit. */
+  /** Replace from outside (Obsidian / disk) with a minimal Y.Text diff. */
   function replaceText(text) {
-    const next = String(text ?? "");
-    if (ytext.toString() === next) return;
-    ydoc.transact(() => {
-      ytext.delete(0, ytext.length);
-      if (next) ytext.insert(0, next);
-    }, "disk");
+    replaceYText(ytext, text, "disk");
   }
 
   connect();

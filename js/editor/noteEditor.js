@@ -32,6 +32,7 @@ import { livePreview, previewLevel, setPreviewLevel } from "./livePreview.js";
 import { createNoteSlashPalette } from "./noteSlash.js";
 import { createNoteTagPalette, createNoteTypePalette, createNoteWikilinkPalette } from "./wikilinkComplete.js";
 import { currentNoteType, setNoteType } from "./noteTypes.js";
+import { replaceYText } from "../syncKit/yTextReplace.js";
 import {
   continueMarkup,
   demoteHeading,
@@ -126,6 +127,18 @@ export function createNoteEditor(opts) {
   let tagPalette = null;
   let typePalette = null;
   let selectionToolbarFrame = 0;
+  let changeRaf = 0;
+  let pendingChangeView = null;
+
+  function flushPendingChange() {
+    if (changeRaf) {
+      cancelAnimationFrame(changeRaf);
+      changeRaf = 0;
+    }
+    const v = pendingChangeView || view;
+    pendingChangeView = null;
+    if (v) opts.onChange?.(v.state.doc.toString());
+  }
 
   function apply(fn, ...args) {
     if (!view || view.state.readOnly) return true;
@@ -309,7 +322,16 @@ export function createNoteEditor(opts) {
           typePalette?.update(u.view);
           if (!u.docChanged) return;
           for (const fn of docListeners) fn();
-          if (!u.transactions.some((t) => t.annotation(external))) opts.onChange?.(u.state.doc.toString());
+          if (u.transactions.some((t) => t.annotation(external))) return;
+          // Coalesce rapid keystrokes to one toString per frame — full-doc copy is the slow part.
+          pendingChangeView = u.view;
+          if (changeRaf) return;
+          changeRaf = requestAnimationFrame(() => {
+            changeRaf = 0;
+            const v = pendingChangeView;
+            pendingChangeView = null;
+            if (v) opts.onChange?.(v.state.doc.toString());
+          });
         }),
       ],
     });
@@ -518,13 +540,8 @@ export function createNoteEditor(opts) {
     /** The file changed on disk: not an edit, not undoable; the caret stays where it can. */
     setText(text) {
       if (collab?.ytext) {
-        // Shared notes: disk bridge goes through Y.Text (caller should use collab.replaceText).
-        if (text === collab.ytext.toString()) return;
-        const y = collab.ytext;
-        y.doc.transact(() => {
-          y.delete(0, y.length);
-          if (text) y.insert(0, text);
-        }, "disk");
+        // Shared notes: disk bridge goes through Y.Text as a minimal diff.
+        replaceYText(collab.ytext, text, "disk");
         return;
       }
       if (text === view.state.doc.toString()) return;
@@ -538,12 +555,7 @@ export function createNoteEditor(opts) {
     /** A whole-note rewrite (Tidy, AI paragraphs) as one undoable edit. */
     replaceAll(text) {
       if (collab?.ytext) {
-        if (text === collab.ytext.toString()) return;
-        const y = collab.ytext;
-        y.doc.transact(() => {
-          y.delete(0, y.length);
-          if (text) y.insert(0, text);
-        });
+        replaceYText(collab.ytext, text);
         return;
       }
       if (text === view.state.doc.toString()) return;
@@ -621,6 +633,11 @@ export function createNoteEditor(opts) {
     destroy() {
       docListeners.clear();
       cancelAnimationFrame(selectionToolbarFrame);
+      if (changeRaf) {
+        cancelAnimationFrame(changeRaf);
+        changeRaf = 0;
+      }
+      if (pendingChangeView) flushPendingChange();
       view.scrollDOM.removeEventListener("scroll", scheduleSelectionToolbar);
       window.removeEventListener("resize", scheduleSelectionToolbar);
       slashPalette.destroy();

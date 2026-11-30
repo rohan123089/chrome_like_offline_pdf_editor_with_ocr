@@ -4,10 +4,10 @@
  */
 
 import { createNodeHarness } from "./node-harness.mjs";
-import { detectRenames } from "../js/home/renameDetect.js";
+import { detectRenames, identityKey } from "../js/home/renameDetect.js";
 
-const { test, finish, assertEq } = createNodeHarness("rename-detect");
-const f = (rel, size, mtime) => ({ rel, size, mtime });
+const { test, finish, assert, assertEq } = createNodeHarness("rename-detect");
+const f = (rel, size, mtime, extra = {}) => ({ rel, size, mtime, ...extra });
 
 try {
   await test("a renamed or moved file is matched by size and modified time", () => {
@@ -28,6 +28,31 @@ try {
   await test("moves Kula made itself are ignored; a case-only rename is not a move", () => {
     assertEq(detectRenames([f("A.md", 10, 1)], [f("Z/A.md", 10, 1)], { ignore: new Set(["z/a.md"]) }).length, 0);
     assertEq(detectRenames([f("a.md", 10, 1)], [f("A.md", 10, 1)]).length, 0);
+  });
+
+  await test("content hash matches across size/mtime drift; different hash is not a move", () => {
+    assert(identityKey(f("A.md", 10, 1, { hash: "abc" })).startsWith("h:"));
+    const moved = detectRenames(
+      [f("A.md", 10, 1, { hash: "deadbeef" })],
+      [f("B/A.md", 99, 999, { hash: "deadbeef" })],
+    );
+    assertEq(JSON.stringify(moved), JSON.stringify([{ fromRel: "A.md", toRel: "B/A.md" }]));
+    assertEq(
+      detectRenames(
+        [f("Old.md", 10, 1, { hash: "aaa" })],
+        [f("New.md", 10, 1, { hash: "bbb" })],
+      ).length,
+      0,
+      "same size|mtime but different hash",
+    );
+  });
+
+  await test("inode/dev identity pairs a move when hash is absent", () => {
+    const pairs = detectRenames(
+      [f("A.md", 10, 1, { ino: 42, dev: 1 })],
+      [f("Z/A.md", 10, 1, { ino: 42, dev: 1 })],
+    );
+    assertEq(JSON.stringify(pairs), JSON.stringify([{ fromRel: "A.md", toRel: "Z/A.md" }]));
   });
 } finally {
   finish();

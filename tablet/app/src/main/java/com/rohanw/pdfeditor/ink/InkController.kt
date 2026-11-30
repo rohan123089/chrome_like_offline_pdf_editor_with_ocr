@@ -207,17 +207,21 @@ class InkController(
     }
 
     private fun decideOwner(ev: MotionEvent, index: Int, now: Long): Owner {
+        val x = ev.getX(index)
+        val y = ev.getY(index)
+        // Tool bar / drawers / menus sit over the page; both stylus and finger must click them.
+        if (registry.inChrome(x, y)) return Owner.Compose
         val pen = isPen(ev, index)
-        val inPage = registry.at(ev.getX(index), ev.getY(index)) != null
+        val inPage = registry.at(x, y) != null
         if (pen) {
             if (wantsEraser(ev, index) && inPage) return Owner.Ink
             // Text boxes and their grips are dragged in Compose, so the pen must reach it there.
-            if (tapTool() && nearTextBox(ev.getX(index), ev.getY(index))) return Owner.Compose
+            if (tapTool() && nearTextBox(x, y)) return Owner.Compose
             if (inkToolActive() && inPage) return Owner.Ink
             return Owner.Compose
         }
         if (now < palmGuardUntil) return Owner.Drop
-        // Toolbar taps with the other hand still work while the pen hovers over the page.
+        // Palm rejection while the pen hovers: ignore fingers on the page, not chrome (checked above).
         if (penHovering(now) && inPage) return Owner.Drop
         // Finger taps for the text tools are handled by Compose so fingers can still scroll.
         if (vm.fingerDraws && inkToolActive() && !tapTool() && inPage) return Owner.Ink

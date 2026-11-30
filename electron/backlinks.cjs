@@ -10,10 +10,10 @@ const path = require("node:path");
 const { isHomeRoot } = require("./homeFileOps.cjs");
 const { pointsAtOld } = require("./linkRewrite.cjs");
 const { linksIn } = require("./brokenLinks.cjs");
+const { shouldSkipDirName, isIgnored, findVaultRootSync } = require("./kulaIgnore.cjs");
 
 const NOTE_MAX_BYTES = 2 * 1024 * 1024;
 const MAX_NOTES = 30000;
-const SKIP_DIRS = new Set([".git", ".obsidian", ".trash", ".journal", ".versions", "node_modules", ".claude"]);
 const norm = (p) => path.resolve(p).toLowerCase();
 
 /** note path → { mtimeMs, size, lines, links } */
@@ -22,20 +22,20 @@ const cache = new Map();
 async function notesUnder(roots) {
   const out = [];
   const seen = new Set();
-  const walk = async (dir) => {
+  const walk = async (dir, vaultRoot) => {
     if (out.length >= MAX_NOTES) return;
     const entries = await fs.promises.readdir(dir, { withFileTypes: true }).catch(() => []);
     for (const e of entries) {
       const p = path.join(dir, e.name);
       if (e.isDirectory()) {
-        if (!SKIP_DIRS.has(e.name) && !e.name.startsWith(".")) await walk(p);
-      } else if (e.isFile() && /\.md$/i.test(e.name) && !seen.has(norm(p))) {
+        if (!shouldSkipDirName(e.name, vaultRoot) && !isIgnored(p, vaultRoot, { isDir: true })) await walk(p, vaultRoot);
+      } else if (e.isFile() && /\.md$/i.test(e.name) && !seen.has(norm(p)) && !isIgnored(p, vaultRoot, { isDir: false })) {
         seen.add(norm(p));
         out.push(p);
       }
     }
   };
-  for (const r of roots) await walk(r);
+  for (const r of roots) await walk(r, findVaultRootSync(r));
   return out;
 }
 

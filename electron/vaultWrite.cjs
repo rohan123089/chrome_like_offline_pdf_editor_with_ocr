@@ -76,6 +76,7 @@ async function recordWrite({
   now,
   task_id = "",
   rules_version = "",
+  removed = false,
 } = {}) {
   if (!vaultRoot || !absPath) return null;
   const j = journal || getJournal({ device, now });
@@ -86,7 +87,7 @@ async function recordWrite({
   try {
     // J2: before/after images, content-addressed, so the write can be undone after a restart.
     const baseHash = before == null ? "" : await putBlob(vaultRoot, String(before));
-    const newHash = await putBlob(vaultRoot, String(after ?? ""));
+    const newHash = removed ? "" : await putBlob(vaultRoot, String(after ?? ""));
     const file = await j.append(vaultRoot, {
       v: 1,
       id,
@@ -103,6 +104,7 @@ async function recordWrite({
       after_sha1: sha1(String(after ?? "")),
       base_hash: baseHash,
       new_hash: newHash,
+      ...(removed ? { removed: true } : {}),
       approval: { state: "auto" },
     });
     return file ? { batchId: id, file, path: rel, device: j.device, base_hash: baseHash, new_hash: newHash } : null;

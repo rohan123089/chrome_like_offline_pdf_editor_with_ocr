@@ -229,12 +229,19 @@ fun EditorScreen(vm: EditorViewModel, registry: PageRegistry, actions: EditorAct
                         is DocState.Ready -> {
                             PageViewer(vm, state, registry)
                             EdgeSwipeExclusion(Modifier.align(Alignment.CenterStart))
-                            Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 20.dp)) {
-                                if (vm.selectedIds.isNotEmpty()) SelectionBar(vm)
-                                if (vm.textSelection != null) TextSelectionBar(vm)
+                            if (vm.selectedIds.isNotEmpty() || vm.textSelection != null) {
+                                Column(
+                                    Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(bottom = 20.dp)
+                                        .chromeHit(registry, "selectionBars"),
+                                ) {
+                                    if (vm.selectedIds.isNotEmpty()) SelectionBar(vm)
+                                    if (vm.textSelection != null) TextSelectionBar(vm)
+                                }
                             }
-                            FloatingToolBar(vm, onImage = actions.pickImage, onSignature = { signatureOpen = true })
-                            PagesDrawer(drawerOpen, vm, state, onPageMenu = { pageMenu = it }, onClose = { drawerOpen = false })
+                            FloatingToolBar(vm, registry, onImage = actions.pickImage, onSignature = { signatureOpen = true })
+                            PagesDrawer(drawerOpen, vm, state, registry, onPageMenu = { pageMenu = it }, onClose = { drawerOpen = false })
                         }
                     }
                 }

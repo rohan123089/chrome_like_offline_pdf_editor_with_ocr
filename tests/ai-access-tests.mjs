@@ -494,20 +494,23 @@ try {
     assertEq(code, "too_large");
   });
 
-  await test("md_grep: literal by default, regex on request, context lines, case and bad patterns", async () => {
-    write(path.join(vault, "Topics", "Grep.md"), "first\nfoo zq.x bar\nzqyx\nlast\n");
-    const lit = await files.mdGrep("zq.x", all, { context: 1 });
+  await test("md_grep: regex by default, literal on request, modes, context, case and bad patterns", async () => {
+    write(path.join(vault, "Topics", "Grep.md"), "first\nfoo zq.x bar\nzqyx\nlast\nCSI and Micro\n");
+    const lit = await files.mdGrep("zq.x", all, { literal: true, context: 1 });
     assertEq(lit.hits.length, 1);
     assertEq(lit.hits[0].line, 2);
     assertEq(lit.hits[0].before.join("|"), "first");
     assertEq(lit.hits[0].after.join("|"), "zqyx");
     assert(lit.notesSearched > 1 && lit.truncated === false, JSON.stringify(lit));
-    assertEq((await files.mdGrep("zq.x", all, { regex: true })).hits.length, 2);
-    assertEq((await files.mdGrep("ZQ.X", all, { caseSensitive: true })).hits.length, 0);
-    assertEq((await files.mdGrep("ZQ.X", all)).hits.length, 1);
+    assertEq((await files.mdGrep("zq.x", all)).hits.length, 2, "default is regex so . matches");
+    assertEq((await files.mdGrep("ZQ.X", all, { literal: true, caseSensitive: true })).hits.length, 0);
+    assertEq((await files.mdGrep("ZQ.X", all, { literal: true })).hits.length, 1);
+    const counted = await files.mdGrep("(CSI|Micro)", all, { mode: "count" });
+    assertEq(counted.mode, "count");
+    assert(counted.count >= 1, JSON.stringify(counted));
     let code = "";
     try {
-      await files.mdGrep("(", all, { regex: true });
+      await files.mdGrep("(", all);
     } catch (e) {
       code = e.code;
     }
@@ -573,6 +576,59 @@ try {
     const trunc = await files.jsonGet(big, all, { path: "payload", maxChars: 500 });
     assert(trunc.truncated && trunc.text.length <= 501, JSON.stringify({ len: trunc.text.length, truncated: trunc.truncated }));
     assert(trunc.value === undefined, "huge string omitted from value");
+  });
+
+  await test("file_write / json_set / md_set_property: journaled non-md + tags", async () => {
+    const cfg = path.join(course, "prefs.json");
+    const note = path.join(course, "Tagged.md");
+    write(cfg, JSON.stringify({ app: { theme: "light" } }, null, 2));
+    write(note, "---\ntype: note\ntags: [alpha]\n---\n\nBody\n");
+    const human = { kind: "human", client: "test", session: "" };
+    const fw = await files.fileWrite(cfg, JSON.stringify({ app: { theme: "dark" } }, null, 2) + "\n", all, { actor: human, tool: "file_write" });
+    assert(fw.changed && !fw.pendingApproval, JSON.stringify(fw));
+    assert(/dark/.test(fs.readFileSync(cfg, "utf8")));
+    const js = await files.jsonSet(cfg, "app.theme", "dim", all, { actor: human, tool: "json_set" });
+    assert(js.changed, JSON.stringify(js));
+    assertEq(JSON.parse(fs.readFileSync(cfg, "utf8")).app.theme, "dim");
+    let scalarFail = null;
+    try {
+      await files.jsonSet(cfg, "app.theme.nested", "x", all, { actor: human, tool: "json_set" });
+    } catch (e) {
+      scalarFail = e;
+    }
+    assertEq(scalarFail?.code, "invalid", "refuses setting through a scalar");
+    const tags = await files.mdSetProperty(note, { status: "active" }, all, { addTags: ["beta"], removeTags: ["alpha"], actor: human, tool: "md_set_property" });
+    assert(tags.changed, JSON.stringify(tags));
+    const body = fs.readFileSync(note, "utf8");
+    assert(/status: active/.test(body), body);
+    assert(/tags: \[beta\]/.test(body), body);
+    assert(!/alpha/.test(body), body);
+  });
+
+  await test("md_rename / quarantine: dryRun + human apply; AI waits under risky; undo reverses", async () => {
+    const src = path.join(course, "RenameMe.md");
+    const linked = path.join(course, "Linker.md");
+    write(src, "# RenameMe\n");
+    write(linked, "See [[RenameMe]]\n");
+    const human = { kind: "human", client: "test", session: "" };
+    const preview = await files.mdRename(src, "Renamed", all, { actor: human, dryRun: true, relink: true });
+    assert(preview.dryRun && preview.changed && fs.existsSync(src), JSON.stringify(preview));
+    const renamed = await files.mdRename(src, "Renamed", all, { actor: human, relink: true });
+    assert(renamed.changed && fs.existsSync(path.join(course, "Renamed.md")), JSON.stringify(renamed));
+    assert(/\[\[Renamed\]\]/.test(fs.readFileSync(linked, "utf8")), fs.readFileSync(linked, "utf8"));
+    const aiHold = await files.quarantine(path.join(course, "Renamed.md"), all, { actor: "Claude (t)", dryRun: false });
+    assert(aiHold.pendingApproval && !aiHold.changed && fs.existsSync(path.join(course, "Renamed.md")), JSON.stringify(aiHold));
+    const q = await files.quarantine(path.join(course, "Renamed.md"), all, { actor: human });
+    assert(q.changed && q.quarantinedTo && q.batchId, JSON.stringify(q));
+    assert(!fs.existsSync(path.join(course, "Renamed.md")));
+    assert(fs.existsSync(path.join(vault, "_Quarantine", "Medical School", "CSI", "Renamed.md")) || fs.existsSync(q.toPath), q.toPath);
+    const { readMerged } = requireCjs("../electron/journal.cjs");
+    const { entries } = await readMerged(vault, { limit: 0, order: "desc" });
+    const qEntry = entries.find((e) => e.op === "quarantine" && e.batch_id === q.batchId);
+    assert(qEntry, `journal batch_id must match returned batchId; got ${entries.filter((e) => e.op === "quarantine").map((e) => e.batch_id).join(",")}`);
+    const undone = await files.undo(q.batchId);
+    assert(undone.restored, JSON.stringify(undone));
+    assert(fs.existsSync(path.join(course, "Renamed.md")), "quarantine undo restores the note");
   });
 
   await test("listScripts: allow-listed scripts/ and npm names only", () => {
@@ -901,6 +957,12 @@ try {
       "md_backlinks",
       "file_read",
       "json_get",
+      "file_write",
+      "json_set",
+      "md_set_property",
+      "md_rename",
+      "md_move",
+      "quarantine",
       "list_scripts",
       "snip_list",
       "snip_get",

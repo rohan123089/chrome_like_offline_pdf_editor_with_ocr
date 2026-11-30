@@ -16,6 +16,7 @@ import {
 } from "../../libs/codemirror/codemirror.mjs";
 import { encrypt, decrypt, keyFromB64url, bytesToB64url } from "./cryptoBrowser.js";
 import { colorFor } from "./yDocSession.js";
+import { applyPlanToPageIds } from "../core/pagePlan.js";
 
 function b64ToU8(b64) {
   if (!b64) return null;
@@ -353,6 +354,39 @@ export async function createAnnotSession(opts) {
     }, "local");
   }
 
+  /**
+   * Reorder / insert / delete stable pageIds from a page plan.
+   * Annotations keep their pageId; page numbers are re-derived. Copies get new ids
+   * (no annotation duplication). Removed pages drop their annotations.
+   */
+  function applyPagePlan(plan) {
+    if (!plan?.length) return;
+    const nextIds = applyPlanToPageIds(listPageIds(), plan);
+    const keep = new Set(nextIds);
+    ydoc.transact(() => {
+      while (ypages.length) ypages.delete(0);
+      for (const id of nextIds) ypages.push([id]);
+      for (const key of [...yanns.keys()]) {
+        const val = yanns.get(key);
+        const plain = val instanceof YMap ? annToPlain(val) : val && typeof val === "object" ? { ...val } : null;
+        if (!plain?.id) {
+          yanns.delete(key);
+          continue;
+        }
+        const pageId = String(plain.pageId || (Number.isFinite(plain.page) ? `p${plain.page}` : ""));
+        if (!pageId || !keep.has(pageId)) {
+          yanns.delete(key);
+          continue;
+        }
+        const page = nextIds.indexOf(pageId) + 1;
+        if (!(val instanceof YMap)) continue;
+        if (val.get("pageId") !== pageId) val.set("pageId", pageId);
+        if (val.get("page") !== page) val.set("page", page);
+      }
+    }, "local");
+    emitRemote();
+  }
+
   /** Local undo that only reverts this client's tracked types (does not wipe peers). */
   function undo() {
     undoManager.undo();
@@ -379,6 +413,7 @@ export async function createAnnotSession(opts) {
     upsertAnnotation,
     removeAnnotation,
     replaceAllAnnotations,
+    applyPagePlan,
     undo,
     redo,
     async destroy() {

@@ -4,6 +4,7 @@
  * File work runs here (mcpFiles); anything about the open editor goes to the window (editorTools.js).
  */
 
+const fs = require("node:fs");
 const path = require("node:path");
 const { z } = require("zod");
 const { permissionError } = require("./mcpConnections.cjs");
@@ -15,7 +16,8 @@ const brokenLinks = require("./brokenLinks.cjs");
 const INSTRUCTIONS = `You're connected to **Kula** (MCP server name: kula — not the old "pdf-editor" name). Desktop PDF reader/annotator + Obsidian-style Markdown notes on this computer.
 - Start with editor_status (open PDF, selection, latestSnip). list_folders shows reachable roots; respect skips.
 - **Bulk work (important):** For rewriting many notes (≈10+), do NOT call md_edit/md_write once per note. Use md_write_many (full bodies) or md_batch (up to 80 edits) with dryRun → md_apply. Pull PDF text once with pdf_read_text (page range), then rewrite notes from that. For huge mechanical transforms, list_scripts and tell the user a vault/repo script is faster — MCP does not run arbitrary shell.
-- Find notes: md_find_files, md_search, md_grep, list_tags, md_notes_by_tag, get_open_todos. Read: md_outline then md_read (optional heading or ^block slice; one path or many). Tags/frontmatter: md_get_frontmatter. Attachments: md_read_attachment. Daily: append_daily_note. Other files: file_read / json_get (not .md).
+- Find notes: md_find_files, md_search, md_grep, list_tags, md_notes_by_tag, get_open_todos. Read: md_outline then md_read (optional heading or ^block slice; one path or many). Tags/frontmatter: md_get_frontmatter, md_set_property (tags via addTags/removeTags). Attachments: md_read_attachment. Daily: append_daily_note. Other files: file_read / json_get / file_write / json_set (not .md).
+- Vault ops: md_rename / md_move (optional link rewrite; Tier 3 — waits for approval under the default policy), quarantine (moves to _Quarantine/, never hard-deletes). dryRun first.
 - Small edits: md_replace_section, md_edit, md_append. Always pass expectMtime when you have it. dryRun: true → batchId; md_apply writes.
 - PDFs: pdf_read_text (ocr auto uses the shared OCR cache when a page's text layer is thin; ocr force prefers cache text; ocr off is the text layer only; format markdown|plain|blocks — use blocks when you need heading/bold/underline/color), pdf_search (one file, same ocr modes), search_pdfs (folder search, OCR cache included by default), pdf_render_page, pdf_coverage (pages with no highlight/note link), pdf_highlight (optional meaning: know|skip|tension|confusable).
 - Vault: vault_check (broken links + orphans), md_links / md_backlinks / md_broken_links. vault_broken_links = how many broken links, grouped by name, where they are, with suggested targets; vault_fix_broken_links { name, linkTo } fixes every link using that name at once (dryRun first). Evidence: find_evidence (ranked paragraph blocks from the S5 vault index — no composed answer).
@@ -638,20 +640,26 @@ function registerTools(server, ctx) {
   tool(
     "md_grep",
     {
-      title: "Find exact lines",
-      description: "Every line in the notes that contains the text (or matches a regex), with path and line number. Use for \"every note that mentions X\".",
+      title: "Find lines (regex)",
+      description:
+        "Search notes with a JavaScript regular expression by default (so (CSI|Micro) works). Pass literal: true for an exact string. mode: lines (default) | files | count. Use pathScope (or folder) to limit to a folder.",
       permission: "read",
       readOnly: true,
       input: {
         pattern: z.string().min(1),
-        regex: z.boolean().optional().describe("Treat pattern as a JavaScript regular expression."),
+        literal: z.boolean().optional().describe("true: treat pattern as an exact string (not a regex)."),
+        regex: z.boolean().optional().describe("Deprecated: false means literal (same as literal: true). Default is real regex."),
         caseSensitive: z.boolean().optional(),
         folder: folderArg,
+        pathScope: folderArg.describe("Alias of folder: restrict search to this folder."),
         context: z.number().int().min(0).max(3).optional().describe("Lines before/after each match (0-3)."),
-        limit: z.number().int().min(1).max(500).optional().describe("Most lines to return (default 100)."),
+        limit: z.number().int().min(1).max(500).optional().describe("Most results to return (default 100)."),
+        offset: z.number().int().min(0).optional().describe("Skip this many hits (pagination)."),
+        mode: z.enum(["lines", "files", "count"]).optional().describe("lines (default), files with match counts, or count only."),
       },
     },
-    async ({ pattern, regex, caseSensitive, folder, context, limit }, c) => text(await ctx.files.mdGrep(pattern, c, { regex, caseSensitive, folder, context, limit })),
+    async ({ pattern, regex, literal, caseSensitive, folder, pathScope, context, limit, offset, mode }, c) =>
+      text(await ctx.files.mdGrep(pattern, c, { regex, literal, caseSensitive, folder, pathScope, context, limit, offset, mode })),
   );
 
   tool(
@@ -1002,6 +1010,164 @@ function registerTools(server, ctx) {
     async ({ path: p, text: body, heading, atStart, expectMtime, dryRun }, c) => noteChanged(c, await ctx.files.mdAppend(p, body, c, { heading, atStart, expectMtime, dryRun, actor: actorOf(c) }), "added to"),
   );
 
+  tool(
+    "file_write",
+    {
+      title: "Write a text/config file",
+      description:
+        "Create or overwrite a non-Markdown text file (.json, .yaml, .yml, .toml, .csv, .txt, .canvas, .xml, …). Cap 2 MB. Journaled and undoable. Use md_write for notes. dryRun previews the diff.",
+      permission: "write",
+      input: {
+        path: fileArg("the file"),
+        text: z.string().describe("Full new file contents."),
+        create: z.boolean().optional().describe("true: only create if missing (refuses overwrite). Default false = create or overwrite."),
+        expectMtime: z.number().optional().describe("Refuse if the file's mtimeMs changed since you read it."),
+        dryRun: dryRunArg,
+      },
+    },
+    async ({ path: p, text: body, create, expectMtime, dryRun }, c) =>
+      noteChanged(c, await ctx.files.fileWrite(p, body, c, { create: Boolean(create), expectMtime, dryRun, actor: actorOf(c), tool: "file_write" }), create ? "created" : "wrote"),
+  );
+
+  tool(
+    "json_set",
+    {
+      title: "Set part of a JSON file",
+      description:
+        'Set one value in a .json file by dot path or JSON Pointer (e.g. "app.theme" or "/tags/0"), then write the file back (pretty-printed). Journaled. dryRun previews the diff.',
+      permission: "write",
+      input: {
+        path: fileArg("the .json file"),
+        query: z.string().describe('Dot path or JSON Pointer to set. Empty / "/" replaces the whole document.'),
+        value: z.any().describe("JSON value to write at that path."),
+        expectMtime: z.number().optional(),
+        dryRun: dryRunArg,
+      },
+    },
+    async ({ path: p, query, value, expectMtime, dryRun }, c) =>
+      noteChanged(c, await ctx.files.jsonSet(p, query ?? "", value, c, { expectMtime, dryRun, actor: actorOf(c), tool: "json_set" }), "updated"),
+  );
+
+  tool(
+    "md_set_property",
+    {
+      title: "Set note frontmatter",
+      description:
+        "Set or clear YAML frontmatter keys on a note (journaled). Pass properties as a JSON object (null clears a key). For tags, prefer addTags / removeTags so existing tags are kept.",
+      permission: "write",
+      input: {
+        path: noteArg(),
+        properties: z.record(z.any()).optional().describe("Frontmatter keys to set; null clears."),
+        addTags: z.array(z.string()).optional().describe("Tags to add to frontmatter tags:."),
+        removeTags: z.array(z.string()).optional().describe("Tags to remove from frontmatter tags:."),
+        expectMtime: versionArg,
+        dryRun: dryRunArg,
+      },
+    },
+    async ({ path: p, properties, addTags, removeTags, expectMtime, dryRun }, c) =>
+      noteChanged(
+        c,
+        await ctx.files.mdSetProperty(p, properties || {}, c, { addTags, removeTags, expectMtime, dryRun, actor: actorOf(c), tool: "md_set_property" }),
+        "updated frontmatter",
+      ),
+  );
+
+  tool(
+    "md_rename",
+    {
+      title: "Rename a note or file",
+      description:
+        "Rename a file in place (extension kept). Rewrites incoming [[wikilinks]] / Markdown links when relink is true (default). Tier 3: under the default approval policy this waits for the user (dryRun to preview).",
+      permission: "write",
+      input: {
+        path: fileArg("the file"),
+        newName: z.string().min(1).describe("New base name (with or without extension)."),
+        relink: z.boolean().optional().describe("Update links that pointed at the old name (default true)."),
+        expectMtime: z.number().optional(),
+        dryRun: dryRunArg,
+      },
+    },
+    async ({ path: p, newName, relink, expectMtime, dryRun }, c) => {
+      const res = await ctx.files.mdRename(p, newName, c, {
+        relink: relink !== false,
+        expectMtime,
+        dryRun,
+        actor: actorOf(c),
+        tool: "md_rename",
+      });
+      if (res.pendingApproval) return heldForApproval(c, res, [path.basename(res.path || p)]);
+      if (res.dryRun) {
+        return {
+          result: text({ ...res, next: res.next || "Nothing was written." }),
+          summary: `previewed rename ${path.basename(res.path || p)}`,
+        };
+      }
+      if (!res.changed) return { result: text(res), summary: `left ${path.basename(res.path || p)} unchanged` };
+      ctx.notify({ type: "note-changed", actor: c.name, message: `renamed ${path.basename(res.path)} → ${path.basename(res.toPath || "")}`, path: res.toPath || res.path });
+      return { result: text(res), summary: `renamed ${path.basename(res.path)}` };
+    },
+  );
+
+  tool(
+    "md_move",
+    {
+      title: "Move a note or file",
+      description:
+        "Move a file into another folder (same vault). Rewrites path links when relink is true (default). Tier 3: waits for approval under the default policy (dryRun to preview).",
+      permission: "write",
+      input: {
+        path: fileArg("the file"),
+        destDir: fileArg("destination folder"),
+        relink: z.boolean().optional().describe("Update path links (default true)."),
+        expectMtime: z.number().optional(),
+        dryRun: dryRunArg,
+      },
+    },
+    async ({ path: p, destDir, relink, expectMtime, dryRun }, c) => {
+      const res = await ctx.files.mdMove(p, destDir, c, {
+        relink: relink !== false,
+        expectMtime,
+        dryRun,
+        actor: actorOf(c),
+        tool: "md_move",
+      });
+      if (res.pendingApproval) return heldForApproval(c, res, [path.basename(res.path || p)]);
+      if (res.dryRun) {
+        return {
+          result: text({ ...res, next: res.next || "Nothing was written." }),
+          summary: `previewed move ${path.basename(res.path || p)}`,
+        };
+      }
+      if (!res.changed) return { result: text(res), summary: `left ${path.basename(res.path || p)} unchanged` };
+      ctx.notify({ type: "note-changed", actor: c.name, message: `moved ${path.basename(res.path)}`, path: res.toPath || res.path });
+      return { result: text(res), summary: `moved ${path.basename(res.path)}` };
+    },
+  );
+
+  tool(
+    "quarantine",
+    {
+      title: "Quarantine a file",
+      description:
+        "Move a vault file to _Quarantine/ (keeps folder shape). Never hard-deletes. Tier 3: waits for approval under the default policy. dryRun to preview the destination.",
+      permission: "write",
+      input: {
+        path: fileArg("the file"),
+        expectMtime: z.number().optional(),
+        dryRun: dryRunArg,
+      },
+    },
+    async ({ path: p, expectMtime, dryRun }, c) => {
+      const res = await ctx.files.quarantine(p, c, { expectMtime, dryRun, actor: actorOf(c), tool: "quarantine" });
+      if (res.pendingApproval) return heldForApproval(c, res, [path.basename(res.path || p)]);
+      if (res.dryRun) {
+        return { result: text(res), summary: `previewed quarantine ${path.basename(res.path || p)}` };
+      }
+      ctx.notify({ type: "note-changed", actor: c.name, message: `quarantined ${path.basename(res.path)}`, path: res.toPath || res.path });
+      return { result: text(res), summary: `quarantined ${path.basename(res.path)}` };
+    },
+  );
+
   const batchEdit = z.object({
     op: z.enum(["write", "edit", "append", "replace_section"]),
     path: noteArg(),
@@ -1030,11 +1196,54 @@ function registerTools(server, ctx) {
 
   // ---------- broken links (report + fix every link to one name) ----------
 
+  const BASELINE_DIR = "broken-baselines";
+
+  function brokenKey(b) {
+    return `${b.note}\u0000${b.line}\u0000${b.raw}`;
+  }
+
+  async function vaultRootForBroken(c, folder) {
+    if (folder) {
+      const abs = await ctx.files.allowed(folder, c);
+      return (await findVaultRoot(abs).catch(() => null)) || path.dirname(abs);
+    }
+    const view = await ctx.files.describeRoots(c);
+    for (const r of view.roots) {
+      const v = await findVaultRoot(path.join(r.path, "_")).catch(() => null);
+      if (v) return v;
+    }
+    return view.roots[0]?.path || "";
+  }
+
+  async function saveBrokenBaseline(vaultRoot, report) {
+    const id = `bl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const dir = path.join(vaultRoot, ".journal", BASELINE_DIR);
+    await fs.promises.mkdir(dir, { recursive: true });
+    const keys = report.broken.map(brokenKey);
+    await fs.promises.writeFile(path.join(dir, `${id}.json`), JSON.stringify({ id, at: new Date().toISOString(), keys, count: keys.length }), "utf8");
+    return id;
+  }
+
+  async function loadBrokenBaseline(vaultRoot, id) {
+    const file = path.join(vaultRoot, ".journal", BASELINE_DIR, `${String(id)}.json`);
+    const text = await fs.promises.readFile(file, "utf8").catch(() => null);
+    if (!text) throw new McpFileError(`No broken-link baseline “${id}”.`, "not_found");
+    return JSON.parse(text);
+  }
+
   /** The report over this connection's folders; its skipped folders are never shown or suggested. */
-  async function brokenLinksFor(c, folder) {
+  async function brokenLinksFor(c, folder, { ignore = [] } = {}) {
     const view = await ctx.files.describeRoots(c);
     const rootPaths = folder ? [await ctx.files.allowed(folder, c)] : view.roots.map((r) => r.path);
-    const exclude = view.skippedEverywhere || [];
+    const extra = [];
+    for (const ig of ignore || []) {
+      try {
+        extra.push(await ctx.files.allowed(ig, c));
+      } catch {
+        if (path.isAbsolute(ig)) extra.push(ig);
+      }
+    }
+    const exclude = [...(view.skippedEverywhere || []), ...extra];
     return { rootPaths, exclude, report: await brokenLinks.findBrokenLinks({ rootPaths, exclude }, { requireRoot: false }) };
   }
 
@@ -1043,28 +1252,74 @@ function registerTools(server, ctx) {
     {
       title: "Broken links report",
       description:
-        "How many [[links]] / Markdown file links point at no file, grouped by the name they use, with where they are (note + line) and the closest real files as suggestions (folder hubs like CSI/README included). Fix all links to one name with vault_fix_broken_links.",
+        "How many [[links]] / Markdown file links point at no file, grouped by name, with suggestions and optional movedFrom hints. pathScope/folder limits the scan; ignore adds skip folders; saveBaseline/since for deltas; summary: true for counts by folder.",
       permission: "read",
       readOnly: true,
       input: {
         folder: folderArg,
+        pathScope: folderArg.describe("Alias of folder."),
+        ignore: z.array(z.string()).optional().describe("Extra folders to skip for this call."),
         limit: z.number().int().min(1).max(200).optional().describe("Most names to list (default 40, biggest first)."),
         perName: z.number().int().min(0).max(50).optional().describe("Locations to list per name (default 5)."),
+        summary: z.boolean().optional().describe("true: counts by folder instead of every link group."),
+        saveBaseline: z.boolean().optional().describe("true: store this report as a baseline and return its id."),
+        since: z.string().optional().describe("Baseline id: only list links broken since that baseline."),
       },
     },
-    async ({ folder, limit = 40, perName = 5 }, c) => {
-      const { report } = await brokenLinksFor(c, folder);
+    async ({ folder, pathScope, ignore, limit = 40, perName = 5, summary = false, saveBaseline = false, since }, c) => {
+      const scope = pathScope || folder;
+      const { report } = await brokenLinksFor(c, scope, { ignore });
+      let broken = report.broken;
+      let baselineId = null;
+      const vaultRoot = await vaultRootForBroken(c, scope);
+
+      if (saveBaseline && vaultRoot) {
+        baselineId = await saveBrokenBaseline(vaultRoot, report);
+      }
+      if (since && vaultRoot) {
+        const base = await loadBrokenBaseline(vaultRoot, since);
+        const prior = new Set(base.keys || []);
+        broken = broken.filter((b) => !prior.has(brokenKey(b)));
+      }
+
+      if (summary) {
+        const byFolder = new Map();
+        for (const b of broken) {
+          const folderRel = path.dirname(b.note);
+          let g = byFolder.get(folderRel);
+          if (!g) byFolder.set(folderRel, (g = { folder: folderRel, links: 0, notes: new Set() }));
+          g.links += 1;
+          g.notes.add(b.note);
+        }
+        const folders = [...byFolder.values()]
+          .map((g) => ({ folder: g.folder, links: g.links, notes: g.notes.size }))
+          .sort((a, b) => b.links - a.links || a.folder.localeCompare(b.folder));
+        const out = {
+          summary: true,
+          brokenLinks: broken.length,
+          notesScanned: report.notesScanned,
+          truncated: report.truncated,
+          folders: folders.slice(0, limit),
+          ...(baselineId ? { baselineId } : {}),
+          ...(since ? { since, newlyBroken: broken.length } : {}),
+        };
+        return { result: text(out), summary: `${out.brokenLinks} broken link(s) across ${folders.length} folder(s)` };
+      }
+
       const groups = new Map();
-      for (const b of report.broken) {
+      for (const b of broken) {
         let g = groups.get(b.target);
-        if (!g) groups.set(b.target, (g = { name: b.target, links: 0, notes: new Set(), suggestions: b.suggestions, where: [] }));
+        if (!g) {
+          groups.set(b.target, (g = { name: b.target, links: 0, notes: new Set(), suggestions: b.suggestions, movedFrom: b.movedFrom, where: [] }));
+        }
         g.links += 1;
         g.notes.add(b.note);
+        if (b.movedFrom && !g.movedFrom) g.movedFrom = b.movedFrom;
         if (g.where.length < perName) g.where.push({ path: b.note, line: b.line, link: b.raw });
       }
       const sorted = [...groups.values()].sort((a, b) => b.links - a.links || a.name.localeCompare(b.name));
       const out = {
-        brokenLinks: report.broken.length,
+        brokenLinks: broken.length,
         names: sorted.length,
         notesScanned: report.notesScanned,
         truncated: report.truncated,
@@ -1072,9 +1327,12 @@ function registerTools(server, ctx) {
           name: g.name,
           links: g.links,
           notes: g.notes.size,
-          suggestions: g.suggestions.map((s) => ({ linkTo: s.name, path: s.path })),
+          suggestions: (g.suggestions || []).map((s) => ({ linkTo: s.name, path: s.path })),
+          ...(g.movedFrom ? { movedFrom: g.movedFrom } : {}),
           where: g.where,
         })),
+        ...(baselineId ? { baselineId } : {}),
+        ...(since ? { since, newlyBroken: broken.length } : {}),
         next: sorted.length ? "To fix every link to a name: vault_fix_broken_links { name, linkTo } (dryRun first to preview)." : "No broken links.",
       };
       return { result: text(out), summary: `${out.brokenLinks} broken link(s) to ${out.names} name(s)` };
@@ -1086,14 +1344,14 @@ function registerTools(server, ctx) {
     {
       title: "Fix every broken link to one name",
       description:
-        "Point every broken link that uses `name` (as vault_broken_links reports it) at `linkTo` (a note name, file name or partial path like CSI/README that exists). Keeps #headings and |aliases; with keepText (default) a bare [[Old]] becomes [[New|Old]] so notes read the same. Written in batches of up to 80 notes, each undoable. dryRun: true previews without writing.",
+        "Point every broken link that uses `name` (as vault_broken_links reports it) at `linkTo` (a note name, file name or partial path like CSI/README that exists). Keeps #headings and |aliases; with keepText (default) a bare [[Old]] becomes [[New|Old]] so notes read the same. dryRun: true → preview + batchId for md_apply (up to 80 notes per batch).",
       permission: "write",
       input: {
         name: z.string().min(1).describe("The broken link name, exactly as vault_broken_links lists it."),
         linkTo: z.string().min(1).describe("What those links should point at: note name (no .md), file name, or partial path."),
         keepText: z.boolean().optional().describe("Bare [[Old]] → [[New|Old]] so the visible text stays (default true)."),
         folder: folderArg,
-        dryRun: z.boolean().optional().describe("true: count and preview, write nothing."),
+        dryRun: dryRunArg,
       },
     },
     async ({ name, linkTo, keepText = true, folder, dryRun = false }, c) => {
@@ -1102,7 +1360,6 @@ function registerTools(server, ctx) {
       if (!mine.length) throw new McpFileError(`No broken links use “${name}”. Run vault_broken_links for the current names.`, "no_match");
       const targets = await brokenLinks.filesForLinkName({ rootPaths, exclude, name: linkTo });
       if (!targets.length) throw new McpFileError(`“${linkTo}” isn't a file the links could reach. Use one of the suggestions or an existing note name.`, "not_found");
-      // One edit per distinct link text per note; every copy of it in that note is replaced.
       const edits = [];
       const seen = new Set();
       for (const b of mine) {
@@ -1112,17 +1369,25 @@ function registerTools(server, ctx) {
         edits.push({ op: "edit", path: b.note, find: b.raw, replace: brokenLinks.fixedLinkText(b.raw, linkTo, { keepText }), all: true });
       }
       const notes = new Set(mine.map((b) => b.note));
+      const chunk = edits.slice(0, 80);
       if (dryRun) {
+        const res = await ctx.files.mdBatch(chunk, c, { dryRun: true, actor: actorOf(c) });
         return {
           result: text({
             dryRun: true,
             name,
             linkTo,
             resolvesTo: targets.slice(0, 3),
+            filesScanned: report.notesScanned,
+            filesChanged: notes.size,
             links: mine.length,
             notes: notes.size,
-            preview: edits.slice(0, 8).map((e) => ({ path: e.path, from: e.find, to: e.replace })),
-            next: "Nothing was written. Call again without dryRun to fix them all.",
+            truncated: edits.length > 80,
+            preview: chunk.slice(0, 8).map((e) => ({ path: e.path, from: e.find, to: e.replace })),
+            batchId: res.batchId,
+            next: res.batchId
+              ? "Nothing was written. Call md_apply with this batchId to apply (or call again without dryRun)."
+              : "No change.",
           }),
           summary: `previewed fixing ${mine.length} link(s) to ${name}`,
         };
@@ -1136,7 +1401,7 @@ function registerTools(server, ctx) {
       }
       ctx.notify({ type: "note-changed", actor: c.name, message: `fixed ${mine.length} link(s) to ${name}`, path: [...notes][0] || "" });
       return {
-        result: text({ fixed: mine.length, notes: notes.size, linkTo, batches, undo: "Each batch can be undone (md undo / journal) by its batchId." }),
+        result: text({ fixed: mine.length, notes: notes.size, linkTo, batches, batchId: batches[0] || "", undo: "journal_undo with a batchId reverses that batch." }),
         summary: `fixed ${mine.length} link(s) to ${name} in ${notes.size} note(s)`,
         ...(undo ? { undo } : {}),
       };

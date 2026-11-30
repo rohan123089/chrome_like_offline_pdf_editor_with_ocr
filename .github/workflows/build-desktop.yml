@@ -144,11 +144,12 @@ jobs:
 
           ### Install
           1. Download **$ZIP_NAME**, unzip, drag **Kula.app** to Applications (or run in place).
-          2. First launch: right-click → **Open** (Gatekeeper; the build is not notarized).
-          3. Join a Sync Kit invite via \`kula://…\` link or Home → Join workspace invite….
+          2. First launch: right-click → **Open** (Gatekeeper; the build is not notarized yet — that warning is OK).
+          3. Open Settings (gear, top right, or Ctrl+,). Sharing & sync is there.
+          4. Join a share via \`kula://…\` invite link, or Home → + New → Join workspace invite… / Join from share pack….
 
-          Device sync (Syncthing), whisper speech-to-text, and the shared OCR hub stay Windows-only.
-          Set a cloud relay URL in Settings → Sync Kit (or leave empty for LAN).
+          Device sync (Syncthing), whisper speech-to-text, and the shared OCR hub stay Windows/Android-only.
+          Share with classmates uses the built-in cloud path automatically when available; Advanced relay options are only if something fails.
           EOF
           if ! gh release view desktop-mac-latest > /dev/null 2>&1; then
             gh release create desktop-mac-latest --title "Desktop app (Mac)" --target "$GITHUB_SHA" --notes-file notes-mac.md --latest=false

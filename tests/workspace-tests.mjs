@@ -52,6 +52,13 @@ try {
     assertEq(meta.format, ws.FORMAT);
     assertEq(meta.files.length, 0);
     assertEq(api.listWorkspaces().length, 1);
+    const regPath = path.join(userData, "workspaces.json");
+    assert(fs.existsSync(regPath), "registry written");
+    const reg = JSON.parse(fs.readFileSync(regPath, "utf8"));
+    assertEq(reg.workspaces.length, 1);
+    assertEq(reg.workspaces[0].id, created.id);
+    const leftovers = fs.readdirSync(userData).filter((n) => n.startsWith(".workspaces.json.tmp-"));
+    assertEq(leftovers.length, 0, "atomic registry write left no tmp file");
   });
 
   await test("refuse workspace inside pinned vault", async () => {
@@ -131,6 +138,24 @@ try {
     const meta = await api.loadMeta(created.path);
     assert(meta.files.length >= 3, "meta lists copied files");
     assert(fs.existsSync(path.join(vault, "Notes", "Alpha.md")), "vault note still there");
+  });
+
+  await test("add with linked files renames on collision with an untracked file", async () => {
+    const created = await api.createWorkspace({ name: "Collision pack" });
+    const note = path.join(vault, "Notes", "Alpha.md");
+    // Preview the bundle plan path for the root note, then plant a blocker at that path.
+    const first = await api.addWithLinkedFiles(created.id, note, { depth: 0, includeFiles: false });
+    const rootRel = first.root;
+    const blocker = path.join(created.path, "Beta.md");
+    // Leave an untracked Beta.md so the next linked add must rename instead of overwrite.
+    write(blocker, "BLOCKER");
+    const before = fs.readFileSync(blocker);
+    const res = await api.addWithLinkedFiles(created.id, note, { depth: 1, includeFiles: false });
+    assertEq(fs.readFileSync(blocker).equals(before), true, "untracked collision file untouched");
+    const meta = await api.loadMeta(created.path);
+    const betaRows = meta.files.filter((f) => /Beta/i.test(f.path));
+    assert(betaRows.some((f) => f.path !== "Beta.md"), "linked Beta landed under a renamed path");
+    assert(fs.existsSync(path.join(created.path, rootRel)) || meta.files.some((f) => f.path === rootRel), "root still present");
   });
 
   await test("rename keeps fileId", async () => {

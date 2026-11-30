@@ -23,6 +23,8 @@ import { needsOcr, pagesToAdopt, carryEffect } from "./core/sharedOcrCache.js";
 import { formatOcrBlocks } from "./core/ocrWords.js";
 import { addInvisibleOcrText } from "./core/searchablePdf.js";
 import { createNoteSurfaces } from "./noteSurfaces.js";
+import { createFileViewerHost } from "./viewers/fileViewerHost.js";
+import { isViewerFileName, openKindForName } from "./home/openKinds.js";
 import { createFindBar } from "./find/findBar.js";
 import { createPdfFind } from "./find/pdfFind.js";
 import { createDocTabs, tabKey } from "./docTabs.js";
@@ -434,6 +436,13 @@ const noteSurfaces = createNoteSurfaces({
   api: window.electronAPI || {},
   status: (message) => status(message),
   onOpenPdf: (pdfPath, page) => openPdfPathAt(pdfPath, page),
+  onOpenPath: (absPath) => {
+    if (!absPath) return;
+    if (/\.pdf$/i.test(absPath)) openPdfPathAt(absPath, 0);
+    else if (window.electronAPI?.readPdfFile) {
+      window.electronAPI.readPdfFile(absPath).then((read) => openDocumentFromElectronRead(read, absPath)).catch((error) => handleError(error, "Couldn't open that file."));
+    }
+  },
   onSideOpen: () => splitView?.close() ?? true,
   onDocContentChange: () => {
     findBar.closeIf("pdf");
@@ -499,6 +508,21 @@ const noteSurfaces = createNoteSurfaces({
   onSplitHeading: (info) => splitHeadingToSiblingNote(info).catch((error) => handleError(error, "Couldn't split the heading.")),
   onDocTitle: ({ path }) => updateNoteDocCrumb(path || ""),
 });
+const fileViewer = createFileViewerHost({
+  $,
+  status: (message) => status(message),
+  onOpen: () => {
+    hideDriveLibraryView();
+    noteSurfaces.closeDoc().catch(() => {});
+  },
+});
+
+/** Open media / slides / sheets / images in the file-viewer shell. */
+async function openViewerFromBytes(name, bytes, { path = "", kind = "" } = {}) {
+  const k = kind || openKindForName(name);
+  await fileViewer.open({ name, bytes, path, kind: k });
+}
+
 const findBar = createFindBar({
   root: $("findBar"),
   input: $("findInput"),
@@ -1423,7 +1447,10 @@ function uid() {
 }
 
 function cloneAnnotations(annotations) {
-  return JSON.parse(JSON.stringify(annotations));
+  // structuredClone is much cheaper than JSON round-trip on ink-heavy pages (typing undo snapshots).
+  return typeof structuredClone === "function"
+    ? structuredClone(annotations)
+    : JSON.parse(JSON.stringify(annotations));
 }
 
 function markDirty() {
@@ -1648,11 +1675,16 @@ function mountAnnTextBody(el, annotation, layout, { canEdit, trimOnBlur = true }
     const now = Date.now();
     // One undo step per typing burst; history snapshots the text from before this keystroke.
     if (textBurst.id !== id || now - textBurst.at >= TYPING_PAUSE_MS) pushHistory();
-    else markDirty();
+    else if (!state.dirty) markDirty();
+    else {
+      // Already dirty: keep file/journal saves pushed out without re-cloning history.
+      scheduleAnnotationJournal();
+      docSave.schedule();
+    }
     textBurst = { id, at: now };
     ann.text = readEditableText(body);
     growAnnToFitText(el, body, ann);
-    schedulePersistSession();
+    schedulePersistSession(1500);
   };
   body.onkeydown = (event) => {
     if (event.key === "Escape") {
@@ -1764,11 +1796,19 @@ async function ensureAnnotCollab(sourcePath) {
       else if (st === "catching-up") status("Syncing annotations…");
       else if (st === "offline") status("Ink sync offline — edits stay local until reconnect");
     },
-    onRemoteAnnotations: (annotations) => {
+    onRemoteAnnotations: (annotations, pageIds) => {
       if (annotCollabApplying) return;
       annotCollabApplying = true;
       try {
-        state.annotations = (annotations || []).map(cleanAnnotation).filter(Boolean);
+        const ids = Array.isArray(pageIds) ? pageIds.map(String) : [];
+        state.annotations = (annotations || [])
+          .map((a) => {
+            const pageId = typeof a?.pageId === "string" && a.pageId ? a.pageId : Number.isFinite(a?.page) ? `p${a.page}` : "";
+            const idx = pageId && ids.length ? ids.indexOf(pageId) : -1;
+            const page = idx >= 0 ? idx + 1 : a?.page;
+            return cleanAnnotation({ ...a, page, ...(pageId ? { pageId } : {}) });
+          })
+          .filter(Boolean);
         sanitizeAllAnnotations();
         scheduleRenderAnnotations();
         markDirty();
@@ -1881,12 +1921,29 @@ function refreshAnnotationNode(annotation) {
     return true;
   }
   if (annotation.type === "drawing") {
+    const layout = annotationToLayout(annotation, state.zoom);
+    Object.assign(el.style, {
+      left: `${layout.x}px`,
+      top: `${layout.y}px`,
+      width: `${layout.w}px`,
+      height: `${layout.h}px`,
+    });
     el.querySelectorAll("canvas, svg").forEach((c) => c.remove());
-    renderAnnotationDrawing(annotationToLayout(annotation, state.zoom), el);
+    renderAnnotationDrawing(layout, el);
     resign();
     return true;
   }
   return false;
+}
+
+/**
+ * Live ink / shape drag: repaint only that node. Falls back to one full pass if it isn't
+ * mounted yet (first pointermove can beat the mount rAF).
+ */
+function paintLiveAnnotation(annotation) {
+  if (!annotation) return;
+  if (refreshAnnotationNode(annotation)) return;
+  renderAnnotations({ pages: [annotation.page] });
 }
 
 /**
@@ -3830,9 +3887,22 @@ function remapPageState(plan) {
       if (p) out.push(p === a.page ? a : { ...a, page: p });
       return out;
     }, []);
-  state.annotations = remapList(state.annotations);
-  state.history = state.history.map(remapList);
-  state.redoStack = state.redoStack.map(remapList);
+  // Shared PDFs: reorder stable pageIds in Yjs; annotations keep their pageId (no wipe of peers).
+  if (annotCollab) {
+    annotCollabApplying = true;
+    try {
+      annotCollab.applyPagePlan(plan);
+      state.annotations = annotCollab.listAnnotations().map(cleanAnnotation).filter(Boolean);
+      state.history = [];
+      state.redoStack = [];
+    } finally {
+      annotCollabApplying = false;
+    }
+  } else {
+    state.annotations = remapList(state.annotations);
+    state.history = state.history.map(remapList);
+    state.redoStack = state.redoStack.map(remapList);
+  }
   if (state.selectedId && !state.annotations.some((a) => a.id === state.selectedId)) state.selectedId = null;
   if (state.outline?.dirty && state.outline.gen === openGeneration) {
     state.outline = { ...state.outline, items: remapBookmarkPages(state.outline.items, map, state.basePageSizes.length) };
@@ -3850,6 +3920,7 @@ function remapPageState(plan) {
     const sizeByPage = new Map(list.map(({ page, from }) => [page, state.basePageSizes[from - 1]]).filter(([, s]) => s));
     rotateAnnotationsOnPages(list.map((x) => x.page), delta, sizeByPage);
   }
+  if (annotCollab && turns.size) syncAnnotCollabLocal();
 
   const sel = [...docOpsSelected];
   docOpsSelected.clear();
@@ -5097,7 +5168,7 @@ function handleHighlightDown(event, page, overlay, textLayer) {
     Object.assign(current, drawingBounds(current));
     const selection = window.getSelection();
     if (selection && !selection.isCollapsed) selection.removeAllRanges();
-    scheduleRenderAnnotations();
+    paintLiveAnnotation(current);
   }
   function detach() {
     activeDraw = null;
@@ -5130,7 +5201,7 @@ function handleHighlightDown(event, page, overlay, textLayer) {
     }
     if (current.points.length >= 3) current.points = smoothStroke(current.points, 1);
     Object.assign(current, drawingBounds(current));
-    scheduleRenderAnnotations();
+    paintLiveAnnotation(current);
     noteAnnotationsChanged();
   }
   activeDrawCleanup = () => {
@@ -5158,6 +5229,15 @@ function beginEraseGesture(event, page, overlay) {
     pushHistory();
     historyPushed = true;
   }
+  let erasePaintQueued = false;
+  function queueErasePaint() {
+    if (erasePaintQueued) return;
+    erasePaintQueued = true;
+    requestAnimationFrame(() => {
+      erasePaintQueued = false;
+      scheduleRenderAnnotations();
+    });
+  }
   function eraseAt(pt) {
     const ids = annotationIdsUnderEraser(state.annotations, page, pt, radius);
     if (!ids.length) return;
@@ -5166,7 +5246,7 @@ function beginEraseGesture(event, page, overlay) {
       remember();
       state.annotations = state.annotations.filter((a) => !hit.has(a.id));
       if (hit.has(state.selectedId)) state.selectedId = null;
-      scheduleRenderAnnotations();
+      queueErasePaint();
       return;
     }
     let changed = false;
@@ -5192,7 +5272,7 @@ function beginEraseGesture(event, page, overlay) {
     if (!changed) return;
     remember();
     state.annotations = next;
-    scheduleRenderAnnotations();
+    queueErasePaint();
   }
   function eraseAlong(to) {
     // Sample between pointer events so a fast swipe can't skip over a thin line.
@@ -5326,7 +5406,7 @@ function handleOverlayDown(event, page, overlay) {
         current,
         shapeDrawingFromDrag(shape, { id, page, color: shapeColor, stroke }, start, end)
       );
-      scheduleRenderAnnotations();
+      paintLiveAnnotation(current);
     }
     function stop() {
       try {
@@ -5387,7 +5467,7 @@ function handleOverlayDown(event, page, overlay) {
       if (!current) return;
       current.points.push(p);
       Object.assign(current, drawingBounds(current));
-      scheduleRenderAnnotations();
+      paintLiveAnnotation(current);
     }
     function stop(eventUp) {
       if (eventUp && eventUp.pointerId !== pid) return;
@@ -5406,7 +5486,10 @@ function handleOverlayDown(event, page, overlay) {
       if (current?.points?.length >= 3) {
         current.points = smoothStroke(current.points, 1);
       }
-      if (current) Object.assign(current, drawingBounds(current));
+      if (current) {
+        Object.assign(current, drawingBounds(current));
+        paintLiveAnnotation(current);
+      }
       noteAnnotationsChanged();
     }
     activeDrawCleanup = () => {
@@ -6466,8 +6549,8 @@ async function loadPdf(arrayBuffer, password = "", { view = null } = {}) {
     loadTimer.lap("layout");
     startPageTextExtraction();
     void adoptSharedOcr(openGeneration).catch(() => {});
-    await buildOutline();
-    loadTimer.lap("outline");
+    // Outline can fill after first paint — awaiting it held the open behind bookmarks.
+    void buildOutline().then(() => loadTimer.lap("outline"));
     loadTimer.end();
     if (wantedPdfium && !pdfiumOk) {
       status(
@@ -6542,6 +6625,7 @@ function syncLibrarySidebarVisibility() {
 
 function showDriveLibraryView({ refresh = true, keepNote = false } = {}) {
   if (!keepNote) noteSurfaces.closeDoc();
+  fileViewer.close().catch(() => {});
   findBar.closeIf("pdf");
   state.libraryVisible = true;
   emptyEl.classList.remove("hidden");
@@ -6615,7 +6699,7 @@ function homeDriveState() {
     usage: state.driveUsage || null,
     remoteRoots: driveRootsCache,
     email: account?.email || "",
-    statusText,
+    statusText: statusText || "",
   };
 }
 
@@ -7437,6 +7521,8 @@ function initHomeBrowser() {
     openLocalFile: openHomeFile,
     viewNote: ({ path, text, name }) =>
       path && window.electronAPI?.readTextFile ? noteSurfaces.openDoc(path) : noteSurfaces.openDocText(text || "", name),
+    openDocxBytes: (name, bytes) => openDocxFromBytes(name, bytes),
+    openViewerBytes: (name, bytes, meta) => openViewerFromBytes(name, bytes, meta || {}),
     openRecent: (item) => openRecentPdf(item),
     openDriveDoc: openDriveDocFromHome,
     openDriveBoard: openDriveBoardFromHome,
@@ -7455,7 +7541,7 @@ function initHomeBrowser() {
     handleError,
     status,
     addToBoard: addHomeFileToBoard,
-    isModalOpen: () => noteSurfaces.isDocOpen() || PANEL_MODAL_IDS.some((id) => isPanelModalOpen(id)),
+    isModalOpen: () => noteSurfaces.isDocOpen() || fileViewer.isOpen() || PANEL_MODAL_IDS.some((id) => isPanelModalOpen(id)),
     openCloudFile: openHomeCloudFile,
     downloadDrive: (doc) => downloadDriveFile(doc.id),
     trashDriveFiles: trashHomeDriveFiles,
@@ -8266,8 +8352,9 @@ function searchPdf() {
   const query = searchInput.value.trim().toLowerCase();
   resultsEl.innerHTML = "";
   if (!query) return;
+  const pending = !pageTextComplete();
   // Still reading page text: show what's in so far, then search again once it's all here.
-  if (!pageTextComplete()) {
+  if (pending) {
     void ensurePageText().then(() => {
       if (searchInput.value.trim().toLowerCase() === query) searchPdf();
     });
@@ -8302,9 +8389,18 @@ function searchPdf() {
     }
     if (count >= 80) break;
   }
-  if (!count) resultsEl.innerHTML = '<div class="mini">No matches.</div>';
+  if (!count) {
+    resultsEl.innerHTML = pending
+      ? '<div class="mini searchPending">Reading page text…</div>'
+      : '<div class="mini">No matches.</div>';
+  } else if (pending) {
+    const note = document.createElement("div");
+    note.className = "mini searchPending";
+    note.textContent = "Reading more pages… results will update.";
+    resultsEl.prepend(note);
+  }
   showSidebarTab("results");
-  status(`${count} result(s) for "${query}".`);
+  status(pending ? `Searching “${query}”… ${count || "no"} so far` : `${count} result(s) for "${query}".`);
 }
 
 function escapeHtml(text) {
@@ -8875,6 +8971,8 @@ async function flushDocumentSave() {
   clearTimeout(journalTimer);
   if (journalTimer) writeAnnotationJournal({ pendingDisk: true });
   journalTimer = 0;
+  const needsWrite = docSave.dirty || docSave.saving;
+  if (needsWrite) status("Saving…");
   try {
     return await docSave.flush();
   } catch (error) {
@@ -9425,6 +9523,27 @@ function isNoteFile(fileOrName) {
   return /\.(md|markdown|txt|json|ya?ml|toml|csv|html|htm)$/i.test(name);
 }
 
+function isDocxFile(fileOrName) {
+  const name = typeof fileOrName === "string" ? fileOrName : String(fileOrName?.name || "");
+  return /\.docx$/i.test(name);
+}
+
+/**
+ * Locked Studio v1: Word → Markdown note tab (preview + save-as .md). No round-trip .docx edit.
+ * @param {string} fileName
+ * @param {ArrayBuffer|Uint8Array} bytes
+ */
+async function openDocxFromBytes(fileName, bytes) {
+  const { docxToMarkdown, suggestMarkdownNameFromDocx } = await import("./core/docxImport.js");
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+  const ab = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+  const { markdown } = await docxToMarkdown(ab);
+  const mdName = suggestMarkdownNameFromDocx(fileName);
+  const head = `---\ntype: note\ndate: ${new Date().toISOString().slice(0, 10)}\nsource: ${JSON.stringify(String(fileName || "document.docx"))}\ntags: [type/note]\n---\n\n`;
+  await noteSurfaces.openDocText(head + (markdown || ""), mdName);
+  status(`Opened “${fileName || mdName}” as text. Save the note to keep a .md copy.`);
+}
+
 /** Open a PDF by path (a link in a note, the pop-out window) and jump to a page. */
 async function openPdfPathAt(pdfPath, page = 0) {
   if (!window.electronAPI?.readPdfFile) {
@@ -9507,18 +9626,36 @@ async function openDocumentFromFile(file, password = "", { fileHandle = null, so
     else await noteSurfaces.openDocText(await file.text(), file.name, { handle: fileHandle });
     return;
   }
+  if (isDocxFile(file)) {
+    await openDocxFromBytes(file.name, await file.arrayBuffer());
+    return;
+  }
+  if (isViewerFileName(file.name)) {
+    await openViewerFromBytes(file.name, await file.arrayBuffer(), { path: sourcePath, kind: openKindForName(file.name) });
+    return;
+  }
   if (isPdfFile(file)) {
     await openPdfFromFile(file, password, { fileHandle, sourcePath });
     return;
   }
-  throw new Error("Unsupported file type. Open a PDF, Markdown, text, JSON or HTML file.");
+  throw new Error("Unsupported file type. Open a PDF, Word, PowerPoint, Excel, image, media, Markdown, text or HTML file.");
 }
 
 async function openDocumentFromElectronRead(read, sourcePath = "", { reload = false, rotation = 0 } = {}) {
   if (!read?.buffer) return;
   const fileName = read.fileName || "Opened.pdf";
   const bytes = new Uint8Array(read.buffer);
-  const kind = read.kind || (isHtmlFile(fileName) ? "html" : isNoteFile(fileName) ? "md" : "pdf");
+  const kind = read.kind || (isDocxFile(fileName) ? "docx" : isHtmlFile(fileName) ? "html" : isNoteFile(fileName) ? "md" : "pdf");
+  if (kind === "docx" || isDocxFile(fileName)) {
+    if (!bytes.byteLength) throw new Error("That Word file is empty or couldn't be read.");
+    await openDocxFromBytes(fileName, bytes);
+    return;
+  }
+  if (kind === "pptx" || kind === "sheet" || kind === "media" || kind === "image" || isViewerFileName(fileName)) {
+    if (!bytes.byteLength) throw new Error("That file is empty or couldn't be read.");
+    await openViewerFromBytes(fileName, bytes, { path: read.path || sourcePath || "", kind: kind || openKindForName(fileName) });
+    return;
+  }
   if (kind === "md" || kind === "txt" || kind === "html" || isNoteFile(fileName)) {
     const notePath = read.path || sourcePath;
     if (notePath && window.electronAPI?.readTextFile) await noteSurfaces.openDoc(notePath);
@@ -9603,6 +9740,7 @@ async function openPdfFromArrayBuffer(
   if (leavingKey && leftFlush && leftFlush.ok !== false) docTabs.setTabDirty(leavingKey, false);
   else if (leavingKey && leavingDirty && leftFlush && leftFlush.ok === false) docTabs.setTabDirty(leavingKey, true);
   openTimer.lap("flushPrevious");
+  if (!reload) status(`Opening ${fileName}…`);
   const gen = ++openGeneration;
   const stale = () => gen !== openGeneration;
 
@@ -9742,15 +9880,15 @@ async function openPdfFromArrayBuffer(
   // A file this version saved has a doc id even when it holds no annotations.
   maybeNoteFlattenedLegacyFile(opened.opeCount || (opened.docId ? 1 : 0)).catch(() => {});
   openTimer.lap("annotations");
-  // The restore copy is written while the tab bar and Home catch up (bytes before the meta
-  // that points at them, as before).
-  const persisting = persistSession({ bytes: true });
+  // Session bytes can finish after the document is interactive — don't hold the open on disk I/O.
+  const persisting = persistSession({ bytes: true }).catch((error) => {
+    console.warn("persistSession after open failed", error);
+  });
   if (!reload) docTabs.noteOpened(currentTabInfo());
   trackHomeOpen().catch(() => {});
   if (sourcePath || fileHandle) pullNewerDriveNotes().catch(() => {});
   warmSaveEngine();
-  await persisting;
-  openTimer.lap("persistSession");
+  void persisting.then(() => openTimer.lap("persistSession"));
   openTimer.end();
   if (stale()) return;
   if (sourcePath) void ensureAnnotCollab(sourcePath);
@@ -9843,8 +9981,11 @@ function setupDropZone() {
   root.addEventListener("drop", async (event) => {
     if (isBoardMode()) return; // board handles its own drop/paste
     try {
-      const picked = await fileFromDataTransfer(event.dataTransfer, (f) => isPdfFile(f) || isHtmlFile(f) || isNoteFile(f));
-      if (!picked?.file) return status("Drop a PDF, Markdown, text or HTML file to open.");
+      const picked = await fileFromDataTransfer(
+        event.dataTransfer,
+        (f) => isPdfFile(f) || isHtmlFile(f) || isNoteFile(f) || isDocxFile(f) || isViewerFileName(f.name),
+      );
+      if (!picked?.file) return status("Drop a PDF, Office, image, media, Markdown, text or HTML file to open.");
       const droppedPath = window.electronAPI?.getPathForFile?.(picked.file) || "";
       if (droppedPath && window.electronAPI?.readPdfFile) {
         // Reading through main registers the path for in-place saves and gives the mtime.
@@ -10427,7 +10568,14 @@ var settingsPage = createSettingsPage({
   openAccount: () => {
     openModal("accountModal");
     updateAccountStatus();
+    if (isDriveConnected()) refreshDriveLibraryViews({ quiet: true }).catch(() => {});
   },
+  driveSummary: () => {
+    const d = homeDriveState();
+    return { connected: Boolean(d.connected), email: d.email || "", available: Boolean(d.available) };
+  },
+  importBundle: (source) => homeBrowser?.importBundle?.(source),
+  canImportBundles: () => Boolean(homeBrowser?.canImportBundles?.()),
   dark: $("darkBtn") ? { get: () => document.body.classList.contains("dark"), toggle: () => $("darkBtn").click() } : null,
   connections: () => homeConnections(),
   setDefaultPdfApp: window.electronAPI && $("setDefaultPdfBtn") ? () => $("setDefaultPdfBtn").click() : null,
@@ -11320,6 +11468,14 @@ $("libraryBtn")?.addEventListener("click", () => {
   back.setAttribute("aria-label", "Back");
   back.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>Back';
   async function exitHtmlApp() {
+    let browseBack = null;
+    try {
+      const raw = sessionStorage.getItem("chromeLikePdf.htmlBrowseBack");
+      browseBack = raw ? JSON.parse(raw) : null;
+      sessionStorage.removeItem("chromeLikePdf.htmlBrowseBack");
+    } catch {
+      browseBack = null;
+    }
     const view = noteSurfaces.view?.("doc");
     if (view?.canGoBack) {
       await view.back();
@@ -11327,6 +11483,10 @@ $("libraryBtn")?.addEventListener("click", () => {
       return;
     }
     await noteSurfaces.closeDoc({ dismiss: true });
+    if (browseBack?.rootId != null && homeBrowser?.openFolderBrowse) {
+      await goHomeAsNewTab();
+      homeBrowser.openFolderBrowse(browseBack.rootId, browseBack.folderRel || "");
+    }
   }
   back.addEventListener("click", () => {
     void exitHtmlApp();
@@ -11476,6 +11636,11 @@ document.addEventListener("keydown", (event) => {
     exitPresentation();
     return;
   }
+  if (fileViewer.isOpen()) {
+    event.preventDefault();
+    fileViewer.close().catch(() => {});
+    return;
+  }
   if (closeTopPanelModal()) {
     event.preventDefault();
     setMoreMenuOpen(false);
@@ -11557,9 +11722,7 @@ $("aiToolsMenubarBtn").onclick = () => {
   openAiTools("agent");
 };
 $("accountBtn").onclick = () => {
-  openModal("accountModal");
-  updateAccountStatus();
-  if (isDriveConnected()) refreshDriveFileList();
+  settingsPage.open();
 };
 $("docOpsCloseBtn").onclick = () => closeModal("docOpsModal");
 $("convertCloseBtn").onclick = () => closeModal("convertModal");
@@ -13653,6 +13816,11 @@ if (window.electronAPI?.onOpenPdfPath && window.electronAPI?.readPdfFile) {
         await noteSurfaces.openDoc(filePath, opts.subpath || "");
         return;
       }
+      if (isDocxFile(filePath) || isViewerFileName(filePath)) {
+        const read = await window.electronAPI.readPdfFile(filePath);
+        await openDocumentFromElectronRead(read, filePath);
+        return;
+      }
       if (opts.page) {
         await openPdfPathAt(filePath, Number(opts.page) || 0);
         return;
@@ -13796,6 +13964,10 @@ async function pickSplitFile() {
     if (!filePath) return null;
     if (isNoteFile(filePath) && api.readTextFile) {
       return splitNoteSource(filePath.split(/[\\/]/).pop() || "Note.md", { path: filePath });
+    }
+    if (isDocxFile(filePath)) {
+      status("Word files open as a note first — use Open document…, then split if you need both side by side.");
+      return null;
     }
     if (!isPdfFile(filePath)) {
       status("Choose a PDF, Markdown, text, JSON or HTML file to show beside this one.");
@@ -14001,12 +14173,22 @@ function docChromeNavSnapshot() {
 }
 
 function paintDocChromeTabPreview(el, tab) {
+  paintDocChromeItemPreview(el, {
+    kind: "tab",
+    type: tab.kind === "note" ? "note" : "pdf",
+    path: tab.sourcePath || "",
+    tab,
+  });
+}
+
+/** Card tile for Open / Recent / Folder / Pinned — Home thumbs when the path is in a pinned folder. */
+function paintDocChromeItemPreview(el, item) {
   el.replaceChildren();
-  if (tab.kind === "note") {
-    el.textContent = "MD";
-    return;
-  }
-  if (tab.id === docTabs.activeId && state.pdfDoc) {
+  if (!item || item.kind === "dir") return;
+  const path = item.path || item.recent?.sourcePath || item.tab?.sourcePath || "";
+  const type = item.type || (item.tab?.kind === "note" ? "note" : "pdf");
+
+  if (item.kind === "tab" && item.tab?.kind !== "note" && item.tab.id === docTabs.activeId && state.pdfDoc) {
     const bmp = takeCachedThumb(thumbCacheKey(1));
     if (bmp) {
       const canvas = document.createElement("canvas");
@@ -14017,7 +14199,39 @@ function paintDocChromeTabPreview(el, tab) {
       return;
     }
   }
-  el.textContent = "PDF";
+
+  const putImg = (url) => {
+    if (!url || !el.isConnected) return false;
+    const img = document.createElement("img");
+    img.src = url;
+    img.alt = "";
+    img.draggable = false;
+    // Keep .dcnFlags (appended after paint); drop placeholder text / icon / old preview.
+    for (const kid of [...el.childNodes]) {
+      if (kid.nodeType === 1 && kid.classList?.contains("dcnFlags")) continue;
+      kid.remove();
+    }
+    el.prepend(img);
+    return true;
+  };
+
+  const cached = path ? homeBrowser?.peekThumbForPath?.(path) : null;
+  if (cached?.url && putImg(cached.url)) return;
+
+  if (type === "note") {
+    el.textContent = "MD";
+    return;
+  }
+
+  if (path && homeBrowser?.ensureThumbForPath) {
+    el.textContent = type === "pdf" ? "PDF" : "FILE";
+    homeBrowser.ensureThumbForPath(path).then((thumb) => {
+      if (thumb?.url) putImg(thumb.url);
+    }).catch(() => {});
+    return;
+  }
+
+  el.textContent = type === "pdf" ? "PDF" : "FILE";
 }
 
 async function ensureTabForChromePath(sourcePath, name = "") {
@@ -14172,6 +14386,7 @@ async function handleDocChromeNavAction(action) {
       searchInside: docChromeSearchInside,
       onAction: (action) => handleDocChromeNavAction(action).catch((error) => handleError(error, "Documents panel")),
       paintTabPreview: paintDocChromeTabPreview,
+      paintItemPreview: paintDocChromeItemPreview,
       dropRoot: $("app") || document.body,
       getFileActions: (path, opts) => homeBrowser?.fileActionsForPath?.(path, opts) || null,
     });

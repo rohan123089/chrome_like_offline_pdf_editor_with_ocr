@@ -33,7 +33,17 @@ const {
 const tf = requireCjs("../electron/textFiles.cjs");
 const sf = requireCjs("../electron/studyFiles.cjs");
 const { allowPath } = requireCjs("../electron/fileSave.cjs");
-const { createTranscript, writeTranscript } = requireCjs("../electron/transcriptFiles.cjs");
+const {
+  createTranscript,
+  appendTranscript,
+  writeTranscript,
+  discardTranscript,
+  beginPcm,
+  appendPcm,
+  updatePcmState,
+  recoverPcm,
+} = requireCjs("../electron/transcriptFiles.cjs");
+const { undoBatch } = requireCjs("../electron/journalUndo.cjs");
 const { test, finish, assert, assertEq } = createNodeHarness("vault-write");
 const write = (p, text = "x") => {
   fs.mkdirSync(path.dirname(p), { recursive: true });
@@ -189,6 +199,59 @@ await test("recorder createTranscript + writeTranscript journal", async () => {
 
 await test("humanActor helper matches plan actor object", () => {
   assertEq(JSON.stringify(humanActor("study")), JSON.stringify({ kind: "human", client: "study", session: "" }));
+});
+
+await test("recorder appendTranscript journals coalesced append (first chunk)", async () => {
+  const pdf = path.join(course, "Append.pdf");
+  write(pdf, "%PDF-1.4");
+  allowPath(pdf);
+  const created = await createTranscript({ pdfPath: pdf, startedAt: Date.UTC(2026, 10, 14, 16, 0, 0), text: "# live\n\n" });
+  const rel = path.relative(vault, created.path).split(path.sep).join("/");
+  const before = journalLines(vault).filter((l) => l.path === rel).length;
+  await appendTranscript({ id: created.id, text: "**[0:01]** hello\n" });
+  await appendTranscript({ id: created.id, text: "**[0:02]** more\n" });
+  const lines = journalLines(vault).filter((l) => l.path === rel);
+  assertEq(lines.length, before + 1, "second append inside 60s window is not another journal line");
+  const appendLine = lines.find((l) => l.op === "append");
+  assert(appendLine, JSON.stringify(lines));
+  assertEq(appendLine.tool, "recorder");
+  assert(appendLine.base_hash && appendLine.new_hash, JSON.stringify(appendLine));
+  assert(read(created.path).includes("hello") && read(created.path).includes("more"));
+});
+
+await test("recorder discardTranscript journals delete; undo restores content", async () => {
+  const pdf = path.join(course, "Discard.pdf");
+  write(pdf, "%PDF-1.4");
+  allowPath(pdf);
+  const created = await createTranscript({ pdfPath: pdf, startedAt: Date.UTC(2026, 10, 14, 16, 5, 0), text: "# keep me\n\n" });
+  const rel = path.relative(vault, created.path).split(path.sep).join("/");
+  const discarded = await discardTranscript({ id: created.id });
+  assert(discarded.ok);
+  assert(!fs.existsSync(created.path), "transcript unlinked");
+  const drop = journalLines(vault).find((l) => l.path === rel && l.op === "discard");
+  assert(drop, JSON.stringify(journalLines(vault)));
+  assertEq(drop.actor?.client, "recorder");
+  const undone = await undoBatch(vault, drop.batch_id, { journal: createJournal({ device: "UI Test PC", now }) });
+  assert(undone.ok, JSON.stringify(undone));
+  assertEq(read(created.path), "# keep me\n\n");
+});
+
+await test("recorder recoverPcm journals re-bind and recreates a missing transcript in the vault", async () => {
+  const pdf = path.join(course, "Recover.pdf");
+  write(pdf, "%PDF-1.4");
+  allowPath(pdf);
+  const created = await createTranscript({ pdfPath: pdf, startedAt: Date.UTC(2026, 10, 14, 16, 10, 0), text: "# prior\n\n" });
+  const rel = path.relative(vault, created.path).split(path.sep).join("/");
+  const { id: pcmId } = await beginPcm({ transcriptId: created.id, meta: { title: "Recover" } });
+  await appendPcm({ id: pcmId, bytes: new Uint8Array(64000) });
+  await updatePcmState({ id: pcmId, state: "stopped" });
+  fs.unlinkSync(created.path);
+  const rec = await recoverPcm({ id: pcmId });
+  assert(rec.ok && rec.path === created.path);
+  assert(fs.existsSync(created.path), "empty transcript recreated");
+  const recovered = journalLines(vault).find((l) => l.path === rel && l.op === "recover" && l.created === true);
+  assert(recovered, JSON.stringify(journalLines(vault).filter((l) => l.path === rel)));
+  assertEq(recovered.tool, "recorder");
 });
 
 await test("journalVaultWrite finds the vault from an absolute note path", async () => {

@@ -316,25 +316,35 @@ async function start({ model, draftModel } = {}) {
   }
 }
 
-/** IPC strips error details, so failures come back as data. */
-async function asResult(fn) {
-  try {
-    return await fn();
-  } catch (err) {
-    return { ok: false, error: err?.message || String(err) };
-  }
+function stopRecording() {
+  stopAll();
+  return true;
 }
 
 function registerWhisperHost() {
-  ipcMain.handle("whisper-status", () => status());
-  ipcMain.handle("whisper-start", (_event, payload) => start(payload));
-  ipcMain.handle("whisper-transcribe-chunk", (_event, payload) => asResult(async () => ({ ok: true, ...(await transcribeChunk(payload)) })));
-  ipcMain.handle("whisper-draft", (_event, payload) => asResult(async () => ({ ok: true, ...(await transcribeDraft(payload)) })));
-  ipcMain.handle("whisper-stop", () => {
-    stopAll();
-    return true;
-  });
+  const asr = () => require("./asrEngine.cjs");
+  ipcMain.handle("whisper-status", (_event, payload) => asr().status(payload));
+  ipcMain.handle("whisper-start", (_event, payload) => asr().start(payload));
+  ipcMain.handle("whisper-transcribe-chunk", (_event, payload) => asr().transcribeChunkIpc(payload));
+  ipcMain.handle("whisper-draft", (_event, payload) => asr().transcribeDraftIpc(payload));
+  ipcMain.handle("whisper-stop", () => asr().stop());
   app.on("will-quit", stopAll);
 }
 
-module.exports = { registerWhisperHost, bundledWhisper, wavFromPcm16, stopAll, warmUpGpu, startServer, stopServer, infer, servers, vadArgs };
+module.exports = {
+  registerWhisperHost,
+  bundledWhisper,
+  wavFromPcm16,
+  stopAll,
+  stopRecording,
+  warmUpGpu,
+  startServer,
+  stopServer,
+  infer,
+  servers,
+  vadArgs,
+  start,
+  status,
+  transcribeChunk,
+  transcribeDraft,
+};

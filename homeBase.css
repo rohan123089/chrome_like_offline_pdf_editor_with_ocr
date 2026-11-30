@@ -22,6 +22,7 @@ body.dark #homeMain::before{opacity:.03;mix-blend-mode:screen}
 /* ---------- header ---------- */
 #homeHeader{padding:18px var(--home-pad) 8px;gap:12px}
 #homeTitle{font-size:30px;letter-spacing:-.01em}
+#homeTitle.is-scanning::after{content:" · " attr(data-scan-label);font-size:13px;font-weight:500;letter-spacing:0;color:var(--muted);vertical-align:middle}
 .homeSearchWrap{max-width:440px;transition:max-width var(--hb-med) var(--hb-ease)}
 .homeSearchWrap:focus-within{max-width:560px}
 #homeSearch{padding:10px 14px 10px 36px;font-size:13.5px;background:var(--color-neutral-100);
@@ -30,34 +31,56 @@ body.dark #homeMain::before{opacity:.03;mix-blend-mode:screen}
 #homeSearch:focus{border-color:var(--color-accent);box-shadow:0 0 0 4px color-mix(in srgb,var(--color-accent) 16%,transparent)}
 .homeSearchWrap .homeIco{left:13px}
 
-/* ---------- path row + tools: one calm line ---------- */
+/* ---------- path row: crumbs + one Arrange control ---------- */
 #homePathRow{padding:2px var(--home-pad) 10px;min-height:46px;border-bottom:1px solid var(--hb-rule);margin-bottom:6px}
-#homeViewTools{gap:14px}
-.homeToolsDiv{width:1px;height:18px;background:var(--hb-rule);flex:0 0 1px}
-
-/* kind filter -> underline tabs */
-.homeKindSeg{border:0;padding:0;gap:16px;background:none}
-.homeKindSeg .homeTool{padding:7px 1px;border-radius:0;background:none!important;color:var(--muted);font-weight:600;position:relative}
-.homeKindSeg .homeTool::after{content:"";position:absolute;left:0;right:0;bottom:-2px;height:2px;border-radius:2px;background:var(--color-accent);
-  transform:scaleX(0);transform-origin:left;transition:transform var(--hb-med) var(--hb-ease)}
-.homeKindSeg .homeTool:hover{color:var(--color-text)}
-.homeKindSeg .homeTool.on{color:var(--color-text)}
-.homeKindSeg .homeTool.on::after{transform:scaleX(1)}
-
-/* view toggle -> small inset switch */
-#homeViewTools .homeSeg:not(.homeKindSeg){border:0;background:var(--hb-soft);padding:3px;border-radius:11px}
-#homeViewTools .homeSeg:not(.homeKindSeg) .homeTool{padding:5px 8px;border-radius:8px;transition:background var(--hb-fast),box-shadow var(--hb-fast),color var(--hb-fast)}
-#homeViewTools .homeSeg:not(.homeKindSeg) .homeTool.on{background:var(--color-neutral-100);color:var(--color-text);box-shadow:0 1px 2px rgba(60,40,20,.16)}
-body.dark #homeViewTools .homeSeg:not(.homeKindSeg) .homeTool.on{background:color-mix(in srgb,var(--color-text) 14%,transparent)}
-
-/* sort menu button + 'everything below' chip */
-.homeSortBtn{border:0!important;background:none;padding:6px 8px 6px 10px!important;border-radius:10px!important;font-weight:600}
-.homeSortBtn svg{width:13px;height:13px;opacity:.6}
-.homeSortBtn:hover{background:var(--hb-soft)}
+#homeViewTools{gap:8px}
+.homeArrangeBtn{border:0!important;background:none;padding:6px 8px 6px 10px!important;border-radius:10px!important;font-weight:600;gap:6px}
+.homeArrangeBtn .homeIco{width:15px;height:15px;opacity:.75}
+.homeArrangeBtn svg{width:13px;height:13px;opacity:.55}
+.homeArrangeBtn:hover{background:var(--hb-soft)}
+.homeArrangeBtnLabel{font-size:13px}
+#homeBrowser[data-layout="narrow"] .homeArrangeBtnLabel{display:none}
 .homeDeepChip{border:1px solid color-mix(in srgb,var(--color-accent) 40%,transparent)!important;background:color-mix(in srgb,var(--color-accent) 10%,transparent)!important;
   color:var(--color-accent-700)!important;padding:5px 8px 5px 11px!important;animation:hbPop var(--hb-med) var(--hb-ease)}
 .homeDeepChip .x{opacity:.6;margin-left:2px}
 @keyframes hbPop{from{opacity:0;transform:scale(.9)}to{opacity:1;transform:none}}
+
+/* Arrange sheet */
+.homeArrange{min-width:280px;max-width:320px;padding:10px 10px 12px;display:flex;flex-direction:column;gap:6px}
+.homeArrangeViews{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:2px 2px 6px}
+.homeArrangeView{display:flex;flex-direction:column;align-items:center;gap:8px;padding:10px 8px 9px;border:1px solid transparent;border-radius:12px;background:var(--hb-soft);color:var(--muted);cursor:pointer;font:inherit}
+.homeArrangeView:hover{color:var(--color-text);background:color-mix(in srgb,var(--color-text) 8%,transparent)}
+.homeArrangeView.on{color:var(--color-text);border-color:color-mix(in srgb,var(--color-accent) 45%,transparent);background:color-mix(in srgb,var(--color-accent) 10%,transparent);box-shadow:0 1px 2px rgba(60,40,20,.08)}
+.homeArrangeView:focus-visible{outline:2px solid var(--color-accent);outline-offset:1px}
+.homeArrangeViewLabel{font-size:12px;font-weight:650}
+.homeArrangePreview{width:44px;height:34px;color:inherit}
+.homeArrangePreview.grid{display:grid;grid-template-columns:1fr 1fr;gap:3px}
+.homeArrangePreview.grid i{display:block;border-radius:2px;background:currentColor;opacity:.28}
+.homeArrangePreview.list{display:flex;flex-direction:column;justify-content:center;gap:5px;padding:2px 0}
+.homeArrangePreview.list i{display:block;height:3px;border-radius:2px;background:currentColor;opacity:.28}
+.homeArrangePreview.list i:nth-child(2){width:78%}
+.homeArrangePreview.list i:nth-child(3){width:62%}
+.homeArrangePreview.map{display:grid;grid-template-columns:1.35fr 1fr;grid-template-rows:1.1fr .85fr;gap:3px}
+.homeArrangePreview.map i{display:block;border-radius:2px;background:currentColor;opacity:.22}
+.homeArrangePreview.map i.a{opacity:.34}
+.homeArrangePreview.map i.b{opacity:.2}
+.homeArrangePreview.map i.c{opacity:.28}
+.homeArrangePreview.map i.d{opacity:.18}
+.homeArrangeView.on .homeArrangePreview i{opacity:.45}
+.homeArrangeRow{display:flex;flex-wrap:wrap;gap:6px;padding:0 2px 4px}
+.homeArrangeChip{border:1px solid var(--hb-rule);background:transparent;border-radius:999px;padding:5px 11px;font:inherit;font-size:12.5px;font-weight:600;color:var(--muted);cursor:pointer}
+.homeArrangeChip:hover{color:var(--color-text);background:var(--hb-soft)}
+.homeArrangeChip.on{color:var(--color-text);border-color:color-mix(in srgb,var(--color-accent) 40%,transparent);background:color-mix(in srgb,var(--color-accent) 12%,transparent)}
+.homeArrangeChip:focus-visible{outline:2px solid var(--color-accent);outline-offset:1px}
+.homeArrangeScope{display:flex;align-items:center;gap:10px;width:100%;border:0;background:transparent;border-radius:10px;padding:8px 10px;font:inherit;color:var(--color-text);cursor:pointer;text-align:left}
+.homeArrangeScope:hover{background:var(--hb-soft)}
+.homeArrangeScope.on{background:color-mix(in srgb,var(--color-accent) 10%,transparent)}
+.homeArrangeScope .homeIco{width:16px;height:16px;flex:none;color:var(--muted)}
+.homeArrangeScope.on .homeIco{color:var(--color-accent-700,var(--color-accent))}
+.homeArrangeScopeText{display:flex;flex-direction:column;gap:1px;min-width:0}
+.homeArrangeScopeText>span:first-child{font-size:13px;font-weight:650}
+.homeArrangeScopeHint{font-size:11.5px;color:var(--muted)}
+body.dark .homeArrangeView.on{box-shadow:none}
 
 /* ---------- section heads: editorial, with a drawn rule ---------- */
 .homeSectionHead{font-family:var(--font-heading);font-weight:400;font-size:15px;letter-spacing:0;text-transform:none;color:var(--color-text);margin:20px 0 10px;align-items:center;gap:10px}
@@ -121,24 +144,9 @@ body.dark #homeViewTools .homeSeg:not(.homeKindSeg) .homeTool.on{background:colo
 #homePreview{background:color-mix(in srgb,var(--color-neutral-100) 55%,transparent)}
 .homePreviewTitle{font-size:20px}
 
-/* ---------- motion: gentle stagger when a folder opens ---------- */
-.homeJumpRow>:nth-child(1),.homeFolders>:nth-child(1),.homeList>:nth-child(1),.homeGrid>:nth-child(1){--i:0}
-.homeJumpRow>:nth-child(2),.homeFolders>:nth-child(2),.homeList>:nth-child(2),.homeGrid>:nth-child(2){--i:1}
-.homeJumpRow>:nth-child(3),.homeFolders>:nth-child(3),.homeList>:nth-child(3),.homeGrid>:nth-child(3){--i:2}
-.homeJumpRow>:nth-child(4),.homeFolders>:nth-child(4),.homeList>:nth-child(4),.homeGrid>:nth-child(4){--i:3}
-.homeJumpRow>:nth-child(5),.homeFolders>:nth-child(5),.homeList>:nth-child(5),.homeGrid>:nth-child(5){--i:4}
-.homeJumpRow>:nth-child(6),.homeFolders>:nth-child(6),.homeList>:nth-child(6),.homeGrid>:nth-child(6){--i:5}
-.homeJumpRow>:nth-child(7),.homeFolders>:nth-child(7),.homeList>:nth-child(7),.homeGrid>:nth-child(7){--i:6}
-.homeJumpRow>:nth-child(8),.homeFolders>:nth-child(8),.homeList>:nth-child(8),.homeGrid>:nth-child(8){--i:7}
-.homeJumpRow>:nth-child(9),.homeFolders>:nth-child(9),.homeList>:nth-child(9),.homeGrid>:nth-child(9){--i:8}
-.homeJumpRow>:nth-child(10),.homeFolders>:nth-child(10),.homeList>:nth-child(10),.homeGrid>:nth-child(10){--i:9}
-.homeJumpRow>:nth-child(11),.homeFolders>:nth-child(11),.homeList>:nth-child(11),.homeGrid>:nth-child(11){--i:10}
-.homeJumpRow>:nth-child(12),.homeFolders>:nth-child(12),.homeList>:nth-child(12),.homeGrid>:nth-child(12){--i:11}
-.homeJumpRow>:nth-child(13),.homeFolders>:nth-child(13),.homeList>:nth-child(13),.homeGrid>:nth-child(13){--i:12}
-.homeJumpRow>:nth-child(14),.homeFolders>:nth-child(14),.homeList>:nth-child(14),.homeGrid>:nth-child(14){--i:13}
-@keyframes hbRise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
-.homeJump,.homeFolder,.homeCard,.homeRow{animation:hbRise .42s var(--hb-ease) backwards;animation-delay:calc(var(--i,0)*22ms)}
-@media (prefers-reduced-motion:reduce){.homeJump,.homeFolder,.homeCard,.homeRow,.homeDeepChip{animation:none!important}.homeJump,.homeFolder,.homeCard{transition:none!important}}
+/* Folder nav: no enter animations — instant swap (stagger felt jumpy). */
+#homeContent.is-navigating{cursor:progress}
+@media (prefers-reduced-motion:reduce){.homeJump,.homeFolder,.homeCard{transition:none!important}}
 
 /* ---------- title + folder facts (replaces the empty side panel) ---------- */
 .homeTitleWrap{display:flex;flex-direction:column;min-width:0;flex:0 1 auto;gap:3px}
@@ -167,10 +175,6 @@ body.dark #homeViewTools .homeSeg:not(.homeKindSeg) .homeTool.on{background:colo
 .homeSearchWrap .homeAskToggle:hover{background:color-mix(in srgb,var(--color-text) 10%,transparent)}
 .homeSearchWrap .homeAskToggle[aria-pressed="true"]{background:color-mix(in srgb,var(--color-accent) 16%,transparent);border-color:color-mix(in srgb,var(--color-accent) 40%,transparent)}
 #homeSearch{padding-right:64px}
-#driveLibraryConnectBtn{position:relative}
-#driveLibraryConnectBtn::after{content:"";position:absolute;top:5px;right:5px;width:8px;height:8px;border-radius:50%;background:var(--color-neutral-400);border:2px solid var(--bg,var(--color-neutral-100))}
-#driveLibraryConnectBtn.connected::after{background:var(--color-accent-2-600,#2f9e6f)}
-
 /* ---------- Hotkeys: recorder dialog and Keyboard shortcuts page (js/hotkeys.js) ---------- */
 .hkLayer{position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;padding:16px;background:color-mix(in srgb,var(--color-text) 35%,transparent)}
 .hkDialog{width:min(420px,100%);max-height:min(640px,90vh);display:flex;flex-direction:column;gap:10px;padding:18px;border-radius:14px;background:var(--color-neutral-50);color:var(--color-text);border:1px solid var(--color-divider);box-shadow:var(--shadow-lg);outline:none}
@@ -247,3 +251,46 @@ body.dark .blOpen{color:var(--color-accent-300)}
 .stSwitch{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer}
 @media (max-width:520px){.stRow{flex-direction:column;align-items:flex-start}}
 .stSwitch input{accent-color:var(--color-accent-500)}
+.stInput{box-sizing:border-box;padding:6px 8px;border:1px solid var(--color-divider);border-radius:8px;background:var(--color-bg);color:var(--color-text);font:inherit;font-size:12.5px}
+.stRelayPanel{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:4px 0 2px}
+.stRelayPanel[hidden]{display:none!important}
+.stRelayModes{display:flex;flex-wrap:wrap;gap:12px 16px}
+.stRelayModes label,.stRadio{user-select:none;display:flex;gap:6px;align-items:center;cursor:pointer}
+.stAdvanced{padding:8px 2px 10px;border-bottom:1px solid color-mix(in srgb,var(--color-divider) 60%,transparent)}
+.stAdvanced>summary{cursor:pointer;font-size:12.5px;color:var(--muted);user-select:none}
+.stAdvancedBody{display:flex;flex-direction:column;gap:8px;padding:8px 0 2px}
+/* ---------- Map mode: squarified treemap ---------- */
+.homeMapHint{font-size:12px;color:var(--muted);margin:-2px 0 10px;padding:0 2px}
+.homeMap{position:relative;width:100%;aspect-ratio:1000/640;min-height:300px;max-height:min(72vh,760px);border-radius:14px;overflow:hidden;
+  background:var(--hb-soft);border:1px solid var(--hb-rule);box-shadow:var(--hb-lift)}
+.homeMapCell{position:absolute;box-sizing:border-box;margin:0;padding:0;border:1px solid color-mix(in srgb,var(--color-text) 14%,transparent);
+  border-radius:9px;overflow:hidden;cursor:pointer;color:var(--color-text);text-align:left;
+  background:color-mix(in srgb,hsl(var(--tint-h,200) 58% 46%) calc(28% + var(--map-b,.7) * 42%),var(--color-neutral-100));
+  transition:filter var(--hb-fast),box-shadow var(--hb-fast),border-color var(--hb-fast)}
+.homeMapCell:hover,.homeMapCell:focus-visible{z-index:2;filter:brightness(1.05);box-shadow:var(--hb-lift-hi);border-color:color-mix(in srgb,var(--color-accent) 45%,transparent);outline:none}
+.homeMapCell.selected{border-color:var(--color-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--color-accent) 35%,transparent)}
+.homeMapFolder{background:color-mix(in srgb,hsl(var(--tint-h,200) 62% 44%) calc(32% + var(--map-b,.7) * 48%),var(--color-neutral-100))}
+.homeMapInner{display:flex;flex-direction:column;justify-content:flex-end;gap:2px;height:100%;padding:8px 10px;min-width:0;pointer-events:none}
+.homeMapIco{width:16px;height:16px;opacity:.8;flex:none}
+.homeMapIco svg{width:100%;height:100%;display:block}
+.homeMapName{font-size:12.5px;font-weight:700;line-height:1.25;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word;
+  text-shadow:0 1px 0 color-mix(in srgb,#fff 55%,transparent)}
+.homeMapSub{font-size:11px;color:color-mix(in srgb,var(--color-text) 62%,transparent);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.homeMapMetric{border:0!important;background:none;padding:6px 10px!important;border-radius:10px!important;font-weight:600;color:var(--muted)}
+.homeMapMetric:hover{background:var(--hb-soft);color:var(--color-text)}
+/* Equal colored squares for files under the folder mosaic — scroll the Home page to see more. */
+.homeMapFiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:10px;padding:4px 2px 18px}
+.homeMapFile{appearance:none;display:flex;flex-direction:column;justify-content:flex-end;gap:4px;aspect-ratio:1;min-height:0;margin:0;padding:10px;
+  border:1px solid color-mix(in srgb,var(--color-text) 14%,transparent);border-radius:12px;cursor:pointer;text-align:left;color:var(--color-text);
+  background:color-mix(in srgb,hsl(var(--tint-h,200) 58% 46%) calc(28% + var(--map-b,.7) * 42%),var(--color-neutral-100));
+  box-shadow:var(--hb-lift);transition:transform var(--hb-med) var(--hb-ease),box-shadow var(--hb-med) var(--hb-ease),border-color var(--hb-fast),filter var(--hb-fast)}
+.homeMapFile:hover,.homeMapFile:focus-visible{z-index:1;transform:translateY(-2px);filter:brightness(1.04);box-shadow:var(--hb-lift-hi);
+  border-color:color-mix(in srgb,var(--color-accent) 45%,transparent);outline:none}
+.homeMapFile.selected{border-color:var(--color-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--color-accent) 35%,transparent)}
+.homeMapFile .homeMapName{-webkit-line-clamp:3}
+.homeMapFile .homeMapSub{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+body.dark .homeMapCell,body.dark .homeMapFile{border-color:color-mix(in srgb,#fff 14%,transparent)}
+body.dark .homeMapName{text-shadow:0 1px 2px rgba(0,0,0,.45)}
+@media (max-width:700px){.homeMap{min-height:220px;max-height:55vh}.homeMapFiles{grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px}}
+
+#homeSubtitle,#homeStatus{display:none!important}

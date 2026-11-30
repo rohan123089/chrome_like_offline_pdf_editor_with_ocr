@@ -220,6 +220,18 @@ function makeElement(tag, attrs = {}, ...children) {
  *   onPick?: (view, token, item) => void,
  * }} opts
  */
+/** How far before the caret token detection may look. Far cheaper than doc.toString() on big notes. */
+const CARET_LOOKBACK = 16000;
+
+/** Run a pos-based queryAt on a caret window and map `from` back to document coordinates. */
+function queryAtCaret(queryAt, state, head) {
+  const from = Math.max(0, head - CARET_LOOKBACK);
+  const text = state.sliceDoc(from, head);
+  const hit = queryAt(text, text.length);
+  if (!hit) return null;
+  return { ...hit, from: hit.from + from };
+}
+
 function createCaretPalette({ parent, view, className, ariaLabel, queryAt, load, filter, describe, userEvent, cacheMs = 0, onPick = null }) {
   const palette = makeElement("div", { class: `noteSlashPalette ${className}`, role: "listbox", "aria-label": ariaLabel, hidden: "" });
   parent.append(palette);
@@ -319,7 +331,7 @@ function createCaretPalette({ parent, view, className, ariaLabel, queryAt, load,
     const selection = nextView.state.selection.main;
     const next =
       nextView.hasFocus && !nextView.state.readOnly && nextView.state.selection.ranges.length === 1 && selection.empty
-        ? queryAt(nextView.state.doc.toString(), selection.head)
+        ? queryAtCaret(queryAt, nextView.state, selection.head)
         : null;
     const withTo = next ? { ...next, to: selection.head } : null;
     const nextSignature = signature(withTo);

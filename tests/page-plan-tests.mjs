@@ -13,6 +13,7 @@ import {
   planFromOrder,
   composePlans,
   oldToNewMap,
+  applyPlanToPageIds,
   isIdentityPlan,
   identityPlan,
   rewritePdfPages,
@@ -91,6 +92,25 @@ await test("delete/insert/duplicate maps follow the pages", () => {
   assertEq(oldToNewMap(dup)(3), 4, "page 3 shifts");
   assertEq(planDuplicate(3, [1], { atEnd: true }).map((e) => e.from).join(), "1,2,3,1", "copy at the end");
   assertEq(planFromOrder([2, 0, 1]).map((e) => e.from).join(), "3,1,2", "sidebar order");
+});
+
+await test("applyPlanToPageIds keeps ids on move/delete; copies and blanks get new ids", () => {
+  const ids = ["a", "b", "c"];
+  const moved = applyPlanToPageIds(ids, planMovePage(3, 1, 3));
+  assertEq(moved.join(), "b,c,a", "reorder keeps identities");
+  const del = applyPlanToPageIds(ids, planDelete(3, [2]));
+  assertEq(del.join(), "a,c", "delete drops b");
+  let n = 0;
+  const dup = applyPlanToPageIds(ids, planDuplicate(3, [2]), () => `n${++n}`);
+  assertEq(dup[0], "a");
+  assertEq(dup[1], "b", "original keeps id");
+  assertEq(dup[2], "n1", "copy gets new id");
+  assertEq(dup[3], "c");
+  const blank = applyPlanToPageIds(["a", "b", "c"], planInsertBlankAfter(3, [1], () => [1, 1]), () => `n${++n}`);
+  assertEq(blank[0], "a");
+  assert(blank[1].startsWith("n"), "blank is new");
+  assertEq(blank[2], "b");
+  assertEq(blank[3], "c");
 });
 
 await test("study deck source pages and covered list follow a move", () => {

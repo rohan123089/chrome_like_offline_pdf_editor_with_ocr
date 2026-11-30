@@ -54,6 +54,13 @@ import {
   findPageHits,
   sparsePages,
   looksScanned,
+  rollupNode,
+  mapChildren,
+  mapBrightness,
+  prepareMapItems,
+  prepareMapFiles,
+  mapBoardHeight,
+  layoutTreemap,
 } from "../js/home/homeModel.js";
 import { sourceTagProperties, readSourceTag, propertiesMatch, chunkByBytes } from "../js/core/driveSourceTag.js";
 
@@ -595,6 +602,106 @@ await test("scanned detection", () => {
   assert(looksScanned(["", "", "Some real text on the only good page here."]));
   assert(!looksScanned(["Plenty of text on this page for sure.", "More text on this one as well, lots.", ""]));
   assert(!looksScanned([]));
+});
+
+await test("map rollup + children weights", () => {
+  const now = 1_700_000_000_000;
+  const raw = {
+    name: "root",
+    rel: "",
+    files: [{ name: "big.pdf", rel: "big.pdf", size: 9_000_000, mtime: now - 10 * 86400000 }],
+    dirs: [
+      {
+        name: "lectures",
+        rel: "lectures",
+        files: [
+          { name: "a.pdf", rel: "lectures/a.pdf", size: 1_000_000, mtime: now - 1 * 86400000 },
+          { name: "b.md", rel: "lectures/b.md", size: 2_000, mtime: now - 2 * 86400000 },
+        ],
+        dirs: [],
+      },
+      { name: "empty", rel: "empty", files: [], dirs: [] },
+    ],
+  };
+  const tree = prepareTree(raw, { kinds: ["pdf", "md", "other"] });
+  const statsOf = (f) => (f.rel === "lectures/a.pdf" ? { opens: [now - 3600000], lastOpenedAt: now - 3600000 } : null);
+  const roll = rollupNode(tree.dirs.find((d) => d.name === "lectures"), statsOf, now);
+  assertEq(roll.bytes, 1_002_000);
+  assert(roll.lastTouch === now - 3600000, "open beats older mtime");
+  assert(roll.score > 0);
+  const kids = mapChildren(tree, statsOf, { now, metric: "size" });
+  assertEq(kids.length, 3);
+  const lectures = kids.find((k) => k.name === "lectures");
+  const empty = kids.find((k) => k.name === "empty");
+  const big = kids.find((k) => k.name === "big.pdf");
+  assert(lectures.weight === 1_002_000 && big.weight === 9_000_000);
+  assert(empty.weight === 1, "empty folder still visible");
+  const byRecent = mapChildren(tree, statsOf, { now, metric: "recency" });
+  assert(byRecent.find((k) => k.name === "lectures").weight > byRecent.find((k) => k.name === "empty").weight);
+  assert(mapBrightness(now, now - 10 * 86400000, now) > mapBrightness(now - 10 * 86400000, now - 10 * 86400000, now));
+});
+
+await test("treemap layout fills the box and preserves area shares", () => {
+  const items = [
+    { name: "a", weight: 6 },
+    { name: "b", weight: 3 },
+    { name: "c", weight: 1 },
+  ];
+  const laid = layoutTreemap(items, 100, 50);
+  assertEq(laid.length, 3);
+  const area = (c) => c.w * c.h;
+  const totalArea = laid.reduce((s, c) => s + area(c), 0);
+  assert(Math.abs(totalArea - 5000) < 1, `area ${totalArea}`);
+  const a = laid.find((c) => c.name === "a");
+  assert(Math.abs(area(a) / totalArea - 0.6) < 0.02, "largest ~60%");
+  for (const c of laid) {
+    assert(c.w > 0 && c.h > 0);
+    assert(c.x >= -0.01 && c.y >= -0.01);
+    assert(c.x + c.w <= 100.01 && c.y + c.h <= 50.01);
+  }
+  assertEq(layoutTreemap([], 100, 50).length, 0);
+  assertEq(layoutTreemap(items, 0, 50).length, 0);
+  // Wide canvas: biggest on the left, others stacked to its right (mock layout).
+  const mosaic = layoutTreemap(
+    [
+      { name: "big", weight: 50 },
+      { name: "mid", weight: 20 },
+      { name: "s1", weight: 8 },
+      { name: "s2", weight: 7 },
+      { name: "s3", weight: 5 },
+    ],
+    1000,
+    620,
+  );
+  const big = mosaic.find((c) => c.name === "big");
+  assert(big && big.x < 1, "biggest starts on the left");
+  assert(big.h > 620 * 0.55, "biggest is tall");
+  const right = mosaic.filter((c) => c.name !== "big");
+  assert(right.every((c) => c.x >= big.w - 2), "others sit to the right of biggest");
+  assert(new Set(right.map((c) => Math.round(c.y))).size > 1, "others stack vertically");
+});
+
+await test("map prepare: folders mosaic + file squares, no Other", () => {
+  const many = Array.from({ length: 40 }, (_, i) => ({
+    kind: i % 2 === 0 ? "dir" : "file",
+    name: `n${i}`,
+    rel: `n${i}`,
+    bytes: (40 - i) * 1000,
+    weight: (40 - i) * 1000,
+    lastTouch: 0,
+    score: 0,
+  }));
+  const folders = prepareMapItems(many);
+  const files = prepareMapFiles(many);
+  assertEq(folders.length, 20);
+  assertEq(files.length, 20);
+  assert(folders.every((p) => p.kind === "dir" && p.layoutWeight > 0 && p.rel));
+  assert(files.every((p) => p.kind === "file" && Number.isFinite(p.colorIndex)));
+  assert(!folders.some((p) => p.kind === "other") && !files.some((p) => p.kind === "other"));
+  const tiny = folders[folders.length - 1];
+  const big = folders[0];
+  assert(tiny.layoutWeight / big.layoutWeight >= 0.04, "tiny folders stay visible");
+  assert(mapBoardHeight(20) > mapBoardHeight(4));
 });
 
 await test("other files: counted, filtered, labelled; junk stays hidden", () => {
