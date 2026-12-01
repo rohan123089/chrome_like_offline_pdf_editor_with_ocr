@@ -48,13 +48,13 @@ h1,h2,h3,h4{font-family:var(--font-heading);font-weight:400;letter-spacing:-0.01
   display:flex;align-items:center;gap:10px;flex-shrink:0;min-width:0;margin-left:auto;
   position:relative;z-index:40;
 }
-.docCrumb{display:flex;align-items:center;gap:4px;min-width:0;max-width:260px;flex:0 1 auto}
+.docCrumb{display:flex;align-items:center;gap:2px;min-width:0;max-width:240px;flex:0 1 auto}
 .docCrumbHome{
   border:0;background:transparent;padding:5px 8px;border-radius:999px;font:600 12.5px var(--font-body);color:var(--muted);flex-shrink:0;
 }
 .docCrumbHome:hover{background:color-mix(in srgb,var(--color-text) 7%,transparent);color:var(--color-text)}
 .docCrumbSep{color:var(--muted);font-size:14px;flex-shrink:0}
-#fileNameLabel{font-weight:600;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+#fileNameLabel{font-weight:700;font-size:13px;color:var(--color-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .tool-pocket{
   display:flex;align-items:center;gap:2px;padding:4px;border-radius:999px;background:var(--color-surface);flex-shrink:0;
 }
@@ -173,12 +173,12 @@ body.presentation #statusBubble{display:none}
 #debugStage{display:none}
 #debugStage.boot-fail{display:block;color:var(--danger);font-size:11px}
 .appMark{display:none;width:18px;height:18px;flex-shrink:0;margin-left:2px;-webkit-user-drag:none}
-.menubar{display:flex;align-items:center;gap:1px;flex-shrink:0}
+.menubar{display:flex;align-items:center;gap:1px;flex-shrink:0;padding:3px;border-radius:999px;background:var(--color-surface)}
 .menubar .menubarBtn{
-  display:inline-flex;align-items:center;gap:4px;height:30px;padding:0 10px;border:0;border-radius:999px;
-  background:transparent;color:var(--color-text);font:600 13px/1 var(--font-body);letter-spacing:.005em;white-space:nowrap;
+  display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 11px;border:0;border-radius:999px;
+  background:transparent;color:var(--muted);font:600 12.5px/1 var(--font-body);letter-spacing:.005em;white-space:nowrap;
 }
-.menubar .menubarBtn:hover{background:color-mix(in srgb,var(--color-text) 7%,transparent)}
+.menubar .menubarBtn:hover{background:var(--color-neutral-100);color:var(--color-text)}
 .menubar .menubarBtn[aria-expanded="true"]{background:color-mix(in srgb,var(--color-accent) 18%,transparent)}
 .menubar .menubarBtn:focus-visible{outline:2px solid var(--color-accent);outline-offset:1px}
 .menubar #menuAllBtn{display:none}
@@ -2461,15 +2461,6 @@ body.docChromeNavDropTarget #splitPane{
 <div id="app">
 <div id="toolbar" role="toolbar" aria-label="PDF editor toolbar">
 <img class="appMark" src="icons/kula-icon.png" alt="" width="18" height="18" draggable="false"/>
-<div id="appMenubar" class="menubar" role="menubar" aria-label="Application menu">
-  <button type="button" class="menubarBtn" role="menuitem" data-menu="appMenuFile" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenuFile">File</button>
-  <button type="button" class="menubarBtn" role="menuitem" data-menu="appMenuEdit" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenuEdit">Edit</button>
-  <button type="button" class="menubarBtn" role="menuitem" data-menu="appMenuView" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenuView">View</button>
-  <button type="button" id="aiToolsMenubarBtn" class="menubarBtn" role="menuitem" title="AI side chat — ask, summarize, agent (also under Tools)" aria-label="AI" aria-controls="aiPanel" aria-pressed="false">AI</button>
-  <button type="button" class="menubarBtn" role="menuitem" data-menu="appMenuTools" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenuTools">Tools</button>
-  <button type="button" id="menuAllBtn" class="menubarBtn" role="menuitem" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenus">Menu <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 10l4 4 4-4"/></svg></button>
-</div>
-<div class="divider menubarDivider"></div>
 <div class="toolbar-left">
   <button type="button" id="sidebarToggle" class="icon-btn" title="Pages &amp; library" aria-label="Toggle sidebar" aria-expanded="false" aria-controls="sidebar">
     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
@@ -2479,6 +2470,15 @@ body.docChromeNavDropTarget #splitPane{
     <span class="docCrumbSep" aria-hidden="true">›</span>
     <span id="fileNameLabel" class="docCrumbName"></span>
   </nav>
+  <div class="divider menubarDivider"></div>
+<div id="appMenubar" class="menubar" role="menubar" aria-label="Application menu">
+  <button type="button" class="menubarBtn" role="menuitem" data-menu="appMenuFile" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenuFile">File</button>
+  <button type="button" class="menubarBtn" role="menuitem" data-menu="appMenuEdit" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenuEdit">Edit</button>
+  <button type="button" class="menubarBtn" role="menuitem" data-menu="appMenuView" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenuView">View</button>
+  <button type="button" id="aiToolsMenubarBtn" class="menubarBtn" role="menuitem" title="AI side chat — ask, summarize, agent (also under Tools)" aria-label="AI" aria-controls="aiPanel" aria-pressed="false">AI</button>
+  <button type="button" class="menubarBtn" role="menuitem" data-menu="appMenuTools" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenuTools">Tools</button>
+  <button type="button" id="menuAllBtn" class="menubarBtn" role="menuitem" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenus">Menu <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 10l4 4 4-4"/></svg></button>
+</div>
   <div class="divider docDivider"></div>
   <div id="editBarSlot">
   <div id="editBar" role="toolbar" aria-label="Editing tools" data-dock="topbar">
@@ -2529,6 +2529,7 @@ body.docChromeNavDropTarget #splitPane{
     <button type="button" id="newWindowBtn" class="menu-row" role="menuitem" title="Open another editor window (Ctrl+N)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="4" width="12" height="10" rx="1"/><path d="M6 8v10h11"/></svg> New window<kbd>Ctrl+N</kbd></button>
     <label class="menu-row button" for="pdfFile" role="menuitem" tabindex="-1"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h7l4 4v14H7z"/></svg> Open document…</label>
     <input id="pdfFile" type="file" accept="application/pdf,.pdf,text/html,.html,.htm,text/markdown,.md,.markdown,text/plain,.txt,application/json,.json,text/yaml,.yaml,.yml,application/toml,.toml,text/csv,.csv" />
+    <button type="button" id="driveTab" class="menu-row" role="menuitem" title="Show documents synced to your account in the sidebar"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 18a4 4 0 0 1-.5-8 5.5 5.5 0 0 1 10.6-1A4.5 4.5 0 0 1 17 18z"/></svg> Cloud documents</button>
     <button type="button" id="newBoardBtn" class="menu-row" role="menuitem" title="Open a blank multi-PDF board"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="7" height="14" rx="1"/><rect x="14" y="5" width="7" height="14" rx="1"/><path d="M12 9v6M9 12h6"/></svg> New Board</button>
     <button type="button" class="menu-row" role="menuitem" data-proxy="libraryBtn"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11l8-7 8 7"/><path d="M6 10v10h12V10"/></svg> Home</button>
     <button type="button" id="noteObsidianMenuBtn" class="menu-row" role="menuitem" title="Open the note you're reading in Obsidian" hidden><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l6.5 6-1.5 11.5L12 22l-5-2.5L5.5 8z"/><path d="M12 2l-1.5 9 1.5 11M10.5 11l7 -3M10.5 11L5.5 8"/></svg> Open note in Obsidian</button>
@@ -2654,10 +2655,7 @@ body.docChromeNavDropTarget #splitPane{
       <button id="thumbTab" class="active" type="button">Pages</button>
       <button id="outlineTab" type="button">Outline</button>
       <button id="resultsTab" class="hidden" type="button" title="Search results">Results</button>
-      <span id="sidebarLibTabs" class="sidebar-lib-tabs" title="Library">
-        <button id="recentTab" type="button" title="Recent documents" aria-label="Recent">Recent</button>
-        <button id="driveTab" type="button" title="Synced documents" aria-label="Cloud">Cloud</button>
-      </span>
+      <button id="recentTab" type="button" hidden aria-hidden="true" tabindex="-1">Recent</button>
     </div>
   </div>
   <div class="drag-hint" id="dragHint"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="7" r="1"/><circle cx="15" cy="7" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="17" r="1"/><circle cx="15" cy="17" r="1"/></svg> Drag to reorder</div>
