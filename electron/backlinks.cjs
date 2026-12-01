@@ -107,8 +107,74 @@ async function findBacklinks({ rootPaths = [], targetPath } = {}, { requireRoot 
   return { target, notes: out, total };
 }
 
+/** Every file under the roots (any type), for resolving `[[Name]]` links. */
+async function filesUnder(roots) {
+  const out = [];
+  const walk = async (dir) => {
+    if (out.length >= MAX_NOTES * 2) return;
+    const entries = await fs.promises.readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const e of entries) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        if (!SKIP_DIRS.has(e.name) && !e.name.startsWith(".")) await walk(p);
+      } else if (e.isFile()) out.push(p);
+    }
+  };
+  for (const r of roots) await walk(r);
+  return out;
+}
+
+/**
+ * What a note links to: each target that resolves to a file, with the first line it's linked on.
+ * @returns {Promise<{ source: string, links: { path: string, name: string, line: number, page: number }[] }>}
+ */
+async function findOutlinks({ rootPaths = [], sourcePath } = {}, { requireRoot = true } = {}) {
+  if (!sourcePath || !path.isAbsolute(sourcePath)) throw new Error("Which note?");
+  const source = path.resolve(sourcePath);
+  if (!/\.md$/i.test(source)) return { source, links: [] };
+  const entry = await linksOf(source);
+  if (!entry?.links.length) return { source, links: [] };
+  const roots = [...new Set((Array.isArray(rootPaths) ? rootPaths : []).filter((r) => typeof r === "string" && r && (!requireRoot || isHomeRoot(r))).map((r) => path.resolve(r)))];
+  const vaults = vaultRootsOf([...roots, path.dirname(source)]);
+  const byName = new Map();
+  for (const f of await filesUnder([...new Set([...vaults, ...roots])])) {
+    const k = path.basename(f).toLowerCase();
+    if (!byName.has(k)) byName.set(k, f);
+  }
+  const exists = (abs) => fs.existsSync(abs);
+  const noteDir = path.dirname(source);
+  const seen = new Map();
+  for (const link of entry.links) {
+    const t = link.target.replace(/\\/g, "/").replace(/^\.\//, "");
+    if (!t) continue;
+    const base = t.slice(t.lastIndexOf("/") + 1);
+    const hasExt = /\.[a-z0-9]{1,5}$/i.test(base);
+    const rel = hasExt ? t : `${t}.md`;
+    let hit = null;
+    for (const cand of [path.resolve(noteDir, rel), ...vaults.map((v) => path.resolve(v, rel))]) {
+      if (exists(cand) && fs.statSync(cand).isFile()) {
+        hit = cand;
+        break;
+      }
+    }
+    if (!hit) hit = byName.get((hasExt ? base : `${base}.md`).toLowerCase()) || null;
+    if (!hit || norm(hit) === norm(source)) continue;
+    const k = norm(hit);
+    if (seen.has(k)) continue;
+    seen.set(k, { path: hit, name: path.basename(hit).replace(/\.md$/i, ""), line: link.line, page: Number(/#page=(\d+)/i.exec(link.raw)?.[1]) || 0 });
+  }
+  return { source, links: [...seen.values()] };
+}
+
 function registerBacklinks() {
   const { ipcMain } = require("electron");
+  ipcMain.handle("vault-outlinks", async (_e, payload = {}) => {
+    try {
+      return await findOutlinks(payload);
+    } catch (error) {
+      return { ok: false, error: error?.message || String(error) };
+    }
+  });
   ipcMain.handle("vault-backlinks", async (_e, payload = {}) => {
     try {
       return await findBacklinks(payload);
@@ -118,4 +184,4 @@ function registerBacklinks() {
   });
 }
 
-module.exports = { registerBacklinks, findBacklinks };
+module.exports = { registerBacklinks, findBacklinks, findOutlinks };

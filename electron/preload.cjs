@@ -183,6 +183,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
   vaultBacklinks(payload) {
     return ipcRenderer.invoke("vault-backlinks", payload);
   },
+  /** What a note links to: { links: [{ path, name, line, page }] }. */
+  vaultOutlinks(payload) {
+    return ipcRenderer.invoke("vault-outlinks", payload);
+  },
   vaultFixAllBrokenLinks(payload) {
     return ipcRenderer.invoke("vault-fix-all-broken-links", payload);
   },

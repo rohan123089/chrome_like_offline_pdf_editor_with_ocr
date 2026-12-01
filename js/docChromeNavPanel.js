@@ -112,7 +112,7 @@ function whenLabel(ms, now = Date.now()) {
  * }} deps
  */
 export function createDocChromeNavPanel(deps) {
-  const { mount, trigger, getSnapshot, onAction, paintTabPreview, getFolder, getTrail, searchAll, searchInside, dropRoot, getFileActions } = deps;
+  const { mount, trigger, getSnapshot, onAction, paintTabPreview, getFolder, getTrail, searchAll, searchInside, dropRoot, getFileActions, getLinks } = deps;
   const ui = { ...loadUi(), tag: "", query: "", folderRel: null, folderRootId: "", trailOpen: false };
   const sr = { q: "", names: [], inside: [], busy: false, insideBusy: false };
   let searchSeq = 0;
@@ -674,6 +674,48 @@ export function createDocChromeNavPanel(deps) {
     scheduleClose(LEAVE_MS);
   }
 
+  /* ---------- links: linked from / links to ---------- */
+  let linksState = { key: "", data: null, at: 0, busy: false };
+
+  function linkRow(item, hint) {
+    const b = el("button", { type: "button", class: "dcnLinkRow", title: item.context || item.path });
+    b.append(icon(/\.pdf$/i.test(item.path || "") ? "pdf" : "note", 14), el("span", { class: "dcnLinkName", text: item.name }));
+    if (hint) b.append(el("span", { class: "dcnLinkHint", text: hint }));
+    b.addEventListener("click", () => void onAction({ type: "openPath", path: item.path, name: item.name }));
+    return b;
+  }
+
+  function linksSection(st) {
+    if (typeof getLinks !== "function") return null;
+    const key = st.current.path || st.current.name || "";
+    const sec = el("section", { class: "dcnLinks", "aria-label": "Links" });
+    if (linksState.key !== key || (!linksState.busy && Date.now() - linksState.at > 15000)) {
+      if (!linksState.busy) {
+        const was = linksState.key === key ? linksState.data : null;
+        linksState = { key, data: was, at: Date.now(), busy: true };
+        Promise.resolve(getLinks())
+          .catch(() => null)
+          .then((data) => {
+            linksState = { key, data: data || { from: [], to: [] }, at: Date.now(), busy: false };
+            if (open && ui.show === "structure") refresh();
+          });
+      }
+    }
+    const data = linksState.key === key ? linksState.data : null;
+    const group = (label, rows, empty) => {
+      const g = el("div", { class: "dcnLinkGroup" }, el("div", { class: "dcnMapLabel", text: rows ? `${label} · ${rows.length}` : label }));
+      if (!rows) g.append(el("p", { class: "dcnHint", text: "Looking…" }));
+      else if (!rows.length) g.append(el("p", { class: "dcnHint", text: empty }));
+      else rows.slice(0, 40).forEach((r) => g.append(linkRow(r, r.page ? `p. ${r.page}` : r.line ? `line ${r.line}` : "")));
+      return g;
+    };
+    sec.append(
+      group("Linked from", data ? data.from : null, "No note links here yet."),
+      group("Links to", data ? data.to : null, st.mode === "pdf" ? "PDFs don't link out." : "This note doesn't link to anything yet."),
+    );
+    return sec;
+  }
+
   /* ---------- structure map ---------- */
   function openNote(path, name) {
     if (path) void onAction({ type: "goNote", path, role: "note", name });
@@ -793,6 +835,8 @@ export function createDocChromeNavPanel(deps) {
     }
 
     wrap.append(map, inside);
+    const links = linksSection(st);
+    if (links) wrap.append(links);
     stage.append(wrap);
   }
 
@@ -848,6 +892,8 @@ export function createDocChromeNavPanel(deps) {
       el("div", { class: "dcnPosCount", text: st.pageCount ? `Page ${st.currentPage} of ${st.pageCount}` : "" }),
     );
     wrap.append(pane, info);
+    const links = linksSection(st);
+    if (links) wrap.append(links);
     stage.append(wrap);
   }
 
