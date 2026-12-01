@@ -14662,6 +14662,23 @@ async function handleDocChromeNavAction(action) {
       paintItemPreview: paintDocChromeItemPreview,
       dropRoot: $("app") || document.body,
       getFileActions: (path, opts) => homeBrowser?.fileActionsForPath?.(path, opts) || null,
+      getLinks: async () => {
+        const target = backlinksTargetPath();
+        if (!target) return { from: [], to: [] };
+        const rootPaths = listRoots().filter((r) => r.kind === "electron" && r.path).map((r) => r.path);
+        const [back, out] = await Promise.all([
+          fetchBacklinks(target).catch(() => null),
+          /\.md$/i.test(target) && window.electronAPI?.vaultOutlinks ? window.electronAPI.vaultOutlinks({ rootPaths, sourcePath: target }).catch(() => null) : null,
+        ]);
+        const from = (back?.notes || []).map((n) => ({
+          path: n.note,
+          name: n.note.replace(/\\/g, "/").split("/").pop().replace(/\.md$/i, ""),
+          line: n.links[0]?.line || 0,
+          page: n.links[0]?.page || 0,
+          context: n.links[0]?.context || "",
+        }));
+        return { from, to: out?.ok === false ? [] : out?.links || [] };
+      },
     });
   }
 }
