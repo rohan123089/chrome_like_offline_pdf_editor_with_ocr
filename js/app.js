@@ -13923,6 +13923,9 @@ async function handleDocChromeNavAction(action) {
     docChromeNav?.refresh();
     return;
   }
+  if ((action.type === "openRecent" && action.item) || (action.type === "openPath" && action.path)) {
+    status(`Opening ${action.item?.pdfName || action.name || String(action.path || "").split(/[\\/]/).pop()}…`);
+  }
   if (action.type === "openRecent" && action.item) {
     await openRecentPdf(action.item);
     docChromeNav?.refresh();
@@ -13994,6 +13997,7 @@ async function handleDocChromeNavAction(action) {
       paintTabPreview: paintDocChromeTabPreview,
       dropRoot: $("app") || document.body,
       getFileActions: (path, opts) => homeBrowser?.fileActionsForPath?.(path, opts) || null,
+      prefetch: (sourcePath) => prefetchTabFile({ sourcePath }),
       getLinks: async () => {
         const target = backlinksTargetPath();
         if (!target) return { from: [], to: [] };

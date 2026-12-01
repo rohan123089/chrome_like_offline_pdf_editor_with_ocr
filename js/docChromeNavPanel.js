@@ -112,7 +112,7 @@ function whenLabel(ms, now = Date.now()) {
  * }} deps
  */
 export function createDocChromeNavPanel(deps) {
-  const { mount, trigger, getSnapshot, onAction, paintTabPreview, getFolder, getTrail, searchAll, searchInside, dropRoot, getFileActions, getLinks } = deps;
+  const { mount, trigger, getSnapshot, onAction, paintTabPreview, getFolder, getTrail, searchAll, searchInside, dropRoot, getFileActions, getLinks, prefetch } = deps;
   const ui = { ...loadUi(), tag: "", query: "", folderRel: null, folderRootId: "", trailOpen: false };
   const sr = { q: "", names: [], inside: [], busy: false, insideBusy: false };
   let searchSeq = 0;
@@ -576,6 +576,20 @@ export function createDocChromeNavPanel(deps) {
         refresh();
       }
     };
+    // Start reading the file as the pointer settles on it, so the click finds it already loaded.
+    const warmPath = it.kind === "recent" ? it.recent?.sourcePath || "" : it.kind === "file" ? it.path || "" : "";
+    if (warmPath && typeof prefetch === "function") {
+      let warmTimer = 0;
+      row.addEventListener("pointerenter", () => {
+        clearTimeout(warmTimer);
+        warmTimer = setTimeout(() => prefetch(warmPath), 90);
+      });
+      row.addEventListener("pointerleave", () => clearTimeout(warmTimer));
+      row.addEventListener("pointerdown", () => {
+        clearTimeout(warmTimer);
+        prefetch(warmPath);
+      });
+    }
     row.addEventListener("click", (e) => {
       if (e.target.closest(".dcnItemClose")) return;
       activate();
@@ -681,6 +695,7 @@ export function createDocChromeNavPanel(deps) {
     const b = el("button", { type: "button", class: "dcnLinkRow", title: item.context || item.path });
     b.append(icon(/\.pdf$/i.test(item.path || "") ? "pdf" : "note", 14), el("span", { class: "dcnLinkName", text: item.name }));
     if (hint) b.append(el("span", { class: "dcnLinkHint", text: hint }));
+    if (typeof prefetch === "function") b.addEventListener("pointerenter", () => prefetch(item.path));
     b.addEventListener("click", () => void onAction({ type: "openPath", path: item.path, name: item.name }));
     return b;
   }
