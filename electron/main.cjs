@@ -217,6 +217,14 @@ function sendOpenPdfPath(filePath, opts = {}) {
   pendingOpenOpts = opts;
 }
 
+/** A file opened from outside the app (file association, second launch): it gets its own window. */
+function openInNewWindow(filePath) {
+  if (!filePath || !isOpenableDocPath(filePath)) return;
+  pendingOpenPath = filePath;
+  pendingOpenOpts = {};
+  createWindow();
+}
+
 function focusMainWindow() {
   const win = getEditorWindow();
   if (!win) return;
@@ -632,7 +640,10 @@ if (!singleLock) {
     const pack = extractKulaShareArg(argv);
     if (pack) sendSyncKitPack(pack);
     const filePath = extractPdfArg(argv);
-    if (filePath) sendOpenPdfPath(filePath);
+    if (filePath) {
+      openInNewWindow(filePath);
+      return;
+    }
     if (mainWindow) {
       if (!mainWindow.isVisible()) mainWindow.show();
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -710,7 +721,8 @@ app.on("open-file", (event, filePath) => {
     return;
   }
   if (!isOpenableDocPath(filePath)) return;
-  sendOpenPdfPath(filePath);
+  if (!app.isReady() || editorWindows.size === 0) sendOpenPdfPath(filePath);
+  else openInNewWindow(filePath);
 });
 
 registerAiBridge();
