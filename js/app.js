@@ -6439,6 +6439,8 @@ function hideDriveLibraryView() {
 
 async function continueFromLibrary() {
   if (state.pdfDoc) {
+    // A note open over the PDF would otherwise stay on screen while only the sidebar switched.
+    if (noteSurfaces.isDocOpen()) noteSurfaces.closeDoc();
     hideDriveLibraryView();
     showSidebarTab("thumbs");
     status(`Continuing ${state.pdfName || "document"}.`);
