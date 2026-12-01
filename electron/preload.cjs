@@ -35,6 +35,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
   notifyReady() {
     return ipcRenderer.invoke("renderer-ready");
   },
+  openFileInNewWindow(filePath) {
+    return ipcRenderer.invoke("open-file-in-new-window", filePath);
+  },
   newEditorWindow() {
     return ipcRenderer.invoke("new-editor-window");
   },

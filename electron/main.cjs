@@ -706,6 +706,12 @@ ipcMain.handle("renderer-ready", (event) => {
   return true;
 });
 
+ipcMain.handle("open-file-in-new-window", (_event, filePath) => {
+  if (!isOpenableDocPath(filePath)) return false;
+  openInNewWindow(filePath);
+  return true;
+});
+
 ipcMain.handle("new-editor-window", () => {
   createWindow();
   return true;
