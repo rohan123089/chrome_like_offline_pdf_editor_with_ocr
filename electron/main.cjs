@@ -149,6 +149,7 @@ function openInNewWindow(filePath) {
   if (!filePath || !isOpenableDocPath(filePath)) return;
   pendingOpenPath = filePath;
   pendingOpenOpts = {};
+  warmRead(filePath);
   createWindow();
 }
 
@@ -601,6 +602,7 @@ app.whenReady().then(() => {
   registerLoopbackCapture();
   const fromArgv = extractPdfArg(process.argv);
   if (fromArgv && !pendingOpenPath) pendingOpenPath = fromArgv;
+  if (pendingOpenPath) warmRead(pendingOpenPath);
   createWindow({ background: (process.argv.includes("--background") || process.env.OPE_BACKGROUND === "1") && !fromArgv });
   setTimeout(() => startSyncIfWanted().catch(() => {}), 3000);
   startAiAccess();
@@ -717,7 +719,7 @@ ipcMain.handle("new-editor-window", () => {
   return true;
 });
 
-ipcMain.handle("read-pdf-file", async (_event, filePath) => {
+async function readDocFile(filePath) {
   if (!isOpenableDocPath(filePath)) throw new Error("Only PDF, HTML, Markdown, text, JSON, YAML or TOML files are supported.");
   const abs = path.resolve(filePath);
   const st = await statFile(abs);
@@ -734,6 +736,37 @@ ipcMain.handle("read-pdf-file", async (_event, filePath) => {
     size: st.size,
     readOnly: st.readOnly,
   };
+}
+
+/**
+ * A file opened from outside (Explorer, "Open with") starts reading now, while the window is
+ * still loading its page; the renderer's read-pdf-file then takes the finished read.
+ */
+const warmReads = new Map();
+const WARM_READ_MS = 30000;
+function warmRead(filePath) {
+  if (!isOpenableDocPath(filePath) || isTextDocPath(filePath)) return;
+  const abs = path.resolve(filePath);
+  const promise = readDocFile(abs);
+  promise.catch(() => {});
+  const entry = { promise, at: Date.now() };
+  warmReads.set(abs, entry);
+  setTimeout(() => {
+    if (warmReads.get(abs) === entry) warmReads.delete(abs);
+  }, WARM_READ_MS);
+}
+
+ipcMain.handle("read-pdf-file", async (_event, filePath) => {
+  if (!isOpenableDocPath(filePath)) throw new Error("Only PDF, HTML, Markdown, text, JSON, YAML or TOML files are supported.");
+  const abs = path.resolve(filePath);
+  const warm = warmReads.get(abs);
+  if (warm) {
+    warmReads.delete(abs);
+    const read = await warm.promise.catch(() => null);
+    const st = read ? await statFile(abs).catch(() => null) : null;
+    if (read && st && Math.abs(read.mtimeMs - st.mtimeMs) <= 1 && read.size === st.size) return read;
+  }
+  return readDocFile(abs);
 });
 
 ipcMain.handle("pick-pdf-file", async () => {
