@@ -11433,7 +11433,10 @@ $("thumbTab").onclick = () => showSidebarTab("thumbs");
 $("outlineTab").onclick = () => showSidebarTab("outline");
 $("resultsTab").onclick = () => showSidebarTab("results");
 $("recentTab")?.addEventListener("click", () => showSidebarTab("recent"));
-$("driveTab")?.addEventListener("click", () => showSidebarTab("drive"));
+$("driveTab")?.addEventListener("click", () => {
+  setSidebarOpen(true, { persist: false });
+  showSidebarTab("drive");
+});
 async function goHomeAsNewTab() {
   const plan = planOpenLibrary({
     isBoardMode: isBoardMode(),
