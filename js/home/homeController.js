@@ -2042,6 +2042,7 @@ export function initHome(hooks) {
   }
 
   async function runContinue() {
+    setPlacesOpen(false);
     try {
       await hooks.continueEditing();
     } catch (error) {
