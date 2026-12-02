@@ -129,7 +129,12 @@ jobs:
             ls -la dist || true
             exit 1
           fi
-          cp "$ZIP" "$ZIP_NAME"
+          # Ad-hoc sign (free, no Apple account). Unsigned arm64 apps show "is damaged"; this avoids that.
+          rm -rf signing && mkdir signing
+          ditto -x -k "$ZIP" signing
+          codesign --force --deep --sign - signing/Kula.app
+          codesign --verify --deep --strict signing/Kula.app
+          ditto -c -k --sequesterRsrc --keepParent signing/Kula.app "$ZIP_NAME"
           ls -la "$ZIP_NAME"
 
       - name: Publish Mac release
@@ -144,7 +149,7 @@ jobs:
 
           ### Install
           1. Download **$ZIP_NAME**, unzip, drag **Kula.app** to Applications (or run in place).
-          2. First launch: right-click → **Open** (Gatekeeper; the build is not notarized yet — that warning is OK).
+          2. First launch: right-click → **Open** → **Open** (the build is not notarized yet — that warning is OK). If it only offers Cancel, go to System Settings → Privacy & Security and click **Open Anyway**.
           3. Open Settings (gear, top right, or Ctrl+,). Sharing & sync is there.
           4. Join a share via \`kula://…\` invite link, or Home → + New → Join workspace invite… / Join from share pack….
 
