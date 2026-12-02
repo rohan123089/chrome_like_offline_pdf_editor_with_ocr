@@ -4,6 +4,7 @@ www/
 vendor/
 *.log
 tests/.perf-bench-*.json
+tests/_pdfium_tmp_*.mjs
 .DS_Store
 Thumbs.db
 .env
@@ -13,3 +14,7 @@ config.js
 .cursor/
 .sandbox-userdata/
 sandbox/**/*.local
+*.mcpb
+relay/**/node_modules/
+relay/**/.wrangler/
+relay/**/dist-worker/

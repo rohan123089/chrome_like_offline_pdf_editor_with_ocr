@@ -38,17 +38,21 @@ import com.rohanw.pdfeditor.ink.HoverOverlay
 import com.rohanw.pdfeditor.ink.InkController
 import com.rohanw.pdfeditor.ink.PageRegistry
 import com.rohanw.pdfeditor.board.BoardViewModel
+import com.rohanw.pdfeditor.note.MarkdownHtml
+import com.rohanw.pdfeditor.note.NoteViewModel
 import com.rohanw.pdfeditor.ui.BoardActions
 import com.rohanw.pdfeditor.ui.BoardScreen
 import com.rohanw.pdfeditor.ui.BoardsScreen
 import com.rohanw.pdfeditor.ui.EditorActions
 import com.rohanw.pdfeditor.ui.EditorScreen
 import com.rohanw.pdfeditor.ui.HomeScreen
+import com.rohanw.pdfeditor.ui.NoteScreen
 import com.rohanw.pdfeditor.ui.theme.DeskTheme
 
 class MainActivity : ComponentActivity() {
     private val vm: EditorViewModel by viewModels()
     private val boardVm: BoardViewModel by viewModels()
+    private val noteVm: NoteViewModel by viewModels()
     private lateinit var ink: InkController
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -71,6 +75,17 @@ class MainActivity : ComponentActivity() {
                 var pendingSplit by remember { mutableStateOf<String?>(null) }
                 val opener = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                     if (uri != null) openPicked(uri)
+                }
+                val openAny = {
+                    opener.launch(
+                        arrayOf(
+                            "application/pdf",
+                            "text/markdown",
+                            "text/x-markdown",
+                            "text/plain",
+                            "application/octet-stream",
+                        ),
+                    )
                 }
                 val saveAs = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
                     if (uri != null) vm.saveAs(uri)
@@ -129,7 +144,7 @@ class MainActivity : ComponentActivity() {
                 )
                 val title = (vm.docState as? DocState.Ready)?.title?.removeSuffix(".pdf")?.removeSuffix(".PDF") ?: "document"
                 val actions = EditorActions(
-                    open = { opener.launch(arrayOf("application/pdf")) },
+                    open = openAny,
                     saveAs = { saveAs.launch("$title.pdf") },
                     pickImage = { image.launch("image/*") },
                     extract = { spec -> pendingExtract = spec; extract.launch("$title (pages).pdf") },
@@ -156,18 +171,32 @@ class MainActivity : ComponentActivity() {
                     addImage = { boardImage.launch("image/*") },
                     export = { name -> boardExport.launch(name) },
                 )
+                LaunchedEffect(noteVm) {
+                    noteVm.openPdf.collect { (uri, page) ->
+                        noteVm.close()
+                        vm.open(uri, page = page)
+                    }
+                }
                 val docOpen = vm.docState is DocState.Ready
+                BackHandler(enabled = noteVm.active) { noteVm.close() }
                 BackHandler(enabled = boardVm.active) {
                     if (boardVm.board != null) boardVm.closeBoard() else boardVm.active = false
                 }
-                BackHandler(enabled = !boardVm.active && docOpen && !vm.showLibrary) { actions.home() }
-                BackHandler(enabled = !boardVm.active && docOpen && vm.showLibrary) { vm.showLibrary = false }
+                BackHandler(enabled = !noteVm.active && !boardVm.active && docOpen && !vm.showLibrary) { actions.home() }
+                BackHandler(enabled = !noteVm.active && !boardVm.active && docOpen && vm.showLibrary) { vm.showLibrary = false }
                 when {
+                    noteVm.active -> NoteScreen(noteVm)
                     boardVm.active && boardVm.board != null -> BoardScreen(boardVm, boardActions)
                     boardVm.active -> BoardsScreen(boardVm, onBack = { boardVm.active = false })
                     vm.showLibrary && vm.docState !is DocState.Loading && vm.docState !is DocState.NeedsPassword ->
                         HomeScreen(
-                            vm, onOpen = actions.open, onAddFolder = { libraryFolder.launch(null) },
+                            vm,
+                            onOpen = openAny,
+                            onOpenNote = { uri, name, tree ->
+                                persist(uri)
+                                noteVm.open(uri, name, fromTree = tree)
+                            },
+                            onAddFolder = { libraryFolder.launch(null) },
                             onBoards = { vm.finishTextEdit(); boardVm.active = true },
                             onNewBoard = { vm.finishTextEdit(); boardVm.active = true; boardVm.createBoard("") },
                             convert = convert,
@@ -187,10 +216,11 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean =
-        if (vm.showLibrary || boardVm.active) super.dispatchTouchEvent(ev) else ink.dispatch(ev) { super.dispatchTouchEvent(it) }
+        if (vm.showLibrary || boardVm.active || noteVm.active) super.dispatchTouchEvent(ev)
+        else ink.dispatch(ev) { super.dispatchTouchEvent(it) }
 
     override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
-        if (!vm.showLibrary && !boardVm.active) ink.hover(ev) { super.dispatchTouchEvent(it) }
+        if (!vm.showLibrary && !boardVm.active && !noteVm.active) ink.hover(ev) { super.dispatchTouchEvent(it) }
         else ink.hoverView?.hide()
         return super.dispatchGenericMotionEvent(ev)
     }
@@ -204,18 +234,37 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         vm.autosaveNow()
         boardVm.flush()
+        noteVm.flush()
     }
 
     private fun handleViewIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_VIEW) intent.data?.let {
+        if (intent?.action == Intent.ACTION_VIEW) intent.data?.let { uri ->
             if (boardVm.active) { boardVm.closeBoard(); boardVm.active = false }
-            vm.open(it)
+            val name = uri.lastPathSegment?.substringAfterLast('/') ?: ""
+            if (MarkdownHtml.isNoteName(name) || intent.type?.startsWith("text/") == true) {
+                noteVm.open(uri, name.ifBlank { null })
+            } else {
+                if (noteVm.active) noteVm.close()
+                vm.open(uri)
+            }
         }
     }
 
     private fun openPicked(uri: Uri) {
         persist(uri)
-        vm.open(uri)
+        val name = runCatching {
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull().orEmpty()
+        if (MarkdownHtml.isNoteName(name)) {
+            if (boardVm.active) { boardVm.closeBoard(); boardVm.active = false }
+            noteVm.open(uri, name)
+        } else {
+            if (noteVm.active) noteVm.close()
+            if (boardVm.active) { boardVm.closeBoard(); boardVm.active = false }
+            vm.open(uri)
+        }
     }
 
     private fun persist(uri: Uri) {

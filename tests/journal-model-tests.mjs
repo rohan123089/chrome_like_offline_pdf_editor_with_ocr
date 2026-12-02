@@ -3,7 +3,7 @@
  */
 import { approvalKindLabel, sortApprovals, pendingCount, entryTs } from "../js/journal/journalModel.js";
 import { createNodeHarness } from "./node-harness.mjs";
-import { normalizeActor, groupBatches, filterBatches, findCollisions, pathHistory, readLastSeen, writeLastSeen, LAST_SEEN_KEY } from "../js/journal/journalModel.js";
+import { normalizeActor, groupBatches, filterBatches, findCollisions, pathHistory, coalesceVersions, COALESCE_MS, readLastSeen, writeLastSeen, LAST_SEEN_KEY } from "../js/journal/journalModel.js";
 
 const { test, finish, assert, assertEq } = createNodeHarness("journal-model");
 const MIN = 60000;
@@ -62,6 +62,24 @@ try {
     assertEq(h.map((r) => r.id).join(","), "1,3,5");
     assertEq(h[1].reason, "typo");
     assertEq(h[2].undoOf, "b1");
+  });
+  await test("coalesceVersions merges consecutive human saves within the window", () => {
+    const hum = { kind: "human", client: "app-ui", session: "" };
+    const t0 = Date.UTC(2026, 10, 27, 12, 0, 0);
+    const list = [
+      E({ id: "h1", batch_id: "h1", ts: t0, actor: hum, path: "n.md", new_hash: "aaa", base_hash: "000" }),
+      E({ id: "h2", batch_id: "h2", ts: t0 + 30_000, actor: hum, path: "n.md", new_hash: "bbb", base_hash: "aaa" }),
+      E({ id: "a1", batch_id: "ai1", ts: t0 + 40_000, actor: ai, path: "n.md", new_hash: "ccc", base_hash: "bbb" }),
+      E({ id: "h3", batch_id: "h3", ts: t0 + COALESCE_MS + 60_000, actor: hum, path: "n.md", new_hash: "ddd", base_hash: "ccc" }),
+    ];
+    const rows = coalesceVersions(list, "n.md");
+    assertEq(rows.length, 3, JSON.stringify(rows.map((r) => ({ op: r.op, count: r.count, hash: r.hash }))));
+    assertEq(rows[0].hash, "ddd");
+    assertEq(rows[1].hash, "ccc");
+    assert(rows[1].actor.kind === "ai");
+    assertEq(rows[2].hash, "bbb");
+    assertEq(rows[2].count, 2);
+    assertEq(rows[2].op, "write");
   });
   await test("lastSeen helpers are safe", () => {
     const store = new Map();

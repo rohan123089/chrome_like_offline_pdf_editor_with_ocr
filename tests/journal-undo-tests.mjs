@@ -25,7 +25,7 @@ Module._load = function (request, parent, isMain) {
 const J = requireCjs("../electron/journal.cjs");
 const { createJournal, putBlob, getBlob, readMerged, health, resetHealthForTests, sha256 } = J;
 const { recordWrite, resetJournalForTests } = requireCjs("../electron/vaultWrite.cjs");
-const { undoBatch, historyFor, lastAiBatch, QUARANTINE_DIR } = requireCjs("../electron/journalUndo.cjs");
+const { undoBatch, historyFor, lastAiBatch, versionText, restoreVersion, QUARANTINE_DIR } = requireCjs("../electron/journalUndo.cjs");
 const { createMcpFiles } = requireCjs("../electron/mcpFiles.cjs");
 const { registerJournalIpc, preloadApi } = requireCjs("../electron/journalHost.cjs");
 const { test, finish, assert, assertEq } = createNodeHarness("journal-undo");
@@ -266,11 +266,33 @@ await test("dryRun still writes nothing (no blobs, no journal lines)", async () 
   assertEq(journalLines(vault).length, linesBefore, "no lines");
 });
 
+await test("versionText + restoreVersion: Docs-style snapshot read and restore", async () => {
+  const p = path.join(course, "DocsHist.md");
+  write(p, "v1\n");
+  const res = await makeFiles().mdWrite(p, "v2\n", conn, { actor });
+  assert(res.changed && res.batchId, JSON.stringify(res));
+  const after = await versionText(vault, { batchId: res.batchId, path: "Course/DocsHist.md", which: "after" });
+  assertEq(after.text, "v2\n");
+  assert(after.hash, "after hash");
+  const before = await versionText(vault, { batchId: res.batchId, path: "Course/DocsHist.md", which: "before" });
+  assertEq(before.text, "v1\n");
+  assertEq((await versionText(vault, { hash: after.hash })).text, "v2\n");
+  write(p, "v3 live\n");
+  const restored = await restoreVersion(vault, p, { hash: after.hash, journal: createJournal({ device: "PC One", now }) });
+  assert(restored.ok && restored.batchId, JSON.stringify(restored));
+  assertEq(read(p), "v2\n");
+  const hist = await historyFor(vault, "Course/DocsHist.md");
+  assert(hist.some((e) => e.op === "restore" && e.tool === "history_restore" && e.batch_id === restored.batchId), "restore journaled");
+});
+
 await test("journalHost: journal-* IPC channels and preloadApi", async () => {
   const handlers = new Map();
   registerJournalIpc({ handle: (ch, fn) => handlers.set(ch, fn) }, { getVaultRoots: () => [course] });
   const call = (ch, args) => handlers.get(ch)({}, args);
-  assertEq([...handlers.keys()].sort().join(","), "journal-approvals,journal-blob,journal-changes,journal-get-policy,journal-health,journal-history,journal-last-ai-batch,journal-resolve-approval,journal-set-policy,journal-undo-batch");
+  assertEq(
+    [...handlers.keys()].sort().join(","),
+    "journal-approvals,journal-blob,journal-changes,journal-get-policy,journal-health,journal-history,journal-last-ai-batch,journal-resolve-approval,journal-restore-version,journal-set-policy,journal-undo-batch,journal-version-text",
+  );
 
   const p = path.join(course, "Ipc.md");
   write(p, "ipc before\n");
@@ -286,10 +308,16 @@ await test("journalHost: journal-* IPC channels and preloadApi", async () => {
   assertEq(await call("journal-blob", { path: p, hash: hist.entries[0].base_hash }), "ipc before\n");
   assertEq(await call("journal-blob", { vaultRoot: vault, hash: hist.entries[0].new_hash }), "ipc after\n");
   assertEq(await call("journal-blob", { vaultRoot: vault, hash: "nope" }), null);
+  const ver = await call("journal-version-text", { path: p, batchId: hist.entries[0].batch_id, which: "after" });
+  assertEq(ver.text, "ipc after\n");
+  write(p, "someone else\n");
+  const restored = await call("journal-restore-version", { path: p, hash: hist.entries[0].new_hash });
+  assert(restored.ok, JSON.stringify(restored));
+  assertEq(read(p), "ipc after\n");
+  write(p, "someone else\n");
   const last = await call("journal-last-ai-batch", {});
   assertEq(last.batchId, hist.entries[0].batch_id);
   assertEq(last.vaultRoot, vault);
-  write(p, "someone else\n");
   const conflict = await call("journal-undo-batch", { batchId: last.batchId });
   assert(!conflict.ok && conflict.conflicts[0].current === "someone else\n" && conflict.conflicts[0].before === "ipc before\n", JSON.stringify(conflict));
   const forced = await call("journal-undo-batch", { batchId: last.batchId, resolve: "restore" });
@@ -305,9 +333,11 @@ await test("journalHost: journal-* IPC channels and preloadApi", async () => {
   await api.history({ path: p });
   await api.undoBatch({ batchId: "x" });
   await api.blob({ vaultRoot: vault, hash: "x" });
+  await api.versionText({ path: p, batchId: "x" });
+  await api.restoreVersion({ path: p, hash: "x" });
   await api.health();
   await api.lastAiBatch();
-  assertEq(invoked.join(","), "journal-changes,journal-history,journal-undo-batch,journal-blob,journal-health,journal-last-ai-batch");
+  assertEq(invoked.join(","), "journal-changes,journal-history,journal-undo-batch,journal-blob,journal-version-text,journal-restore-version,journal-health,journal-last-ai-batch");
 });
 
 fs.rmSync(tmp, { recursive: true, force: true });

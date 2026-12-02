@@ -287,7 +287,7 @@ Open-ended follow-ups that reach past this set — answer from memory, then chec
 - 2026-11-05 — generated to mirror the professor's stated exam-focus categories (drug class/underlined drug, MOA, indications, adverse effects, contraindications, drug interactions), based on [[Antimuscarinic Drugs — Atropine, Scopolamine, and Quaternary vs Tertiary Amines]]. Reformatted 2026-11-05 to the old layout (questions first, answer key at the end); original saved in `Medical School/_Backups/exam3-pharm-pq-20261105/`.
 
 ## Broader topic
-[[Medical School/Course Materials/Pharmacology/Exam 3/Practice Questions|Exam 3 Practice Questions hub]] · [[Course Materials/Pharmacology/Exam 3/Exam 3 Study Journey|Exam 3 Study Journey]] · [[Medical School/Course Materials/Pharmacology/README|Pharmacology class hub]]
+[[Medical School/Course Materials/Fall 2026/Pharmacology/Exam 3/Practice Questions|Exam 3 Practice Questions hub]] · [[Course Materials/Pharmacology/Exam 3/Exam 3 Study Journey|Exam 3 Study Journey]] · [[Medical School/Course Materials/Fall 2026/Pharmacology/README|Pharmacology class hub]]
 
 ## Related concepts
 [[Antimuscarinic Drugs — Atropine, Scopolamine, and Quaternary vs Tertiary Amines]] · [[Cholinergic Drugs — Muscarinic Agonists, Cholinesterase Inhibitors, and Botulinum Toxin]] · [[Underlined Drugs — High-Yield Board]]

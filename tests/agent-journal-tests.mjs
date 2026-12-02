@@ -1,7 +1,7 @@
 /**
  * Agent journal (Wave A1): Agent/MCP note and PDF applies write `.journal/<device>/<date>.jsonl`,
- * notes get the text from before saved to `.versions/<path>/<UTC>-<batch>.md`, dryRun changes
- * nothing on disk, md_batch is one batch id, and Undo restores from the version file.
+ * vault notes store before/after in `.journal/blobs/`, dryRun changes nothing on disk, md_batch
+ * is one batch id, and Undo restores from session memory or journal blobs.
  * Run: node tests/agent-journal-tests.mjs
  */
 
@@ -15,7 +15,7 @@ import { createNodeHarness } from "./node-harness.mjs";
 const requireCjs = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const { createMcpFiles } = requireCjs("../electron/mcpFiles.cjs");
-const { createJournal, unifiedDiff, parseVersion, deviceName } = requireCjs("../electron/journal.cjs");
+const { createJournal, unifiedDiff, parseVersion, deviceName, getBlob } = requireCjs("../electron/journal.cjs");
 const { createMcpHost } = requireCjs("../electron/mcpServer.cjs");
 const { messagesFrom } = requireCjs("../mcp/stdio-bridge.cjs");
 const { test, finish, assert, assertEq } = createNodeHarness("agent-journal");
@@ -119,21 +119,14 @@ await test("a preview can only be applied by its own connection, and not after t
 // ---------- apply ----------
 
 let applied = null;
-await test("apply journals the change and saves the note as it was to .versions/<path>/<UTC>-<batch>.md", async () => {
+await test("apply journals the change with before/after blobs (no new .versions file)", async () => {
   applied = await files.applyPending(pendingId, conn);
   assertEq(applied.batchId, pendingId, "apply keeps the preview's batch id");
   assert(applied.changed && applied.backupId, JSON.stringify(applied));
   assert(read(adrenal).includes("Figure 1\r\n"), "note changed, CRLF kept");
   assertEq(files.journal.getPending(pendingId), null, "pending cleared");
 
-  const versions = versionsOf(vault, "Medical School/Adrenal.md");
-  assertEq(versions.length, 1);
-  assert(new RegExp(`${pendingId}\\.md$`).test(versions[0]) && /\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-/.test(path.basename(versions[0])), versions[0]);
-  const v = parseVersion(read(versions[0]));
-  assertEq(v.meta.path, "Medical School/Adrenal.md");
-  assertEq(v.meta.batch_id, pendingId);
-  assertEq(v.meta.actor, actor);
-  assertEq(v.body, ADRENAL, "the version is the old text byte for byte");
+  assertEq(versionsOf(vault, "Medical School/Adrenal.md").length, 0, "no new .versions snapshot");
 
   const lines = journalLines(vault);
   assertEq(lines.length, 1);
@@ -143,7 +136,9 @@ await test("apply journals the change and saves the note as it was to .versions/
   assertEq(l.kind, "note");
   assertEq(l.tool, "md_edit");
   assertEq(l.path, "Medical School/Adrenal.md");
-  assertEq(l.version, `.versions/Medical School/Adrenal.md/${path.basename(versions[0])}`);
+  assertEq(l.version, "");
+  assert(l.base_hash && l.new_hash && l.base_hash !== l.new_hash, "before/after blobs recorded");
+  assertEq(await getBlob(vault, l.base_hash), ADRENAL, "base blob is the old text");
   assertEq(l.device, "TEST_PC");
   assertEq(l.created, false);
   assert(l.before_sha1 && l.after_sha1 && l.before_sha1 !== l.after_sha1, "hashes recorded");
@@ -152,13 +147,13 @@ await test("apply journals the change and saves the note as it was to .versions/
   assert(!fs.existsSync(backupDir), "the app's backup folder isn't written for vault notes");
 });
 
-await test("Undo restores the note from its .versions file (and is journaled)", async () => {
+await test("Undo restores the note from session/history (and is journaled)", async () => {
   const u = await files.undo(applied.backupId);
   assert(u.restored, JSON.stringify(u));
   assertEq(read(adrenal), ADRENAL, "back to the old text, CRLF and all");
   assert(journalLines(vault).some((l) => l.op === "undo" && l.batch_id === pendingId && l.path === "Medical School/Adrenal.md"), "undo journaled");
   assertEq((await rejects(() => files.undo(applied.backupId)))?.code, "not_found", "one undo per change");
-  // Even if the app's own backup folder is gone, the vault copy is all Undo needs.
+  // Even if the app's own backup folder is gone, journal blobs are all Undo needs.
   const res = await files.mdAppend(cortisol, "- second line", conn, { actor });
   fs.rmSync(backupDir, { recursive: true, force: true });
   await files.undo(res.backupId);
@@ -211,7 +206,10 @@ await test("md_batch: several edits share one batch id, build on each other, and
   assertEq(lines.length, 3, "one journal line per note");
   assert(lines.every((l) => l.batch_id === res.batchId && l.actor === actor && l.tool === "md_batch"), JSON.stringify(lines));
   assert(lines.find((l) => l.path.endsWith("Adrenal.md")).op === "md_edit+md_append", "ops recorded");
-  assertEq(versionsOf(vault, "Medical School/Adrenal.md").filter((f) => f.endsWith(`-${res.batchId}.md`)).length, 1, "one snapshot per note per batch");
+  assertEq(versionsOf(vault, "Medical School/Adrenal.md").length, 0, "no .versions files for vault batches");
+  const adrenalLine = lines.find((l) => l.path.endsWith("Adrenal.md"));
+  assert(adrenalLine?.base_hash && adrenalLine?.new_hash, "batch notes get before/after blobs");
+  assertEq(await getBlob(vault, adrenalLine.base_hash), beforeA);
   assert(files.canUndo(res.batchId));
   const u = await files.undo(res.batchId);
   assert(u.restored && u.notes.length === 3, JSON.stringify(u));
@@ -331,7 +329,7 @@ await test("tools: md_edit dryRun previews, md_apply writes, the journal names t
   const toast = events.find((e) => e.type === "note-changed");
   assert(toast?.backupId, "toast with an Undo id");
   await host.files.undo(toast.backupId);
-  assertEq(read(adrenal), before, "undo from the version file");
+  assertEq(read(adrenal), before, "undo from note history");
   const row = host.store.activity({ id: mconn.id })[0];
   assertEq(row.tool, "md_apply");
   const again = await call("md_apply", { batchId: p.batchId });

@@ -110,6 +110,62 @@ export function pathHistory(entries, relPath) {
     .sort((a, b) => a.ts - b.ts);
 }
 
+/** Default window for merging consecutive human autosaves in the Docs-style version list. */
+export const COALESCE_MS = 2 * 60 * 1000;
+
+/**
+ * Docs-style version rows for one note (newest first).
+ * Each row is a point-in-time after a write (`new_hash`). Consecutive human edits within
+ * `windowMs` coalesce into one "Editing" row pointing at the latest hash in the burst.
+ * AI / restore / other ops stay one row each.
+ */
+export function coalesceVersions(entries, relPath, { windowMs = COALESCE_MS } = {}) {
+  const rows = pathHistory(entries, relPath).filter((r) => {
+    const e = r.entry || {};
+    return Boolean(e.new_hash) || e.created === true || Boolean(e.base_hash) || Boolean(e.version);
+  });
+  const out = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const r = rows[i];
+    const e = r.entry || {};
+    const human = r.actor.kind === "human" && !r.undoOf && r.op !== "restore";
+    if (human && out.length) {
+      const prev = out[out.length - 1];
+      if (prev.coalesced && prev.actor.kind === "human" && r.ts - prev._firstTs <= windowMs) {
+        prev.ts = r.ts;
+        prev.batchId = r.batchId;
+        prev.hash = e.new_hash || prev.hash;
+        prev.baseHash = e.base_hash || prev.baseHash;
+        prev.count += 1;
+        prev.entry = e;
+        prev.id = r.id || prev.id;
+        continue;
+      }
+    }
+    out.push({
+      id: r.id || `${r.batchId}:${r.ts}`,
+      batchId: r.batchId,
+      ts: r.ts,
+      _firstTs: r.ts,
+      actor: r.actor,
+      op: r.op || "change",
+      tool: r.tool || "",
+      reason: r.reason || "",
+      undoOf: r.undoOf || "",
+      hash: e.new_hash || "",
+      baseHash: e.base_hash || "",
+      version: e.version || "",
+      created: Boolean(e.created),
+      coalesced: Boolean(human),
+      count: 1,
+      entry: e,
+      restorable: Boolean(e.new_hash) || Boolean(e.base_hash) || Boolean(e.version),
+    });
+  }
+  for (const row of out) delete row._firstTs;
+  return out.reverse();
+}
+
 export function readLastSeen(storage) {
   try {
     const n = Number(storage?.getItem(LAST_SEEN_KEY));
@@ -134,6 +190,12 @@ export function approvalKindLabel(item) {
   if (!item) return "Change";
   if (item.kind === "rule") return "Rule proposal";
   const text = `${item.title || ""} ${item.reason || ""}`.toLowerCase();
+  if (item.kind === "vault_op") {
+    const op = String(item.payload?.op || "").toLowerCase();
+    if (op === "quarantine" || /\bquarantine\b/.test(text)) return "Quarantine";
+    return "Rename/move";
+  }
+  if (/\bquarantine\b/.test(text)) return "Quarantine";
   if (/\b(rename|renamed|move|moved|moving)\b/.test(text)) return "Rename/move";
   if (item.kind === "batch") {
     const paths = (item.paths || []).map((p) => String(p).replace(/\\/g, "/"));

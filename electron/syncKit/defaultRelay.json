@@ -1,0 +1,5 @@
+{
+  "url": "",
+  "token": "",
+  "note": "After `cd relay/cloudflare && npx wrangler deploy`, put the workers.dev HTTPS URL here (and matching RELAY_TOKEN if set). Empty url = use LAN localRelay until Settings overrides."
+}

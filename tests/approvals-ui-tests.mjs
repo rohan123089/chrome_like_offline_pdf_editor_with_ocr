@@ -8,6 +8,8 @@ try {
     assertEq(approvalKindLabel({ kind: "rule" }), "Rule proposal");
     assertEq(approvalKindLabel({ kind: "batch", title: "Rename Notes/a.md" }), "Rename/move");
     assertEq(approvalKindLabel({ kind: "batch", reason: "moved folder" }), "Rename/move");
+    assertEq(approvalKindLabel({ kind: "vault_op", title: "AI wants to quarantine Notes/a.md", payload: { op: "quarantine" } }), "Quarantine");
+    assertEq(approvalKindLabel({ kind: "vault_op", title: "AI wants to rename Notes/a.md", payload: { op: "rename" } }), "Rename/move");
     assertEq(approvalKindLabel({ kind: "batch", title: "Edit rules" }), "AI change to rules");
     assertEq(approvalKindLabel({ kind: "batch", title: "AI wants to change Notes/a.md", paths: ["Notes/a.md"] }), "AI note edit");
     assertEq(approvalKindLabel({ kind: "batch", title: "AI wants to change 2 notes", paths: ["Rules/x.md", "Rules/y.md"] }), "AI change to rules");

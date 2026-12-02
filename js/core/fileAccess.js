@@ -28,11 +28,29 @@ const PDF_HTML_TYPES = [
 
   {
 
-    description: "PDF, HTML, Markdown or text",
+    description: "PDF, Word, HTML, Markdown or text",
 
     accept: {
 
       "application/pdf": [".pdf"],
+
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [".docx"],
+
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation": [".pptx"],
+
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx", ".xls"],
+
+      "image/png": [".png"],
+
+      "image/jpeg": [".jpg", ".jpeg"],
+
+      "image/webp": [".webp"],
+
+      "image/gif": [".gif"],
+
+      "audio/mpeg": [".mp3"],
+
+      "video/mp4": [".mp4"],
 
       "text/html": [".html", ".htm"],
 

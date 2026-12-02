@@ -1,0 +1,193 @@
+/* ============================================================
+   Home BASE layer — the Files browser every future home / dashboard
+   (Life OS etc.) embeds. Tokens first, then components. No host-specific
+   identity here: hosts override --hb-* only.
+   ============================================================ */
+#homeBrowser{
+  --hb-ease:cubic-bezier(.2,.7,.2,1);
+  --hb-fast:.14s;--hb-med:.26s;
+  --hb-rule:color-mix(in srgb,var(--color-text) 11%,transparent);
+  --hb-soft:color-mix(in srgb,var(--color-text) 5%,transparent);
+  --hb-lift:0 1px 0 color-mix(in srgb,#fff 60%,transparent) inset,0 1px 2px rgba(60,40,20,.08),0 6px 16px -8px rgba(60,40,20,.22);
+  --hb-lift-hi:0 1px 0 color-mix(in srgb,#fff 70%,transparent) inset,0 2px 4px rgba(60,40,20,.10),0 14px 26px -10px rgba(60,40,20,.30);
+  --hb-grain:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 .35  0 0 0 0 .28  0 0 0 0 .2  0 0 0 .55 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+}
+body.dark #homeBrowser{--hb-lift:0 1px 2px rgba(0,0,0,.4),0 6px 16px -8px rgba(0,0,0,.6);--hb-lift-hi:0 2px 4px rgba(0,0,0,.5),0 14px 26px -10px rgba(0,0,0,.7)}
+
+/* paper grain on the work surface */
+#homeMain{position:relative;isolation:isolate}
+#homeMain::before{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;background:var(--hb-grain);opacity:.05;mix-blend-mode:multiply}
+body.dark #homeMain::before{opacity:.03;mix-blend-mode:screen}
+
+/* ---------- header ---------- */
+#homeHeader{padding:18px var(--home-pad) 8px;gap:12px}
+#homeTitle{font-size:30px;letter-spacing:-.01em}
+.homeSearchWrap{max-width:440px;transition:max-width var(--hb-med) var(--hb-ease)}
+.homeSearchWrap:focus-within{max-width:560px}
+#homeSearch{padding:10px 14px 10px 36px;font-size:13.5px;background:var(--color-neutral-100);
+  box-shadow:0 1px 0 color-mix(in srgb,#fff 70%,transparent) inset,0 1px 2px rgba(60,40,20,.06);
+  transition:border-color var(--hb-fast),box-shadow var(--hb-med) var(--hb-ease)}
+#homeSearch:focus{border-color:var(--color-accent);box-shadow:0 0 0 4px color-mix(in srgb,var(--color-accent) 16%,transparent)}
+.homeSearchWrap .homeIco{left:13px}
+
+/* ---------- path row + tools: one calm line ---------- */
+#homePathRow{padding:2px var(--home-pad) 10px;min-height:46px;border-bottom:1px solid var(--hb-rule);margin-bottom:6px}
+#homeViewTools{gap:14px}
+.homeToolsDiv{width:1px;height:18px;background:var(--hb-rule);flex:0 0 1px}
+
+/* kind filter -> underline tabs */
+.homeKindSeg{border:0;padding:0;gap:16px;background:none}
+.homeKindSeg .homeTool{padding:7px 1px;border-radius:0;background:none!important;color:var(--muted);font-weight:600;position:relative}
+.homeKindSeg .homeTool::after{content:"";position:absolute;left:0;right:0;bottom:-2px;height:2px;border-radius:2px;background:var(--color-accent);
+  transform:scaleX(0);transform-origin:left;transition:transform var(--hb-med) var(--hb-ease)}
+.homeKindSeg .homeTool:hover{color:var(--color-text)}
+.homeKindSeg .homeTool.on{color:var(--color-text)}
+.homeKindSeg .homeTool.on::after{transform:scaleX(1)}
+
+/* view toggle -> small inset switch */
+#homeViewTools .homeSeg:not(.homeKindSeg){border:0;background:var(--hb-soft);padding:3px;border-radius:11px}
+#homeViewTools .homeSeg:not(.homeKindSeg) .homeTool{padding:5px 8px;border-radius:8px;transition:background var(--hb-fast),box-shadow var(--hb-fast),color var(--hb-fast)}
+#homeViewTools .homeSeg:not(.homeKindSeg) .homeTool.on{background:var(--color-neutral-100);color:var(--color-text);box-shadow:0 1px 2px rgba(60,40,20,.16)}
+body.dark #homeViewTools .homeSeg:not(.homeKindSeg) .homeTool.on{background:color-mix(in srgb,var(--color-text) 14%,transparent)}
+
+/* sort menu button + 'everything below' chip */
+.homeSortBtn{border:0!important;background:none;padding:6px 8px 6px 10px!important;border-radius:10px!important;font-weight:600}
+.homeSortBtn svg{width:13px;height:13px;opacity:.6}
+.homeSortBtn:hover{background:var(--hb-soft)}
+.homeDeepChip{border:1px solid color-mix(in srgb,var(--color-accent) 40%,transparent)!important;background:color-mix(in srgb,var(--color-accent) 10%,transparent)!important;
+  color:var(--color-accent-700)!important;padding:5px 8px 5px 11px!important;animation:hbPop var(--hb-med) var(--hb-ease)}
+.homeDeepChip .x{opacity:.6;margin-left:2px}
+@keyframes hbPop{from{opacity:0;transform:scale(.9)}to{opacity:1;transform:none}}
+
+/* ---------- section heads: editorial, with a drawn rule ---------- */
+.homeSectionHead{font-family:var(--font-heading);font-weight:400;font-size:15px;letter-spacing:0;text-transform:none;color:var(--color-text);margin:20px 0 10px;align-items:center;gap:10px}
+.homeSectionHead::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,var(--hb-rule),transparent)}
+.homeSectionHead .homeSectionExtra{order:2;font-family:var(--font-body);font-size:11.5px;font-weight:600;color:var(--muted);background:var(--hb-soft);padding:1px 8px;border-radius:999px}
+.homeSectionHead::after{order:3}
+.homeGroupHead{font-family:var(--font-heading);font-weight:400;font-size:14px;background:var(--bg,var(--color-neutral-200));color:var(--color-text);padding:12px 0 6px;display:flex;align-items:center;gap:10px}
+.homeGroupHead::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,var(--hb-rule),transparent)}
+
+/* ---------- jump back in: a desk of cards ---------- */
+.homeJumpRow{gap:14px;padding:6px 4px 12px}
+.homeJump{min-width:230px;max-width:290px;padding:12px 14px 14px;border-radius:12px;gap:12px;align-items:center;position:relative;overflow:hidden;
+  background:var(--color-neutral-100);border:1px solid var(--hb-rule);box-shadow:var(--hb-lift);
+  transition:transform var(--hb-med) var(--hb-ease),rotate var(--hb-med) var(--hb-ease),box-shadow var(--hb-med) var(--hb-ease),border-color var(--hb-fast)}
+.homeJump:nth-child(odd){rotate:-.7deg}
+.homeJump:nth-child(even){rotate:.6deg}
+.homeJump:hover{transform:translateY(-3px);rotate:0deg;box-shadow:var(--hb-lift-hi)}
+.homeJumpThumb{width:40px;height:52px;flex-basis:40px;border-radius:3px;box-shadow:0 2px 6px rgba(60,40,20,.25)}
+.homeJumpLabel{font-size:13.5px}
+.homeJumpProgress{height:4px;background:var(--hb-soft)}
+.homeJumpProgress span{border-radius:0 3px 3px 0;background:linear-gradient(90deg,var(--color-accent),var(--color-accent-2-600,var(--color-accent)))}
+.homeJump::after{content:"";position:absolute;top:0;right:12px;width:10px;height:18px;background:var(--color-accent);opacity:0;transform:translateY(-100%);transition:transform var(--hb-med) var(--hb-ease),opacity var(--hb-fast);clip-path:polygon(0 0,100% 0,100% 100%,50% 70%,0 100%)}
+.homeJump:hover::after{opacity:.9;transform:none}
+
+/* ---------- folders: manila tabs ---------- */
+.homeFolders{gap:14px 12px;padding-top:8px}
+.homeFolder{overflow:visible;border-radius:4px 12px 12px 12px;border-width:1px;box-shadow:var(--hb-lift);
+  background:linear-gradient(180deg,color-mix(in srgb,hsl(var(--tint-h) var(--tint-s) var(--tint-l)) 16%,var(--color-neutral-100)),color-mix(in srgb,hsl(var(--tint-h) var(--tint-s) var(--tint-l)) 8%,var(--color-neutral-100)));
+  transition:transform var(--hb-med) var(--hb-ease),box-shadow var(--hb-med) var(--hb-ease),border-color var(--hb-fast)}
+.homeFolderTab{display:none}
+.homeFolder::before{content:"";position:absolute;left:-1px;top:-7px;width:44px;height:8px;border-radius:7px 7px 0 0;
+  background:color-mix(in srgb,hsl(var(--tint-h) var(--tint-s) var(--tint-l)) 22%,var(--color-neutral-100));
+  border:1px solid color-mix(in srgb,hsl(var(--tint-h) var(--tint-s) var(--tint-l)) 30%,var(--color-divider));border-bottom:0;transition:width var(--hb-med) var(--hb-ease)}
+.homeFolder:hover{transform:translateY(-2px);box-shadow:var(--hb-lift-hi)}
+.homeFolder:hover::before{width:64px}
+.homeFolder.dense{border-radius:4px 9px 9px 9px}
+
+/* ---------- list rows: hairlines, no zebra ---------- */
+.homeRow:nth-child(even){background:transparent}
+.homeRow{border-radius:0;padding:7px 12px;border-bottom:1px solid var(--hb-rule);position:relative;transition:background var(--hb-fast)}
+.homeRow::before{content:"";position:absolute;left:0;top:6px;bottom:6px;width:3px;border-radius:3px;background:var(--color-accent);transform:scaleY(0);transition:transform var(--hb-med) var(--hb-ease)}
+.homeRow:hover{background:var(--hb-soft)}
+.homeRow:hover::before,.homeRow.selected::before{transform:scaleY(1)}
+.homeRow:hover .homeRowName{color:var(--color-accent-700)}
+.homeRowThumb{width:32px;border-radius:3px;box-shadow:0 1px 3px rgba(60,40,20,.25)}
+.homeRowName{font-size:13.5px}
+
+/* ---------- cards ---------- */
+.homeCard{border-radius:12px;transition:transform var(--hb-med) var(--hb-ease),background var(--hb-fast),border-color var(--hb-fast),box-shadow var(--hb-med) var(--hb-ease)}
+.homeCard:hover{transform:translateY(-2px);box-shadow:var(--hb-lift-hi);background:var(--color-neutral-100)}
+.homeThumb{border-radius:4px}
+
+/* ---------- places rail ---------- */
+.homePlace{position:relative;transition:background var(--hb-fast),color var(--hb-fast)}
+.homePlace::before{content:"";position:absolute;left:-10px;top:8px;bottom:8px;width:3px;border-radius:0 3px 3px 0;background:var(--color-accent);transform:scaleY(0);transition:transform var(--hb-med) var(--hb-ease)}
+.homePlace.current::before{transform:scaleY(1)}
+.homePlace.current{background:color-mix(in srgb,var(--color-accent) 12%,transparent)}
+.homePlacesHeading{font-family:var(--font-heading);font-weight:400;font-size:12.5px;letter-spacing:0;text-transform:none;color:var(--muted);padding:18px 10px 6px}
+
+/* ---------- preview panel ---------- */
+#homePreview{background:color-mix(in srgb,var(--color-neutral-100) 55%,transparent)}
+.homePreviewTitle{font-size:20px}
+
+/* ---------- motion: gentle stagger when a folder opens ---------- */
+.homeJumpRow>:nth-child(1),.homeFolders>:nth-child(1),.homeList>:nth-child(1),.homeGrid>:nth-child(1){--i:0}
+.homeJumpRow>:nth-child(2),.homeFolders>:nth-child(2),.homeList>:nth-child(2),.homeGrid>:nth-child(2){--i:1}
+.homeJumpRow>:nth-child(3),.homeFolders>:nth-child(3),.homeList>:nth-child(3),.homeGrid>:nth-child(3){--i:2}
+.homeJumpRow>:nth-child(4),.homeFolders>:nth-child(4),.homeList>:nth-child(4),.homeGrid>:nth-child(4){--i:3}
+.homeJumpRow>:nth-child(5),.homeFolders>:nth-child(5),.homeList>:nth-child(5),.homeGrid>:nth-child(5){--i:4}
+.homeJumpRow>:nth-child(6),.homeFolders>:nth-child(6),.homeList>:nth-child(6),.homeGrid>:nth-child(6){--i:5}
+.homeJumpRow>:nth-child(7),.homeFolders>:nth-child(7),.homeList>:nth-child(7),.homeGrid>:nth-child(7){--i:6}
+.homeJumpRow>:nth-child(8),.homeFolders>:nth-child(8),.homeList>:nth-child(8),.homeGrid>:nth-child(8){--i:7}
+.homeJumpRow>:nth-child(9),.homeFolders>:nth-child(9),.homeList>:nth-child(9),.homeGrid>:nth-child(9){--i:8}
+.homeJumpRow>:nth-child(10),.homeFolders>:nth-child(10),.homeList>:nth-child(10),.homeGrid>:nth-child(10){--i:9}
+.homeJumpRow>:nth-child(11),.homeFolders>:nth-child(11),.homeList>:nth-child(11),.homeGrid>:nth-child(11){--i:10}
+.homeJumpRow>:nth-child(12),.homeFolders>:nth-child(12),.homeList>:nth-child(12),.homeGrid>:nth-child(12){--i:11}
+.homeJumpRow>:nth-child(13),.homeFolders>:nth-child(13),.homeList>:nth-child(13),.homeGrid>:nth-child(13){--i:12}
+.homeJumpRow>:nth-child(14),.homeFolders>:nth-child(14),.homeList>:nth-child(14),.homeGrid>:nth-child(14){--i:13}
+@keyframes hbRise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+.homeJump,.homeFolder,.homeCard,.homeRow{animation:hbRise .42s var(--hb-ease) backwards;animation-delay:calc(var(--i,0)*22ms)}
+@media (prefers-reduced-motion:reduce){.homeJump,.homeFolder,.homeCard,.homeRow,.homeDeepChip{animation:none!important}.homeJump,.homeFolder,.homeCard{transition:none!important}}
+
+/* ---------- title + folder facts (replaces the empty side panel) ---------- */
+.homeTitleWrap{display:flex;flex-direction:column;min-width:0;flex:0 1 auto;gap:3px}
+.homeSubtitle{font-size:12px;line-height:1.2;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.homeSubtitle:empty{display:none}
+.homeStudyBtn{padding:8px 12px;border-radius:999px;color:var(--color-text);transition:border-color var(--hb-fast),background var(--hb-fast)}
+.homeStudyBtn:hover{border-color:var(--color-accent);background:color-mix(in srgb,var(--color-accent) 8%,transparent)}
+
+/* ---------- preview panel: only there when a file is picked ---------- */
+#homeBrowser[data-layout="wide"]{grid-template-columns:220px minmax(0,1fr) 0px;transition:grid-template-columns var(--hb-med) var(--hb-ease)}
+#homeBrowser[data-layout="wide"].hasPreview{grid-template-columns:220px minmax(0,1fr) 320px}
+#homeBrowser[data-layout="wide"] #homePreview{display:flex;flex-direction:column;gap:8px;min-width:0;overflow:hidden;opacity:0;pointer-events:none;
+  border-left-color:transparent;transform:translateX(14px);transition:opacity var(--hb-med) var(--hb-ease),transform var(--hb-med) var(--hb-ease),border-color var(--hb-fast)}
+#homeBrowser[data-layout="wide"].hasPreview #homePreview{opacity:1;pointer-events:auto;overflow:auto;transform:none;border-left-color:var(--color-divider)}
+@media (prefers-reduced-motion:reduce){#homeBrowser[data-layout="wide"],#homeBrowser[data-layout="wide"] #homePreview{transition:none}}
+
+/* ---------- files that are neither PDFs nor notes ---------- */
+.homeThumb.homeOtherThumb{position:relative;background:linear-gradient(160deg,var(--color-neutral-200),var(--color-neutral-100))}
+.homeOtherThumb .homeThumbIco{opacity:.5}
+.homeExt{position:absolute;left:0;right:0;bottom:10%;text-align:center;font:700 11px/1 var(--font-body);letter-spacing:.12em;color:var(--muted)}
+.homeRowThumb.homeOtherThumb .homeExt{display:none}
+.homePreviewThumb.homeOtherThumb{aspect-ratio:4 / 3;max-width:240px}
+
+/* ---------- Ask lives inside the search pill; Connections gets a status dot ---------- */
+.homeSearchWrap .homeAskToggle{position:absolute;right:6px;top:50%;transform:translateY(-50%);padding:4px 10px;border-radius:999px;border-color:transparent;background:var(--hb-soft);z-index:1}
+.homeSearchWrap .homeAskToggle:hover{background:color-mix(in srgb,var(--color-text) 10%,transparent)}
+.homeSearchWrap .homeAskToggle[aria-pressed="true"]{background:color-mix(in srgb,var(--color-accent) 16%,transparent);border-color:color-mix(in srgb,var(--color-accent) 40%,transparent)}
+#homeSearch{padding-right:64px}
+#driveLibraryConnectBtn{position:relative}
+#driveLibraryConnectBtn::after{content:"";position:absolute;top:5px;right:5px;width:8px;height:8px;border-radius:50%;background:var(--color-neutral-400);border:2px solid var(--bg,var(--color-neutral-100))}
+#driveLibraryConnectBtn.connected::after{background:var(--color-accent-2-600,#2f9e6f)}
+
+/* ---------- Map mode: squarified treemap ---------- */
+.homeMapHint{font-size:12px;color:var(--muted);margin:-2px 0 10px;padding:0 2px}
+.homeMap{position:relative;width:100%;aspect-ratio:1000/620;min-height:280px;max-height:min(70vh,720px);border-radius:14px;overflow:hidden;
+  background:var(--hb-soft);border:1px solid var(--hb-rule);box-shadow:var(--hb-lift)}
+.homeMapCell{position:absolute;box-sizing:border-box;margin:0;padding:0;border:1px solid color-mix(in srgb,var(--color-text) 10%,transparent);
+  border-radius:8px;overflow:hidden;cursor:pointer;color:var(--color-text);text-align:left;
+  background:color-mix(in srgb,hsl(var(--tint-h,200) 42% 52%) calc(var(--map-b,.7) * 42%),var(--color-neutral-100));
+  transition:filter var(--hb-fast),box-shadow var(--hb-fast),border-color var(--hb-fast)}
+.homeMapCell:hover,.homeMapCell:focus-visible{z-index:2;filter:brightness(1.06);box-shadow:var(--hb-lift-hi);border-color:color-mix(in srgb,var(--color-accent) 45%,transparent);outline:none}
+.homeMapCell.selected{border-color:var(--color-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--color-accent) 35%,transparent)}
+.homeMapFolder{background:color-mix(in srgb,hsl(var(--tint-h,200) 48% 48%) calc(var(--map-b,.7) * 50%),var(--color-neutral-100))}
+.homeMapInner{display:flex;flex-direction:column;justify-content:flex-end;gap:2px;height:100%;padding:8px 10px;min-width:0;pointer-events:none}
+.homeMapIco{width:16px;height:16px;opacity:.75;flex:none}
+.homeMapIco svg{width:100%;height:100%;display:block}
+.homeMapName{font-size:12.5px;font-weight:650;line-height:1.25;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word}
+.homeMapSub{font-size:11px;color:color-mix(in srgb,var(--color-text) 55%,transparent);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.homeMapMetric{border:0!important;background:none;padding:6px 10px!important;border-radius:10px!important;font-weight:600;color:var(--muted)}
+.homeMapMetric:hover{background:var(--hb-soft);color:var(--color-text)}
+body.dark .homeMapCell{border-color:color-mix(in srgb,#fff 12%,transparent)}
+@media (max-width:700px){.homeMap{min-height:220px;max-height:55vh}}

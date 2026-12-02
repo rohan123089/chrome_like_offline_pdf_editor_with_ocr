@@ -13,6 +13,12 @@ function supportsOverlay() {
 
 /** BrowserWindow options for a window whose title bar is the page's top bar. */
 function windowChromeOptions({ dark = false } = {}) {
+  if (process.platform === "darwin") {
+    return {
+      titleBarStyle: "hiddenInset",
+      trafficLightPosition: { x: 12, y: 14 },
+    };
+  }
   if (!supportsOverlay()) return {};
   return { titleBarStyle: "hidden", titleBarOverlay: { ...(dark ? DARK : LIGHT), height: BAR_HEIGHT } };
 }

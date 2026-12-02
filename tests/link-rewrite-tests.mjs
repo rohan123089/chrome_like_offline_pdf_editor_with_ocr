@@ -11,7 +11,7 @@ import { createNodeHarness } from "./node-harness.mjs";
 
 const require = createRequire(import.meta.url);
 const { relinkAfterRename, relinkMoves } = require("../electron/linkRewrite.cjs");
-const { test, finish, assertEq } = createNodeHarness("link-rewrite");
+const { test, finish, assert, assertEq } = createNodeHarness("link-rewrite");
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "kula-relink-"));
 const w = (rel, text) => {
@@ -114,6 +114,45 @@ try {
       noJournal,
     );
     assertEq(r("Study.md"), "[[Lec 5 Kidney.pdf#page=3]] and [[Lec 5]]\n");
+  });
+
+  await test("frontmatter wikilinks rewrite; #page anchors survive; fences are left alone", async () => {
+    w("Fall 2026/CSI/README.md", "# hub\n");
+    w("Fall 2026/CSI/Lec.pdf", "%PDF-keep");
+    w(
+      "Hub.md",
+      `---\nhub: "[[Course Materials/CSI/README|CSI]]"\nlecture: "[[Course Materials/CSI/Lec.pdf|title]]"\n---\nSee [[Course Materials/CSI/Lec.pdf#page=14|p. 14]]\n\`\`\`\n[[Course Materials/CSI/README]]\n\`\`\`\nInline \`Course Materials/CSI/\` stays.\n`,
+    );
+    await relinkMoves(
+      {
+        rootPaths: [root],
+        moves: [
+          { oldPath: path.join(root, "Course Materials", "CSI", "README.md"), newPath: path.join(root, "Fall 2026", "CSI", "README.md") },
+          { oldPath: path.join(root, "Course Materials", "CSI", "Lec.pdf"), newPath: path.join(root, "Fall 2026", "CSI", "Lec.pdf") },
+        ],
+        apply: true,
+      },
+      noJournal,
+    );
+    const body = r("Hub.md");
+    assert(body.includes('hub: "[[Fall 2026/CSI/README|CSI]]"'), body);
+    assert(body.includes("[[Fall 2026/CSI/Lec.pdf#page=14|p. 14]]"), body);
+    assert(body.includes("```\n[[Course Materials/CSI/README]]\n```"), body);
+  });
+
+  await test("CSI vs CSI II: moving CSI does not touch CSI II links", async () => {
+    w("Fall 2026/CSI/Note.md", "x");
+    w("Course Materials/CSI II/Note.md", "x");
+    w("Ref.md", "[[Course Materials/CSI/Note]] and [[Course Materials/CSI II/Note]]\n");
+    await relinkMoves(
+      {
+        rootPaths: [root],
+        moves: [{ oldPath: path.join(root, "Course Materials", "CSI", "Note.md"), newPath: path.join(root, "Fall 2026", "CSI", "Note.md") }],
+        apply: true,
+      },
+      noJournal,
+    );
+    assertEq(r("Ref.md"), "[[Fall 2026/CSI/Note]] and [[Course Materials/CSI II/Note]]\n");
   });
 } finally {
   fs.rmSync(root, { recursive: true, force: true });

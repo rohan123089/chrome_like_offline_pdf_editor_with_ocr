@@ -1,5 +1,13 @@
 import { createNodeHarness } from "./node-harness.mjs";
-import { filterNoteSuggestions, filterTagSuggestions, tagQueryAt, wikilinkQueryAt } from "../js/editor/wikilinkComplete.js";
+import {
+  filterNoteSuggestions,
+  filterTagSuggestions,
+  noteLinkSuggestions,
+  tagQueryAt,
+  wikilinkCreateStem,
+  wikilinkNameQuery,
+  wikilinkQueryAt,
+} from "../js/editor/wikilinkComplete.js";
 
 const { test, finish, assertEq } = createNodeHarness("wikilink-complete");
 
@@ -43,6 +51,20 @@ try {
     assertEq(filterNoteSuggestions("physiolgy", ["Renal Physiology", "Cortex"]).join(","), "Renal Physiology");
     assertEq(filterNoteSuggestions("cardoi", ["Cardiology", "Renal"]).join(","), "Cardiology");
     assertEq(filterNoteSuggestions("ren", ["Adrenal", "Renal"]).join(","), "Renal,Adrenal");
+  });
+
+  await test("noteLinkSuggestions adds New page when the name is missing", () => {
+    assertEq(wikilinkNameQuery("Renal#Summary"), "Renal");
+    assertEq(wikilinkCreateStem("  New Idea #x "), "New Idea");
+    const withCreate = noteLinkSuggestions("Ren", ["Renal", "Adrenal"]);
+    assertEq(withCreate.map((i) => `${i.create ? "new:" : ""}${i.name}`).join(","), "Renal,Adrenal,new:Ren");
+    const onlyCreate = noteLinkSuggestions("Renal block", ["Renal", "Adrenal"]);
+    assertEq(onlyCreate.map((i) => `${i.create ? "new:" : ""}${i.name}`).join(","), "new:Renal block");
+    const exact = noteLinkSuggestions("renal", ["Renal", "Adrenal"]);
+    assertEq(exact.some((i) => i.create), false);
+    assertEq(exact.map((i) => i.name).join(","), "Renal,Adrenal");
+    assertEq(noteLinkSuggestions("", ["Renal"]).some((i) => i.create), false);
+    assertEq(noteLinkSuggestions("NoMatch", []).map((i) => `${i.create}:${i.name}`).join(","), "true:NoMatch");
   });
 
   const caret = (raw) => [raw.replace("|", ""), raw.indexOf("|")];

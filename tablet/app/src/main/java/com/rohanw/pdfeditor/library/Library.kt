@@ -97,47 +97,99 @@ class Library(context: Context) {
         }
     }
 
-    /** PDFs under [tree], subfolders included, newest first. */
-    suspend fun listPdfs(tree: Uri, maxDepth: Int = 6, maxFiles: Int = 3000): List<FolderFile> = withContext(Dispatchers.IO) {
-        val out = ArrayList<FolderFile>()
-        val resolver = app.contentResolver
-        val cols = arrayOf(
-            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_MIME_TYPE,
-            DocumentsContract.Document.COLUMN_SIZE,
-            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
-        )
-        fun walk(docId: String, path: String, depth: Int) {
-            if (depth > maxDepth || out.size >= maxFiles) return
-            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
-            val subdirs = ArrayList<Pair<String, String>>()
-            runCatching {
-                resolver.query(children, cols, null, null, null)?.use { c ->
-                    while (c.moveToNext() && out.size < maxFiles) {
-                        val id = c.getString(0) ?: continue
-                        val name = c.getString(1) ?: continue
-                        val mime = c.getString(2).orEmpty()
-                        if (name.startsWith(".")) continue
-                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                            subdirs += id to (if (path.isEmpty()) name else "$path/$name")
-                        } else if (mime == "application/pdf" || name.endsWith(".pdf", ignoreCase = true)) {
-                            val uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
-                            out += FolderFile(uri.toString(), name, path, if (c.isNull(3)) 0 else c.getLong(3), if (c.isNull(4)) 0 else c.getLong(4))
+    /**
+     * Folder tree under [tree]: each node has immediate subfolders and library docs
+     * (PDFs + `.md` / `.txt`). Nested folders stay as folders so Home can browse them
+     * like the desktop. [FolderNode.pdfCount] is the deep count of those docs.
+     */
+    suspend fun scanTree(tree: Uri, rootName: String, maxDepth: Int = 8, maxFiles: Int = 3000): FolderNode =
+        withContext(Dispatchers.IO) {
+            val resolver = app.contentResolver
+            val cols = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE,
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+            )
+            var fileBudget = maxFiles
+            fun walk(docId: String, name: String, rel: String, depth: Int): FolderNode {
+                val dirs = ArrayList<FolderNode>()
+                val files = ArrayList<FolderFile>()
+                if (depth > maxDepth || fileBudget <= 0) {
+                    return FolderNode(name, rel, dirs, files, pdfCount = 0)
+                }
+                val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
+                val subdirs = ArrayList<Triple<String, String, String>>() // id, name, rel
+                runCatching {
+                    resolver.query(children, cols, null, null, null)?.use { c ->
+                        while (c.moveToNext() && fileBudget > 0) {
+                            val id = c.getString(0) ?: continue
+                            val childName = c.getString(1) ?: continue
+                            val mime = c.getString(2).orEmpty()
+                            if (childName.startsWith(".") || childName == ".stfolder" || childName == ".stversions") continue
+                            val childRel = if (rel.isEmpty()) childName else "$rel/$childName"
+                            if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                                if (shouldSkipDir(childName)) continue
+                                subdirs += Triple(id, childName, childRel)
+                            } else if (isLibraryDoc(mime, childName)) {
+                                val uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+                                files += FolderFile(
+                                    uri.toString(), childName, rel,
+                                    if (c.isNull(3)) 0 else c.getLong(3),
+                                    if (c.isNull(4)) 0 else c.getLong(4),
+                                )
+                                fileBudget -= 1
+                            }
                         }
                     }
                 }
+                subdirs.sortBy { it.second.lowercase() }
+                for ((id, childName, childRel) in subdirs) {
+                    dirs += walk(id, childName, childRel, depth + 1)
+                }
+                files.sortBy { it.name.lowercase() }
+                val deep = files.size + dirs.sumOf { it.pdfCount }
+                return FolderNode(name, rel, dirs, files, pdfCount = deep)
             }
-            for ((id, p) in subdirs) walk(id, p, depth + 1)
+            runCatching {
+                walk(DocumentsContract.getTreeDocumentId(tree), rootName, "", 0)
+            }.getOrElse { FolderNode(rootName, "", emptyList(), emptyList(), 0) }
         }
-        runCatching { walk(DocumentsContract.getTreeDocumentId(tree), "", 0) }
-        out.sortedByDescending { it.modified }
+
+    /** Flat PDF list (all nested files). Used for search indexing. */
+    suspend fun listPdfs(tree: Uri, maxDepth: Int = 8, maxFiles: Int = 3000): List<FolderFile> =
+        listAllDocs(tree, maxDepth, maxFiles).filter { it.name.endsWith(".pdf", ignoreCase = true) }
+
+    /** Flat PDF + Markdown/text notes under a library tree (for open + wikilink resolve). */
+    suspend fun listAllDocs(tree: Uri, maxDepth: Int = 8, maxFiles: Int = 3000): List<FolderFile> {
+        val name = runCatching {
+            val doc = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+            app.contentResolver.query(doc, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull() ?: "Folder"
+        return scanTree(tree, name, maxDepth, maxFiles).allFiles()
     }
 
     companion object {
         private const val KEY = "recents"
         private const val FOLDERS = "folders"
         private const val MAX = 200
+
+        private fun shouldSkipDir(name: String): Boolean =
+            name.equals("node_modules", true) ||
+                name.equals("dist", true) ||
+                name.equals(".git", true) ||
+                name.equals(".stfolder", true) ||
+                name.equals(".stversions", true)
+
+        /** PDFs and Markdown/text notes shown in Home. [FolderNode.pdfCount] counts these. */
+        fun isLibraryDoc(mime: String, name: String): Boolean {
+            if (mime == "application/pdf" || name.endsWith(".pdf", ignoreCase = true)) return true
+            if (name.endsWith(".md", true) || name.endsWith(".markdown", true) || name.endsWith(".txt", true)) return true
+            return mime == "text/markdown" || mime == "text/x-markdown" || mime == "text/plain"
+        }
     }
 }
 
@@ -145,3 +197,46 @@ class Library(context: Context) {
 data class LibraryFolder(val uri: String, val name: String)
 
 data class FolderFile(val uri: String, val name: String, val path: String, val sizeBytes: Long, val modified: Long)
+
+/** One folder in a scanned tree (desktop homeModel scan shape). */
+data class FolderNode(
+    val name: String,
+    val rel: String,
+    val dirs: List<FolderNode>,
+    val files: List<FolderFile>,
+    val pdfCount: Int,
+) {
+    fun child(rel: String): FolderNode? {
+        if (rel.isEmpty()) return this
+        val parts = rel.split('/')
+        var cur: FolderNode = this
+        for (p in parts) {
+            cur = cur.dirs.firstOrNull { it.name == p } ?: return null
+        }
+        return cur
+    }
+
+    fun allFiles(): List<FolderFile> {
+        val out = ArrayList<FolderFile>()
+        fun walk(n: FolderNode) {
+            out += n.files
+            n.dirs.forEach(::walk)
+        }
+        walk(this)
+        return out
+    }
+
+    /** Folders at any depth whose name matches [q] (for search). */
+    fun matchingDirs(q: String): List<FolderNode> {
+        if (q.isBlank()) return emptyList()
+        val out = ArrayList<FolderNode>()
+        fun walk(n: FolderNode) {
+            n.dirs.forEach { d ->
+                if (d.name.contains(q, ignoreCase = true)) out += d
+                walk(d)
+            }
+        }
+        walk(this)
+        return out
+    }
+}

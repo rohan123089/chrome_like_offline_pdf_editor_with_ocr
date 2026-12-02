@@ -1,5 +1,6 @@
 package com.rohanw.pdfeditor.ink
 
+import android.graphics.RectF
 import java.util.concurrent.ConcurrentHashMap
 
 /** Where each visible page currently sits on screen, in window pixels. */
@@ -10,6 +11,8 @@ class PageRegistry {
     }
 
     private val slots = ConcurrentHashMap<Int, Slot>()
+    /** Interactive UI over the pages (tool bar, drawers, menus). Touches here must reach Compose. */
+    private val chrome = ConcurrentHashMap<Any, RectF>()
 
     fun put(slot: Slot) {
         slots[slot.page] = slot
@@ -19,7 +22,20 @@ class PageRegistry {
         slots.remove(page)
     }
 
-    fun clear() = slots.clear()
+    /** Clears page slots only; chrome hit rects stay until each widget calls clearChrome. */
+    fun clear() {
+        slots.clear()
+    }
+
+    fun setChrome(key: Any, left: Float, top: Float, right: Float, bottom: Float) {
+        chrome[key] = RectF(left, top, right, bottom)
+    }
+
+    fun clearChrome(key: Any) {
+        chrome.remove(key)
+    }
+
+    fun inChrome(x: Float, y: Float): Boolean = chrome.values.any { it.contains(x, y) }
 
     fun at(x: Float, y: Float): Slot? = slots.values.firstOrNull { it.contains(x, y) }
 

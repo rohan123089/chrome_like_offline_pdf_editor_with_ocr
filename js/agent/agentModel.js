@@ -17,11 +17,15 @@
  * Events a host may emit during sendTurn:
  *   { type: "thinking", text }                         appended to the collapsible Thinking block
  *   { type: "token", text }                            appended to the reply text
+ *   { type: "tool", id?, name, input? }                tool call card (terminal-visible activity)
+ *   { type: "tool-result", id?, ok?, text? }           tool result under that card
+ *   { type: "activity", text }                         stderr / raw CLI noise (recorded in Activity)
+ *   { type: "session", sessionId }                     CLI session for --resume
  *   { type: "plan", steps: string[], batchId?, diff?, sessionId? }   shows Will do + Confirm / Edit / Cancel
  *   { type: "done" }
  */
 
-export const AGENT_EVENTS = ["thinking", "token", "plan", "done"];
+export const AGENT_EVENTS = ["thinking", "token", "tool", "tool-result", "activity", "session", "plan", "done"];
 
 /** Which existing AI-settings control holds the model for each engine (kept in sync both ways). */
 export const MODEL_SOURCES = {
@@ -35,7 +39,9 @@ export const BASE_COMMANDS = [
   { name: "goal", hint: "Set what this session is for: /goal <text>" },
   { name: "brainstorm", hint: "Turn tools off (talk only), or back on" },
   { name: "rules", hint: "Show which rules apply" },
-  { name: "clear", hint: "Clear this conversation" },
+  { name: "sessions", hint: "List recent recorded Agent sessions" },
+  { name: "new-session", hint: "Start a fresh recorded session (new task_id)" },
+  { name: "clear", hint: "Clear this conversation (keeps the on-disk transcript)" },
 ];
 
 /** Only offered while no real host is connected, so Confirm / Edit / Cancel can be tried. */
@@ -119,7 +125,7 @@ export function createTranscript() {
       return () => listeners.delete(fn);
     },
     add(role, text = "", extra = {}) {
-      const msg = { id: `m${nextId++}`, role, text, thinking: "", plan: null, ...extra };
+      const msg = { id: `m${nextId++}`, role, text, thinking: "", activity: "", tools: [], plan: null, sessionId: "", ...extra };
       messages.push(msg);
       emit();
       return msg;
@@ -130,11 +136,32 @@ export function createTranscript() {
       if (!m || !ev) return;
       if (ev.type === "thinking") m.thinking += String(ev.text || "");
       else if (ev.type === "token") m.text += String(ev.text || "");
+      else if (ev.type === "activity") m.activity += String(ev.text || "");
+      else if (ev.type === "tool") {
+        if (!Array.isArray(m.tools)) m.tools = [];
+        m.tools.push({
+          id: String(ev.id || `t${m.tools.length + 1}`),
+          name: String(ev.name || "tool"),
+          input: String(ev.input || ""),
+          result: "",
+          ok: null,
+        });
+      } else if (ev.type === "tool-result") {
+        if (!Array.isArray(m.tools)) m.tools = [];
+        const idKey = String(ev.id || "");
+        let tool = idKey ? m.tools.find((t) => t.id === idKey) : null;
+        if (!tool) {
+          tool = { id: idKey || `t${m.tools.length + 1}`, name: "tool", input: "", result: "", ok: null };
+          m.tools.push(tool);
+        }
+        tool.result = String(ev.text || "");
+        tool.ok = ev.ok !== false;
+      } else if (ev.type === "session") m.sessionId = String(ev.sessionId || "");
       else if (ev.type === "plan") {
         m.plan = {
           steps: (ev.steps || []).map(String),
           batchId: ev.batchId || "",
-          sessionId: ev.sessionId || "",
+          sessionId: ev.sessionId || m.sessionId || "",
           diff: ev.diff || "",
           state: "pending",
           message: "",

@@ -11,6 +11,7 @@ const fs = require("node:fs");
 const { ipcMain } = require("electron");
 const { isDownloaded } = require("./whisperModels.cjs");
 const { startServer, stopServer, stopAll, infer, servers, vadArgs } = require("./whisperHost.cjs");
+const { pass2Allowed } = require("./asrEngine.cjs");
 const { pcmFileFor } = require("./transcriptFiles.cjs");
 
 const SAMPLE_RATE = 16000;
@@ -85,6 +86,8 @@ async function runJob(event, { requestId, recId, model = "small.en", title = "",
     if (sender && !sender.isDestroyed()) sender.send("transcribe-job-event", { requestId: reqId, done, total });
   };
   try {
+    const allowed = await pass2Allowed(payload);
+    if (!allowed.ok) return allowed;
     if (!isDownloaded(model)) return { ok: false, error: "The second-pass model isn't downloaded." };
     const pcm = await fs.promises.readFile(pcmFileFor(recId));
     if (pcm.length < BYTES_PER_SEC) return { ok: true, segments: [], model, gpu: false };

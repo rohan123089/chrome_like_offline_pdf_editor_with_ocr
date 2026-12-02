@@ -96,14 +96,37 @@ function normalizeWinPath(p) {
 }
 
 /** Pin a desktop folder by path (desktop app only); returns the existing root when it's already pinned. */
-export function addRootPath(folderPath) {
+export function addRootPath(folderPath, { workspaceId, name: nameOverride } = {}) {
   const roots = readRoots();
   const existing = roots.find((r) => r.kind === "electron" && normalizeWinPath(r.path) === normalizeWinPath(folderPath));
-  if (existing) return existing;
-  const name = folderPath.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || folderPath;
-  const root = { id: makeId(), name, kind: "electron", path: folderPath, addedAt: new Date().toISOString() };
+  if (existing) {
+    if (workspaceId && existing.workspaceId !== workspaceId) {
+      return updateRoot(existing.id, { workspaceId, ...(nameOverride ? { name: nameOverride } : {}) }) || existing;
+    }
+    if (workspaceId && !existing.workspaceId) return updateRoot(existing.id, { workspaceId }) || existing;
+    return existing;
+  }
+  const name = nameOverride || folderPath.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || folderPath;
+  const root = {
+    id: makeId(),
+    name,
+    kind: "electron",
+    path: folderPath,
+    addedAt: new Date().toISOString(),
+    ...(workspaceId ? { workspaceId } : {}),
+  };
   writeRoots([...roots, root]);
   return root;
+}
+
+/** Home roots that are share workspaces (W1). */
+export function listWorkspaceRoots() {
+  return listRoots().filter((r) => r.workspaceId);
+}
+
+/** Ordinary pinned folders (not workspaces). */
+export function listFolderRoots() {
+  return listRoots().filter((r) => !r.workspaceId);
 }
 
 /**

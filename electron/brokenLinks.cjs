@@ -12,11 +12,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { isHomeRoot } = require("./homeFileOps.cjs");
 const { journalVaultWrite } = require("./vaultWrite.cjs");
+const { shouldSkipDirName, isIgnored, findVaultRootSync } = require("./kulaIgnore.cjs");
 
 const NOTE_MAX_BYTES = 2 * 1024 * 1024;
 const MAX_NOTES = 30000;
 const MAX_BROKEN = 2000;
-const SKIP_DIRS = new Set([".git", ".obsidian", ".trash", ".journal", ".versions", "node_modules", ".claude"]);
 
 const norm = (p) => path.resolve(p).toLowerCase();
 
@@ -102,7 +102,7 @@ async function walk(roots) {
   const files = [];
   const seen = new Set();
   let truncated = false;
-  const go = async (dir) => {
+  const go = async (dir, vaultRoot) => {
     if (files.length >= MAX_NOTES * 4) {
       truncated = true;
       return;
@@ -111,8 +111,8 @@ async function walk(roots) {
     for (const e of entries) {
       const p = path.join(dir, e.name);
       if (e.isDirectory()) {
-        if (!SKIP_DIRS.has(e.name) && !e.name.startsWith(".")) await go(p);
-      } else if (e.isFile()) {
+        if (!shouldSkipDirName(e.name, vaultRoot) && !isIgnored(p, vaultRoot, { isDir: true })) await go(p, vaultRoot);
+      } else if (e.isFile() && !isIgnored(p, vaultRoot, { isDir: false })) {
         const key = norm(p);
         if (!seen.has(key)) {
           seen.add(key);
@@ -121,7 +121,7 @@ async function walk(roots) {
       }
     }
   };
-  for (const r of roots) await go(r);
+  for (const r of roots) await go(r, findVaultRootSync(r));
   return { files, truncated };
 }
 
@@ -186,9 +186,11 @@ async function findBrokenLinks({ rootPaths = [], exclude = [] } = {}, { requireR
     const hasExt = /\.[a-z0-9]{1,5}$/i.test(base);
     if (link.kind === "md") return exists(path.resolve(noteDir, t)) || vaults.some((v) => exists(path.resolve(v, t)));
     const want = (hasExt ? base : `${base}.md`).toLowerCase();
+    // Bare names resolve vault-wide; path-qualified targets must hit that path (so a move
+    // can show up as broken + movedFrom instead of silently matching another folder's copy).
     if (!t.includes("/")) return byName.has(want) || (!hasExt && byName.has(base.toLowerCase()));
     const rel = hasExt ? t : `${t}.md`;
-    return exists(path.resolve(noteDir, rel)) || vaults.some((v) => exists(path.resolve(v, rel))) || byName.has(want);
+    return exists(path.resolve(noteDir, rel)) || vaults.some((v) => exists(path.resolve(v, rel)));
   };
   const broken = [];
   let notesScanned = 0;
@@ -220,6 +222,25 @@ async function findBrokenLinks({ rootPaths = [], exclude = [] } = {}, { requireR
     memo.set(key, out);
     return out;
   };
+  // Basename → all absolute paths (for moved-from hints when a link target is missing).
+  const allByBase = new Map();
+  for (const f of files) {
+    const base = path.basename(f).toLowerCase();
+    const stem = base.replace(/\.md$/i, "");
+    for (const key of new Set([base, stem])) {
+      if (!allByBase.has(key)) allByBase.set(key, []);
+      allByBase.get(key).push(f);
+    }
+  }
+  const movedFromFor = (target) => {
+    const base = target.slice(target.lastIndexOf("/") + 1).toLowerCase();
+    const stem = base.replace(/\.md$/i, "");
+    const hits = [...new Set([...(allByBase.get(base) || []), ...(allByBase.get(stem) || [])])];
+    // Only hint when the basename exists elsewhere (the path-qualified target failed).
+    if (!target.includes("/") && hits.length) return null;
+    if (!hits.length) return null;
+    return hits.slice(0, 3).map((p) => ({ path: p, name: path.basename(p) }));
+  };
   for (const f of files) {
     if (!/\.md$/i.test(f) || !inScope(f) || hidden(f)) continue;
     if (notesScanned >= MAX_NOTES) break;
@@ -232,7 +253,16 @@ async function findBrokenLinks({ rootPaths = [], exclude = [] } = {}, { requireR
     for (const link of linksIn(text)) {
       if (resolves(link, path.dirname(f))) continue;
       const suggestions = suggestFor(link.target, link.kind);
-      broken.push({ note: f, line: link.line, kind: link.kind, raw: link.raw, target: link.target, suggestions });
+      const movedFrom = movedFromFor(link.target);
+      broken.push({
+        note: f,
+        line: link.line,
+        kind: link.kind,
+        raw: link.raw,
+        target: link.target,
+        suggestions,
+        ...(movedFrom ? { movedFrom } : {}),
+      });
       if (broken.length >= MAX_BROKEN) return { broken, notesScanned, truncated: true };
     }
   }

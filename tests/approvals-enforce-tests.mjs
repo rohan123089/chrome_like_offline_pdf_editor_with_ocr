@@ -256,6 +256,19 @@ try {
     policy = "risky";
   });
 
+  await test("risky: AI quarantine waits; approve moves to _Quarantine", async () => {
+    write("Notes/Q.md", "# Q\n");
+    const res = await files.quarantine(note("Notes/Q.md"), conn, { actor: AI });
+    assert(res.pendingApproval && !res.changed, JSON.stringify(res));
+    assertEq(read("Notes/Q.md"), "# Q\n");
+    const items = inbox.listItems(vault, { state: "pending", kind: "vault_op" });
+    assert(items.some((it) => it.id === res.inboxId), JSON.stringify(items));
+    const r = await api.resolveApproval({ id: res.inboxId, state: "approved" });
+    assert(r.ok, JSON.stringify(r));
+    assertEq(read("Notes/Q.md"), null);
+    assert(fs.existsSync(note("_Quarantine/Notes/Q.md")), "quarantined");
+  });
+
   await test("human writes never wait (Rules/ via the file layer, and vaultWrite)", async () => {
     policy = "edits";
     const res = await files.mdWrite(note("Rules/human.md"), "mine\n", conn, { actor: human });

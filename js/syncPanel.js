@@ -541,7 +541,9 @@ function init() {
   registerHomeConnection({ id: "device-sync", label: "Device sync (tablet)…", icon: "external", order: 20, onClick: open });
 }
 
-if (host?.syncApi) {
+// Device sync (Syncthing) is Windows-only; hide the entry on Mac/Linux.
+const isDarwin = host?.platform === "darwin" || /Mac/i.test(navigator.platform || "");
+if (host?.syncApi && !isDarwin) {
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init, { once: true });
   else init();
 }

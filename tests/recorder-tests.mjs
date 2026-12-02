@@ -28,8 +28,10 @@ import {
 } from "../js/core/transcriptDoc.js";
 import { basicTidy, runTranscriptTidy, splitTranscript, tidyWithEngine } from "../js/core/transcriptTidy.js";
 import { entriesFromSegments, pageAtTime } from "../js/core/secondPass.js";
+import { buildRecoverySession, recoverySummary } from "../js/core/recorderRecovery.js";
 import { addLevels, blockLevel, newLevels, speakerFor } from "../js/core/speakers.js";
 import { applyTermFixes, buildVocabulary, fixTranscriptTerms, parseTermFixes } from "../js/core/termFix.js";
+import { blockSeconds, firstAudioEmbed, stampSeconds } from "../js/notePlayer.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -70,6 +72,17 @@ function feed(chunker, ...parts) {
   }
   return chunks;
 }
+
+await test("note player: stamps, block ids, and audio embed", ({ assertEq }) => {
+  assertEq(stampSeconds("[12:30] Me:"), 750);
+  assertEq(stampSeconds("1:05"), 65);
+  assertEq(stampSeconds("not a stamp"), null);
+  assertEq(blockSeconds("t1230"), 750);
+  assertEq(blockSeconds("^t10230"), 3750);
+  assertEq(blockSeconds("nope"), null);
+  assertEq(firstAudioEmbed(buildTranscriptDoc({ meta: { title: "X" }, entries: [], audioName: "L05.webm" })), "L05.webm");
+  assertEq(firstAudioEmbed("# Note\n\nHello"), null);
+});
 
 await test("chunker cuts in the first pause after the minimum length", ({ assert, assertEq }) => {
   const c = new PcmChunker();
@@ -513,6 +526,37 @@ await test("recording sidecar: saved while recording, listed after a crash, reco
   assert(bad instanceof Error, "ids are checked");
   delete requireCjs.cache[electronPath];
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+await test("buildRecoverySession: live transcript and sidecar timeline", ({ assert, assertEq }) => {
+  const md = buildTranscriptDoc({
+    meta: { title: "L4: recording", startedAt: 1, pdfName: "L4.pdf", tidyStyle: "lecture" },
+    entries: [{ t0: 12, text: "aldosterone rises", page: 2 }],
+  });
+  const rec = {
+    transcriptId: "00000000-0000-4000-8000-000000000001",
+    path: "/vault/L4-transcript.md",
+    name: "L4-transcript.md",
+    text: md,
+    sidecar: {
+      id: "00000000-0000-4000-8000-000000000099",
+      meta: { title: "L4: recording", pdfName: "L4.pdf", tidyStyle: "lecture", startedAt: 1 },
+      timeline: [{ t: 0, page: 1 }, { t: 12, page: 2 }],
+      terms: ["aldosterone"],
+      audioSec: 90,
+      pdfPath: "C:\\course\\L4.pdf",
+    },
+  };
+  const pending = { id: rec.sidecar.id, durationSec: 95, title: "L4" };
+  const s = buildRecoverySession(rec, pending, { pass2: "small.en" });
+  assertEq(s.entries.length, 1);
+  assertEq(s.entries[0].text, "aldosterone rises");
+  assertEq(s.pcmId, rec.sidecar.id);
+  assertEq(s.audioSec, 95);
+  assertEq(s.pages.length, 2);
+  assertEq(s.pass2, "small.en");
+  assertEq(s.linkedToPdf, true);
+  assert(recoverySummary(pending).includes("L4"));
 });
 
 finish();

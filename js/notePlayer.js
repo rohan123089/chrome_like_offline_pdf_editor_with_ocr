@@ -6,6 +6,14 @@ import { formatClock, parseClock } from "./core/transcriptDoc.js";
 
 const RATES = [1, 1.5, 2];
 const STAMP_RE = /^\[?(\d{1,2}(?::\d{2}){1,2})\]?(?:\s+(?:Me|Them):)?$/;
+/** First `![[recording.webm]]` in a note (transcript header embed). */
+export const AUDIO_EMBED_RE = /!\[\[([^\]|#]+\.(?:webm|ogg|m4a|mp3|wav))(?:\|[^\]]*)?\]\]/i;
+
+/** @param {string} markdown full note text */
+export function firstAudioEmbed(markdown) {
+  const m = AUDIO_EMBED_RE.exec(String(markdown || ""));
+  return m ? m[1] : null;
+}
 
 /** Seconds for a bold stamp's text ("[12:30] Me:", "12:30"), or null. */
 export function stampSeconds(text) {
@@ -130,6 +138,21 @@ export function wireStamps(container, player) {
     stamps.push({ sec, para: node.closest("p, li") || node });
   }
   stamps.sort((a, b) => a.sec - b.sec);
+  const onStamp = (event) => {
+    const stamp = event.target.closest?.(".noteStamp");
+    if (!stamp || !container.contains(stamp)) return;
+    event.preventDefault();
+    player.seekTo(Number(stamp.dataset.sec));
+  };
+  const onStampKey = (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const stamp = event.target.closest?.(".noteStamp");
+    if (!stamp || !container.contains(stamp)) return;
+    event.preventDefault();
+    player.seekTo(Number(stamp.dataset.sec));
+  };
+  container.addEventListener("click", onStamp);
+  container.addEventListener("keydown", onStampKey);
   let lit = null;
   player.onTime = (t) => {
     let hit = null;

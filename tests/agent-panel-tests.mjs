@@ -36,7 +36,8 @@ await test("filterSlashCommands: prefix first, only while typing the command wor
   assertEq(filterSlashCommands(cmds, "/").length, cmds.length);
   assertEq(filterSlashCommands(cmds, "/g")[0].name, "goal");
   const s = filterSlashCommands(cmds, "/se").map((c) => c.name);
-  assertEq(s[0], "search-sessions");
+  assert(s.includes("sessions") && s.includes("search-sessions"), "both session commands match /se");
+  assertEq(s[0], "sessions", "shorter prefix match ranks first");
   assertEq(filterSlashCommands(cmds, "/goal text").length, 0, "no palette after a space");
   assertEq(filterSlashCommands(cmds, "goal").length, 0, "must start with /");
   assertEq(filterSlashCommands([{ name: "a" }, { name: "a" }], "/").length, 1, "dedupes");
@@ -107,6 +108,28 @@ await test("transcript: thinking/token/plan events build one message", () => {
   assert(renders >= 6);
   t.clear();
   assertEq(t.messages.length, 0);
+});
+
+await test("transcript: tool + activity + session events are recorded on the message", () => {
+  const t = createTranscript();
+  const m = t.add("agent", "");
+  t.applyEvent(m.id, { type: "tool", id: "1", name: "md_edit", input: '{"path":"A.md"}' });
+  t.applyEvent(m.id, { type: "tool-result", id: "1", ok: true, text: '{"dryRun":true,"batchId":"b9","changed":true}' });
+  t.applyEvent(m.id, { type: "activity", text: "stderr noise\n" });
+  t.applyEvent(m.id, { type: "session", sessionId: "cli-abc" });
+  t.applyEvent(m.id, { type: "plan", steps: ["Change A.md"], batchId: "b9" });
+  assertEq(m.tools.length, 1);
+  assertEq(m.tools[0].name, "md_edit");
+  assertEq(m.tools[0].ok, true);
+  assert(m.tools[0].result.includes("batchId"));
+  assertEq(m.activity, "stderr noise\n");
+  assertEq(m.sessionId, "cli-abc");
+  assertEq(m.plan.batchId, "b9");
+});
+
+await test("BASE_COMMANDS includes sessions and new-session", () => {
+  const names = BASE_COMMANDS.map((c) => c.name);
+  assert(names.includes("sessions") && names.includes("new-session"));
 });
 
 await test("edit text lists the steps; demo plan has a batch id", () => {

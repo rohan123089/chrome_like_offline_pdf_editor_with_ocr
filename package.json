@@ -9,6 +9,7 @@
     "dist": "electron-builder --win",
     "dist:dir": "electron-builder --win --dir",
     "dist:portable": "electron-builder --win portable",
+    "dist:mac": "electron-builder --mac zip --dir --publish never",
     "build:app": "node scripts/ensure-build.cjs",
     "prepare:www": "node scripts/prepare-www.cjs",
     "test": "node tests/run-all.cjs",
@@ -23,7 +24,8 @@
     "sync:codemirror": "node scripts/sync-codemirror.cjs",
     "sync:mermaid": "node scripts/sync-mermaid.cjs",
     "sync:sqlite-wasm": "node scripts/sync-sqlite-wasm.cjs",
-    "sync:markdown": "node -e \"const fs=require('fs');for(const [s,d] of [['node_modules/marked/lib/marked.esm.js','libs/marked.esm.js'],['node_modules/dompurify/dist/purify.es.mjs','libs/purify.es.js']])fs.writeFileSync(d,fs.readFileSync(s,'utf8').replace(/\\n\\/\\/# sourceMappingURL=.*\\s*$/,'\\n'));console.log('synced libs/marked + libs/purify');\""
+    "sync:markdown": "node -e \"const fs=require('fs');for(const [s,d] of [['node_modules/marked/lib/marked.esm.js','libs/marked.esm.js'],['node_modules/dompurify/dist/purify.es.mjs','libs/purify.es.js']])fs.writeFileSync(d,fs.readFileSync(s,'utf8').replace(/\\n\\/\\/# sourceMappingURL=.*\\s*$/,'\\n'));console.log('synced libs/marked + libs/purify');\"",
+    "sync:office": "node scripts/sync-office-libs.cjs"
   },
   "keywords": [],
   "author": "",
@@ -57,21 +59,44 @@
     "asarUnpack": [
       "mcp/**"
     ],
+    "asar": true,
     "extraResources": [
       {
-        "from": "vendor/syncthing",
-        "to": "syncthing"
-      },
-      {
-        "from": "vendor/whisper",
-        "to": "whisper"
+        "from": "relay/cloudflare",
+        "to": "sync-kit-cf-relay",
+        "filter": [
+          "**/*",
+          "!node_modules",
+          "!node_modules/**",
+          "!dist-worker",
+          "!dist-worker/**",
+          "!.wrangler",
+          "!.wrangler/**"
+        ]
       }
     ],
-    "asar": true,
+    "protocols": [
+      {
+        "name": "Kula Sync Kit",
+        "schemes": [
+          "kula"
+        ]
+      }
+    ],
     "win": {
       "icon": "build/icon.ico",
       "target": [
         "nsis"
+      ],
+      "extraResources": [
+        {
+          "from": "vendor/syncthing",
+          "to": "syncthing"
+        },
+        {
+          "from": "vendor/whisper",
+          "to": "whisper"
+        }
       ],
       "fileAssociations": [
         {
@@ -97,6 +122,49 @@
           "description": "Text file",
           "role": "Editor",
           "icon": "build/icon.ico"
+        },
+        {
+          "ext": "kula-share",
+          "name": "Kula share pack",
+          "description": "Offline Sync Kit workspace pack",
+          "role": "Editor",
+          "icon": "build/icon.ico"
+        }
+      ]
+    },
+    "mac": {
+      "category": "public.app-category.productivity",
+      "identity": null,
+      "target": [
+        "zip",
+        "dir"
+      ],
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Kula uses the microphone when you record audio notes."
+      },
+      "fileAssociations": [
+        {
+          "ext": "pdf",
+          "name": "PDF Document",
+          "role": "Editor"
+        },
+        {
+          "ext": [
+            "md",
+            "markdown"
+          ],
+          "name": "Markdown note",
+          "role": "Editor"
+        },
+        {
+          "ext": "txt",
+          "name": "Text file",
+          "role": "Editor"
+        },
+        {
+          "ext": "kula-share",
+          "name": "Kula share pack",
+          "role": "Editor"
         }
       ]
     },
@@ -120,13 +188,16 @@
     "@lezer/highlight": "^1.2.5",
     "@lezer/markdown": "^1.8.0",
     "@pdf-lib/fontkit": "^1.1.1",
+    "docx-preview": "^0.4.1",
     "dompurify": "^3.4.16",
     "electron": "^42.0.0",
     "electron-builder": "^26.8.1",
     "esbuild": "^0.28.2",
     "katex": "^0.18.9",
     "marked": "^18.0.14",
-    "mermaid": "^12.2.0"
+    "mermaid": "^12.2.0",
+    "pptx-vanilla-viewer": "^4.4.0",
+    "xlsx": "^0.18.5"
   },
   "dependencies": {
     "@embedpdf/pdfium": "^2.15.0",
@@ -135,6 +206,10 @@
     "@sqlite.org/sqlite-wasm": "^3.54.1-build1",
     "mammoth": "^1.13.0",
     "ts-ebml": "^3.0.2",
+    "ws": "^8.23.0",
+    "y-codemirror.next": "^0.3.6",
+    "y-protocols": "^1.0.7",
+    "yjs": "^13.6.33",
     "zod": "^4.6.5"
   }
 }

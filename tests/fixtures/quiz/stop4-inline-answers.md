@@ -265,7 +265,7 @@ E) It increases cAMP via adenylate cyclase stimulation
 2026-11-05 — generated to mirror the professor's stated exam-focus categories (drug class/underlined drug, MOA, indications, adverse effects, contraindications, drug interactions), based on [[Antimuscarinic Drugs — Atropine, Scopolamine, and Quaternary vs Tertiary Amines]].
 
 ## Broader topic
-[[Medical School/Course Materials/Pharmacology/Exam 3/Practice Questions|Exam 3 Practice Questions hub]] · [[Course Materials/Pharmacology/Exam 3/Exam 3 Study Journey|Exam 3 Study Journey]]
+[[Medical School/Course Materials/Fall 2026/Pharmacology/Exam 3/Practice Questions|Exam 3 Practice Questions hub]] · [[Course Materials/Pharmacology/Exam 3/Exam 3 Study Journey|Exam 3 Study Journey]]
 
 ## Related concepts
 - [[Antimuscarinic Drugs — Atropine, Scopolamine, and Quaternary vs Tertiary Amines]]

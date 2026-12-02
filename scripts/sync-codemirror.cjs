@@ -49,11 +49,26 @@ const EXPORTS = {
   "@lezer/highlight": ["tags", "Tag", "styleTags"],
 };
 
-const entry = Object.entries(EXPORTS)
+// Yjs + yCollab must ship in THIS bundle so they share one @codemirror/state (two copies break CM).
+const YJS_EXPORTS = `
+export { Doc, Text, Map as YMap, Array as YArray, UndoManager, applyUpdate, encodeStateAsUpdate, encodeStateVector } from "yjs";
+export {
+  Awareness,
+  encodeAwarenessUpdate,
+  applyAwarenessUpdate,
+  removeAwarenessStates,
+} from "y-protocols/awareness";
+export { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
+`;
+
+const entry = `${Object.entries(EXPORTS)
   .map(([pkg, names]) => `export { ${names.join(", ")} } from "${pkg}";`)
-  .join("\n");
+  .join("\n")}\n${YJS_EXPORTS}`;
 const versions = Object.fromEntries(
-  Object.keys(EXPORTS).map((p) => [p, require(path.join(ROOT, "node_modules", ...p.split("/"), "package.json")).version]),
+  [...Object.keys(EXPORTS), "yjs", "y-protocols", "y-codemirror.next"].map((p) => [
+    p,
+    require(path.join(ROOT, "node_modules", ...p.split("/"), "package.json")).version,
+  ]),
 );
 
 fs.rmSync(OUT, { recursive: true, force: true });

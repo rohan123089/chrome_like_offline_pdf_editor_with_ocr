@@ -32,6 +32,13 @@ function h(tag, attrs = {}, ...children) {
   return el;
 }
 
+const AGENT_ENGINE_OPTIONS = [
+  { value: "ollama", label: "Ollama (local)" },
+  { value: "claude", label: "Claude Code" },
+  { value: "cursor", label: "Cursor Agent" },
+  { value: "codex", label: "Codex" },
+];
+
 /**
  * Tools | Agent | Settings tabs plus the Agent conversation, all inside #aiMainView.
  * The Tools and Settings panels are the existing AI controls (ids unchanged); this module only
@@ -41,10 +48,12 @@ function h(tag, attrs = {}, ...children) {
  * @param {(id: string) => HTMLElement|null} deps.$
  * @param {(msg: string) => void} deps.status
  * @param {() => object} [deps.getHost] override host lookup (tests / B3)
+ * @param {() => ({ openPath?: string, page?: number|null, selection?: string, vaultRoot?: string })} [deps.getContext]
  */
 export function createAgentPanel(deps) {
   const { $, status } = deps;
   const getHost = deps.getHost || (() => resolveAgentHost());
+  const getContext = typeof deps.getContext === "function" ? deps.getContext : () => ({});
   const transcript = createTranscript();
   const openState = new Map(); // `${msgId}:${kind}` -> boolean
   let tab = "agent";
@@ -54,6 +63,7 @@ export function createAgentPanel(deps) {
   let controller = null;
   let palette = { items: [], index: 0 };
   let wired = false;
+  let forceNewSession = false;
   const applying = new Set();
 
   // ---------- Tabs (side chat: chat vs settings; Tools lives in the quick bar) ----------
@@ -110,42 +120,42 @@ export function createAgentPanel(deps) {
   // ---------- Engine + model row (mirrors the Settings controls) ----------
 
   function currentEngine() {
-    return $("aiEngineSelect")?.value || "auto";
+    const sel = $("agentEngineSelect")?.value;
+    if (sel && AGENT_ENGINE_OPTIONS.some((o) => o.value === sel)) return sel;
+    const mirrored = $("aiEngineSelect")?.value || "auto";
+    if (mirrored === "claude") return "claude";
+    if (mirrored === "ollama" || mirrored === "auto" || mirrored === "builtin") return "ollama";
+    return "claude";
   }
 
   function refreshEngineRow() {
-    const src = $("aiEngineSelect");
     const sel = $("agentEngineSelect");
     if (!sel) return;
     const engine = currentEngine();
+    const prev = sel.value;
     sel.innerHTML = "";
-    for (const opt of src?.options || []) {
-      if (opt.hidden || opt.disabled) continue;
-      sel.appendChild(h("option", { value: opt.value }, opt.textContent));
+    for (const opt of AGENT_ENGINE_OPTIONS) {
+      sel.appendChild(h("option", { value: opt.value }, opt.label));
     }
-    sel.value = engine;
+    sel.value = AGENT_ENGINE_OPTIONS.some((o) => o.value === (prev || engine)) ? prev || engine : "claude";
 
     const modelSel = $("agentModelSelect");
     if (!modelSel) return;
     modelSel.innerHTML = "";
-    const source = MODEL_SOURCES[engine] ? $(MODEL_SOURCES[engine]) : null;
+    const sourceKey = sel.value === "claude" ? "claude" : sel.value === "ollama" ? "ollama" : "";
+    const source = sourceKey && MODEL_SOURCES[sourceKey] ? $(MODEL_SOURCES[sourceKey]) : null;
     if (source?.tagName === "SELECT") {
       for (const opt of source.options) modelSel.appendChild(h("option", { value: opt.value }, opt.textContent));
       modelSel.value = source.value;
       modelSel.disabled = false;
     } else {
-      const value = source?.value || "";
-      modelSel.appendChild(h("option", { value }, value || (source?.placeholder ? `${source.placeholder} (default)` : "Automatic")));
+      modelSel.appendChild(h("option", { value: "" }, "Automatic"));
       modelSel.disabled = true;
-      modelSel.title = source ? "Change the model in the Settings tab" : "";
+      modelSel.title = "Model is chosen by the engine CLI";
     }
   }
 
   function onEngineChosen() {
-    const src = $("aiEngineSelect");
-    if (!src) return;
-    src.value = $("agentEngineSelect").value;
-    src.dispatchEvent(new Event("change", { bubbles: true })); // aiPanel saves + re-renders
     refreshEngineRow();
   }
 
@@ -246,6 +256,30 @@ export function createAgentPanel(deps) {
     return el;
   }
 
+  function toolCards(msg) {
+    const tools = Array.isArray(msg.tools) ? msg.tools : [];
+    if (!tools.length) return null;
+    return h(
+      "div",
+      { class: "aiAgentTools" },
+      ...tools.map((t, i) => {
+        const key = `${msg.id}:tool:${t.id || i}`;
+        const open = openState.has(key) ? openState.get(key) : false;
+        const label = t.ok === false ? `Tool failed · ${t.name}` : t.ok === true ? `Tool · ${t.name}` : `Calling · ${t.name}`;
+        const el = h(
+          "details",
+          { class: "aiAgentTool" },
+          h("summary", {}, label),
+          t.input ? h("pre", { class: "aiAgentToolInput" }, t.input) : null,
+          t.result ? h("pre", { class: "aiAgentToolResult" }, t.result) : h("span", { class: "mini" }, t.ok == null ? "Running…" : ""),
+        );
+        el.open = open;
+        el.addEventListener("toggle", () => openState.set(key, el.open));
+        return el;
+      }),
+    );
+  }
+
   function planBlock(msg) {
     const plan = msg.plan;
     const n = plan.steps.length;
@@ -299,9 +333,14 @@ export function createAgentPanel(deps) {
     box.replaceChildren(
       ...transcript.messages.map((m) => {
         const el = h("div", { class: `aiAgentMsg ${m.role}`, "data-msg-id": m.id });
-        if (m.thinking) el.append(detailsBlock(m, "thinking", "Thinking", h("pre", {}, m.thinking), false));
+        if (m.thinking) el.append(detailsBlock(m, "thinking", "Session / status", h("pre", {}, m.thinking), false));
+        const toolsEl = toolCards(m);
+        if (toolsEl) el.append(toolsEl);
+        if (m.activity) el.append(detailsBlock(m, "activity", "Terminal output", h("pre", {}, m.activity), false));
         if (m.text) el.append(h("div", {}, m.text));
-        else if (m.role === "agent" && !m.done && !m.plan && !m.thinking) el.append(h("div", { class: "mini" }, "Working…"));
+        else if (m.role === "agent" && !m.done && !m.plan && !m.thinking && !(m.tools && m.tools.length)) {
+          el.append(h("div", { class: "mini" }, "Working…"));
+        }
         if (m.plan) el.append(planBlock(m));
         return el;
       }),
@@ -438,6 +477,33 @@ export function createAgentPanel(deps) {
         transcript.clear();
         openState.clear();
         return true;
+      case "new-session":
+        forceNewSession = true;
+        getHost().clearSession?.();
+        systemMessage("Next message starts a new recorded session (new task_id).");
+        return true;
+      case "sessions": {
+        const host = getHost();
+        if (!host.searchSessions) {
+          systemMessage("Session search isn't available in this build.");
+          return true;
+        }
+        Promise.resolve(host.searchSessions(slash.arg || ""))
+          .then((res) => {
+            const list = res?.sessions || [];
+            if (!list.length) systemMessage("No recorded Agent sessions yet.");
+            else {
+              systemMessage(
+                list
+                  .slice(0, 12)
+                  .map((s) => `• ${s.title || s.session_id} — ${s.path || ""}${s.task_id ? ` (${s.task_id})` : ""}`)
+                  .join("\n"),
+              );
+            }
+          })
+          .catch((err) => systemMessage(err?.message || String(err)));
+        return true;
+      }
       case "demo-plan": {
         if (getHost().available) return false;
         const msg = transcript.add("agent", "Here is a sample plan (no agent is connected, so this is only a preview).");
@@ -503,9 +569,12 @@ export function createAgentPanel(deps) {
         model: $("agentModelSelect")?.value || "",
         goal,
         rules: rules.filter((r) => r.active).map((r) => r.id),
+        context: getContext(),
+        forceNewSession,
         signal: controller.signal,
         emit,
       });
+      forceNewSession = false;
     } catch (err) {
       if (err?.name === "AbortError" || controller?.signal.aborted) transcript.applyEvent(reply.id, { type: "token", text: reply.text ? "\n\n[Stopped]" : "[Stopped]" });
       else transcript.applyEvent(reply.id, { type: "token", text: `${reply.text ? "\n\n" : ""}${err?.message || String(err)}` });
@@ -513,7 +582,7 @@ export function createAgentPanel(deps) {
       transcript.applyEvent(reply.id, { type: "done" });
       controller = null;
       setBusy(false);
-      setAgentStatus(brainstorm ? "Tools off: the agent can only talk and can't read or change files." : "");
+      setAgentStatus(brainstorm ? "Tools off: the agent can only talk and can't read or change files." : "Turns are recorded to the vault session file.");
     }
   }
 
@@ -563,6 +632,12 @@ export function createAgentPanel(deps) {
           closePalette();
           return;
         }
+      }
+      if (e.key === "Escape" && controller) {
+        e.preventDefault();
+        e.stopPropagation();
+        stop();
+        return;
       }
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
         e.preventDefault();

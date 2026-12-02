@@ -1,5 +1,5 @@
 /* Minimal app-shell service worker. Does not cache user PDFs. */
-const CACHE_NAME = "pdf-editor-shell-v80";
+const CACHE_NAME = "pdf-editor-shell-v81";
 const SHELL_URLS = [
   "./",
   "./chrome_like_offline_pdf_editor.html",
@@ -28,6 +28,7 @@ const SHELL_URLS = [
   "./libs/marked.esm.js",
   "./libs/purify.es.js",
   "./libs/mammoth.browser.js",
+  "./libs/xlsx.full.min.js",
   "./libs/katex/katex.mjs",
   "./libs/katex/katex.min.css",
   "./libs/katex/fonts/KaTeX_Main-Regular.woff2",
@@ -101,6 +102,7 @@ const SHELL_URLS = [
   "./js/core/ocrWords.js",
   "./js/core/searchablePdf.js",
   "./js/core/secondPass.js",
+  "./js/core/recorderRecovery.js",
   "./js/core/termFix.js",
   "./js/core/speakers.js",
   "./js/workers/pcmWorklet.js",
@@ -116,6 +118,7 @@ const SHELL_URLS = [
   "./js/core/splitHeadingNote.js",
   "./js/editor/livePreview.js",
   "./js/editor/noteEditor.js",
+  "./js/syncKit/yTextReplace.js",
   "./js/editor/proof.js",
   "./js/editor/spellRank.js",
   "./js/editor/proofEditor.js",
@@ -190,6 +193,8 @@ const SHELL_URLS = [
   "./js/home/newNote.js",
   "./js/home/questionMaker.js",
   "./js/home/bundleActions.js",
+  "./js/home/shareActions.js",
+  "./js/home/workspaceActions.js",
   "./js/home/homeView.js",
   "./js/home/homeModel.js",
 

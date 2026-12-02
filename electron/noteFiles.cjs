@@ -33,11 +33,12 @@ async function isFile(p) {
 }
 
 /**
- * Where a link in `fromPath` points: next to the note, from the vault root, then by file name
- * anywhere in the vault (Obsidian's shortest-path links). `[[Note]]` means `Note.md`.
- * @returns {Promise<{ path: string, kind: "md"|"pdf"|"other" } | null>}
+ * Where a link in `fromPath` points. Resolve order: path → stable id → unique name.
+ * Never guesses when several files share a name — returns `{ ambiguous, candidates }`.
+ * Optional `hintId` / `hintHash` come from stored link metadata after a quiet path correction.
+ * @returns {Promise<{ path: string, kind: "md"|"pdf"|"other", id?: string, pathCorrected?: boolean } | { ambiguous: true, candidates: { path: string, kind: string }[] } | null>}
  */
-async function resolveNoteLink(fromPath, target) {
+async function resolveNoteLink(fromPath, target, { hintId = "", hintHash = "" } = {}) {
   if (!fromPath || !/\.md$/i.test(String(fromPath))) return null;
   let clean = String(target || "").split("#")[0].trim();
   try {
@@ -52,6 +53,8 @@ async function resolveNoteLink(fromPath, target) {
   const names = path.extname(clean) ? [clean] : [`${clean}.md`, clean];
   const noteDir = path.dirname(path.resolve(fromPath));
   const vaultRoot = (await findVaultRoot(fromPath)) || noteDir;
+
+  // 1. Path (relative to note, then vault root).
   for (const name of names) {
     for (const base of [noteDir, vaultRoot]) {
       const abs = path.join(base, ...name.split("/"));
@@ -60,6 +63,30 @@ async function resolveNoteLink(fromPath, target) {
       if (await isFile(abs)) return { path: abs, kind: linkKind(abs) };
     }
   }
+
+  const { resolveById, findAllByBasename } = require("./linkIdentity.cjs");
+
+  // 2. Stable id / content hash (hint first, then bare target that looks like an id).
+  const idTry = [hintId, hintHash, /^[a-f0-9]{12,}$/i.test(clean) ? clean : "", clean.startsWith("h:") ? clean : ""].filter(Boolean);
+  for (const id of idTry) {
+    const byId = await resolveById(vaultRoot, id);
+    if (byId?.path) {
+      return { path: byId.path, kind: linkKind(byId.path), id: byId.id, pathCorrected: true };
+    }
+  }
+
+  // 3. Unique basename — never guess when ambiguous.
+  for (const name of names) {
+    const base = path.basename(name);
+    const all = await findAllByBasename(vaultRoot, base);
+    if (all.length === 1) return { path: all[0], kind: linkKind(all[0]) };
+    if (all.length > 1) {
+      // Prefer the legacy first-hit only when a single findByName path matches the first candidate
+      // and callers that don't handle ambiguous still need a path — but we surface ambiguity.
+      return { ambiguous: true, candidates: all.map((p) => ({ path: p, kind: linkKind(p) })) };
+    }
+  }
+  // Fall back to old depth-first findByName for empty vault-root edge cases.
   for (const name of names) {
     const hit = await findByName(vaultRoot, path.basename(name));
     if (hit) return { path: hit, kind: linkKind(hit) };
@@ -254,4 +281,11 @@ function registerNoteFiles(opts) {
   return { openNoteWindow, windows };
 }
 
-module.exports = { registerNoteFiles, resolveNoteLink, noteStat, writeBesidePdf, safeBesideName, nextBounds };
+module.exports = {
+  registerNoteFiles,
+  resolveNoteLink,
+  noteStat,
+  writeBesidePdf,
+  safeBesideName,
+  nextBounds,
+};

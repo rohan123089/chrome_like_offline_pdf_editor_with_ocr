@@ -71,6 +71,12 @@ export function createQuickLook(opts) {
       /* ignore */
     }
     renderTask = null;
+    try {
+      session?.docxPreviewDestroy?.();
+    } catch {
+      /* ignore */
+    }
+    if (session) session.docxPreviewDestroy = null;
     session?.doc?.destroy?.().catch?.(() => {});
     if (session) session.doc = null;
     for (const url of session?.urls || []) URL.revokeObjectURL(url);
@@ -221,7 +227,7 @@ export function createQuickLook(opts) {
     if (my === token && subpath) scrollToSubpath(content, subpath);
   }
 
-  /** A Word file, read as Markdown and shown like a note, with "Save as note" for a .md copy. */
+  /** A Word file: high-fidelity docx-preview when available, plus Save as note via mammoth. */
   async function showDocx(file) {
     const my = token;
     const root = session.root;
@@ -230,10 +236,6 @@ export function createQuickLook(opts) {
     const { docxToMarkdown } = await import("../core/docxImport.js");
     const { markdown } = await docxToMarkdown(bytes);
     if (my !== token) return;
-    const { html } = await renderObsidianHtml(markdown || "_(This document has no text.)_", { breaks: false });
-    if (my !== token) return;
-    const content = el("div", { class: "homeQLNoteBody obsMd" });
-    content.innerHTML = html;
     const save = opts.saveDocxAsNote
       ? el("button", {
           type: "button",
@@ -243,7 +245,27 @@ export function createQuickLook(opts) {
           onclick: () => void opts.saveDocxAsNote(root, file, markdown),
         })
       : null;
-    const article = el("article", { class: "homeQLNote" }, save ? el("div", { class: "homeQLDocxBar" }, save) : null, content);
+    const bar = save ? el("div", { class: "homeQLDocxBar" }, save) : null;
+    try {
+      const previewHost = el("div", { class: "homeQLDocxPreview" });
+      const article = el("article", { class: "homeQLNote homeQLDocx" }, bar, previewHost);
+      setHeader(file);
+      pageEl.textContent = "Word document";
+      body.replaceChildren(article);
+      body.scrollTop = 0;
+      const { mountDocxPreview } = await import("../viewers/docxPreview.js");
+      if (my !== token) return;
+      const mounted = await mountDocxPreview(previewHost, { name: file.name, bytes });
+      session.docxPreviewDestroy = () => mounted.destroy?.();
+      return;
+    } catch {
+      /* fall through to mammoth HTML */
+    }
+    const { html } = await renderObsidianHtml(markdown || "_(This document has no text.)_", { breaks: false });
+    if (my !== token) return;
+    const content = el("div", { class: "homeQLNoteBody obsMd" });
+    content.innerHTML = html;
+    const article = el("article", { class: "homeQLNote" }, bar, content);
     setHeader(file);
     pageEl.textContent = "Word document";
     body.replaceChildren(article);

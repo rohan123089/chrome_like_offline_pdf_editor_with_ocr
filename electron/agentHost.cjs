@@ -57,15 +57,51 @@ function normalMode(mode) {
 const COLLABORATE_NOTE = [
   "Collaborate with the user. Prefer a short clarifying question over guessing or a weak finish.",
   "If the goal, file, page, or selection is unclear; if you are stuck or looping; if evidence does not match the ask; or if quality is poor — stop and ask how to continue. Do not mark the task done.",
-  "When proposing vault edits, describe what you will do and wait for Confirm in Kula before applying.",
+  "When proposing vault edits, always call the write tool with dryRun: true first. Do NOT call md_apply — Kula shows a Confirm button that applies the batchId. Describe what you will do and wait.",
 ].join(" ");
 
 function modeNote(mode) {
   const modeLine =
     mode === "edit"
-      ? "You may change the user's notes and PDF annotations through the kula tools. Prefer small edits, and say what you changed."
+      ? "You may change the user's notes and PDF annotations through the kula tools. Prefer small edits. For every vault write: dryRun: true only; never md_apply."
       : "Read-only: look things up and answer, but do not change any note, annotation or file.";
   return `${COLLABORATE_NOTE}\n\n${modeLine}`;
+}
+
+/** Pull a Confirm plan out of a dryRun tool-result payload (JSON text). */
+function planFromToolResultText(text) {
+  const raw = String(text || "").trim();
+  if (!raw) return null;
+  let j = null;
+  try {
+    j = JSON.parse(raw);
+  } catch {
+    const m = /\{[\s\S]*\}/.exec(raw);
+    if (!m) return null;
+    try {
+      j = JSON.parse(m[0]);
+    } catch {
+      return null;
+    }
+  }
+  if (!j || typeof j !== "object") return null;
+  const batchId = String(j.batchId || j.batch_id || "").trim();
+  if (!batchId || !(j.dryRun === true || j.dry_run === true)) return null;
+  if (j.changed === false) return null;
+  const steps = [];
+  if (Array.isArray(j.notes) && j.notes.length) {
+    for (const n of j.notes.slice(0, 12)) {
+      const p = n?.path || n?.rel || "";
+      steps.push(p ? `Change ${p}` : "Change note");
+    }
+  } else if (j.path) steps.push(`Change ${j.path}`);
+  else steps.push("Apply pending vault change");
+  return {
+    type: "plan",
+    batchId,
+    steps,
+    diff: String(j.diff || (Array.isArray(j.notes) ? j.notes.map((n) => n.diff).filter(Boolean).join("\n") : "") || "").slice(0, 8000),
+  };
 }
 
 function newId() {
@@ -230,7 +266,7 @@ function parseClaudeAgentLine(line) {
   if (msg.type === "user") {
     const out = [];
     for (const c of Array.isArray(msg.message?.content) ? msg.message.content : []) {
-      if (c?.type === "tool_result") out.push({ toolResult: { id: String(c.tool_use_id || ""), ok: !c.is_error, text: clip(textOfContent(c.content), 600) } });
+      if (c?.type === "tool_result") out.push({ toolResult: { id: String(c.tool_use_id || ""), ok: !c.is_error, text: clip(textOfContent(c.content), 4000) } });
     }
     return out;
   }
@@ -261,7 +297,7 @@ function parseCursorAgentLine(line) {
       const name = stripToolPrefix(key === "mcpToolCall" ? body.args?.toolName || body.args?.name || key : key.replace(/ToolCall$/, ""));
       return [{ tool: { id, name, input: body.args?.args || body.args || {} } }];
     }
-    if (msg.subtype === "completed") return [{ toolResult: { id, ok: !body.result?.error && !body.result?.rejected, text: clip(JSON.stringify(body.result ?? ""), 600) } }];
+    if (msg.subtype === "completed") return [{ toolResult: { id, ok: !body.result?.error && !body.result?.rejected, text: clip(JSON.stringify(body.result ?? ""), 4000) } }];
     return [];
   }
   if (msg.type === "result") {
@@ -285,7 +321,7 @@ function parseCodexLine(line) {
   if (item.type === "mcp_tool_call") {
     const id = String(item.id || "");
     if (msg.type === "item.started") return [{ tool: { id, name: stripToolPrefix(item.tool), input: item.arguments || {} } }];
-    if (msg.type === "item.completed") return [{ toolResult: { id, ok: item.status !== "failed", text: clip(JSON.stringify(item.result ?? item.error ?? ""), 600) } }];
+    if (msg.type === "item.completed") return [{ toolResult: { id, ok: item.status !== "failed", text: clip(JSON.stringify(item.result ?? item.error ?? ""), 4000) } }];
   }
   return [];
 }
@@ -365,7 +401,11 @@ function runProcess({ engine, file, args, cwd, stdin = "", parse, signal, onEven
           }
         }
         if (r.tool) emit({ type: "tool", ...r.tool });
-        if (r.toolResult) emit({ type: "tool-result", ...r.toolResult });
+        if (r.toolResult) {
+          emit({ type: "tool-result", ...r.toolResult });
+          const plan = planFromToolResultText(r.toolResult.text);
+          if (plan) emit(plan);
+        }
         if (r.session && r.session !== sessionId) {
           sessionId = r.session;
           emit({ type: "session", sessionId });
@@ -384,9 +424,12 @@ function runProcess({ engine, file, args, cwd, stdin = "", parse, signal, onEven
         buf = buf.slice(nl + 1);
       }
     });
+    child.stderr.setEncoding("utf8");
     child.stderr.on("data", (c) => {
-      stderr += c;
+      const chunk = String(c || "");
+      stderr += chunk;
       if (stderr.length > 8000) stderr = stderr.slice(-8000);
+      if (chunk.trim()) emit({ type: "stderr", text: chunk.slice(0, 2000) });
     });
     child.on("error", (err) => finish(() => reject(new Error(`Couldn't start ${engine}: ${err.message}`))));
     child.on("close", (code) => {
@@ -729,7 +772,9 @@ function createAgentHost(deps = {}) {
           }
           const body = String(out?.text ?? "");
           const trimmed = body.length > TOOL_RESULT_MAX ? `${body.slice(0, TOOL_RESULT_MAX)}\n[…cut, ${body.length - TOOL_RESULT_MAX} more characters]` : body;
-          emit({ type: "tool-result", id, ok: !out?.isError, text: clip(body, 600) });
+          emit({ type: "tool-result", id, ok: !out?.isError, text: clip(body, 4000) });
+          const plan = planFromToolResultText(body);
+          if (plan) emit(plan);
           messages.push({ role: "tool", tool_name: name, content: trimmed });
         }
       }
@@ -879,6 +924,13 @@ function registerAgentHost(deps = {}) {
         engine,
         signal: controller.signal,
         onEvent: (ev) => {
+          if (ev?.type === "session" && ev.sessionId && typeof deps.onSession === "function") {
+            try {
+              deps.onSession(ev.sessionId);
+            } catch {
+              /* ignore */
+            }
+          }
           if (!sender.isDestroyed()) sender.send("agent-event", { requestId, engine, ...ev });
         },
       });
@@ -911,5 +963,6 @@ module.exports = {
   parseClaudeAgentLine,
   parseCursorAgentLine,
   parseCodexLine,
+  planFromToolResultText,
   runProcess,
 };

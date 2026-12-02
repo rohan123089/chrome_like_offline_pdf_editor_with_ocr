@@ -16,7 +16,7 @@ const requireCjs = createRequire(import.meta.url);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
 const FAKE = path.join(HERE, "fixtures", "fake-agent-cli.cjs");
-const { createAgentHost, parseClaudeAgentLine, parseCursorAgentLine, parseCodexLine, MODE_PERMISSIONS } = requireCjs("../electron/agentHost.cjs");
+const { createAgentHost, parseClaudeAgentLine, parseCursorAgentLine, parseCodexLine, planFromToolResultText, MODE_PERMISSIONS } = requireCjs("../electron/agentHost.cjs");
 const { createMcpHost } = requireCjs("../electron/mcpServer.cjs");
 const { test, finish, assert, assertEq } = createNodeHarness("agent-host");
 
@@ -121,6 +121,15 @@ await test("parsers: claude line shapes", () => {
   assertEq(res.ok, false);
   assertEq(parseClaudeAgentLine("not json").length, 0);
   assert(parseClaudeAgentLine(JSON.stringify({ type: "result", subtype: "success", result: "done", session_id: "s" })).some((r) => r.final === "done"));
+});
+
+await test("planFromToolResultText: dryRun batch becomes a Confirm plan", () => {
+  const plan = planFromToolResultText(JSON.stringify({ dryRun: true, changed: true, batchId: "abc123", path: "Notes/A.md", diff: "+ hi\n" }));
+  assertEq(plan.type, "plan");
+  assertEq(plan.batchId, "abc123");
+  assert(plan.steps[0].includes("A.md"));
+  assertEq(planFromToolResultText(JSON.stringify({ dryRun: true, changed: false, batchId: "x" })), null);
+  assertEq(planFromToolResultText("not json"), null);
 });
 
 await test("parsers: cursor and codex line shapes", () => {

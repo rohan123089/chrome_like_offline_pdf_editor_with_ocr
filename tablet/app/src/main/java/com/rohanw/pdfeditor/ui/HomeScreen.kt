@@ -45,10 +45,13 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
+import com.rohanw.pdfeditor.library.FolderNode
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -101,6 +104,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.rohanw.pdfeditor.editor.DocState
 import com.rohanw.pdfeditor.editor.EditorEvent
 import com.rohanw.pdfeditor.editor.EditorViewModel
+import com.rohanw.pdfeditor.note.MarkdownHtml
 import com.rohanw.pdfeditor.pdf.PdfiumDoc
 import com.rohanw.pdfeditor.ui.theme.Caprasimo
 import com.rohanw.pdfeditor.ui.theme.Desk
@@ -153,6 +157,7 @@ private fun folderTint(name: String): Color =
 fun HomeScreen(
     vm: EditorViewModel,
     onOpen: () -> Unit,
+    onOpenNote: (uri: Uri, name: String, treeUri: String?) -> Unit,
     onAddFolder: () -> Unit,
     onBoards: () -> Unit,
     onNewBoard: () -> Unit,
@@ -160,6 +165,8 @@ fun HomeScreen(
 ) {
     var filter by rememberSaveable { mutableStateOf("") }
     var source by rememberSaveable { mutableStateOf(RECENT) }
+    /** Relative path inside the selected root folder ("" = root). Desktop home `currentLocation`. */
+    var folderRel by rememberSaveable { mutableStateOf("") }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var menuFor by remember { mutableStateOf<String?>(null) }
     var noteFor by remember { mutableStateOf<Entry?>(null) }
@@ -173,12 +180,46 @@ fun HomeScreen(
         vm.events.collect { e -> if (e is EditorEvent.Message) snackbar.showSnackbar(e.text) }
     }
     LaunchedEffect(vm.folders) {
-        vm.folders.forEach { if (vm.folderFiles[it.uri] == null) vm.loadFolder(it.uri) }
+        vm.folders.forEach { if (vm.folderTrees[it.uri] == null) vm.loadFolder(it.uri) }
     }
     LaunchedEffect(filter) { vm.searchLibrary(filter) }
-    if (source != RECENT && vm.folders.none { it.uri == source }) source = RECENT
+    if (source != RECENT && vm.folders.none { it.uri == source }) {
+        source = RECENT
+        folderRel = ""
+    }
 
     val folder = vm.folders.firstOrNull { it.uri == source }
+    val tree = folder?.let { vm.folderTrees[it.uri] }
+    LaunchedEffect(tree, folderRel) {
+        if (tree != null && folderRel.isNotEmpty() && tree.child(folderRel) == null) folderRel = ""
+    }
+    val node: FolderNode? = if (tree == null) null else tree.child(folderRel) ?: tree
+    val q = filter.trim()
+    val searching = q.isNotEmpty()
+    val childDirs: List<FolderNode> = when {
+        folder == null || node == null -> emptyList()
+        searching -> node.matchingDirs(q)
+        else -> node.dirs
+    }
+    val notes = vm.recents.associate { it.uri to it.note }
+    fun toEntry(f: com.rohanw.pdfeditor.library.FolderFile, rootName: String): Entry {
+        val modified = if (f.modified > 0) DateUtils.getRelativeTimeSpanString(f.modified).toString() else null
+        val size = if (f.sizeBytes > 0) Formatter.formatShortFileSize(context, f.sizeBytes) else null
+        return Entry(
+            f.uri, f.name,
+            meta = listOfNotNull(
+                f.path.takeIf { searching && it.isNotEmpty() },
+                modified, size,
+            ).joinToString(" · "),
+            facts = listOfNotNull(
+                "Folder" to listOf(rootName, f.path).filter { it.isNotEmpty() }.joinToString(" / "),
+                modified?.let { "Modified" to it },
+                size?.let { "Size" to it },
+            ),
+            note = notes[f.uri].orEmpty(),
+            recent = notes.containsKey(f.uri),
+        )
+    }
     val all: List<Entry> = if (folder == null) {
         vm.recents.map { f ->
             val opened = DateUtils.getRelativeTimeSpanString(f.openedAt).toString()
@@ -196,29 +237,28 @@ fun HomeScreen(
             )
         }
     } else {
-        val notes = vm.recents.associate { it.uri to it.note }
-        vm.folderFiles[folder.uri].orEmpty().map { f ->
-            val modified = if (f.modified > 0) DateUtils.getRelativeTimeSpanString(f.modified).toString() else null
-            val size = if (f.sizeBytes > 0) Formatter.formatShortFileSize(context, f.sizeBytes) else null
-            Entry(
-                f.uri, f.name,
-                meta = listOfNotNull(f.path.ifEmpty { null }, modified, size).joinToString(" · "),
-                facts = listOfNotNull(
-                    "Folder" to listOf(folder.name, f.path).filter { it.isNotEmpty() }.joinToString(" / "),
-                    modified?.let { "Modified" to it },
-                    size?.let { "Size" to it },
-                ),
-                note = notes[f.uri].orEmpty(),
-                recent = notes.containsKey(f.uri),
-            )
+        val files = when {
+            node == null -> emptyList()
+            searching -> node.allFiles()
+            else -> node.files
         }
+        files.map { toEntry(it, folder.name) }
     }
-    val q = filter.trim()
-    val shown = all.filter { q.isEmpty() || it.name.contains(q, ignoreCase = true) || it.note.contains(q, ignoreCase = true) }
+    val shown = all.filter {
+        q.isEmpty() || it.name.contains(q, ignoreCase = true) || it.note.contains(q, ignoreCase = true) ||
+            (searching && it.facts.any { fact -> fact.second.contains(q, ignoreCase = true) })
+    }
     val hits = if (q.length >= 2) vm.libraryHits else emptyList()
     val loading = folder != null && vm.folderLoading == folder.uri
     val chosen = shown.firstOrNull { it.uri == selected }
-    val open = { f: Entry -> vm.open(Uri.parse(f.uri)) }
+    val open = { f: Entry ->
+        if (MarkdownHtml.isNoteName(f.name)) {
+            onOpenNote(Uri.parse(f.uri), f.name, folder?.uri)
+        } else {
+            vm.open(Uri.parse(f.uri))
+        }
+    }
+    val pickSource = { uri: String -> source = uri; folderRel = ""; selected = null }
     val d = Desk.colors
 
     Scaffold(containerColor = d.bg, contentColor = d.text, snackbarHost = { SnackbarHost(snackbar) }) { padding ->
@@ -234,12 +274,17 @@ fun HomeScreen(
                 continueTitle = ready?.title,
                 source = source,
                 onContinue = { vm.showLibrary = false },
-                onSource = { source = it; selected = null },
+                onSource = pickSource,
                 onBoards = onBoards,
                 onAddFolder = onAddFolder,
                 onRescan = vm::loadFolder,
                 onRemoveFolder = { removeFolder = it },
             )
+            val title = when {
+                folder == null -> "Recent"
+                folderRel.isEmpty() -> folder.name
+                else -> folderRel.substringAfterLast('/')
+            }
             Row(Modifier.fillMaxSize()) {
                 if (railWidth != null) {
                     PlacesRail(vm, places, Modifier.width(railWidth))
@@ -248,7 +293,7 @@ fun HomeScreen(
                 Column(Modifier.weight(1f).fillMaxHeight()) {
                     ConvertingLine(vm)
                     Header(
-                        title = folder?.name ?: "Recent",
+                        title = title,
                         filter = filter,
                         onFilter = { filter = it },
                         onOpen = onOpen,
@@ -257,7 +302,13 @@ fun HomeScreen(
                         onCreate = { createOpen = true },
                     )
                     if (railWidth == null) PlaceChips(vm, places)
-                    PathRow(vm, folder?.name, onRescan = { folder?.let { vm.loadFolder(it.uri) } })
+                    PathRow(
+                        vm,
+                        rootName = folder?.name,
+                        rel = if (folder != null) folderRel else null,
+                        onCrumb = { folderRel = it; selected = null },
+                        onRescan = { folder?.let { vm.loadFolder(it.uri) } },
+                    )
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(148.dp),
                         modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -277,8 +328,23 @@ fun HomeScreen(
                                 HitRow(h.name, h.page, h.snippet) { vm.open(Uri.parse(h.uri), page = h.page, query = q) }
                             }
                         }
+                        if (childDirs.isNotEmpty()) {
+                            section(if (searching) "Matching folders" else "Folders")
+                            items(childDirs, key = { "dir:${it.rel}" }) { dir ->
+                                FolderCard(
+                                    name = if (searching && dir.rel.contains('/')) dir.rel.replace('/', ' › ') else dir.name,
+                                    count = dir.pdfCount,
+                                    tint = folderTint(dir.name),
+                                    onClick = {
+                                        folderRel = dir.rel
+                                        selected = null
+                                        if (searching) filter = ""
+                                    },
+                                )
+                            }
+                        }
                         if (shown.isNotEmpty()) {
-                            section("Files")
+                            section(if (searching) "Matching files" else "Files")
                             items(shown, key = { it.uri }) { f ->
                                 Box {
                                     FileCard(
@@ -305,7 +371,7 @@ fun HomeScreen(
                                 }
                             }
                         }
-                        if (shown.isEmpty() && hits.isEmpty()) {
+                        if (shown.isEmpty() && hits.isEmpty() && childDirs.isEmpty()) {
                             item(span = { GridItemSpan(maxLineSpan) }) {
                                 Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
                                     if (loading) {
@@ -314,8 +380,8 @@ fun HomeScreen(
                                         Text(
                                             when {
                                                 q.isNotEmpty() -> "No matches. Files you haven't opened are searched after \"Index for search\"."
-                                                folder == null -> "PDFs you open will appear here."
-                                                else -> "No PDFs in this folder."
+                                                folder == null -> "PDFs and notes you open will appear here."
+                                                else -> "No folders, PDFs, or notes here."
                                             },
                                             style = MaterialTheme.typography.bodyLarge,
                                             color = d.muted,
@@ -327,6 +393,7 @@ fun HomeScreen(
                     }
                     StatusLine(
                         buildList {
+                            if (childDirs.isNotEmpty()) add(if (childDirs.size == 1) "1 folder" else "${childDirs.size} folders")
                             add(if (shown.size == 1) "1 file" else "${shown.size} files")
                             if (loading) add("scanning…")
                             vm.indexProgress?.let { add("indexing ${it.first} of ${it.second}") }
@@ -364,12 +431,20 @@ fun HomeScreen(
             onDismissRequest = { removeFolder = null },
             title = { Text("Remove this folder from Home?") },
             text = { Text("The folder and its files stay on the tablet; they just stop showing here.") },
-            confirmButton = { TextButton(onClick = { vm.removeFolder(uri); source = RECENT; removeFolder = null }) { Text("Remove") } },
+            confirmButton = { TextButton(onClick = { vm.removeFolder(uri); source = RECENT; folderRel = ""; removeFolder = null }) { Text("Remove") } },
             dismissButton = { TextButton(onClick = { removeFolder = null }) { Text("Cancel") } },
         )
     }
     preview?.let { f ->
-        QuickLook(vm, f.uri, f.name, onOpen = { preview = null; open(f) }, onDismiss = { preview = null })
+        if (MarkdownHtml.isNoteName(f.name)) {
+            // Notes open in the reader directly (no PDF quick look).
+            LaunchedEffect(f.uri) {
+                preview = null
+                open(f)
+            }
+        } else {
+            QuickLook(vm, f.uri, f.name, onOpen = { preview = null; open(f) }, onDismiss = { preview = null })
+        }
     }
 }
 
@@ -405,7 +480,7 @@ private fun PlacesRail(vm: EditorViewModel, p: Places, modifier: Modifier) {
                         f.name,
                         current = p.source == f.uri,
                         tint = folderTint(f.name),
-                        count = vm.folderFiles[f.uri]?.size,
+                        count = vm.folderTrees[f.uri]?.pdfCount ?: vm.folderFiles[f.uri]?.size,
                         onLongClick = { menu = true },
                     ) { p.onSource(f.uri) }
                     FolderMenu(menu, onDismiss = { menu = false }, onRescan = { p.onRescan(f.uri) }, onRemove = { p.onRemoveFolder(f.uri) })
@@ -613,22 +688,58 @@ private fun SearchPill(value: String, onChange: (String) -> Unit, modifier: Modi
     }
 }
 
-/** "Home › [tint] Folder", plus the folder and index actions. */
+/** "Home › Root › Nested", clickable crumbs; plus rescan / index. */
 @Composable
-private fun PathRow(vm: EditorViewModel, folderName: String?, onRescan: () -> Unit) {
+private fun PathRow(
+    vm: EditorViewModel,
+    rootName: String?,
+    rel: String?,
+    onCrumb: (String) -> Unit,
+    onRescan: () -> Unit,
+) {
     val d = Desk.colors
     Row(
         Modifier.fillMaxWidth().padding(start = 24.dp, end = 20.dp, top = 2.dp, bottom = 4.dp).height(36.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text("Home", style = CrumbStyle, color = d.muted)
-        Text("›", color = d.muted, modifier = Modifier.padding(horizontal = 6.dp))
-        if (folderName != null) {
-            Box(Modifier.size(8.dp).background(folderTint(folderName), RoundedCornerShape(2.dp)))
-            Spacer(Modifier.width(6.dp))
-        }
-        Text(folderName ?: "Recent", style = CrumbStyle, color = d.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        if (folderName != null) {
+        if (rootName == null || rel == null) {
+            Text("›", color = d.muted, modifier = Modifier.padding(horizontal = 6.dp))
+            Text("Recent", style = CrumbStyle, color = d.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        } else {
+            val segs = buildList {
+                add(rootName to "")
+                if (rel.isNotEmpty()) {
+                    val parts = rel.split('/')
+                    parts.forEachIndexed { i, name ->
+                        add(name to parts.take(i + 1).joinToString("/"))
+                    }
+                }
+            }
+            Row(
+                Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                segs.forEachIndexed { i, (name, path) ->
+                    Text("›", color = d.muted, modifier = Modifier.padding(horizontal = 6.dp))
+                    if (i == 0) {
+                        Box(Modifier.size(8.dp).background(folderTint(rootName), RoundedCornerShape(2.dp)))
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    val current = i == segs.lastIndex
+                    Text(
+                        name,
+                        style = CrumbStyle,
+                        color = if (current) d.text else d.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(enabled = !current) { onCrumb(path) }
+                            .padding(horizontal = 2.dp, vertical = 2.dp),
+                    )
+                }
+            }
             PillButton("Rescan", icon = Icons.Outlined.Refresh, small = true, onClick = onRescan)
             Spacer(Modifier.width(8.dp))
         }
@@ -726,6 +837,41 @@ private fun HitRow(name: String, page: Int, snippet: String, onClick: () -> Unit
     }
 }
 
+@Composable
+private fun FolderCard(name: String, count: Int, tint: Color, onClick: () -> Unit) {
+    val d = Desk.colors
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(d.panel)
+            .border(1.dp, d.divider, shape)
+            .clickable(onClick = onClick)
+            .padding(12.dp),
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(1.35f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(tint.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Outlined.Folder, null, Modifier.size(36.dp), tint = tint)
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(name, style = CardNameStyle, color = d.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(
+            if (count == 1) "1 PDF" else "$count PDFs",
+            style = MetaStyle,
+            color = d.muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FileCard(vm: EditorViewModel, f: Entry, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
@@ -740,7 +886,7 @@ private fun FileCard(vm: EditorViewModel, f: Entry, selected: Boolean, onClick: 
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(8.dp),
     ) {
-        Thumb(vm, f.uri)
+        Thumb(vm, f.uri, f.name)
         Spacer(Modifier.height(8.dp))
         Text(f.name, style = CardNameStyle, color = d.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (f.meta.isNotEmpty()) Text(f.meta, style = MetaStyle, color = d.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -777,24 +923,29 @@ private fun StatusLine(text: String) {
 }
 
 @Composable
-private fun Thumb(vm: EditorViewModel, uri: String, modifier: Modifier = Modifier) {
+private fun Thumb(vm: EditorViewModel, uri: String, name: String = "", modifier: Modifier = Modifier) {
     val d = Desk.colors
+    val note = MarkdownHtml.isNoteName(name)
     var bmp by remember(uri) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(uri, vm.recents) { bmp = withContext(Dispatchers.IO) { vm.library.thumb(uri) } }
+    LaunchedEffect(uri, vm.recents, note) {
+        if (!note) bmp = withContext(Dispatchers.IO) { vm.library.thumb(uri) }
+    }
     val shape = RoundedCornerShape(8.dp)
     Box(
         modifier
             .fillMaxWidth()
             .aspectRatio(0.75f)
             .shadow(1.dp, shape)
-            .background(Color.White, shape)
+            .background(if (note) d.sage100 else Color.White, shape)
             .border(1.dp, d.divider, shape)
             .clip(shape),
         contentAlignment = Alignment.Center,
     ) {
-        val b = bmp
-        if (b != null) Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        else Text("PDF", style = MaterialTheme.typography.titleMedium, color = d.neutral400)
+        when {
+            note -> Icon(Icons.Outlined.Description, null, Modifier.size(40.dp), tint = d.sage600)
+            bmp != null -> Image(bmp!!.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            else -> Text("PDF", style = MaterialTheme.typography.titleMedium, color = d.neutral400)
+        }
     }
 }
 
@@ -825,7 +976,7 @@ private fun PreviewPane(
             )
         }
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Thumb(vm, f.uri, Modifier.widthIn(max = 200.dp))
+            Thumb(vm, f.uri, f.name, Modifier.widthIn(max = 200.dp))
         }
         Text(f.name, fontFamily = Caprasimo, fontSize = 18.sp, lineHeight = 23.sp, color = d.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

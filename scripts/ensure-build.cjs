@@ -35,7 +35,9 @@ function newestMtime(target) {
 
 function buildInputs() {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
-  const extra = (pkg.build.extraResources || []).map((r) => (typeof r === "string" ? r : r.from));
+  const top = pkg.build.extraResources || [];
+  const win = pkg.build.win?.extraResources || [];
+  const extra = [...top, ...win].map((r) => (typeof r === "string" ? r : r.from));
   return [...new Set([...pkg.build.files.map((glob) => glob.split("/")[0]), ...extra])].map((p) => path.join(ROOT, p));
 }
 

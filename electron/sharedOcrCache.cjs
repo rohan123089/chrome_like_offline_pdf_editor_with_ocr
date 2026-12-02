@@ -44,6 +44,8 @@ function validRaw(data, sha) {
   return Boolean(data && data.v === 1 && data.sha256 === sha && (data.kind === "pdf" || data.kind === "image") && data.pages && typeof data.pages === "object");
 }
 
+const COLOR_HEX = /^#[0-9a-f]{6}$/i;
+
 function readBlocks(list) {
   if (!Array.isArray(list)) return null;
   const blocks = [];
@@ -52,6 +54,7 @@ function readBlocks(list) {
     const item = { type: b.type, text: b.text };
     if (b.bold === true) item.bold = true;
     if (b.underline === true) item.underline = true;
+    if (typeof b.color === "string" && COLOR_HEX.test(b.color.trim())) item.color = b.color.trim().toLowerCase();
     blocks.push(item);
   }
   return blocks.length ? blocks : null;
@@ -96,6 +99,7 @@ function sanitizeBlocks(page) {
     const item = { type: b.type, text };
     if (b.bold === true) item.bold = true;
     if (b.underline === true) item.underline = true;
+    if (typeof b.color === "string" && COLOR_HEX.test(b.color.trim())) item.color = b.color.trim().toLowerCase();
     blocks.push(item);
     used += extra + text.length;
     if (blocks.length >= 200) break;

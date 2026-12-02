@@ -38,6 +38,7 @@ import { getRuntimeConfig, setRuntimeConfig } from "./core/runtimeConfig.js";
 import { courseFromPath, recordingLinkLine, typedNotesTimeline } from "./core/recorderAnchor.js";
 import { buildStudyMap } from "./core/studyMap.js";
 import { PASS2_MODELS, defaultPass2, entriesFromSegments } from "./core/secondPass.js";
+import { buildRecoverySession, recoverySummary } from "./core/recorderRecovery.js";
 import { addLevels, newLevels, speakerFor } from "./core/speakers.js";
 import { applyTermFixes, buildVocabulary, fixTranscriptTerms, parseTermFixes, termFixPrompt } from "./core/termFix.js";
 import { choosePrompt, databaseProvider, findLinks, homeIndexProvider, openPdfProvider, parseChoice, vaultTitlesProvider } from "./core/linkFinder.js";
@@ -145,6 +146,8 @@ export function createRecorderPanel(deps) {
   let lastDone = null;
   let lastPublished = "";
   let lastAnchorPath = "";
+  /** Sidecars still in recording/stopped with a PCM on disk (from recordingsPending). */
+  let pendingRecoveries = [];
 
   // ---------- building ----------
 
@@ -187,6 +190,7 @@ export function createRecorderPanel(deps) {
     ui.liveNote = h("p", { class: "mini recNote" });
     ui.style = h("select", { class: "recSelect", "aria-label": "Notes style", onchange: () => syncCustom() }, TIDY_STYLE_IDS.map((id) => h("option", { value: id }, TIDY_STYLES[id].label)));
     ui.style.value = TIDY_STYLES[cfg.tidyStyle] ? cfg.tidyStyle : "lecture";
+    ui.styleHint = h("p", { class: "mini recNote" });
     ui.custom = h("textarea", { class: "recCustom", rows: "3", placeholder: "e.g. A list of every drug mentioned with its mechanism and side effects" });
     ui.custom.value = cfg.tidyCustomPrompt || "";
     ui.keep = h(
@@ -200,6 +204,9 @@ export function createRecorderPanel(deps) {
     ui.consent = h("input", { type: "checkbox" });
     ui.consentRow = h("label", { class: "recCheck" }, ui.consent, " Let AI tidy the transcript into notes (on this computer unless AI settings say Online)");
     ui.setupMsg = h("p", { class: "mini recMsg", role: "status" });
+    ui.recoverHead = h("p", { class: "mini recTarget" });
+    ui.recoverList = h("div", { class: "recRecoverList" });
+    ui.recoverSection = h("section", { class: "recRecover", hidden: true }, ui.recoverHead, ui.recoverList);
     ui.startBtn = h("button", { type: "button", class: "primary recStart", onclick: () => start() }, svg(ICON_MIC), " Start recording");
     ui.vocabSummary = h("summary", {}, "Vault dictionary");
     ui.vocabFolders = h("ul", { class: "recVocabFolders" });
@@ -227,6 +234,7 @@ export function createRecorderPanel(deps) {
     ui.setup = h(
       "section",
       { class: "recSetup" },
+      ui.recoverSection,
       ui.target,
       h("div", { class: "recRow" }, h("label", { class: "recCheck" }, ui.mic, " Microphone"), ui.micSel),
       h("div", { class: "recRow" }, h("label", { class: "recCheck", title: "What plays through the speakers: a Zoom/Teams call, a recorded lecture" }, ui.system, " Computer audio (calls, videos)")),
@@ -239,6 +247,7 @@ export function createRecorderPanel(deps) {
       h("div", { class: "recRow" }, h("span", { class: "recLabel", title: "After Stop, the whole recording is transcribed again with a bigger model" }, "After Stop, re-transcribe with"), ui.pass2, ui.pass2Btn),
       ui.pass2Note,
       h("div", { class: "recRow" }, h("span", { class: "recLabel" }, "Notes style"), ui.style),
+      ui.styleHint,
       ui.custom,
       h("div", { class: "recRow" }, h("span", { class: "recLabel" }, "Audio file"), ui.keep),
       ui.vocab,
@@ -278,6 +287,7 @@ export function createRecorderPanel(deps) {
 
     ui.retidyTitle = h("p", { class: "mini recTarget" });
     ui.retidyStyle = h("select", { class: "recSelect", "aria-label": "Notes style", onchange: () => syncCustom() }, TIDY_STYLE_IDS.map((id) => h("option", { value: id }, TIDY_STYLES[id].label)));
+    ui.retidyStyleHint = h("p", { class: "mini recNote" });
     ui.retidyCustom = h("textarea", { class: "recCustom", rows: "3", placeholder: "What should the notes look like?" });
     ui.retidyConsentRow = h("label", { class: "recCheck" }, (ui.retidyConsent = h("input", { type: "checkbox" })), " Let AI rewrite the notes from the transcript");
     ui.retidyGo = h("button", { type: "button", class: "primary", onclick: () => runRetidy() }, "Re-tidy");
@@ -287,6 +297,7 @@ export function createRecorderPanel(deps) {
       { class: "recRetidy" },
       ui.retidyTitle,
       h("div", { class: "recRow" }, h("span", { class: "recLabel" }, "Notes style"), ui.retidyStyle),
+      ui.retidyStyleHint,
       ui.retidyCustom,
       ui.retidyConsentRow,
       h("div", { class: "recRow recActions" }, ui.retidyGo, ui.retidyCancel),
@@ -342,10 +353,24 @@ export function createRecorderPanel(deps) {
     if (document.activeElement !== ui.vocabWords) ui.vocabWords.value = (st.myWords || []).join("\n");
   }
 
+  /** One-line explanation so the dropdown isn't a black box after Stop. */
+  const STYLE_HINTS = {
+    routed: "Study bullets under the PDF's own sections (outline / slides).",
+    enhance: "Keeps your typed lines; adds what was said under them with timestamps. Needs a note that already has content.",
+    verbatim: "Readable prose of everything said, in order — not a summary.",
+    lecture: "Study notes by topic with a high-yield list at the end.",
+    meeting: "Summary, Discussion, Decisions, and Action items checklist.",
+    topics: "Same content regrouped under topic headings; small talk dropped.",
+    summary: "Short overview plus key bullets.",
+    custom: "Follows whatever you type in the box below.",
+  };
+
   function syncCustom() {
     if (!card) return;
     ui.custom.hidden = ui.style.value !== "custom";
     ui.retidyCustom.hidden = ui.retidyStyle.value !== "custom";
+    if (ui.styleHint) ui.styleHint.textContent = STYLE_HINTS[ui.style.value] || "";
+    if (ui.retidyStyleHint) ui.retidyStyleHint.textContent = STYLE_HINTS[ui.retidyStyle.value] || "";
   }
 
   // ---------- indicator + transcripts button ----------
@@ -384,6 +409,72 @@ export function createRecorderPanel(deps) {
       tidying: "Tidying…",
     }[phase];
     ui.indTime.textContent = label || formatClock(session?.audioSec || 0);
+  }
+
+  function buildRecoverToolbar() {
+    if (ui.recoverBtn) return;
+    const anchor = $("recStartBtn");
+    const parent = anchor?.parentElement;
+    if (!parent) return;
+    ui.recoverBtn = h(
+      "button",
+      {
+        type: "button",
+        id: "recRecoverBtn",
+        class: "transcriptsBtn",
+        hidden: true,
+        onclick: () => {
+          show();
+          if (pendingRecoveries.length === 1) finishRecovery(pendingRecoveries[0]);
+        },
+      },
+      svg(ICON_MIC),
+      " Finish interrupted recording",
+    );
+    parent.insertBefore(ui.recoverBtn, $("recIndicator") || anchor.nextSibling);
+  }
+
+  function renderRecoverToolbar() {
+    if (!supported || !api.recordingsPending) return;
+    buildRecoverToolbar();
+    if (!ui.recoverBtn) return;
+    const busy = Boolean(session) || ["starting", "recording", "paused", "finishing", "refining", "tidying"].includes(phase);
+    const n = pendingRecoveries.length;
+    ui.recoverBtn.hidden = !n || busy;
+    if (!n) return;
+    const label = n === 1 ? "Finish interrupted recording" : `Finish ${n} interrupted recordings`;
+    ui.recoverBtn.replaceChildren(svg(ICON_MIC), ` ${label}`);
+    ui.recoverBtn.title = label;
+    ui.recoverBtn.setAttribute("aria-label", label);
+  }
+
+  function renderRecoverSection() {
+    if (!ui.recoverSection) return;
+    const show = phase === "idle" && pendingRecoveries.length && !session;
+    ui.recoverSection.hidden = !show;
+    if (!show) return;
+    ui.recoverHead.textContent =
+      pendingRecoveries.length === 1
+        ? "This recording wasn't finished (the app closed or crashed). Re-transcribe the saved audio and write the notes."
+        : "These recordings weren't finished (the app closed or crashed).";
+    ui.recoverList.replaceChildren(
+      ...pendingRecoveries.map((item) =>
+        h(
+          "div",
+          { class: "recRow recActions" },
+          h("span", { class: "mini", title: item.transcriptName || "" }, recoverySummary(item)),
+          h("button", { type: "button", class: "primary", onclick: () => finishRecovery(item) }, "Finish"),
+          h("button", { type: "button", onclick: () => discardRecovery(item) }, "Discard"),
+        ),
+      ),
+    );
+  }
+
+  async function scanPendingRecoveries() {
+    if (!api.recordingsPending) return;
+    pendingRecoveries = (await api.recordingsPending().catch(() => [])) || [];
+    renderRecoverToolbar();
+    renderRecoverSection();
   }
 
   /** Pop-out note windows mirror the recorder (main relays it); unchanged states aren't resent. */
@@ -511,30 +602,40 @@ export function createRecorderPanel(deps) {
     if (el) el.textContent = text || "";
   }
 
-  /** Enhance when starting from a note, routed notes from a PDF, else the last style used. */
+  /**
+   * Pick a notes style from what's open. Enhance only when a note sits next to a PDF
+   * (lecture notes beside slides). A lone note is almost always a meeting / capture —
+   * Enhance would dump the raw transcript into time buckets and look "broken".
+   */
   function styleFor(a) {
-    if (a?.note) return "enhance";
+    if (a?.note && a?.pdf?.path) return "enhance";
     if (a?.pdf?.path) return "routed";
+    if (a?.note) return "meeting";
     const saved = getRuntimeConfig().tidyStyle;
     return TIDY_STYLES[saved] && !isMappedStyle(saved) ? saved : "lecture";
   }
 
   async function prepareSetup() {
     const a = deps.getAnchor();
-    ui.style.value = styleFor(a);
+    const style = styleFor(a);
+    ui.style.value = style;
     syncCustom();
+    const styleLabel = TIDY_STYLES[style]?.label || style;
     if (a.note) {
-      ui.target.textContent = `The recording goes next to “${a.note.title}”, and a link to it is added to that note${a.pdf ? `. “${a.pdf.name}” supplies the slides` : ""}.`;
-    } else if (a.pdf?.path) ui.target.textContent = `The transcript goes next to “${a.pdf.name}” and is linked to it.`;
-    else if (a.folder) ui.target.textContent = `Nothing open: the recording goes into the folder you're browsing (${a.folder.label}).`;
+      ui.target.textContent = a.pdf
+        ? `The recording goes next to “${a.note.title}” (linked there). “${a.pdf.name}” supplies the slides. Notes style: ${styleLabel}.`
+        : `The recording goes next to “${a.note.title}” (linked there). Notes style: ${styleLabel} — change it below if you want Enhance or a summary instead.`;
+    } else if (a.pdf?.path) ui.target.textContent = `The transcript goes next to “${a.pdf.name}” and is linked to it. Notes style: ${styleLabel}.`;
+    else if (a.folder) ui.target.textContent = `Nothing open: the recording goes into the folder you're browsing (${a.folder.label}). Notes style: ${styleLabel}.`;
     else {
       const { folder } = await api.recorderFolderGet().catch(() => ({ folder: "" }));
       ui.target.replaceChildren(
-        folder ? `Nothing open: recordings go to ${folder}. ` : "Nothing open: choose a folder for recordings. ",
+        folder ? `Nothing open: recordings go to ${folder}. Notes style: ${styleLabel}. ` : "Nothing open: choose a folder for recordings. ",
         h("button", { type: "button", class: "linkBtn", onclick: () => pickFolder() }, folder ? "Change folder" : "Choose folder"),
       );
     }
     ui.consentRow.hidden = Boolean(deps.ai.config().aiConsent);
+    renderRecoverSection();
     api.vocabStatus?.().then(renderVocab).catch(() => {});
     await Promise.all([loadModels(), loadMics()]);
   }
@@ -715,7 +816,9 @@ export function createRecorderPanel(deps) {
 
   function render() {
     renderIndicator();
+    renderRecoverToolbar();
     if (!card) return;
+    renderRecoverSection();
     ui.setup.hidden = phase !== "idle";
     ui.retidySection.hidden = phase !== "retidy";
     ui.liveSection.hidden = phase === "idle";
@@ -1434,6 +1537,96 @@ export function createRecorderPanel(deps) {
     finish(s, s.transcript.path, [refined, result.message].filter(Boolean).join(" "));
   }
 
+  async function discardRecovery(item) {
+    if (!item?.id || session || phase !== "idle") return;
+    await api.recordingPcmDiscard(item.id).catch(() => {});
+    await scanPendingRecoveries();
+    setMsg(ui.setupMsg, `Discarded “${recoverySummary(item)}”.`);
+    deps.status("Interrupted recording discarded.");
+  }
+
+  /** Second pass and tidying for PCM left behind when the app closed mid-recording. */
+  async function finishRecovery(item) {
+    if (!item?.id || session || tidyJob || phase !== "idle") return;
+    if (!deps.ai.config().aiConsent && ui.consent?.checked) deps.ai.saveConsent();
+    build();
+    await Promise.all([loadModels(), loadMics()]);
+    const rec = await api.recordingRecover(item.id).catch(() => null);
+    if (!rec?.ok) {
+      setMsg(ui.setupMsg, rec?.error || "That recording couldn't be opened.");
+      await scanPendingRecoveries();
+      return;
+    }
+    const s = buildRecoverySession(rec, item, {
+      pass2: pass2Choice(),
+      style: ui.style.value,
+      customPrompt: ui.custom.value,
+    });
+    if (!s.pcmId) {
+      setMsg(ui.setupMsg, "The saved audio for that recording is missing.");
+      await scanPendingRecoveries();
+      return;
+    }
+    session = s;
+    phase = "finishing";
+    card.hidden = false;
+    ui.finals.replaceChildren();
+    if (s.entries.length) appendFinals(s.entries);
+    setMsg(ui.liveMsg, "Finishing the interrupted recording…");
+    render();
+    await api.recordingState({ id: s.pcmId, state: "stopped" }).catch(() => {});
+    const refined = await refine(s);
+    const wrote = await api.transcriptWrite(s.transcript.id, buildTranscriptDoc({ meta: s.meta, entries: s.entries, audioName: s.audioName }));
+    if (!wrote?.ok) {
+      await api.recordingPcmDiscard(s.pcmId).catch(() => {});
+      await scanPendingRecoveries();
+      finish(s, s.transcript.path, `The transcript couldn't be finished (${wrote?.error || "write failed"}); the live text in the file was kept.`);
+      return;
+    }
+    const doc = deps.getDoc();
+    if (s.doc?.path && doc?.path === s.doc.path) {
+      deps.addLink(s.doc.path, { file: s.transcript.name, title: s.meta.title, created: new Date(s.meta.startedAt || Date.now()).toISOString() });
+      refreshLinked();
+    }
+    await api.recordingPcmDiscard(s.pcmId).catch(() => {});
+    await scanPendingRecoveries();
+    if (!s.entries.length) {
+      finish(s, s.transcript.path, refined || "Saved; nothing was transcribed.");
+      return;
+    }
+    if (fixTerms(s)) await api.transcriptWrite(s.transcript.id, buildTranscriptDoc({ meta: s.meta, entries: s.entries, audioName: s.audioName })).catch(() => null);
+    phase = "tidying";
+    render();
+    const transcript = transcriptForAi(renderEntries(s.entries, { pdfName: s.meta.pdfName }));
+    const preview = h("div", { class: "recNotesPreview" });
+    ui.pending.replaceChildren(preview);
+    const map = isMappedStyle(s.style)
+      ? await studyMapFor({ entries: s.entries, timeline: s.pages, typed: [], endSec: s.audioSec, pdfName: s.meta.pdfName, style: s.style })
+      : null;
+    const result = await tidy({
+      transcript,
+      style: s.style,
+      customPrompt: s.customPrompt,
+      pdfName: s.meta.pdfName,
+      map,
+      nearPath: s.transcript.path,
+      course: s.meta.course,
+      prepare: (engine, signal) => llmFixTerms(s, engine, signal),
+      onText: (full) => {
+        preview.textContent = full;
+        ui.liveBox.scrollTop = ui.liveBox.scrollHeight;
+      },
+      msgEl: ui.liveMsg,
+    });
+    if (result.text) {
+      if (result.related?.length) s.meta.related = result.related;
+      const docText = buildTranscriptDoc({ meta: { ...s.meta, tidyStyle: s.style }, notes: result.text, entries: s.entries, audioName: s.audioName });
+      const res = await api.transcriptWrite(s.transcript.id, docText);
+      if (!res?.ok) result.message = `The notes couldn't be saved (${res?.error || "write failed"}).`;
+    }
+    finish(s, s.transcript.path, [refined, result.message].filter(Boolean).join(" ") || "Interrupted recording finished.");
+  }
+
   /** Respells transcript words as the slides or the vault dictionary spell them (see termFix.js). */
   function fixTerms(s) {
     const pages = s.doc ? slidePages(s) : [];
@@ -1568,6 +1761,9 @@ export function createRecorderPanel(deps) {
    */
   async function linkNotes(text, { style, pdfName, nearPath, course, engine, signal, msgEl }) {
     if (!text) return { text, related: [], links: 0 };
+    // Meeting / summary notes aren't study material — vault dictionary matches ("spread" →
+    // connective-tissue disease, random PDFs for "group") make the Related section look broken.
+    if (style === "meeting" || style === "summary") return { text, related: [], links: 0 };
     try {
       setMsg(msgEl, "Linking the notes to your files…");
       const vocab = (await Promise.resolve(api.vocabTerms?.()).catch(() => null)) || { titles: [], terms: [] };
@@ -1640,8 +1836,9 @@ export function createRecorderPanel(deps) {
       const linked = await linkNotes(res.text, { style, pdfName, nearPath, course, engine: res.engine, signal: tidyJob.signal, msgEl });
       onText?.(linked.text);
       const label = res.engineLabel ? ` with ${res.engineLabel}` : "";
+      const styleLabel = TIDY_STYLES[style]?.label || style;
       const links = linked.links ? ` ${linked.links} cross-reference${linked.links === 1 ? "" : "s"} added.` : "";
-      return { text: linked.text, related: linked.related, message: `Notes written${label}.${res.note ? ` ${res.note}` : ""}${links}` };
+      return { text: linked.text, related: linked.related, message: `Notes written as ${styleLabel}${label}.${res.note ? ` ${res.note}` : ""}${links}` };
     } catch (err) {
       if (isAbortError(err)) return { text: "", message: "Tidying stopped; the transcript is saved. Use Re-tidy on the note to try again." };
       return { text: "", message: `The notes couldn't be written (${err?.message || err}); the transcript is saved.` };
@@ -1759,6 +1956,7 @@ export function createRecorderPanel(deps) {
       startBtn.addEventListener("click", () => (card && !card.hidden ? hide() : show()));
     }
     publish();
+    scanPendingRecoveries();
   }
 
   return {
@@ -1770,7 +1968,7 @@ export function createRecorderPanel(deps) {
     retidy,
     refreshLinked,
     /** A recording is running or being finished. */
-    isBusy: () => Boolean(session) || phase === "tidying",
+    isBusy: () => Boolean(session) || phase === "tidying" || phase === "refining",
     /** Closing the app mid-recording: finish and save without questions or tidying. */
     async stopForClose() {
       const s = session;

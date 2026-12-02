@@ -60,6 +60,9 @@ export function cleanAnnotation(ann) {
     if (author) clean.author = author;
     else delete clean.author;
   }
+  // Stable page identity for Sync Kit live ink (page number can change after reorder).
+  if (typeof clean.pageId === "string" && clean.pageId.trim()) clean.pageId = clean.pageId.trim().slice(0, 80);
+  else delete clean.pageId;
   return clean;
 }
 

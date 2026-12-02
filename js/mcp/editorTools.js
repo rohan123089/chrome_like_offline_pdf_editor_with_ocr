@@ -19,7 +19,14 @@ import { effectiveRotation } from "../core/rotation.js";
 import { shapeDrawingFromDrag, SHAPE_KINDS } from "../core/inkTools.js";
 import { DEFAULT_MARKUP_COLOR, MARKUP_KINDS } from "../core/textMarkup.js";
 import { textWithOcr } from "../core/sharedOcrCache.js";
-import { formatOcrBlocks } from "../core/ocrWords.js";
+import {
+  formatOcrBlocks,
+  plainFromOcrMarkup,
+  colorizeOcrBlocks,
+  blocksFromTextContent,
+  normalizeColorHex,
+} from "../core/ocrWords.js";
+import { renderPageToCanvas } from "../ocr.js";
 
 const SHADOW_MAX = 2;
 const SHADOW_TTL_MS = 120000;
@@ -242,10 +249,12 @@ export function installEditorTools(ctx) {
     if (target.ocrPages) return target.ocrPages;
     const pages = {};
     const blocks = {};
+    const words = {};
     if (api.ocrCacheRead && target.path) {
       const res = await api.ocrCacheRead(target.path).catch(() => null);
       if (res?.hit && res.pages) Object.assign(pages, res.pages);
       if (res?.hit && res.blocks) Object.assign(blocks, res.blocks);
+      if (res?.hit && res.words) Object.assign(words, res.words);
     }
     if (target.active) {
       for (const entry of state.pageTextCache || []) {
@@ -253,10 +262,53 @@ export function installEditorTools(ctx) {
         if (t && !String(pages[entry.page] || "").trim()) pages[entry.page] = t;
         if (Array.isArray(entry.ocrBlocks) && entry.ocrBlocks.length) blocks[entry.page] = entry.ocrBlocks;
       }
+      if (state.ocrWords && typeof state.ocrWords === "object") {
+        for (const [key, list] of Object.entries(state.ocrWords)) {
+          const n = Number(key);
+          if (Number.isInteger(n) && Array.isArray(list) && list.length && !words[n]) words[n] = list;
+        }
+      }
     }
     target.ocrPages = pages;
     target.ocrBlocks = blocks;
+    target.ocrWords = words;
     return pages;
+  }
+
+  async function layerBlocks(target, n) {
+    const page = await target.doc.getPage(n);
+    const content = await page.getTextContent();
+    return blocksFromTextContent(content.items || [], content.styles || null);
+  }
+
+  /** Sample coloured ink onto OCR blocks once per page when the caller wants structure. */
+  async function withBlockColors(target, n, blocks) {
+    if (!Array.isArray(blocks) || !blocks.length) return blocks || [];
+    if (blocks.every((b) => normalizeColorHex(b?.color))) return blocks;
+    const words = target.ocrWords?.[n];
+    if (!Array.isArray(words) || !words.length) return blocks;
+    try {
+      const pdfPage = await target.doc.getPage(n);
+      const rotate = ((Number(pdfPage.rotate) || 0) % 360 + 360) % 360;
+      const canvas = await renderPageToCanvas(target.doc, n, 1.5);
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      return colorizeOcrBlocks(blocks, words, imageData, rotate);
+    } catch {
+      return blocks;
+    }
+  }
+
+  function slimBlock(b) {
+    if (!b) return null;
+    const text = String(b.text || "").trim();
+    if (!text) return null;
+    const out = { type: b.type === "heading" ? "heading" : "para", text };
+    if (b.bold === true) out.bold = true;
+    if (b.underline === true) out.underline = true;
+    const color = normalizeColorHex(b.color);
+    if (color) out.color = color;
+    return out;
   }
 
   async function enqueueOcr(target) {
@@ -269,17 +321,34 @@ export function installEditorTools(ctx) {
 
   /**
    * Page text for MCP. `ocr` is `auto` (cache when the text layer is thin), `force`, or `off`.
+   * `format` is `markdown` (default), `plain`, or `blocks` (structured bold/underline/color).
    * A thin page with no cache entry is sent to the hub once.
    */
-  async function pageText(target, n, ocr = "auto") {
+  async function pageText(target, n, ocr = "auto", format = "markdown") {
+    const want = format === "plain" || format === "blocks" ? format : "markdown";
     const layer = await layerText(target, n);
-    if (ocr === "off") return { text: layer, source: "text" };
+    if (ocr === "off") {
+      if (want === "blocks") {
+        const blocks = (await layerBlocks(target, n)).map(slimBlock).filter(Boolean);
+        return { text: formatOcrBlocks(blocks) || layer, blocks, source: "text" };
+      }
+      return { text: layer, source: "text" };
+    }
     const pages = await loadOcrPages(target);
     const got = textWithOcr(layer, pages[n], ocr);
+    let blocks = null;
     if (got.source === "ocr") {
-      const formatted = formatOcrBlocks(target.ocrBlocks?.[n]);
+      blocks = Array.isArray(target.ocrBlocks?.[n]) ? target.ocrBlocks[n].map(slimBlock).filter(Boolean) : [];
+      // Sample ink colours when structure is requested (keeps default markdown reads cheap).
+      if (want === "blocks") blocks = (await withBlockColors(target, n, blocks)).map(slimBlock).filter(Boolean);
+      const formatted = formatOcrBlocks(blocks);
       if (formatted) got.text = formatted;
+    } else if (want === "blocks") {
+      blocks = (await layerBlocks(target, n)).map(slimBlock).filter(Boolean);
+      got.text = formatOcrBlocks(blocks) || got.text;
     }
+    if (want === "plain") got.text = plainFromOcrMarkup(got.text);
+    if (want === "blocks") got.blocks = blocks || [];
     if (got.source === "missing") await enqueueOcr(target);
     return got;
   }
@@ -336,11 +405,12 @@ export function installEditorTools(ctx) {
     return { path: activePath(), name: state.pdfName, pageCount: state.pdfDoc.numPages };
   });
 
-  handleMcp("pdf.text", async ({ path = "", pages = "", maxChars = TEXT_MAX_CHARS, ocr = "auto" }) => {
+  handleMcp("pdf.text", async ({ path = "", pages = "", maxChars = TEXT_MAX_CHARS, ocr = "auto", format = "markdown" }) => {
     const target = await readable(path);
     const n = target.doc.numPages;
     const list = pages ? parsePageList(pages, n) : Array.from({ length: n }, (_, i) => i + 1);
     if (!list.length) throw new McpUserError(`No such pages. This PDF has ${n} page${n === 1 ? "" : "s"}.`);
+    const want = format === "plain" || format === "blocks" ? format : "markdown";
     const cap = Math.max(1000, Math.min(200000, Number(maxChars) || TEXT_MAX_CHARS));
     const out = [];
     let used = 0;
@@ -348,10 +418,14 @@ export function installEditorTools(ctx) {
     let fromCache = 0;
     let missing = 0;
     for (const p of list) {
-      const got = await pageText(target, p, ocr);
+      const got = await pageText(target, p, ocr, want);
       if (got.source === "ocr") fromCache += 1;
       if (got.source === "missing") missing += 1;
-      if (used + got.text.length > cap && out.length) {
+      const payloadText = got.text || "";
+      const blockChars = want === "blocks" && Array.isArray(got.blocks)
+        ? got.blocks.reduce((sum, b) => sum + String(b.text || "").length, 0)
+        : 0;
+      if (used + Math.max(payloadText.length, blockChars) > cap && out.length) {
         nextPage = p;
         break;
       }
@@ -359,13 +433,22 @@ export function installEditorTools(ctx) {
       const empty = got.source === "missing"
         ? "(no text on this page — it looks scanned; OCR was sent to the background hub if Kula can see the file)"
         : "(no text on this page — it may be a scan; OCR it in the editor or look at it with pdf_render_page)";
-      out.push({ page: p, width: round(g.width), height: round(g.height), text: got.text || empty, ocr: got.source === "ocr" });
-      used += got.text.length;
+      const row = {
+        page: p,
+        width: round(g.width),
+        height: round(g.height),
+        text: payloadText || empty,
+        ocr: got.source === "ocr",
+      };
+      if (want === "blocks") row.blocks = Array.isArray(got.blocks) ? got.blocks : [];
+      out.push(row);
+      used += Math.max(payloadText.length, blockChars);
     }
     return {
       path: target.path,
       name: target.name,
       pageCount: n,
+      format: want,
       pages: out,
       nextPage,
       ocr: { mode: ocr === "off" || ocr === "force" ? ocr : "auto", fromCache, missing, queued: Boolean(target.ocrQueued) },

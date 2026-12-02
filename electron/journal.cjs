@@ -1,8 +1,8 @@
 /**
  * Agent change journal (Electron-free so tests can run it directly).
  * - `.journal/<device>/<YYYY-MM-DD>.jsonl` in the vault: one JSON line per apply (LOCKED path).
- * - `.versions/<vault-relative path>/<UTC>-<batch_id>.md`: the note as it was before an apply,
- *   with frontmatter (path, batch_id, actor, ts). Undo for notes restores from these.
+ * - `.versions/…` (legacy): older MCP writes stored a before-image file here. New writes use
+ *   blobs only; undo still falls back to `.versions` when an entry has no base_hash blob.
  * - Pending map for dryRun: a planned change waits here (nothing on disk) until it's applied.
  * - `.journal/blobs/<sha256>` (J2): content-addressed before/after images of every note write,
  *   so a batch can be undone after a restart (journalUndo.cjs). Flat folder, LOCKED.

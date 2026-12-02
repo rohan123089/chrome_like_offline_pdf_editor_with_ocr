@@ -4,10 +4,10 @@
  * - Only paths inside the allowed folders (Home's pinned folders, the folders added in AI Access,
  *   and the Obsidian vaults around them), narrowed further by the connection's own folder limits,
  *   minus the folders skipped in Settings → AI Access (for every AI, or for one connection).
- * - Writes are .md / .markdown notes and .png attachments only. Before a note is changed, the
- *   old text is saved to the vault's `.versions/` (journal.cjs) and the change is logged in
- *   `.journal/` (so Undo can put it back); notes outside a vault fall back to the app's backup
- *   folder. Nothing is ever deleted, and undoing a newly created note moves it into the backups.
+ * - Writes are .md / .markdown notes and .png attachments only. Before a vault note is changed,
+ *   the old/new text is stored in `.journal/blobs/` and the change is logged in `.journal/`
+ *   (so Undo / Docs-style Restore can put it back). Notes outside a vault fall back to the app's
+ *   backup folder. Nothing is ever deleted; undoing a newly created note moves it aside.
  * - Write tools take dryRun (a diff and a pending batch id, nothing on disk) and applyPending.
  * - A note open in the app with unsaved edits is changed through the app (liveNote hooks), so the
  *   editor and the AI never overwrite each other.
@@ -19,7 +19,7 @@ const path = require("node:path");
 const { markSelfWrite } = require("./fileSave.cjs");
 const { findVaultRoot } = require("./studyFiles.cjs");
 const { resolveNoteLink } = require("./noteFiles.cjs");
-const { createJournal, newBatchId, unifiedDiff, sha1, putBlob } = require("./journal.cjs");
+const { createJournal, newBatchId, unifiedDiff, sha1, putBlob, getBlobBuffer, noteFailure } = require("./journal.cjs");
 const journalUndo = require("./journalUndo.cjs");
 const approvalTiers = require("./approvalTiers.cjs");
 const approvalInbox = require("./approvalInbox.cjs");
@@ -48,7 +48,7 @@ const READ_MANY_MAX = 20;
 /** Cap for md_batch / md_write_many (bulk study rewrites need more than a chatty 20). */
 const BATCH_MAX = 80;
 const CACHE_MAX_CHARS = 100 * 1024 * 1024;
-const SKIP_DIRS = new Set(["node_modules", "$recycle.bin", "system volume information", "dist", "win-unpacked", ".git", ".obsidian", ".trash"]);
+const { shouldSkipDirName, isIgnored, findVaultRootSync } = require("./kulaIgnore.cjs");
 const NOTE_EXT = /\.(md|markdown)$/i;
 const FIND_EXT = { notes: NOTE_EXT, pdfs: /\.pdf$/i, all: /\.(md|markdown|pdf|txt|canvas)$/i };
 
@@ -110,6 +110,78 @@ function valueAtPath(doc, query) {
     else cur = cur[key];
   }
   return { found: true, value: cur };
+}
+
+/**
+ * Deep-clone `doc`, set `query` to `value` (dot path or JSON Pointer).
+ * Creates missing object/array keys along the path; refuses to replace a scalar intermediate.
+ */
+function setValueAtPath(doc, query, value) {
+  const parts = queryParts(query);
+  if (!parts.length) return { found: true, doc: value };
+  const root = Array.isArray(doc) ? doc.slice() : { ...(doc && typeof doc === "object" ? doc : {}) };
+  let cur = root;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const key = parts[i];
+    const nextKey = parts[i + 1];
+    const asIndex = Number.isInteger(Number(nextKey)) && String(Number(nextKey)) === String(nextKey);
+    if (Array.isArray(cur)) {
+      const idx = Number(key);
+      if (!Number.isInteger(idx) || idx < 0) return { found: false, doc };
+      if (cur[idx] == null) cur[idx] = asIndex ? [] : {};
+      else if (typeof cur[idx] !== "object") return { found: false, doc };
+      else cur[idx] = Array.isArray(cur[idx]) ? cur[idx].slice() : { ...cur[idx] };
+      cur = cur[idx];
+    } else {
+      if (cur[key] == null) cur[key] = asIndex ? [] : {};
+      else if (typeof cur[key] !== "object") return { found: false, doc };
+      else cur[key] = Array.isArray(cur[key]) ? cur[key].slice() : { ...cur[key] };
+      cur = cur[key];
+    }
+  }
+  const last = parts[parts.length - 1];
+  if (Array.isArray(cur)) {
+    const idx = Number(last);
+    if (!Number.isInteger(idx) || idx < 0) return { found: false, doc };
+    cur[idx] = value;
+  } else cur[last] = value;
+  return { found: true, doc: root };
+}
+
+function yamlScalar(v) {
+  if (v === true || v === false) return String(v);
+  if (v == null) return "null";
+  if (typeof v === "number" && Number.isFinite(v)) return String(v);
+  const s = String(v);
+  if (/^[\w./+-]+$/.test(s) && !/^(true|false|null)$/i.test(s)) return s;
+  return JSON.stringify(s);
+}
+
+/** Rebuild a simple YAML frontmatter block from a plain object (scalars + string arrays). */
+function serializeFrontmatter(obj) {
+  const keys = Object.keys(obj || {});
+  if (!keys.length) return "";
+  const lines = ["---"];
+  for (const key of keys) {
+    const v = obj[key];
+    if (Array.isArray(v)) lines.push(`${key}: [${v.map(yamlScalar).join(", ")}]`);
+    else lines.push(`${key}: ${yamlScalar(v)}`);
+  }
+  lines.push("---", "");
+  return lines.join("\n");
+}
+
+/** Merge/overwrite frontmatter keys; `null`/`undefined` removes a key. Preserves body. */
+function setFrontmatterProps(text, props = {}) {
+  const fm = parseFrontmatter(text);
+  const body = bodyAfterFrontmatter(text);
+  const next = { ...fm };
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === undefined || v === null) delete next[k];
+    else next[k] = v;
+  }
+  const head = serializeFrontmatter(next);
+  return head ? head + body.replace(/^\uFEFF/, "") : body.replace(/^\uFEFF/, "");
 }
 
 /** Where `doc` gets `block`: at the end, the start (after frontmatter), or the end of a heading's section. */
@@ -496,7 +568,7 @@ function titleOf(text, file) {
 function createMcpFiles(deps) {
   const now = deps.now || (() => Date.now());
   const journal = deps.journal || createJournal({ device: deps.device, now });
-  /** backup id → { target, version: .versions file|null, backup: string|null, batchId } for Undo. */
+  /** backup id → { target, version: legacy .versions file|null, backup: string|null, batchId } for in-session Undo. */
   const backups = new Map();
   /** batch id → backup ids of its notes (Undo on a batch id undoes them all). */
   const batches = new Map();
@@ -650,7 +722,7 @@ function createMcpFiles(deps) {
     markSelfWrite(abs);
   }
 
-  /** Vault the note lives in (where .versions and .journal go), or "" for a loose note. */
+  /** Vault the note lives in (where .journal goes), or "" for a loose note. */
   async function vaultOf(abs) {
     return (await findVaultRoot(abs).catch(() => null)) || "";
   }
@@ -692,45 +764,48 @@ function createMcpFiles(deps) {
   const planChanged = (plan) => plan.created || plan.next !== plan.base;
 
   /**
-   * Write one plan: save the old text to .versions, change the note, journal it.
-   * Returns { path, created, changed, backupId, batchId, version, mtimeMs, text }.
+   * Write one plan: snapshot before/after into .journal/blobs (vault) or mcp-backups (non-vault),
+   * change the note, journal it. Returns { path, created, changed, backupId, batchId, mtimeMs, text }.
    */
   async function commitPlan(plan, { batchId, actor, tool }) {
     const { abs, disk, live, next } = plan;
     const id = crypto.randomBytes(6).toString("hex");
     const vault = await vaultOf(abs);
     const before = disk ? (live ?? disk.raw) : null;
-    const version = disk && vault ? await journal.writeVersion(vault, abs, before, { batchId, actor }) : null;
-    // No vault (or the snapshot failed): fall back to the app's backup folder.
-    const backup = disk && !version ? await backupCopy(abs) : null;
-    backups.set(id, { target: abs, version: version?.file || null, backup, batchId, actor });
+    // Vault history = blobs + journal. Non-vault: copy into the app backup folder for Undo.
+    // Keep the before-bytes in memory so toast/session Undo works without a .versions file.
+    const backup = disk && !vault ? await backupCopy(abs) : null;
+    const beforeBuf = before == null ? null : Buffer.from(typeof before === "string" ? before : before);
     // What lands on disk (CRLF kept); a live note is saved by the app, so `next` is our best guess.
     const written = live == null && disk?.crlf ? next.replace(/\n/g, "\r\n") : next;
-    // J2: content-addressed before/after images so the batch can be undone after a restart.
     const baseHash = vault && before != null ? await putBlob(vault, before) : "";
     const newHash = vault ? await putBlob(vault, written) : "";
+    backups.set(id, { target: abs, version: null, backup, beforeBuf, baseHash, batchId, actor });
     if (live != null) {
       await deps.liveNote.set(abs, next);
     } else {
       await atomicWrite(abs, written);
     }
     const st = await fs.promises.stat(abs).catch(() => null);
+    const agentTask = typeof deps.getAgentTask === "function" ? deps.getAgentTask() || {} : {};
     await journal.append(vault, {
       batch_id: batchId,
       actor,
+      task_id: String(agentTask.task_id || ""),
+      rules_version: String(agentTask.rules_version || ""),
       kind: "note",
       tool: tool || plan.ops.join("+"),
       op: plan.ops.join("+"),
       path: relIn(vault, abs),
       created: !disk,
-      version: version?.rel || "",
+      version: "",
       before_sha1: before == null ? "" : sha1(before),
       after_sha1: sha1(next),
       base_hash: baseHash,
       new_hash: newHash,
       approval: { state: "auto" },
     });
-    return { path: abs, created: !disk, changed: true, backupId: id, batchId, version: version?.file || "", mtimeMs: st?.mtimeMs || 0, text: next };
+    return { path: abs, created: !disk, changed: true, backupId: id, batchId, version: "", mtimeMs: st?.mtimeMs || 0, text: next };
   }
 
   const unchangedResult = (plan) => ({ path: plan.abs, created: false, changed: false, backupId: "", mtimeMs: plan.disk?.mtimeMs || 0, text: plan.next });
@@ -872,9 +947,13 @@ function createMcpFiles(deps) {
     const vault = await vaultOf(entry.target);
     const log = (fields) => journal.append(vault, { batch_id: entry.batchId || "", undo_of: entry.batchId || "", actor: entry.actor || "", kind: "note", tool: "undo", op: "undo", path: relIn(vault, entry.target), ...fields });
     let data = null;
-    if (entry.version) data = await journal.readVersion(entry.version).then((v) => Buffer.from(v.body, "utf8")).catch(() => null);
+    if (entry.beforeBuf) data = Buffer.isBuffer(entry.beforeBuf) ? entry.beforeBuf : Buffer.from(String(entry.beforeBuf));
+    if (!data && entry.version) data = await journal.readVersion(entry.version).then((v) => Buffer.from(v.body, "utf8")).catch(() => null);
     if (!data && entry.backup) data = await fs.promises.readFile(entry.backup);
-    if (!data && (entry.version || entry.backup)) throw new McpFileError("The saved copy from before that change is missing, so it can't be undone.", "not_found");
+    if (!data && entry.baseHash && vault) data = await getBlobBuffer(vault, entry.baseHash).catch(() => null);
+    if (!data && (entry.version || entry.backup || entry.baseHash || entry.beforeBuf)) {
+      throw new McpFileError("The saved copy from before that change is missing, so it can't be undone.", "not_found");
+    }
     if (data) {
       const live = deps.liveNote ? await deps.liveNote.get(entry.target).catch(() => null) : null;
       if (live != null) await deps.liveNote.set(entry.target, data.toString("utf8").replace(/\r\n?/g, "\n"));
@@ -882,7 +961,8 @@ function createMcpFiles(deps) {
       await log({ restored: true, version: entry.version ? relIn(vault, entry.version) : "" });
       return { path: entry.target, restored: true };
     }
-    if (!entry.version && !entry.backup && (await exists(entry.target))) {
+    // Created note (no before-image): set aside, never delete.
+    if (await exists(entry.target)) {
       const aside = await backupCopy(entry.target);
       markSelfWrite(entry.target);
       await fs.promises.unlink(entry.target);
@@ -971,6 +1051,7 @@ function createMcpFiles(deps) {
     const seen = new Set();
     for (const root of roots) {
       if (skippedBy(root, excluded)) continue;
+      const vaultRoot = findVaultRootSync(root);
       const queue = [{ dir: root, depth: 0 }];
       for (let qi = 0; qi < queue.length; qi += 1) {
         const { dir, depth } = queue[qi];
@@ -981,8 +1062,15 @@ function createMcpFiles(deps) {
           if (ent.name.startsWith(".") || ent.isSymbolicLink()) continue;
           const abs = path.join(dir, ent.name);
           if (ent.isDirectory()) {
-            if (depth < WALK_MAX_DEPTH && !SKIP_DIRS.has(ent.name.toLowerCase()) && !skippedBy(abs, excluded)) queue.push({ dir: abs, depth: depth + 1 });
-          } else if (ent.isFile() && ext.test(ent.name)) {
+            if (
+              depth < WALK_MAX_DEPTH &&
+              !shouldSkipDirName(ent.name, vaultRoot) &&
+              !isIgnored(abs, vaultRoot, { isDir: true }) &&
+              !skippedBy(abs, excluded)
+            ) {
+              queue.push({ dir: abs, depth: depth + 1 });
+            }
+          } else if (ent.isFile() && ext.test(ent.name) && !isIgnored(abs, vaultRoot, { isDir: false })) {
             if (++count > WALK_MAX_FILES) return { truncated: true };
             if ((await visit(abs, root)) === false) return { truncated: false, stopped: true };
           }
@@ -1024,10 +1112,10 @@ function createMcpFiles(deps) {
     for (const r of outer) {
       const entries = await fs.promises.readdir(r.path, { withFileTypes: true }).catch(() => []);
       const folders = entries
-        .filter((e) => e.isDirectory() && !e.name.startsWith(".") && !SKIP_DIRS.has(e.name.toLowerCase()))
+        .filter((e) => e.isDirectory() && !shouldSkipDirName(e.name, r.path))
         .map((e) => path.join(r.path, e.name))
         .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }))
-        .map((p) => ({ path: p, name: path.basename(p), skipped: Boolean(skippedBy(p, excluded)) }));
+        .map((p) => ({ path: p, name: path.basename(p), skipped: Boolean(skippedBy(p, excluded)) || isIgnored(p, r.path, { isDir: true }) }));
       out.push({
         path: r.path,
         kind: r.kind,
@@ -1442,20 +1530,42 @@ function createMcpFiles(deps) {
     return { notes: hits.slice(0, Math.max(1, Math.min(100, limit))), truncated: walk.truncated };
   }
 
-  /** Exact or regex matches, line by line, with optional context lines. */
-  async function mdGrep(pattern, conn, { regex = false, caseSensitive = false, folder = "", limit = 100, context = 0 } = {}) {
+  /**
+   * Line / file / count search. Pattern is a JavaScript RegExp by default; pass `literal: true`
+   * (or `regex: false`) for an exact string. `pathScope` is an alias of `folder`.
+   */
+  async function mdGrep(
+    pattern,
+    conn,
+    {
+      regex,
+      literal,
+      caseSensitive = false,
+      folder = "",
+      pathScope = "",
+      limit = 100,
+      offset = 0,
+      context = 0,
+      mode = "lines",
+    } = {},
+  ) {
     const src = String(pattern || "");
     if (!src) throw new McpFileError("Say what to look for.");
+    const useLiteral = literal === true || regex === false;
     let re;
     try {
-      re = new RegExp(regex ? src : src.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), caseSensitive ? "" : "i");
+      re = new RegExp(useLiteral ? src.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : src, caseSensitive ? "" : "i");
     } catch (error) {
       throw new McpFileError(`That isn't a valid regular expression: ${error.message}`, "invalid");
     }
+    const outMode = ["files", "count", "lines"].includes(mode) ? mode : "lines";
     const max = Math.max(1, Math.min(GREP_MAX_HITS, Number(limit) || 100));
+    const skip = Math.max(0, Number(offset) || 0);
     const ctxN = Math.max(0, Math.min(3, Number(context) || 0));
-    const roots = await searchRoots(folder, conn);
-    const hits = [];
+    const roots = await searchRoots(pathScope || folder, conn);
+    const lineHits = [];
+    const fileHits = new Map();
+    let total = 0;
     let notesSearched = 0;
     const walk = await walkNotes(
       roots,
@@ -1466,20 +1576,66 @@ function createMcpFiles(deps) {
         const text = await cachedText(abs, st);
         if (!re.test(text)) return true;
         const lines = text.split("\n");
-        for (let i = 0; i < lines.length && hits.length < max; i += 1) {
+        let fileCount = 0;
+        for (let i = 0; i < lines.length; i += 1) {
           if (!re.test(lines[i])) continue;
-          const hit = { path: abs, line: i + 1, text: lines[i].slice(0, 300) };
-          if (ctxN) {
-            hit.before = lines.slice(Math.max(0, i - ctxN), i).map((l) => l.slice(0, 300));
-            hit.after = lines.slice(i + 1, i + 1 + ctxN).map((l) => l.slice(0, 300));
+          total += 1;
+          fileCount += 1;
+          if (outMode === "lines") {
+            const idx = total - 1;
+            if (idx < skip) continue;
+            if (lineHits.length >= max) continue;
+            const hit = { path: abs, line: i + 1, text: lines[i].slice(0, 300) };
+            if (ctxN) {
+              hit.before = lines.slice(Math.max(0, i - ctxN), i).map((l) => l.slice(0, 300));
+              hit.after = lines.slice(i + 1, i + 1 + ctxN).map((l) => l.slice(0, 300));
+            }
+            lineHits.push(hit);
           }
-          hits.push(hit);
         }
-        return hits.length < max;
+        if (outMode === "files" && fileCount) {
+          if (!fileHits.has(abs) && fileHits.size + (skip > fileHits.size ? 0 : 0) >= 0) {
+            fileHits.set(abs, (fileHits.get(abs) || 0) + fileCount);
+          } else {
+            fileHits.set(abs, (fileHits.get(abs) || 0) + fileCount);
+          }
+        }
+        // Keep walking for accurate totals in count/files modes; stop early only for lines once filled past skip+max.
+        if (outMode === "lines" && lineHits.length >= max && total >= skip + max) return false;
+        return true;
       },
       { excluded: excludedFor(conn) },
     );
-    return { hits, notesSearched, truncated: walk.truncated || hits.length >= max };
+
+    let warning;
+    if (total === 0 && !useLiteral && /[|\\*(){}[\]?]/.test(src)) {
+      warning = "No matches. Pattern was treated as a regular expression; pass literal: true for an exact string.";
+    }
+
+    if (outMode === "count") {
+      return { mode: "count", count: total, notesSearched, truncated: Boolean(walk.truncated), ...(warning ? { warning } : {}) };
+    }
+    if (outMode === "files") {
+      const all = [...fileHits.entries()].map(([p, matches]) => ({ path: p, matches }));
+      const sliced = all.slice(skip, skip + max);
+      return {
+        mode: "files",
+        files: sliced,
+        total: all.length,
+        matchCount: total,
+        notesSearched,
+        truncated: Boolean(walk.truncated) || all.length > skip + max,
+        ...(warning ? { warning } : {}),
+      };
+    }
+    return {
+      mode: "lines",
+      hits: lineHits,
+      total,
+      notesSearched,
+      truncated: Boolean(walk.truncated) || total > skip + lineHits.length,
+      ...(warning ? { warning } : {}),
+    };
   }
 
   /** Files by name, ranked like Home's quick open (Ctrl+P). */
@@ -1518,8 +1674,15 @@ function createMcpFiles(deps) {
     const noteAbs = fromNote ? await allowed(fromNote, conn, { exts: NOTE_EXT }) : "";
     const vault = await findVaultRoot(noteAbs || pdfAbs);
     if (noteAbs) {
+      // Lazy note id when creating a link from a note (identity for later moves).
+      try {
+        const { ensureNoteId } = require("./linkIdentity.cjs");
+        await ensureNoteId(noteAbs);
+      } catch {
+        /* non-fatal */
+      }
       const hit = await resolveNoteLink(noteAbs, name).catch(() => null);
-      if (!hit || keyOf(hit.path) !== keyOf(pdfAbs)) {
+      if (!hit?.path || hit.ambiguous || keyOf(hit.path) !== keyOf(pdfAbs)) {
         target = vault && isInside(pdfAbs, vault) ? toPosix(path.relative(vault, pdfAbs)) : toPosix(path.relative(path.dirname(noteAbs), pdfAbs));
       }
     }
@@ -1858,6 +2021,377 @@ function createMcpFiles(deps) {
     await fs.promises.unlink(abs).catch(() => {});
   }
 
+  /**
+   * Journaled write for non-Markdown text/config files (same caps as file_read).
+   * Reuses the note write path (blobs + journal + dryRun + approvals).
+   */
+  async function fileWrite(p, text, conn, { expectMtime = null, dryRun = false, actor = "", tool = "file_write", create = false } = {}) {
+    const abs = await allowed(p, conn, { exts: FILE_TEXT_EXT, mustExist: false });
+    const already = await exists(abs);
+    if (create && already) throw new McpFileError(`"${path.basename(abs)}" already exists. Pass create:false to overwrite, or pick another path.`, "exists");
+    if (!already && expectMtime != null) throw new McpFileError(`There's no file at "${abs}".`, "not_found");
+    return updateNote(abs, () => String(text ?? ""), { create: !already, expectMtime: already ? expectMtime : null, dryRun, actor, tool, conn });
+  }
+
+  /** Set one JSON path (dot or pointer) and write the file back, journaled. */
+  async function jsonSet(p, query, value, conn, { expectMtime = null, dryRun = false, actor = "", tool = "json_set" } = {}) {
+    const abs = await allowed(p, conn, { exts: JSON_EXT, mustExist: true });
+    return updateNote(
+      abs,
+      (cur) => {
+        let doc;
+        try {
+          doc = JSON.parse(String(cur || "").replace(/^\uFEFF/, "") || "null");
+        } catch (error) {
+          throw new McpFileError(`Invalid JSON in "${path.basename(abs)}": ${error.message}`, "invalid");
+        }
+        const hit = setValueAtPath(doc, query, value);
+        if (!hit.found) throw new McpFileError(`Can't set path "${query || "/"}" in "${path.basename(abs)}".`, "invalid");
+        return `${JSON.stringify(hit.doc, null, 2)}\n`;
+      },
+      { expectMtime, dryRun, actor, tool, conn },
+    );
+  }
+
+  /** Set or clear frontmatter keys (use `tags` for the tag list). Journaled like md_edit. */
+  async function mdSetProperty(p, props, conn, { expectMtime = null, dryRun = false, actor = "", tool = "md_set_property", addTags = null, removeTags = null } = {}) {
+    const abs = await allowed(p, conn, { exts: NOTE_EXT, mustExist: true });
+    const patch = props && typeof props === "object" ? { ...props } : {};
+    return updateNote(
+      abs,
+      (cur) => {
+        const next = { ...patch };
+        if (addTags || removeTags) {
+          const fm = parseFrontmatter(cur);
+          const current = Array.isArray(fm.tags) ? fm.tags.map((t) => String(t).replace(/^#/, "")) : typeof fm.tags === "string" ? fm.tags.split(/[\s,]+/).filter(Boolean).map((t) => t.replace(/^#/, "")) : [];
+          const set = new Set(current.map((t) => t.toLowerCase()));
+          const byLower = new Map(current.map((t) => [t.toLowerCase(), t]));
+          for (const t of Array.isArray(addTags) ? addTags : []) {
+            const clean = String(t || "").replace(/^#/, "").trim();
+            if (!clean) continue;
+            const key = clean.toLowerCase();
+            if (!set.has(key)) {
+              set.add(key);
+              byLower.set(key, clean);
+            }
+          }
+          for (const t of Array.isArray(removeTags) ? removeTags : []) {
+            const key = String(t || "").replace(/^#/, "").trim().toLowerCase();
+            if (!key) continue;
+            set.delete(key);
+            byLower.delete(key);
+          }
+          next.tags = [...set].map((k) => byLower.get(k) || k);
+        }
+        return setFrontmatterProps(cur, next);
+      },
+      { expectMtime, dryRun, actor, tool, conn },
+    );
+  }
+
+  const { moveEntries, renameEntry } = require("./homeFileOps.cjs");
+  const { relinkMoves } = require("./linkRewrite.cjs");
+
+  async function vaultOpRoots() {
+    return (await globalRoots()).map((r) => r.path);
+  }
+
+  /**
+   * Tier-3 vault ops (rename / move / quarantine): dryRun preview, or hold for approval under
+   * the risky/edits policy, or apply now (human / auto).
+   */
+  async function finishVaultOp({
+    op,
+    abs,
+    toAbs = "",
+    vault,
+    rel,
+    toRel = "",
+    actor = "",
+    tool = "",
+    dryRun = false,
+    relink = true,
+    applyFn,
+  }) {
+    const batchId = newBatchId();
+    const classify = approvalTiers.classifyWrite({ actor, op, path: rel });
+    const policy = approvalTiers.normalizePolicy(deps.getApprovalPolicy?.());
+    let linkPreview = null;
+    if (relink && toAbs && abs) {
+      try {
+        linkPreview = await relinkMoves({ rootPaths: await vaultOpRoots(), moves: [{ oldPath: abs, newPath: toAbs }], apply: false, tool: `${tool}_relink` }, { requireRoot: false });
+      } catch {
+        linkPreview = null;
+      }
+    }
+    if (dryRun) {
+      return {
+        dryRun: true,
+        changed: true,
+        pendingApproval: false,
+        op,
+        path: abs,
+        toPath: toAbs || undefined,
+        from: rel,
+        to: toRel || undefined,
+        batchId,
+        links: linkPreview,
+        next: "Nothing was written. Call again with dryRun:false (rename/move/quarantine wait for approval under the default policy).",
+      };
+    }
+    if (approvalTiers.needsApprovalUnder(classify.tier, policy)) {
+      if (!vault) throw new McpFileError("This change needs the user's approval, but the file isn't inside a vault (no approvals inbox), so nothing was written.", "not_allowed");
+      const title =
+        op === "quarantine"
+          ? `AI wants to quarantine ${rel}`
+          : op === "rename"
+            ? `AI wants to rename ${rel} → ${toRel || path.basename(toAbs || "")}`
+            : `AI wants to move ${rel} → ${toRel || ""}`;
+      const item = approvalInbox.addItem(vault, {
+        kind: "vault_op",
+        tier: classify.tier,
+        title,
+        paths: [rel, toRel].filter(Boolean),
+        batchId,
+        actor,
+        reason: classify.reason,
+        payload: {
+          tool,
+          op,
+          from: rel,
+          to: toRel || "",
+          fromAbs: abs,
+          toAbs: toAbs || "",
+          relink: Boolean(relink),
+          policy,
+        },
+        now: now(),
+      });
+      return {
+        path: abs,
+        toPath: toAbs || undefined,
+        from: rel,
+        to: toRel || undefined,
+        changed: false,
+        pendingApproval: true,
+        inboxId: item.id,
+        batchId,
+        tier: classify.tier,
+        reason: classify.reason,
+        links: linkPreview,
+        next: "Waiting for the user's approval in Kula (History & changes → Approvals). Nothing was written.",
+      };
+    }
+    const applied = await applyFn(batchId);
+    return { ...applied, dryRun: false, pendingApproval: false, batchId, op };
+  }
+
+  async function applyRenameMove({ abs, toAbs, vault, rel, toRel, actor, tool, relink, isRename, batchId }) {
+    const rootPath = vault || path.dirname(abs);
+    const fromRel = toPosix(path.relative(rootPath, abs));
+    if (isRename) {
+      const stem = path.basename(toAbs, path.extname(toAbs));
+      await renameEntry({ rootPath, rel: fromRel, newName: stem }, { requireRoot: false });
+    } else {
+      const destRoot = vault || path.dirname(toAbs);
+      const destDirRel = toPosix(path.relative(destRoot, path.dirname(toAbs)));
+      const items = [{ rel: fromRel }];
+      const results = await moveEntries(
+        { rootPath, items, destRootPath: destRoot, destDirRel: destDirRel === "." ? "" : destDirRel, onConflict: "ask" },
+        { requireRoot: false },
+      );
+      const hit = results.find((r) => r.ok) || results[0];
+      if (!hit?.ok) throw new McpFileError(hit?.error || "Move failed.", hit?.code === "exists" ? "exists" : "invalid");
+    }
+    let links = null;
+    if (relink) {
+      links = await relinkMoves(
+        {
+          rootPaths: await vaultOpRoots(),
+          moves: [{ oldPath: abs, newPath: toAbs }],
+          apply: true,
+          tool: `${tool}_relink`,
+          batchId: batchId || newBatchId(),
+        },
+        { requireRoot: false },
+      );
+    }
+    if (vault) {
+      try {
+        await journal.append(vault, {
+          batch_id: batchId || newBatchId(),
+          actor,
+          kind: "note",
+          tool,
+          op: isRename ? "rename" : "move",
+          path: rel,
+          path_from: rel,
+          path_to: toRel,
+          created: false,
+          approval: { state: "auto" },
+        });
+      } catch (error) {
+        noteFailure(error, "rename-move-journal");
+      }
+    }
+    return { path: abs, toPath: toAbs, from: rel, to: toRel, changed: true, links };
+  }
+
+  /** Rename a note/PDF/file in place (keeps extension). Optionally rewrites incoming links. */
+  async function mdRename(p, newName, conn, { dryRun = false, actor = "", tool = "md_rename", relink = true, expectMtime = null } = {}) {
+    const abs = await allowed(p, conn, { mustExist: true });
+    if (expectMtime != null) {
+      const st = await fs.promises.stat(abs).catch(() => null);
+      if (st && Math.abs(st.mtimeMs - Number(expectMtime)) > 1) {
+        throw new McpFileError(`The file changed since you read it (now mtimeMs ${st.mtimeMs}). Read it again and retry.`, "stale");
+      }
+    }
+    const vault = await vaultOf(abs);
+    const rootPath = vault || path.dirname(abs);
+    const rel = toPosix(path.relative(rootPath, abs));
+    const st = await fs.promises.lstat(abs);
+    const isDir = st.isDirectory();
+    const ext = isDir ? "" : path.extname(abs);
+    let wanted = String(newName || "").trim().replace(/[. ]+$/, "");
+    if (!wanted) throw new McpFileError("Give it a name.", "invalid");
+    if (/[\\/:*?"<>|]/.test(wanted)) throw new McpFileError('A name can\'t contain \\ / : * ? " < > |', "invalid");
+    if (ext && wanted.toLowerCase().endsWith(ext.toLowerCase())) wanted = wanted.slice(0, -ext.length).trim();
+    const toAbs = path.join(path.dirname(abs), wanted + ext);
+    if (toAbs === abs) return { path: abs, toPath: toAbs, changed: false, from: rel, to: rel };
+    const caseOnly = keyOf(toAbs) === keyOf(abs);
+    if (!caseOnly && (await exists(toAbs))) throw new McpFileError(`"${path.basename(toAbs)}" already exists in that folder.`, "exists");
+    const toRel = toPosix(path.relative(rootPath, toAbs));
+    return finishVaultOp({
+      op: "rename",
+      abs,
+      toAbs,
+      vault,
+      rel: vault ? relIn(vault, abs) : rel,
+      toRel: vault ? relIn(vault, toAbs) : toRel,
+      actor,
+      tool,
+      dryRun,
+      relink,
+      applyFn: (batchId) =>
+        applyRenameMove({
+          abs,
+          toAbs,
+          vault,
+          rel: vault ? relIn(vault, abs) : rel,
+          toRel: vault ? relIn(vault, toAbs) : toRel,
+          actor,
+          tool,
+          relink,
+          isRename: true,
+          batchId,
+        }),
+    });
+  }
+
+  /** Move a file into another folder (same vault/root). Optionally rewrites path links. */
+  async function mdMove(p, destDir, conn, { dryRun = false, actor = "", tool = "md_move", relink = true, expectMtime = null } = {}) {
+    const abs = await allowed(p, conn, { mustExist: true });
+    if (expectMtime != null) {
+      const st = await fs.promises.stat(abs).catch(() => null);
+      if (st && Math.abs(st.mtimeMs - Number(expectMtime)) > 1) {
+        throw new McpFileError(`The file changed since you read it (now mtimeMs ${st.mtimeMs}). Read it again and retry.`, "stale");
+      }
+    }
+    const destAbs = await allowed(destDir, conn, { mustExist: true });
+    const destSt = await fs.promises.lstat(destAbs).catch(() => null);
+    if (!destSt?.isDirectory()) throw new McpFileError("destDir must be an existing folder.", "invalid");
+    const vault = await vaultOf(abs);
+    const destVault = await vaultOf(destAbs);
+    if (vault && destVault && keyOf(vault) !== keyOf(destVault)) {
+      throw new McpFileError("Move stays inside one vault. Cross-vault moves aren't supported yet.", "not_allowed");
+    }
+    const toAbs = path.join(destAbs, path.basename(abs));
+    if (keyOf(path.dirname(abs)) === keyOf(destAbs)) return { path: abs, toPath: abs, changed: false, from: relIn(vault || path.dirname(abs), abs), to: relIn(vault || path.dirname(abs), abs) };
+    if (await exists(toAbs)) throw new McpFileError(`"${path.basename(toAbs)}" already exists in that folder.`, "exists");
+    const root = vault || path.dirname(abs);
+    return finishVaultOp({
+      op: "move",
+      abs,
+      toAbs,
+      vault: vault || destVault,
+      rel: relIn(vault || root, abs),
+      toRel: relIn(vault || root, toAbs),
+      actor,
+      tool,
+      dryRun,
+      relink,
+      applyFn: (batchId) =>
+        applyRenameMove({
+          abs,
+          toAbs,
+          vault: vault || destVault,
+          rel: relIn(vault || root, abs),
+          toRel: relIn(vault || root, toAbs),
+          actor,
+          tool,
+          relink,
+          isRename: false,
+          batchId,
+        }),
+    });
+  }
+
+  /** Move a file to `_Quarantine/` (no hard delete). Tier 3 for AI. */
+  async function quarantine(p, conn, { dryRun = false, actor = "", tool = "quarantine", expectMtime = null } = {}) {
+    const abs = await allowed(p, conn, { mustExist: true });
+    if (expectMtime != null) {
+      const st = await fs.promises.stat(abs).catch(() => null);
+      if (st && Math.abs(st.mtimeMs - Number(expectMtime)) > 1) {
+        throw new McpFileError(`The file changed since you read it (now mtimeMs ${st.mtimeMs}). Read it again and retry.`, "stale");
+      }
+    }
+    const vault = await vaultOf(abs);
+    if (!vault) throw new McpFileError("Quarantine only works inside a vault (folder with .obsidian).", "not_allowed");
+    const rel = relIn(vault, abs);
+    if (rel.split("/")[0].toLowerCase() === journalUndo.QUARANTINE_DIR.toLowerCase()) {
+      throw new McpFileError("That file is already in _Quarantine.", "invalid");
+    }
+    const toAbs = await journalUndo.quarantineTarget(vault, rel);
+    const toRel = relIn(vault, toAbs);
+    return finishVaultOp({
+      op: "quarantine",
+      abs,
+      toAbs,
+      vault,
+      rel,
+      toRel,
+      actor,
+      tool,
+      dryRun,
+      relink: false,
+      applyFn: async (batchId) => {
+        await fs.promises.mkdir(path.dirname(toAbs), { recursive: true });
+        markSelfWrite(abs);
+        markSelfWrite(toAbs);
+        await fs.promises.rename(abs, toAbs);
+        try {
+          await journal.append(vault, {
+            batch_id: batchId || newBatchId(),
+            actor,
+            kind: "note",
+            tool,
+            op: "quarantine",
+            path: rel,
+            path_from: rel,
+            path_to: toRel,
+            moved_to: toRel,
+            created: false,
+            approval: { state: "auto" },
+          });
+        } catch (error) {
+          // File already moved; keep the returned batchId useful for history even if journal I/O failed.
+          noteFailure(error, "quarantine-journal");
+        }
+        return { path: abs, toPath: toAbs, from: rel, to: toRel, changed: true, quarantinedTo: toRel };
+      },
+    });
+  }
+
   return {
     allowed,
     listRoots,
@@ -1874,6 +2408,12 @@ function createMcpFiles(deps) {
     appendDailyNote,
     fileRead,
     jsonGet,
+    fileWrite,
+    jsonSet,
+    mdSetProperty,
+    mdRename,
+    mdMove,
+    quarantine,
     mdOutline,
     mdWrite,
     mdEdit,
@@ -1918,6 +2458,9 @@ module.exports = {
   tagsFromNote,
   inlineTagsOf,
   sliceNote,
+  setFrontmatterProps,
+  setValueAtPath,
+  serializeFrontmatter,
   formatObsidianDate,
   fuzzyScore,
   resolveAttachmentDir,

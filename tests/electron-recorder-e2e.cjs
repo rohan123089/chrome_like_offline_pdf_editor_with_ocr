@@ -393,7 +393,7 @@ async function main() {
       const noteDone = await waitEval(cdp, `document.getElementById("recorderPanel").dataset.phase === "done" && document.querySelector("#recorderPanel .recLiveSection .recMsg").textContent`, "note-window recording to finish", 300000).catch((e) => `ERR ${e.message}`);
       const besideNote = fs.readdirSync(docsDir).find((n) => /^Team sync - Recording .*\.md$/.test(n));
       const besideText = besideNote ? fs.readFileSync(path.join(docsDir, besideNote), "utf8") : "";
-      check(Boolean(besideNote) && /anchor: "\[\[Team sync\]\]"/.test(besideText) && /tidy-style: enhance/.test(besideText), "the transcript sits beside the note, anchored to it, in Enhance style", `${noteDone} | ${besideText.slice(0, 400)}`);
+      check(Boolean(besideNote) && /anchor: "\[\[Team sync\]\]"/.test(besideText) && /tidy-style: meeting/.test(besideText), "the transcript sits beside the note, anchored to it, in Meeting style (no PDF open)", `${noteDone} | ${besideText.slice(0, 400)}`);
     } finally {
       noteCdp.close();
     }

@@ -127,7 +127,7 @@ Tick with the date when a feature matches the web app. The web source is listed 
 
 ### 8. Home library — `home/`
 - [x] Recent files, thumbnails, file stats (2026-09-30, untested)
-- [x] Folders: add any folder through the system picker; its PDFs (subfolders included) are listed (2026-09-30, untested)
+- [x] Folders: add any folder through the system picker; browse nested folders natively (folder cards + breadcrumbs), PDFs at the current level (2026-11-29)
 - [x] Quick open (filter box) (2026-09-30, untested)
 - [x] Quick look preview (long-press a file) (2026-09-30, untested)
 - [x] Per-file notes (2026-09-30, untested)
@@ -154,7 +154,13 @@ Tick with the date when a feature matches the web app. The web source is listed 
 ### 12. Integrations
 - [x] Google Drive browse, open, save back — `core/googleDrive.js` (2026-09-30): covered by the
   system file picker, where the Drive app shows up; Save writes back through it. No in-app Drive API.
-- [ ] Obsidian markdown rendering and vault links — `core/obsidianMarkdown.js`, `core/vaultLinks.js`.
-  Study cards show linked note names as plain text for now.
+- [x] Note Reading (`.md` / `.txt`) — `note/MarkdownHtml.kt`, `ui/NoteScreen.kt`, `note/NoteViewModel.kt`
+  (2026-11-30). Home folder scan includes notes; open → WebView Reading (lightweight Obsidian-ish
+  HTML). Wikilinks resolve by basename under the same library tree; `[[pdf#page=N]]` opens the PDF
+  editor. Not full Obsidian parity (no Live/Word/Source, Dataview, KaTeX/Mermaid).
+- [x] Kula-only note ink — `note/NoteInkStore.kt` under `filesDir/note-ink/` (2026-11-30). Off / Show /
+  Draw on the Reading surface; strokes never touch the `.md` file. Stylus draws; finger scrolls.
+- [ ] Full Obsidian markdown parity + vault links — desktop `core/obsidianMarkdown.js` /
+  `core/vaultLinks.js`. Study cards still show linked note names as plain text for now.
 - [x] Account sync — `core/accountSync.js`: not ported; the desktop version is a mock with no server.
 - [x] Phone companion drawing pad — `phoneCompanion.js`: not needed; the tablet has the pen.

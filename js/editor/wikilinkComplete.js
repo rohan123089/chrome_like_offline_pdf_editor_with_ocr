@@ -3,9 +3,11 @@
  * property). DOM-free matching helpers plus a caret palette styled like the slash command list.
  * Matching is typo tolerant: prefix, then word start / substring, then letters in order
  * ("crdio"), then small misspellings ("cardoi", "pharmocology").
+ * `[[` also offers “New page” when the typed name does not already exist.
  */
 
 import { fuzzyScore } from "../home/homeModel.js";
+import { noteFilenameStem } from "../home/newNote.js";
 import { filterTypeSuggestions, setNoteType, typeHint, typeQueryAt } from "./noteTypes.js";
 
 const LIMIT = 12;
@@ -50,6 +52,42 @@ export function filterNoteSuggestions(query, names) {
     list.push(name);
   }
   return rankNames(query, list);
+}
+
+/** Note-name half of a wikilink query (`Note#heading` → `Note`). */
+export function wikilinkNameQuery(query) {
+  return String(query || "").split(/[#^|]/, 1)[0];
+}
+
+/** Safe filename stem for a “New page” row, or "" when the query is empty/invalid. */
+export function wikilinkCreateStem(query) {
+  return noteFilenameStem(wikilinkNameQuery(query));
+}
+
+/**
+ * Existing note matches plus an optional trailing `{ name, create: true }` row.
+ * “New page” appears when the typed stem is non-empty and no vault note already has that name
+ * (case-insensitive). Caps link rows so the create row still fits in the palette.
+ * @returns {{ name: string, create: boolean }[]}
+ */
+export function noteLinkSuggestions(query, names) {
+  const nameQuery = wikilinkNameQuery(query);
+  const stem = wikilinkCreateStem(query);
+  const seen = new Set();
+  const list = [];
+  for (const raw of names || []) {
+    const name = String(raw).replace(/\.md$/i, "");
+    if (!name || seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    list.push(name);
+  }
+  const exact = Boolean(stem && seen.has(stem.toLowerCase()));
+  const linkLimit = stem && !exact ? LIMIT - 1 : LIMIT;
+  const links = rankNames(nameQuery.trim(), list)
+    .slice(0, linkLimit)
+    .map((name) => ({ name, create: false }));
+  if (stem && !exact) links.push({ name: stem, create: true });
+  return links;
 }
 
 /**
@@ -175,12 +213,25 @@ function makeElement(tag, attrs = {}, ...children) {
  *   ariaLabel: string,
  *   queryAt: (text: string, pos: number) => ({ from: number, query: string } | null),
  *   load: () => any[] | Promise<any[]>,
- *   filter: (query: string, data: any[]) => string[],
- *   describe: (item: string) => { label: string, hint: string },
+ *   filter: (query: string, data: any[]) => any[],
+ *   describe: (item: any) => { name?: string, label: string, hint: string },
  *   userEvent: string,
  *   cacheMs?: number,
+ *   onPick?: (view, token, item) => void,
  * }} opts
  */
+/** How far before the caret token detection may look. Far cheaper than doc.toString() on big notes. */
+const CARET_LOOKBACK = 16000;
+
+/** Run a pos-based queryAt on a caret window and map `from` back to document coordinates. */
+function queryAtCaret(queryAt, state, head) {
+  const from = Math.max(0, head - CARET_LOOKBACK);
+  const text = state.sliceDoc(from, head);
+  const hit = queryAt(text, text.length);
+  if (!hit) return null;
+  return { ...hit, from: hit.from + from };
+}
+
 function createCaretPalette({ parent, view, className, ariaLabel, queryAt, load, filter, describe, userEvent, cacheMs = 0, onPick = null }) {
   const palette = makeElement("div", { class: `noteSlashPalette ${className}`, role: "listbox", "aria-label": ariaLabel, hidden: "" });
   parent.append(palette);
@@ -252,16 +303,17 @@ function createCaretPalette({ parent, view, className, ariaLabel, queryAt, load,
     palette.hidden = false;
     palette.replaceChildren(
       ...items.map((item, itemIndex) => {
-        const { label, hint } = describe(item);
+        const { name, label, hint } = describe(item);
+        const displayName = name ?? (typeof item === "string" ? item : item?.name != null ? String(item.name) : String(item));
         const button = makeElement(
           "button",
           {
             type: "button",
-            class: `noteSlashItem${itemIndex === index ? " active" : ""}`,
+            class: `noteSlashItem${itemIndex === index ? " active" : ""}${item?.create ? " is-create" : ""}`,
             role: "option",
             "aria-selected": itemIndex === index ? "true" : "false",
           },
-          makeElement("span", { class: "noteSlashName", text: item }),
+          makeElement("span", { class: "noteSlashName", text: displayName }),
           makeElement("span", { class: "noteSlashLabel", text: label }),
           makeElement("span", { class: "noteSlashHint", text: hint }),
         );
@@ -279,7 +331,7 @@ function createCaretPalette({ parent, view, className, ariaLabel, queryAt, load,
     const selection = nextView.state.selection.main;
     const next =
       nextView.hasFocus && !nextView.state.readOnly && nextView.state.selection.ranges.length === 1 && selection.empty
-        ? queryAt(nextView.state.doc.toString(), selection.head)
+        ? queryAtCaret(queryAt, nextView.state, selection.head)
         : null;
     const withTo = next ? { ...next, to: selection.head } : null;
     const nextSignature = signature(withTo);
@@ -300,16 +352,17 @@ function createCaretPalette({ parent, view, className, ariaLabel, queryAt, load,
   function pick(itemIndex = index) {
     const item = items[itemIndex];
     const picked = token;
-    if (!item || !picked) return false;
+    if (item == null || !picked) return false;
     hide();
     dismissed = "";
     if (onPick) {
       onPick(view, picked, item);
       return true;
     }
+    const insert = typeof item === "string" ? item : String(item?.name ?? "");
     view.dispatch({
-      changes: { from: picked.from, to: picked.to, insert: item },
-      selection: { anchor: picked.from + item.length },
+      changes: { from: picked.from, to: picked.to, insert },
+      selection: { anchor: picked.from + insert.length },
       scrollIntoView: true,
       userEvent,
     });
@@ -369,9 +422,10 @@ function createCaretPalette({ parent, view, className, ariaLabel, queryAt, load,
  *   parent: HTMLElement,
  *   view: import("../../libs/codemirror/codemirror.mjs").EditorView,
  *   listNoteNames: () => string[] | Promise<string[]>,
+ *   onCreateNote?: (name: string) => void | Promise<void>,
  * }} opts
  */
-export function createNoteWikilinkPalette({ parent, view, listNoteNames }) {
+export function createNoteWikilinkPalette({ parent, view, listNoteNames, onCreateNote = null }) {
   const palette = createCaretPalette({
     parent,
     view,
@@ -379,9 +433,25 @@ export function createNoteWikilinkPalette({ parent, view, listNoteNames }) {
     ariaLabel: "Note links",
     queryAt: wikilinkQueryAt,
     load: () => listNoteNames?.() ?? [],
-    filter: filterNoteSuggestions,
-    describe: (name) => ({ label: "Link to note", hint: `[[${name}]]` }),
+    filter: noteLinkSuggestions,
+    describe: (item) =>
+      item?.create
+        ? { name: item.name, label: "New page", hint: `Create [[${item.name}]]` }
+        : { name: item?.name ?? item, label: "Link to note", hint: `[[${item?.name ?? item}]]` },
     userEvent: "input.wikilink",
+    onPick: (v, picked, item) => {
+      const name = String(item?.name ?? item ?? "");
+      if (!name) return;
+      v.dispatch({
+        changes: { from: picked.from, to: picked.to, insert: name },
+        selection: { anchor: picked.from + name.length },
+        scrollIntoView: true,
+        userEvent: "input.wikilink",
+      });
+      if (item?.create && onCreateNote) {
+        void Promise.resolve(onCreateNote(name)).catch(() => {});
+      }
+    },
   });
   return { ...palette, invalidateNames: palette.invalidate };
 }

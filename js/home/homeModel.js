@@ -11,6 +11,12 @@ export const DENSE_FOLDER_MIN = 12;
 
 const SKIP_DIRS = new Set(["node_modules", "$recycle.bin", "system volume information"]);
 
+/** Default .kulaignore backup folders (mirrored from electron/kulaIgnore.cjs for the renderer). */
+function isDefaultBackupDir(name) {
+  const n = String(name || "");
+  return n === "_Backups" || /^_backups/i.test(n);
+}
+
 export function isPdfName(name) {
   return /\.pdf$/i.test(String(name || ""));
 }
@@ -80,7 +86,7 @@ export function isHomeDocName(name) {
 
 export function shouldSkipDir(name) {
   const n = String(name || "");
-  return n.startsWith(".") || SKIP_DIRS.has(n.toLowerCase());
+  return n.startsWith(".") || SKIP_DIRS.has(n.toLowerCase()) || isDefaultBackupDir(n);
 }
 
 const collator = typeof Intl !== "undefined"
@@ -669,18 +675,34 @@ export function parseWikilink(inner) {
 }
 
 /**
- * Resolve a wikilink target Obsidian-style: by file name (".md" optional),
- * or by path suffix when the target contains "/". Among several matches the
- * one closest to `fromRel`'s folder wins, then the shortest path.
- * A vault-root path like "Medical School/Topics/X" still resolves when only a subfolder is
- * pinned: leading folders are dropped one at a time, then the bare file name is tried.
+ * Resolve a wikilink target: path → id → unique name.
+ * Path/suffix matching first; then `ids` map (id → rel); then unique basename.
+ * Among several path matches the one closest to `fromRel` wins. Ambiguous bare
+ * names return null unless `allowAmbiguous` is set (then the closest is used and
+ * `ambiguous` is set on the result object form — see resolveWikilinkDetailed).
  * @param {{ name: string, rel: string }[]} files every file in the pinned folder
- * @param {{ aliases?: Map<string, string> }} [opts] lowercased `aliases:` values → rel
+ * @param {{ aliases?: Map<string, string>, ids?: Map<string, string> }} [opts]
  * @returns {string|null} rel of the linked file
  */
-export function resolveWikilink(target, files, fromRel = "", { aliases } = {}) {
-  const t = String(target || "").trim().replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+export function resolveWikilink(target, files, fromRel = "", opts = {}) {
+  const detailed = resolveWikilinkDetailed(target, files, fromRel, opts);
+  return detailed?.rel || null;
+}
+
+/**
+ * Same as resolveWikilink but surfaces ambiguity and id hits.
+ * Bare-name ties: prefers the file closest to `fromRel` (Obsidian) and sets `ambiguous`
+ * so the UI can warn / offer a picker — never silently invent a path without a candidate.
+ * @returns {{ rel: string, via: "path"|"id"|"name"|"alias", ambiguous?: boolean, candidates?: string[] } | null}
+ */
+export function resolveWikilinkDetailed(target, files, fromRel = "", { aliases, ids } = {}) {
+  const raw = String(target || "").trim().replace(/\\/g, "/").replace(/^\/+/, "");
+  const t = raw.toLowerCase();
   if (!t) return null;
+  if (ids?.has(raw) || ids?.has(t)) {
+    const rel = ids.get(raw) || ids.get(t);
+    if (rel) return { rel, via: "id" };
+  }
   const hasExt = /\.[a-z0-9]{1,5}$/i.test(t) && (isPdfName(t) || isMdName(t));
   const full = hasExt ? t : `${t}.md`;
   const findFor = (want) =>
@@ -693,7 +715,7 @@ export function resolveWikilink(target, files, fromRel = "", { aliases } = {}) {
   for (let drop = 1; !matches.length && drop < segs.length; drop++) matches = findFor(segs.slice(drop).join("/"));
   if (!matches.length) {
     const viaAlias = aliases?.get(t);
-    return viaAlias || null;
+    return viaAlias ? { rel: viaAlias, via: "alias" } : null;
   }
   const fromDir = parentRel(fromRel).toLowerCase();
   const closeness = (rel) => {
@@ -706,7 +728,12 @@ export function resolveWikilink(target, files, fromRel = "", { aliases } = {}) {
     return a.length + b.length - 2 * shared;
   };
   matches.sort((x, y) => closeness(x.rel) - closeness(y.rel) || x.rel.length - y.rel.length);
-  return matches[0].rel;
+  const ambiguous = !full.includes("/") && matches.length > 1;
+  return {
+    rel: matches[0].rel,
+    via: full.includes("/") ? "path" : "name",
+    ...(ambiguous ? { ambiguous: true, candidates: matches.map((m) => m.rel) } : {}),
+  };
 }
 
 /* ---------- Frecency ---------- */
@@ -1089,4 +1116,213 @@ export function sparsePages(pages, minChars = 25) {
 /** A PDF where at least half the pages have no real text layer. */
 export function looksScanned(pages) {
   return pages.length > 0 && sparsePages(pages).length / pages.length >= 0.5;
+}
+
+/* ---------- Native Map mode (treemap) ---------- */
+
+/**
+ * Bytes + last touch + open-score for a folder node (deep). `statsOf(file)` may
+ * return `{ opens?, lastOpenedAt? }` or null.
+ */
+export function rollupNode(node, statsOf, now = Date.now()) {
+  let bytes = 0;
+  let lastTouch = 0;
+  let score = 0;
+  for (const f of node.files || []) {
+    bytes += Number(f.size) || 0;
+    const s = typeof statsOf === "function" ? statsOf(f) : null;
+    const opened = Number(s?.lastOpenedAt) || (s?.opens?.length ? Math.max(...s.opens) : 0) || 0;
+    const mtime = Number(f.mtime) || 0;
+    lastTouch = Math.max(lastTouch, opened, mtime);
+    score += frecencyScore(s?.opens, now);
+  }
+  for (const d of node.dirs || []) {
+    const child = rollupNode(d, statsOf, now);
+    bytes += child.bytes;
+    lastTouch = Math.max(lastTouch, child.lastTouch);
+    score += child.score;
+  }
+  return { bytes, lastTouch, score };
+}
+
+/**
+ * Direct children of a folder as Map cells. Empty folders still get a tiny
+ * weight so they stay visible. `metric`: "size" (default) or "recency".
+ */
+export function mapChildren(node, statsOf, { now = Date.now(), kind = "all", query = "", metric = "size" } = {}) {
+  const q = String(query || "").trim();
+  const dirs = (q ? filterDirs(node.dirs || [], q) : node.dirs || []).map((d) => {
+    const roll = rollupNode(d, statsOf, now);
+    return {
+      kind: "dir",
+      name: d.name,
+      rel: d.rel,
+      bytes: roll.bytes,
+      lastTouch: roll.lastTouch,
+      score: roll.score,
+      pdfCount: d.pdfCount || 0,
+      mdCount: d.mdCount || 0,
+      otherCount: d.otherCount || 0,
+    };
+  });
+  let files = (node.files || []).map((f) => ({ ...f, dirRel: "" }));
+  files = filterByKind(files, kind);
+  if (q) files = filterFiles(files, q);
+  const fileItems = files.map((f) => {
+    const s = typeof statsOf === "function" ? statsOf(f) : null;
+    const opened = Number(s?.lastOpenedAt) || (s?.opens?.length ? Math.max(...s.opens) : 0) || 0;
+    const mtime = Number(f.mtime) || 0;
+    return {
+      kind: "file",
+      name: f.name,
+      rel: f.rel,
+      bytes: Number(f.size) || 0,
+      lastTouch: Math.max(opened, mtime),
+      score: frecencyScore(s?.opens, now),
+      file: f,
+    };
+  });
+  const items = [...dirs, ...fileItems];
+  for (const it of items) {
+    const sizeW = Math.max(it.bytes, 1);
+    const recencyW = Math.max(it.score, 1) + Math.max(0, it.lastTouch ? Math.round((it.lastTouch - (now - 90 * DAY)) / DAY) : 0);
+    it.weight = metric === "recency" ? Math.max(recencyW, 1) : sizeW;
+  }
+  return items;
+}
+
+/** Distinct hues so neighboring Map boxes stay readable (not name-hash pastels). */
+export const MAP_HUES = [12, 32, 48, 72, 98, 128, 158, 178, 198, 218, 248, 278, 308, 328, 348, 8];
+
+export function mapHue(index) {
+  return MAP_HUES[Math.abs(Number(index) || 0) % MAP_HUES.length];
+}
+
+/** 0–1 brightness from lastTouch among siblings (recent = bright). */
+export function mapBrightness(lastTouch, minTouch, maxTouch) {
+  const t = Number(lastTouch) || 0;
+  if (!(maxTouch > minTouch)) return t ? 0.88 : 0.55;
+  const n = (t - minTouch) / (maxTouch - minTouch);
+  return Math.max(0.48, Math.min(1, 0.48 + 0.52 * n));
+}
+
+/**
+ * Folder mosaic for Map: every box is a real folder. Softens size so one huge
+ * folder doesn’t erase the rest; floors tiny folders so they stay clickable.
+ */
+export function prepareMapItems(items) {
+  const list = (items || [])
+    .filter((it) => it.kind === "dir")
+    .map((it) => ({ ...it, weight: Math.max(Number(it.weight) || 0, 1) }))
+    .sort((a, b) => b.weight - a.weight || naturalCompare(a.name, b.name));
+  if (!list.length) return [];
+  const softened = list.map((it, i) => ({
+    ...it,
+    colorIndex: i,
+    layoutWeight: Math.pow(it.weight, 0.65),
+  }));
+  const peak = Math.max(...softened.map((it) => it.layoutWeight), 1);
+  const floor = peak * 0.045;
+  return softened.map((it) => ({ ...it, layoutWeight: Math.max(it.layoutWeight, floor) }));
+}
+
+/**
+ * Files for the Map strip under the folder mosaic — equal square tiles, sorted
+ * by the same metric (size / recent), with distinct colors. No “Other” bucket.
+ */
+export function prepareMapFiles(items) {
+  return (items || [])
+    .filter((it) => it.kind === "file")
+    .map((it) => ({ ...it, weight: Math.max(Number(it.weight) || 0, 1) }))
+    .sort((a, b) => b.weight - a.weight || naturalCompare(a.name, b.name))
+    .map((it, i) => ({ ...it, colorIndex: i }));
+}
+
+/** Abstract map board height grows with folder count so many folders can stack. */
+export function mapBoardHeight(folderCount, baseH = 640) {
+  const n = Math.max(0, Number(folderCount) || 0);
+  if (n <= 8) return baseH;
+  return Math.min(1600, baseH + Math.ceil((n - 8) / 3) * 120);
+}
+
+/**
+ * Squarified treemap (Bruls): lay each row against the *short* side of the
+ * remaining rectangle. On a wide board that means the biggest box sits on the
+ * left and the rest stack beside it — not full-width horizontal bands.
+ */
+export function layoutTreemap(items, width, height) {
+  const boxW = Number(width) || 0;
+  const boxH = Number(height) || 0;
+  if (!items?.length || !(boxW > 0) || !(boxH > 0)) return [];
+  const prepared = items
+    .map((it) => {
+      const layoutWeight = Math.max(Number(it.layoutWeight ?? it.weight) || 0, 0);
+      return { ...it, layoutWeight };
+    })
+    .filter((it) => it.layoutWeight > 0)
+    .sort((a, b) => b.layoutWeight - a.layoutWeight);
+  if (!prepared.length) return [];
+  const total = prepared.reduce((s, n) => s + n.layoutWeight, 0);
+  const area = boxW * boxH;
+  const nodes = prepared.map((n) => ({ ...n, _a: (n.layoutWeight / total) * area }));
+  const out = [];
+
+  function worst(row, len) {
+    if (!row.length || !(len > 0)) return Infinity;
+    const s = row.reduce((sum, n) => sum + n._a, 0);
+    let min = Infinity;
+    let max = 0;
+    for (const n of row) {
+      min = Math.min(min, n._a);
+      max = Math.max(max, n._a);
+    }
+    const s2 = s * s;
+    const len2 = len * len;
+    return Math.max((len2 * max) / s2, s2 / (len2 * min));
+  }
+
+  /** Place a row against the short side of the remaining rect. */
+  function flush(row, x, y, w, h) {
+    const s = row.reduce((sum, n) => sum + n._a, 0);
+    if (w >= h) {
+      // Wide remaining → vertical strip on the left (items stack top→bottom).
+      const rowW = s / h;
+      let cy = y;
+      for (const n of row) {
+        const ch = n._a / rowW;
+        out.push({ ...n, x, y: cy, w: rowW, h: ch });
+        cy += ch;
+      }
+      return { x: x + rowW, y, w: w - rowW, h };
+    }
+    // Tall remaining → horizontal band on top (items sit left→right).
+    const rowH = s / w;
+    let cx = x;
+    for (const n of row) {
+      const cw = n._a / rowH;
+      out.push({ ...n, x: cx, y, w: cw, h: rowH });
+      cx += cw;
+    }
+    return { x, y: y + rowH, w, h: h - rowH };
+  }
+
+  function squarify(list, x, y, w, h) {
+    if (!list.length || !(w > 1) || !(h > 1)) return;
+    const side = Math.min(w, h);
+    const row = [list[0]];
+    let i = 1;
+    while (i < list.length) {
+      const next = list[i];
+      if (worst(row, side) >= worst([...row, next], side)) {
+        row.push(next);
+        i += 1;
+      } else break;
+    }
+    const rem = flush(row, x, y, w, h);
+    const rest = list.slice(i);
+    if (rest.length) squarify(rest, rem.x, rem.y, rem.w, rem.h);
+  }
+
+  squarify(nodes, 0, 0, boxW, boxH);
+  return out;
 }

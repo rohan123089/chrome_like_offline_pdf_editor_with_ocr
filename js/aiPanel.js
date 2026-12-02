@@ -41,8 +41,15 @@ export function createAiPanel(deps) {
   let lastQuestions = null;
   let isOpen = false;
   const confirmedOnlineDocs = new Set();
-  wireElectronAgentHost();
-  const agent = createAgentPanel({ $, status, getHost: deps.getAgentHost });
+  wireElectronAgentHost({
+    getContext: () => (typeof deps.getAgentContext === "function" ? deps.getAgentContext() : {}),
+  });
+  const agent = createAgentPanel({
+    $,
+    status,
+    getHost: deps.getAgentHost,
+    getContext: () => (typeof deps.getAgentContext === "function" ? deps.getAgentContext() : {}),
+  });
 
   const cfg = () => getRuntimeConfig();
   const save = (patch) => setRuntimeConfig(patch);

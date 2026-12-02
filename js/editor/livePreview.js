@@ -378,12 +378,20 @@ class PropertiesWidget extends WidgetType {
 
 const INLINE_MARKS = new Set(["EmphasisMark", "StrikethroughMark", "HighlightMark"]);
 
-function build(state, hooks) {
+/**
+ * @param {{ reparse?: boolean, timeout?: number, upto?: number }} [parse]
+ *   reparse false = reuse the current tree (selection / reveal only).
+ *   timeout caps sync parse work so typing stays responsive; Lezer keeps prior ranges.
+ */
+function build(state, hooks, parse = {}) {
   const level = previewLevel(state);
   if (level === "source") return { decorations: Decoration.none, hidden: Decoration.none };
   const word = level === "word";
   const doc = state.doc;
-  const tree = ensureSyntaxTree(state, doc.length, 150) || syntaxTree(state);
+  const tree =
+    parse.reparse === false
+      ? syntaxTree(state)
+      : ensureSyntaxTree(state, parse.upto ?? doc.length, parse.timeout ?? 20) || syntaxTree(state);
   const ranges = [];
   const hiddenRanges = [];
   const sel = state.selection.ranges;
@@ -667,11 +675,19 @@ const highlightStyle = HighlightStyle.define([
  */
 export function livePreview(hooks) {
   const field = StateField.define({
-    create: (state) => build(state, hooks),
+    create: (state) => build(state, hooks, { timeout: 80 }),
     update(value, tr) {
       const levelChanged = tr.effects.some((e) => e.is(setPreviewLevel));
       if (!tr.docChanged && !tr.selection && !levelChanged && syntaxTree(tr.startState) === syntaxTree(tr.state)) return value;
-      return build(tr.state, hooks);
+      if (levelChanged) return build(tr.state, hooks, { timeout: 80 });
+      // Caret-only: reveal markup without spending a parse budget on every arrow key.
+      if (!tr.docChanged) return build(tr.state, hooks, { reparse: false });
+      // Typing: reparse near the edit with a tight budget so keystrokes never wait ~150ms.
+      let upto = 0;
+      tr.changes.iterChangedRanges((_a, _b, _c, toB) => {
+        upto = Math.max(upto, toB);
+      });
+      return build(tr.state, hooks, { timeout: 16, upto: Math.min(tr.state.doc.length, upto + 4000) });
     },
     provide: (f) => [
       EditorView.decorations.from(f, (v) => v.decorations),
