@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Home</string>
+    <string name="apps">Apps</string>
+    <string name="pinned">Pinned</string>
+    <string name="all_apps">All apps</string>
+    <string name="pin">Pin</string>
+    <string name="unpin">Unpin</string>
+    <string name="no_pins">Long-press an app in Apps to pin it here</string>
+    <string name="close">Close</string>
+    <string name="launch_failed">Couldn\'t open that app</string>
+</resources>

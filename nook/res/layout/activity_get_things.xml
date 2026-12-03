@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="fill_parent"
+    android:layout_height="fill_parent"
+    android:orientation="vertical"
+    android:background="@color/eink_bg"
+    android:padding="16dp">
+
+    <TextView
+        android:layout_width="fill_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/get_new_things"
+        android:textColor="@color/eink_fg"
+        android:textSize="22sp"
+        android:textStyle="bold"
+        android:paddingBottom="10dp" />
+
+    <TextView
+        android:layout_width="fill_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/wifi_help"
+        android:textColor="@color/eink_fg"
+        android:textSize="16sp"
+        android:lineSpacingExtra="3dp"
+        android:paddingBottom="14dp" />
+
+    <Button
+        android:id="@+id/btn_wifi"
+        android:layout_width="fill_parent"
+        android:layout_height="wrap_content"
+        android:minHeight="64dp"
+        android:text="@string/connect_to_kula"
+        android:textColor="@color/eink_fg"
+        android:textSize="20sp"
+        android:background="@drawable/eink_button_hero"
+        android:padding="16dp" />
+
+    <TextView
+        android:layout_width="fill_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/wifi_host_label"
+        android:textColor="@color/eink_fg"
+        android:textSize="14sp"
+        android:paddingTop="18dp"
+        android:paddingBottom="4dp" />
+
+    <EditText
+        android:id="@+id/wifi_host"
+        android:layout_width="fill_parent"
+        android:layout_height="wrap_content"
+        android:minHeight="48dp"
+        android:hint="@string/wifi_host_hint"
+        android:text="@string/wifi_host_hint"
+        android:textColor="@color/eink_fg"
+        android:textColorHint="@color/eink_fg"
+        android:textSize="16sp"
+        android:singleLine="true"
+        android:inputType="textUri"
+        android:background="@drawable/eink_button"
+        android:padding="10dp" />
+
+    <Button
+        android:id="@+id/btn_look"
+        android:layout_width="fill_parent"
+        android:layout_height="wrap_content"
+        android:minHeight="48dp"
+        android:text="@string/look_for_new"
+        android:textColor="@color/eink_fg"
+        android:textSize="16sp"
+        android:background="@drawable/eink_button"
+        android:padding="12dp"
+        android:layout_marginTop="18dp" />
+
+    <Button
+        android:id="@+id/btn_back"
+        android:layout_width="fill_parent"
+        android:layout_height="wrap_content"
+        android:minHeight="48dp"
+        android:text="@string/back_to_library"
+        android:textColor="@color/eink_fg"
+        android:textSize="16sp"
+        android:background="@drawable/eink_button"
+        android:padding="12dp"
+        android:layout_marginTop="10dp" />
+
+    <TextView
+        android:id="@+id/status"
+        android:layout_width="fill_parent"
+        android:layout_height="wrap_content"
+        android:textColor="@color/eink_fg"
+        android:textSize="15sp"
+        android:paddingTop="16dp" />
+</LinearLayout>

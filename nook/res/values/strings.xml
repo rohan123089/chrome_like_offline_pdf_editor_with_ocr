@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Library</string>
+    <string name="reader_title">Reader</string>
+    <string name="continue_reading">Continue</string>
+    <string name="get_new_things">Get new things</string>
+    <string name="look_for_new">Check USB copy</string>
+    <string name="connect_to_kula">Get from Kula</string>
+    <string name="wifi_help">Same Wi‑Fi as the PC. Kula must be open. Then tap Get from Kula.</string>
+    <string name="wifi_host_label">PC address (only if Get fails)</string>
+    <string name="wifi_host_hint">10.0.0.32</string>
+    <string name="empty_library">Nothing here yet.\n\nSend from Kula (USB or Wi‑Fi), then tap Get new things.</string>
+    <string name="cant_open_item">Could not open that item.</string>
+    <string name="no_chapters">That item has no readable pages yet. Send it again from Kula.</string>
+    <string name="no_continue">Nothing to continue.</string>
+    <string name="menu_library">Library</string>
+    <string name="menu_text">Text</string>
+    <string name="menu_go_to">Go to</string>
+    <string name="menu_jump">Jump</string>
+    <string name="text_title">Text</string>
+    <string name="text_smaller">Smaller</string>
+    <string name="text_larger">Larger</string>
+    <string name="text_margin">Margins</string>
+    <string name="text_font_serif">Font: Serif</string>
+    <string name="text_font_sans">Font: Sans</string>
+    <string name="text_refresh_more">Refresh more often</string>
+    <string name="text_refresh_less">Refresh less often</string>
+    <string name="jump_title">Jump to</string>
+    <string name="jump_empty">No other recent items.</string>
+    <string name="go_to_title">Go to chapter</string>
+    <string name="sort_recent">Recent</string>
+    <string name="sort_az">A–Z</string>
+    <string name="sleep_default_title">Kula</string>
+    <string name="sleep_tap_wake">Tap to wake</string>
+    <string name="back_to_library">Back to Library</string>
+    <string name="cover_desc">Cover</string>
+    <string name="remove_title">Remove from Library</string>
+    <string name="remove_message">Remove “%1$s” from this Nook? Your vault note on the PC is not deleted.</string>
+    <string name="remove_confirm">Remove</string>
+    <string name="remove_done">Removed from Library.</string>
+    <string name="remove_failed">Could not remove that item.</string>
+    <string name="link_not_in_pack">That note was not included in this send.</string>
+</resources>

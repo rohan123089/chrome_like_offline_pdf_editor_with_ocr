@@ -91,6 +91,11 @@ function syncWindowControls(toolbar) {
   };
   push();
   new MutationObserver(push).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+  // The HTML-app view recolors the buttons itself; it asks for the toolbar colors back when it closes.
+  window.addEventListener("chrome:resync-titlebar", () => {
+    lastKey = "";
+    push();
+  });
 }
 
 /**
@@ -262,3 +267,44 @@ export function initTopBar({ $, actions = {} }) {
 
   return { closeMenus: () => close() };
 }
+
+/**
+ * Edit button: shows/hides the editing tools (body.editToolsOn). Hidden by default so the bar
+ * stays calm while reading; the choice is remembered. Hiding also drops back to the Select tool.
+ */
+function initEditToolsToggle() {
+  const btn = document.getElementById("editToolsToggle");
+  if (!btn || btn.dataset.wired) return;
+  btn.dataset.wired = "1";
+  const KEY = "kula.editToolsOn";
+  const LAST_KEY = "kula.editLastTool";
+  let lastTool = "";
+  try { lastTool = localStorage.getItem(LAST_KEY) || ""; } catch {}
+  const apply = (on, { persist = true } = {}) => {
+    document.body.classList.toggle("editToolsOn", on);
+    btn.classList.toggle("active", on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+    if (persist) {
+      try { localStorage.setItem(KEY, on ? "1" : "0"); } catch {}
+    }
+    if (!on) {
+      // Remember the chosen tool, then drop to Select so a hidden bar never leaves a tool armed.
+      const cur = document.querySelector("#toolStrip .tool.active")?.dataset.tool;
+      if (cur && cur !== "select") {
+        lastTool = cur;
+        try { localStorage.setItem(LAST_KEY, cur); } catch {}
+      }
+      document.querySelector('#toolStrip [data-tool="select"]')?.click();
+    } else if (lastTool) {
+      document.querySelector(`#toolStrip [data-tool="${lastTool}"]`)?.click();
+    }
+  };
+  let saved = false;
+  try { saved = localStorage.getItem(KEY) === "1"; } catch {}
+  document.body.classList.toggle("editToolsOn", saved);
+  btn.classList.toggle("active", saved);
+  btn.setAttribute("aria-pressed", saved ? "true" : "false");
+  btn.addEventListener("click", () => apply(!document.body.classList.contains("editToolsOn")));
+}
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initEditToolsToggle);
+else initEditToolsToggle();

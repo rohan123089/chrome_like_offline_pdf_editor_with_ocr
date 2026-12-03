@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Pomodoro</string>
+    <string name="mode_short">25 · 5</string>
+    <string name="mode_short_hint">Focus 25 min · break 5</string>
+    <string name="mode_long">50 · 10</string>
+    <string name="mode_long_hint">Focus 50 min · break 10</string>
+    <string name="phase_focus">Focus</string>
+    <string name="phase_break">Break</string>
+    <string name="pause">Pause</string>
+    <string name="resume">Resume</string>
+    <string name="reset">Reset</string>
+    <string name="done">Done</string>
+    <string name="pick_title">Pomodoro</string>
+</resources>

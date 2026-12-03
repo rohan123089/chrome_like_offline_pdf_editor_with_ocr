@@ -54,6 +54,37 @@ function registerWindowChrome() {
       else win.maximize();
     }
   });
+  // HTML apps: read the page's own top-edge background (from inside its iframe, whatever its origin)
+  // and recolor the min/max/close buttons to match. Resolves { color, symbolColor } or null.
+  const SAMPLE = `(() => {
+    const at = (x, y) => {
+      for (let e = document.elementFromPoint(x, y); e; e = e.parentElement) {
+        const c = getComputedStyle(e).backgroundColor, m = c.match(/[\\d.]+/g);
+        if (m && m.length >= 3 && (m.length < 4 || +m[3] > 0.95)) return m.slice(0, 3).map(Number);
+      }
+      return null;
+    };
+    return at(Math.max(0, innerWidth - 8), 4) || at(innerWidth / 2, 4) || [255, 255, 255];
+  })()`;
+  ipcMain.handle("html-frame-color", async (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed() || !supportsOverlay()) return null;
+    try {
+      const main = event.sender.mainFrame;
+      const frame = main.framesInSubtree.find((f) => f !== main);
+      const rgb = frame ? await frame.executeJavaScript(SAMPLE) : null;
+      if (!Array.isArray(rgb) || rgb.length < 3) return null;
+      const [r, g, b] = rgb.map((n) => Math.max(0, Math.min(255, Math.round(n))));
+      const hex = (n) => n.toString(16).padStart(2, "0");
+      const color = `#${hex(r)}${hex(g)}${hex(b)}`;
+      const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+      const symbolColor = lum > 0.5 ? LIGHT.symbolColor : DARK.symbolColor;
+      win.setTitleBarOverlay({ color, symbolColor, height: BAR_HEIGHT });
+      return { color, symbolColor };
+    } catch {
+      return null;
+    }
+  });
   ipcMain.handle("window-chrome-colors", (event, colors) => {
     const color = String(colors?.color || "");
     const symbolColor = String(colors?.symbolColor || "");

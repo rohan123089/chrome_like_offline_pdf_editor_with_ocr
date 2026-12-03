@@ -91,6 +91,16 @@ import { ocrAvailable } from "../ocr.js";
 import { isHomeAskMode, setHomeAskMode, runHomeAsk, citationActions } from "./homeAsk.js";
 import { readSourceTag } from "../core/driveSourceTag.js";
 import { canUseBundles, exportNoteBundle, importNoteBundle } from "./bundleActions.js";
+import { canSendToDevice, canSendToNook, canSendToTablet, isSendableToNookName, sendFileToNook, sendFileToTablet } from "./nookActions.js";
+import { openEpubPreview } from "./epubPreview.js";
+import { pickCaptureRoot } from "../capture/captureFormat.js";
+import { openQuickCapture } from "../capture/quickCapture.js";
+import {
+  countNewInboxCaptures,
+  inboxCaptureFiles,
+  markInboxLooked,
+  readInboxLookAt,
+} from "../capture/inboxSeen.js";
 import {
   canUseWorkspaces,
   createWorkspace as createWorkspaceOnDisk,
@@ -1014,6 +1024,14 @@ export function initHome(hooks) {
   function openLocal(root, file) {
     if (model.isNoteName(file.name)) {
       openNote(root, file);
+      return;
+    }
+    if (/\.epub$/i.test(file.name)) {
+      openEpubPreview({
+        absPath: absPathFor(root, file.rel),
+        name: file.name,
+        status: hooks.status,
+      }).catch((error) => hooks.handleError(error, `Could not open ${file.name}.`));
       return;
     }
     if (/\.docx$/i.test(file.name)) {
@@ -2202,8 +2220,67 @@ export function initHome(hooks) {
     if (place === "recent") return "Recent";
     if (place === "drive") return "Other Drive files";
     if (place === "boards") return "Boards";
+    if (place === "inbox") return "Inbox";
     const root = place.startsWith("root:") ? getRoot(place.slice(5)) : null;
     return root?.name || "Home";
+  }
+
+  function captureVaultRoot() {
+    return pickCaptureRoot(listFolderRoots());
+  }
+
+  function isInboxFolderView() {
+    const root = currentRoot();
+    if (!root) return false;
+    const cap = captureVaultRoot();
+    if (!cap || cap.id !== root.id) return false;
+    const loc = currentLocation(root);
+    return loc === "Inbox" || loc.toLowerCase() === "inbox";
+  }
+
+  function inboxNewCount() {
+    const root = captureVaultRoot();
+    if (!root) return 0;
+    return countNewInboxCaptures(allFilesOf(root), readInboxLookAt());
+  }
+
+  function goInbox() {
+    const root = captureVaultRoot();
+    if (!root) {
+      hooks.status("Pin your Organized vault folder on Home first — captures land in Inbox/ there.");
+      return;
+    }
+    ui.place = `root:${root.id}`;
+    ui.locations[root.id] = "Inbox";
+    clearSelection();
+    setQuery("", { render: false });
+    validatePlace();
+    scheduleSaveUi();
+    setPlacesOpen(false);
+    markInboxLooked();
+    const token = ++navToken;
+    content.classList.add("is-navigating");
+    content.scrollTop = 0;
+    renderPlaces();
+    if (visible) {
+      syncDriveCopies();
+      renderHeader();
+      renderPathRow();
+    }
+    requestAnimationFrame(() => {
+      if (token !== navToken || !visible) return;
+      ensureTree(root).finally(() => {
+        if (token !== navToken) return;
+        markInboxLooked();
+        renderContent();
+        renderPreview();
+        renderStatus();
+        renderPlaces();
+        requestAnimationFrame(() => {
+          if (token === navToken) content.classList.remove("is-navigating");
+        });
+      });
+    });
   }
 
   function placeButton({ id, label, icon, count, tintName, tint, active, onClick, onMenu, sub }) {
@@ -2502,6 +2579,19 @@ export function initHome(hooks) {
     }
     items.push(placeButton({ id: "recent", label: "Recent", icon: "clock", active: ui.place === "recent", onClick: () => goPlace("recent") }));
     items.push(placeButton({ id: "boards", label: "Boards", icon: "board", active: ui.place === "boards", onClick: () => goPlace("boards") }));
+    {
+      const n = inboxNewCount();
+      items.push(
+        placeButton({
+          id: "inbox",
+          label: "Inbox",
+          icon: "inbox",
+          count: n > 0 ? n : null,
+          active: isInboxFolderView(),
+          onClick: () => goInbox(),
+        }),
+      );
+    }
     syncDriveCopies();
     const drive = hooks.getDriveState();
     items.push(
@@ -2624,6 +2714,45 @@ export function initHome(hooks) {
     } catch (error) {
       hooks.handleError(error, `Could not export ${file.name} with its linked files.`);
     }
+  }
+
+  async function sendToNook(root, file) {
+    try {
+      await sendFileToNook({ absPath: absPathFor(root, file.rel), status: hooks.status });
+    } catch (error) {
+      hooks.handleError(error, `Could not send ${file.name} to the Nook.`);
+    }
+  }
+
+  async function sendToTablet(root, file) {
+    try {
+      await sendFileToTablet({ absPath: absPathFor(root, file.rel), status: hooks.status });
+    } catch (error) {
+      hooks.handleError(error, `Could not send ${file.name} to the tablet.`);
+    }
+  }
+
+  function sendToMenuItems(root, file) {
+    if (root.kind !== "electron" || !canSendToDevice() || file.cloud) return [];
+    const items = [{ heading: true, label: "Send to" }];
+    if (canSendToNook() && isSendableToNookName(file.name)) {
+      items.push({
+        label: "Nook",
+        icon: "bundle",
+        title: "Choose linked notes, then send a simplified copy to the Nook",
+        onClick: () => sendToNook(root, file),
+      });
+    }
+    if (canSendToTablet()) {
+      items.push({
+        label: "Tablet",
+        icon: "external",
+        title: "Copy into the tablet drop folder when it’s available (waits if it isn’t)",
+        onClick: () => sendToTablet(root, file),
+      });
+    }
+    if (items.length === 1) return [];
+    return items;
   }
 
   async function newWorkspace() {
@@ -2982,6 +3111,7 @@ export function initHome(hooks) {
     setQuery("", { render: false });
     scheduleSaveUi();
     content.scrollTop = 0;
+    if (rel === "Inbox" || String(rel).toLowerCase() === "inbox") markInboxLooked();
     // Phase A: update crumbs/title immediately so the click feels answered.
     const token = ++navToken;
     content.classList.add("is-navigating");
@@ -3070,6 +3200,25 @@ export function initHome(hooks) {
 
     if (entry.truncated) {
       parts.push(keyed(el("div", { class: "homeBanner", text: "This folder is very large — showing the first 20,000 files." }), "banner"));
+    }
+
+    if (isInboxFolderView()) {
+      const total = inboxCaptureFiles(allFilesOf(root)).length;
+      parts.push(
+        keyed(
+          el(
+            "div",
+            { class: "homeBanner homeInboxBanner" },
+            el("span", {
+              text: total
+                ? `${total} capture${total === 1 ? "" : "s"} — open one, or move / dismiss from the usual menus.`
+                : "Inbox is empty. Quick capture drops notes here.",
+            }),
+            actionButton("Quick capture", () => openQuickCapture({ status: hooks.status }), true),
+          ),
+          "inbox-banner",
+        ),
+      );
     }
 
     if (mode === "map" && !deep) {
@@ -3586,7 +3735,6 @@ export function initHome(hooks) {
     lastContentKey = key;
     // Fit/observe after paint so the grid appears before layout thrash / IO wiring.
     requestAnimationFrame(() => {
-      fitJumpRows();
       renderScrubber(renderedGroups);
       observeThumbs();
     });
@@ -4825,6 +4973,7 @@ export function initHome(hooks) {
       root.kind === "electron" && canUseBundles() && /\.md$/i.test(file.name)
         ? { label: "Export with linked files…", icon: "bundle", title: "A zip with this note, the notes and PDFs it links, and a page that opens in any browser", onClick: () => exportBundle(root, file) }
         : null,
+      ...sendToMenuItems(root, file),
       ...workspaceAddMenuItems(root, file),
       root.kind === "electron" ? { divider: true } : null,
       canShowInFolder() ? { label: "Show in Explorer", icon: "folder", onClick: () => showInFolder(root, file.rel) } : null,
@@ -5057,6 +5206,7 @@ export function initHome(hooks) {
     openQuestionMaker,
     quizFiles,
     newNote,
+    goInbox,
     newFolder,
     /**
      * File actions for an absolute path inside a pinned desktop folder (for the Documents drawer),

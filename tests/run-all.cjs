@@ -27,6 +27,7 @@ const NODE_SUITES = [
   { name: "zoom-tile-regression", file: "tests/zoom-tile-regression-tests.mjs" },
   { name: "virtualizer", file: "tests/virtualizer-tests.mjs" },
   { name: "home-model", file: "tests/home-model-tests.mjs" },
+  { name: "todo", file: "tests/todo-model-tests.mjs" },
   { name: "html-preview", file: "tests/html-preview-tests.mjs" },
   { name: "note-export", file: "tests/note-export-tests.mjs" },
   { name: "new-note", file: "tests/new-note-tests.mjs" },
@@ -89,6 +90,9 @@ const NODE_SUITES = [
   { name: "agent-host", file: "tests/agent-host-tests.mjs" },
   { name: "claude-engine", file: "tests/claude-engine-tests.mjs" },
   { name: "export-bundle", file: "tests/export-bundle-tests.mjs" },
+  { name: "nook-bundle", file: "tests/nook-bundle-tests.mjs" },
+  { name: "capture-format", file: "tests/capture-format-tests.mjs" },
+  { name: "inbox-seen", file: "tests/inbox-seen-tests.mjs" },
   { name: "workspace", file: "tests/workspace-tests.mjs" },
   { name: "sync-kit", file: "tests/sync-kit-tests.mjs" },
   { name: "import-bundle", file: "tests/import-bundle-tests.mjs" },
@@ -110,7 +114,10 @@ const NODE_SUITES = [
   { name: "binder-nav", file: "tests/binder-nav-tests.mjs" },
   { name: "vault-index", file: "tests/vault-index-tests.mjs" },
   { name: "ask-search", file: "tests/ask-search-tests.mjs" },
+  { name: "ambient", file: "tests/ambient-tests.mjs" },
   { name: "home-ask", file: "tests/home-ask-tests.mjs" },
+  { name: "cloud-vault", file: "tests/cloud-vault-tests.cjs" },
+  { name: "cloud-vault-host", file: "tests/cloud-vault-host-tests.cjs" },
 ];
 
 const SUITES = [

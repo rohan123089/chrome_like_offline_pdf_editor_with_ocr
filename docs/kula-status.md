@@ -1,0 +1,40 @@
+# Kula: what exists, what is only drawn, what is disconnected
+
+Checked on 2026-12-03 by reading the code, running the tests and looking at git. This is the front door. The detailed designs are in `keep-and-todo-plan.md` (six passes, newest at the bottom) and `remote-access-and-phone-plan.md`.
+
+## 1. Real: in the code, wired in, tests pass
+| Piece | Where | State |
+|---|---|---|
+| Online copy (encrypted, your Cloudflare) | `electron/cloudVault/*`, `electron/cloudVaultHost.cjs` (registered in `main.cjs`), `preload.cjs` API, Settings section in `js/settingsPage.js`, saved-pill hook in `js/app.js` | 2 test files pass. **Never run against a real Cloudflare account. Settings screen never opened in the running app.** |
+| Quick capture to `Inbox/*.md` | `js/capture/quickCapture.js`, `captureFormat.js` | Tests pass. In-app only: the hotkey works when Kula is open and focused. |
+| Inbox "new" counter | `js/capture/inboxSeen.js` used by `js/home/homeController.js` | Tests pass. Only a counter. There is no triage screen. |
+| To-do, first version | `js/todo/todoModel.js` (reads `- [ ]` lines with days), `todoPanel.js`, `electron/todoHost.cjs` (registered in `main.cjs`) | Tests pass. A plain list, first 500 open items, opened from a command. No lists, steps, folding, stars, filter, shade or paging. |
+| Claude-from-anywhere relay | `relay/kula-mcp/*` (bundled in `package.json`) | Its test passes. **Deployed? Unknown: no address recorded anywhere.** Test was not in the main runner until today. |
+
+## 2. Only drawn (mockup boards, no code)
+Keep wall (desktop and phone), tinted cards, drag to arrange, per-page style, neutral light and dark themes, editable to-do lists, the pull-down to-do and the global add shortcut, desktop Inbox triage, share-in from other apps, reader mode, capture bubble, Google Keep import, phone storage and backup screens, calendar owned by Kula, the phone layout and bottom bar.
+
+## 3. Not started, and not just the screens
+- Global shortcut that works with Kula closed: nothing in `main.cjs` registers one.
+- Calendar: no calendar code exists.
+- Keep wall and the card drag layer: none. (`js/board` is the PDF board, a different thing.)
+- Neutral light and dark themes: `tokens.css` is still only the cream and brown set.
+- Phone app: `tablet/` is a tablet app (Kotlin, Compose). It has no phone layout, share target, capture, reader, bubble or online-copy client.
+- Importer for Google Keep.
+
+## 4. Disconnected or in conflict
+1. **Three sync systems.** Google Drive sync (`README.md`, `js/syncPanel.js`, `docs/cloud-sync-setup.md`), Syncthing (`tablet/syncthing`, `scripts/fetch-syncthing.cjs`), and the new Cloudflare online copy. Needs one decision on which does what. Proposal: Syncthing keeps devices in step, the Cloudflare copy is the encrypted off-site backup and what the relay reads, Google Drive becomes optional.
+2. **Stray copies at the project root:** `homeController.js` and `preload.cjs`. They are older, untracked versions of `js/home/homeController.js` and `electron/preload.cjs` (different sizes). Easy to edit the wrong one. Not loaded by the app. Safe to remove once you agree.
+3. **Work not saved in git.** Branch is 4 commits ahead of GitHub (not pushed). 31 untracked paths, including all of the online copy, the to-do, quick capture and the relay. 27 files have real edits.
+4. **Line-ending noise.** 567 files show as modified, but only 27 have real changes. Most are line endings. A `.gitattributes` would stop it hiding the real changes.
+5. **Docs scattered** across 11 files in `docs/`. This page is the index.
+6. **Mockup vs app names.** The mockup's bottom bar is Keep, To-do, +, Library, More. The app today uses Home and a sidebar. Needs one agreed set of names before the phone work.
+7. **Four boards still use the old look** (Library, Notes, PDF reader, Sync).
+
+## 5. Next, in order
+1. Commit and push what exists (three commits: online copy; to-do and capture; the rest).
+2. Pick the sync roles (item 4.1).
+3. Open the app once and look at Settings, the to-do and quick capture. Everything so far is tests and code reading.
+4. Real Cloudflare deploy test of the online copy and the relay.
+5. Desktop: Inbox triage, pull-down to-do with the global shortcut, then the Keep wall.
+6. Phone: capture and share-in, then the rest.

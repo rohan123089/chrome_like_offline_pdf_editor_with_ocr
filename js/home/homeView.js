@@ -48,6 +48,7 @@ export const icons = {
   menu: `<svg ${SVG_ATTRS}><path d="M4 7h16M4 12h16M4 17h10"/></svg>`,
   search: `<svg ${SVG_ATTRS}><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>`,
   note: `<svg ${SVG_ATTRS}><path d="M6 3.5h12v17H6z"/><path d="M9 8h6M9 12h6M9 16h3.5"/></svg>`,
+  inbox: `<svg ${SVG_ATTRS}><path d="M4 8l8-4 8 4v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M4 10h16"/><path d="M9 14h6"/></svg>`,
   eye: `<svg ${SVG_ATTRS}><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></svg>`,
   boardAdd: `<svg ${SVG_ATTRS}><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M12 9v6M9 12h6"/></svg>`,
   external: `<svg ${SVG_ATTRS}><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>`,

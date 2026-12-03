@@ -289,7 +289,20 @@ async function main() {
     await cdp.evaluate(`(window.__pdfPerf.reset(), true)`);
     const sw = await cdp.evaluate(`(async () => {
       ${HELPERS}
-      const tab = [...document.querySelectorAll(".docTab")].find((t) => /lecture-deck/.test(t.textContent));
+      // Open tabs live in the bottom Documents sheet ("Open" view); the old #tabBar strip is a fallback.
+      const isDeck = (t) => /lecture-deck/.test(t.textContent) || /lecture-deck/.test(t.title || "");
+      let tab = [...document.querySelectorAll(".docTab")].find(isDeck);
+      if (!tab) {
+        const trigger = document.getElementById("docChromeNavTrigger");
+        if (trigger && trigger.getAttribute("aria-expanded") !== "true") trigger.click();
+        await wait(400);
+        const openBtn = document.querySelector('.docChromeNavSheet .dcnRailBtn[data-group="show"][data-id="open"]');
+        if (openBtn && openBtn.getAttribute("aria-pressed") !== "true") {
+          openBtn.click();
+          await wait(200);
+        }
+        tab = [...document.querySelectorAll(".docChromeNavSheet .dcnItem--tab")].find(isDeck);
+      }
       if (!tab) return { error: "no deck tab" };
       // The pointer rests on the tab before the click, as it does for a person.
       tab.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));

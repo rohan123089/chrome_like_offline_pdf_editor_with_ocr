@@ -25,6 +25,7 @@ const DESCENT = 0.24;
  *   getVisiblePage: () => number,
  *   getOcrText?: (page: number) => string,
  *   scrollToPage: (page: number) => void,
+ *   textStore?: { pieces: (doc: any, n: number) => Promise<{ s: string[], e: number[] }> },
  * }} deps
  */
 export function createPdfFind(deps) {
@@ -48,7 +49,7 @@ export function createPdfFind(deps) {
     }
     if (!entries[n]) {
       entries[n] = buildEntry(doc, n)
-        .catch(() => ({ page: null, items: [], search: buildSearchText([]), hasText: false }))
+        .catch(() => ({ page: null, items: [], geom: Promise.resolve(), search: buildSearchText([]), hasText: false }))
         .then((entry) => {
           if (indexDoc === doc) ready[n] = entry;
           return entry;
@@ -57,25 +58,64 @@ export function createPdfFind(deps) {
     return entries[n];
   }
 
+  /**
+   * Search text only: from the shared page-text store (often a saved copy, no pdf.js trip).
+   * Item geometry for boxes is read later, only for pages that get painted.
+   */
   async function buildEntry(doc, n) {
-    const page = await doc.getPage(n);
-    const content = await page.getTextContent();
-    const items = [];
-    for (const it of content.items) {
-      if (typeof it.str !== "string") continue;
-      items.push({
-        str: it.str,
-        transform: it.transform,
-        width: it.width,
-        eol: Boolean(it.hasEOL),
-        font: content.styles?.[it.fontName]?.fontFamily || "sans-serif",
+    if (deps.textStore) {
+      const { s, e } = await deps.textStore.pieces(doc, n);
+      const eol = new Set(e);
+      const search = buildSearchText(s, (i) => eol.has(i));
+      return { page: null, items: null, geom: null, search, hasText: /\S/.test(search.text) };
+    }
+    const entry = { page: null, items: null, geom: null };
+    await loadGeometry(doc, n, entry);
+    const search = buildSearchText(
+      entry.items.map((it) => it.str),
+      (i) => entry.items[i].eol,
+    );
+    return { ...entry, search, hasText: /\S/.test(search.text) };
+  }
+
+  /** Page proxy plus item boxes for an entry (pdf.js text content, same item order as the store). */
+  function loadGeometry(doc, n, entry) {
+    if (!entry.geom) {
+      entry.geom = (async () => {
+        try {
+          const page = await doc.getPage(n);
+          const content = await page.getTextContent();
+          const items = [];
+          for (const it of content.items) {
+            if (typeof it.str !== "string") continue;
+            items.push({
+              str: it.str,
+              transform: it.transform,
+              width: it.width,
+              eol: Boolean(it.hasEOL),
+              font: content.styles?.[it.fontName]?.fontFamily || "sans-serif",
+            });
+          }
+          entry.page = page;
+          entry.items = items;
+        } catch {
+          entry.items = [];
+        }
+      })();
+    }
+    return entry.geom;
+  }
+
+  function needsGeometry(n) {
+    const entry = ready[n];
+    if (!entry || entry.items) return false;
+    if (!entry.geom) {
+      const doc = indexDoc;
+      loadGeometry(doc, n, entry).then(() => {
+        if (indexDoc === doc && matches.length) schedulePaint();
       });
     }
-    const search = buildSearchText(
-      items.map((it) => it.str),
-      (i) => items[i].eol,
-    );
-    return { page, items, search, hasText: /\S/.test(search.text) };
+    return true;
   }
 
   /** OCR text is added after a page is indexed, so it's read fresh (and cached by its text). */
@@ -112,25 +152,42 @@ export function createPdfFind(deps) {
     }
     const total = doc.numPages || 0;
     const start = Math.min(total, Math.max(1, Number(deps.getVisiblePage()) || 1));
+    // Read from the page on screen to the end, then wrap round to page 1, so the first hit
+    // shows up near where you are. `matches` stays in page order: pages before `start` go
+    // in front, at `head` (how many of them there are so far).
+    const order = [];
+    for (let n = start; n <= total; n += 1) order.push(n);
+    for (let n = 1; n < start; n += 1) order.push(n);
+    let head = 0;
     let reportedAt = 0;
-    for (let n = 1; n <= total; n += 1) {
-      for (let k = n + 1; k <= Math.min(total, n + PREFETCH); k += 1) entryFor(doc, k);
+    for (let i = 0; i < order.length; i += 1) {
+      const n = order[i];
+      for (let k = i + 1; k <= Math.min(order.length - 1, i + PREFETCH); k += 1) entryFor(doc, order[k]);
       const entry = await entryFor(doc, n);
       if (my !== token) return;
-      const found = pageMatches(entry, n, q);
-      const before = matches.length;
-      for (const m of found) {
-        if (matches.length >= MAX_MATCHES) break;
-        matches.push(m);
-      }
-      if (current < 0 && matches.length > before && n >= start) {
-        current = before;
-        reveal();
+      const found = pageMatches(entry, n, q).slice(0, MAX_MATCHES - matches.length);
+      if (found.length) {
+        if (n >= start) {
+          const at = matches.length;
+          matches.push(...found);
+          if (current < 0) {
+            current = at;
+            reveal();
+          }
+        } else {
+          matches.splice(head, 0, ...found);
+          if (current >= head) current += found.length;
+          head += found.length;
+          if (current < 0) {
+            current = 0;
+            reveal();
+          }
+        }
       }
       if (performance.now() - reportedAt > REPORT_MS) {
         reportedAt = performance.now();
         schedulePaint();
-        report(state(n < total));
+        report(state(i < order.length - 1));
       }
       if (matches.length >= MAX_MATCHES) break;
     }
@@ -211,7 +268,7 @@ export function createPdfFind(deps) {
 
   function boxesFor(m) {
     const entry = ready[m.page];
-    if (!entry?.page || m.ocr) return [];
+    if (m.ocr || needsGeometry(m.page) || !entry?.page) return [];
     const vp = viewportOf(entry);
     const boxes = [];
     for (const seg of matchSegments(entry.search, m.s, m.e)) {
@@ -251,6 +308,7 @@ export function createPdfFind(deps) {
       layer?.remove();
       return;
     }
+    if (needsGeometry(n)) return;
     const cur = current >= i0 && current < i1 ? current : -1;
     const key = `${gen}:${i1 - i0}:${cur}:${ready[n].rot ?? ""}:${deps.getRotation()}`;
     if (layer?.dataset.key === key) return;
@@ -292,6 +350,14 @@ export function createPdfFind(deps) {
   function reveal() {
     const m = matches[current];
     if (!m) return;
+    if (!m.ocr && needsGeometry(m.page)) {
+      // Boxes come in a moment; place the match then, rather than jumping to the page top first.
+      const my = token;
+      ready[m.page].geom.then(() => {
+        if (my === token && matches[current] === m) reveal();
+      });
+      return;
+    }
     const shell = shellFor(m.page);
     const boxes = boxesFor(m);
     if (!shell || !boxes.length) {

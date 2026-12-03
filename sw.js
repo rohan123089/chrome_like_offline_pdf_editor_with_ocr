@@ -1,5 +1,5 @@
 /* Minimal app-shell service worker. Does not cache user PDFs. */
-const CACHE_NAME = "pdf-editor-shell-v81";
+const CACHE_NAME = "pdf-editor-shell-v83";
 const SHELL_URLS = [
   "./",
   "./chrome_like_offline_pdf_editor.html",
@@ -72,6 +72,13 @@ const SHELL_URLS = [
   "./js/core/writingComfort.js",
   "./js/core/focusMode.js",
   "./js/comfortUi.js",
+  "./js/ambient/ambientControl.js",
+  "./js/ambient/ambientGlyphs.js",
+  "./js/ambient/ambientLayer.js",
+  "./js/ambient/ambientOptions.js",
+  "./js/ambient/ambientSource.js",
+  "./js/ambient/ambientStats.js",
+  "./js/ambient/ambientVault.js",
   "./js/hotkeys.js",
   "./js/journal/journalModel.js",
   "./js/journal/historyPanel.js",
@@ -125,6 +132,11 @@ const SHELL_URLS = [
   "./js/find/findText.js",
   "./js/find/findBar.js",
   "./js/find/pdfFind.js",
+  "./js/find/pdfTextStore.js",
+  "./js/viewers/fileViewerHost.js",
+  "./js/home/openKinds.js",
+  "./js/noteInk.js",
+  "./js/home/spaceApps.js",
   "./js/find/noteFind.js",
   "./js/snip.js",
   "./js/mcp/aiAccessPanel.js",
@@ -191,6 +203,9 @@ const SHELL_URLS = [
   "./js/home/homeController.js",
   "./js/home/homeAsk.js",
   "./js/home/newNote.js",
+  "./js/capture/captureFormat.js",
+  "./js/capture/quickCapture.js",
+  "./js/capture/inboxSeen.js",
   "./js/home/questionMaker.js",
   "./js/home/bundleActions.js",
   "./js/home/shareActions.js",

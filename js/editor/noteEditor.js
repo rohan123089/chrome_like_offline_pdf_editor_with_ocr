@@ -100,6 +100,7 @@ const TOOLBAR = [
  *   readOnly?: boolean,
  *   hooks?: { loadImage?: Function, loadNote?: Function },
  *   onChange?: (text: string) => void,
+ *   onDirty?: () => void,
  *   onFollow?: (link: { wikilink?: string, subpath?: string, href?: string }, newWindow: boolean) => void,
  *   listNoteNames?: () => string[] | Promise<string[]>,
  *   listTags?: () => ({ tag: string, count: number }[] | Promise<{ tag: string, count: number }[]>),
@@ -322,7 +323,16 @@ export function createNoteEditor(opts) {
           typePalette?.update(u.view);
           if (!u.docChanged) return;
           for (const fn of docListeners) fn();
-          if (u.transactions.some((t) => t.annotation(external))) return;
+          if (u.transactions.some((t) => t.annotation(external))) {
+            // The text was replaced from outside (reload / take disk version): a queued edit report is stale.
+            if (changeRaf) cancelAnimationFrame(changeRaf);
+            changeRaf = 0;
+            pendingChangeView = null;
+            return;
+          }
+          // Dirty is flagged now, not next frame: a background window gets no frames, and an
+          // unflagged edit there would miss a conflict and overwrite another window's save.
+          opts.onDirty?.();
           // Coalesce rapid keystrokes to one toString per frame — full-doc copy is the slow part.
           pendingChangeView = u.view;
           if (changeRaf) return;

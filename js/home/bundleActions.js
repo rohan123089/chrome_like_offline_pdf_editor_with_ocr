@@ -1,7 +1,7 @@
 /**
  * Home's note bundle commands (desktop app only): "Export with linked files…" on a note and
- * "Import a note bundle…". The main process collects, hashes, zips and unzips; this side shows the
- * export dialog (depth picker, counts, privacy notes), renders the static pages and reports.
+ * "Import a note bundle…". Also "Send to Nook" reuses the same depth/list dialog (notes only).
+ * The main process collects, hashes, zips and unzips; this side shows the dialog and reports.
  */
 
 import { buildBundlePages } from "../core/bundlePages.js";
@@ -11,6 +11,7 @@ export const BUNDLE_DEPTHS = [0, 1, 2, 3, 4, 5];
 const DEFAULT_DEPTH = 2;
 const DEPTH_KEY = "chromeLikePdf.home.bundleDepth";
 const FILES_KEY = "chromeLikePdf.home.bundleWithFiles";
+const NOOK_DEPTH_KEY = "chromeLikePdf.home.nookBundleDepth";
 const SIZE_WARN_BYTES = 100 * 1024 * 1024;
 const REPORT_MAX_LINES = 12;
 const LIST_MAX_ROWS = 300;
@@ -37,6 +38,16 @@ export function loadBundleDepth() {
     return BUNDLE_DEPTHS.includes(n) ? n : DEFAULT_DEPTH;
   } catch {
     return DEFAULT_DEPTH;
+  }
+}
+
+function loadNookBundleDepth() {
+  try {
+    const raw = localStorage.getItem(NOOK_DEPTH_KEY);
+    const n = raw === null ? NaN : Number(raw);
+    return BUNDLE_DEPTHS.includes(n) ? n : 1;
+  } catch {
+    return 1;
   }
 }
 
@@ -87,17 +98,27 @@ const KIND_ORDER = { note: 0, pdf: 1, image: 2, file: 3 };
 const KIND_LABEL = { note: "MD", pdf: "PDF", image: "IMG", file: "FILE" };
 
 /**
- * The export dialog. Resolves the write result, or null when closed without saving.
+ * Linked-files dialog for export zip or Send to Nook.
  * @param {string} notePath absolute path of a .md note
- * @param {{ status?: (msg: string) => void }} [ui]
+ * @param {{ status?: (msg: string) => void, mode?: "export"|"nook" }} [ui]
  */
-export function exportNoteBundle(notePath, { status = () => {} } = {}) {
+export function openBundleDialog(notePath, { status = () => {}, mode = "export" } = {}) {
+  const isNook = mode === "nook";
   const electron = api();
+  if (isNook && !electron?.nookSendFromPlan) {
+    status("Send to Nook needs a newer desktop build.");
+    return Promise.resolve(null);
+  }
+  if (!isNook && !electron?.bundlePreview) {
+    status("Export needs the desktop app.");
+    return Promise.resolve(null);
+  }
+
   const noteName = String(notePath).split(/[\\/]/).pop().replace(/\.md$/i, "");
   /** "depth:withFiles" → Promise<preview>; each holds a plan in the main process until cancelled or written. */
   const previews = new Map();
-  let depth = loadBundleDepth();
-  let withFiles = loadBundleWithFiles();
+  let depth = isNook ? loadNookBundleDepth() : loadBundleDepth();
+  let withFiles = isNook ? false : loadBundleWithFiles();
   const keyNow = () => `${depth}:${withFiles ? 1 : 0}`;
   let busy = false;
   let closed = false;
@@ -115,7 +136,7 @@ export function exportNoteBundle(notePath, { status = () => {} } = {}) {
     [true, "Notes + linked files", "PDFs, images and other files"],
     [false, "Notes only", ".md files, nothing else"],
   ].map(([value, label, sub]) =>
-    el("button", { type: "button", class: "bxDepth", dataset: { files: value ? "1" : "0" }, "aria-pressed": "false", onclick: () => pick({ files: value }) },
+    el("button", { type: "button", class: "bxDepth", dataset: { files: value ? "1" : "0" }, "aria-pressed": "false", onclick: () => pick({ files: value }), disabled: isNook && value },
       el("span", { class: "bxDepthNum", text: label }),
       el("span", { class: "bxDepthSub", text: sub }),
     ),
@@ -129,13 +150,34 @@ export function exportNoteBundle(notePath, { status = () => {} } = {}) {
   const skippedLine = el("p", { class: "bxSkipped", hidden: true });
   const msg = el("p", { class: "qmMsg", "aria-live": "polite" });
   const cancel = el("button", { type: "button", class: "qmCancel", text: "Cancel", onclick: () => close() });
-  const go = el("button", { type: "button", class: "qmGo", text: "Export…", disabled: true, onclick: () => exportNow() });
+  const go = el("button", {
+    type: "button",
+    class: "qmGo",
+    text: isNook ? "Send to Nook" : "Export…",
+    disabled: true,
+    onclick: () => (isNook ? sendNookNow() : exportNow()),
+  });
   const reveal = el("button", { type: "button", class: "qmCancel", text: "Show in Explorer", hidden: true });
 
+  const contentSection = isNook
+    ? el("section", { class: "qmSection" },
+        el("div", { class: "qmSectionHead" }, el("span", { text: "What goes" })),
+        el("p", { class: "bxHint", text: "Simplified for e-ink. Notes only — PDFs aren’t sent (the Nook reader has no PDF path yet)." }))
+    : el("section", { class: "qmSection" },
+        el("div", { class: "qmSectionHead" }, el("span", { text: "What to include" })),
+        el("div", { class: "bxDepths bxContents", role: "group", "aria-label": "Include linked PDFs, images and files, or notes only" }, contentButtons));
+
+  const privacySection = isNook
+    ? null
+    : el("section", { class: "qmSection bxPrivacy" },
+        el("div", { class: "qmSectionHead" }, el("span", { text: "Before you share it" })),
+        el("ul", {},
+          el("li", { text: "Don't export notes with patient information or other restricted material. The zip isn't encrypted." }),
+          el("li", { text: "The manifest lists where each file was in your vault (folder names), and PDFs keep their own metadata (author, title)." }),
+          el("li", { text: "Whoever you send it to must extract the zip first, then open index.html or open the folder in Obsidian." })));
+
   const setup = el("div", { class: "bxSetup" },
-    el("section", { class: "qmSection" },
-      el("div", { class: "qmSectionHead" }, el("span", { text: "What to include" })),
-      el("div", { class: "bxDepths bxContents", role: "group", "aria-label": "Include linked PDFs, images and files, or notes only" }, contentButtons)),
+    contentSection,
     el("section", { class: "qmSection" },
       el("div", { class: "qmSectionHead" }, el("span", { text: "How far to follow links" })),
       el("div", { class: "bxDepths", role: "group", "aria-label": "How many links away to include notes" }, depthButtons),
@@ -143,18 +185,20 @@ export function exportNoteBundle(notePath, { status = () => {} } = {}) {
     el("section", { class: "qmSection" },
       el("div", { class: "qmSectionHead" }, el("span", { text: "What goes in" })),
       summary, warn, skippedLine, details),
-    el("section", { class: "qmSection bxPrivacy" },
-      el("div", { class: "qmSectionHead" }, el("span", { text: "Before you share it" })),
-      el("ul", {},
-        el("li", { text: "Don't export notes with patient information or other restricted material. The zip isn't encrypted." }),
-        el("li", { text: "The manifest lists where each file was in your vault (folder names), and PDFs keep their own metadata (author, title)." }),
-        el("li", { text: "Whoever you send it to must extract the zip first, then open index.html or open the folder in Obsidian." }))),
+    privacySection,
   );
   const result = el("div", { class: "bxResult", hidden: true });
   const body = el("div", { class: "qmBody" }, setup, result);
-  const panel = el("div", { class: "homeQOPanel qmPanel bxPanel", role: "dialog", "aria-modal": "true", "aria-label": "Export with linked files" },
+  const panel = el("div", {
+    class: "homeQOPanel qmPanel bxPanel",
+    role: "dialog",
+    "aria-modal": "true",
+    "aria-label": isNook ? "Send to Nook" : "Export with linked files",
+  },
     el("div", { class: "qmHead" },
-      el("div", { class: "qmHeadText" }, el("div", { class: "qmHeadTitle", text: "Export with linked files" }), el("div", { class: "qmHeadSub", text: noteName })),
+      el("div", { class: "qmHeadText" },
+        el("div", { class: "qmHeadTitle", text: isNook ? "Send to Nook" : "Export with linked files" }),
+        el("div", { class: "qmHeadSub", text: noteName })),
       el("button", { type: "button", class: "qmX", title: "Close (Esc)", "aria-label": "Close", text: "×", onclick: () => close() })),
     body,
     el("div", { class: "qmFoot" }, msg, el("div", { class: "qmButtons" }, reveal, cancel, go)),
@@ -189,7 +233,7 @@ export function exportNoteBundle(notePath, { status = () => {} } = {}) {
 
   function renderPreview(preview) {
     summary.textContent = summaryText(preview);
-    const big = preview.totalBytes > SIZE_WARN_BYTES;
+    const big = !isNook && preview.totalBytes > SIZE_WARN_BYTES;
     warn.hidden = !big;
     warn.textContent = big ? "This is a large bundle (over 100 MB). Email and chat apps may refuse it; a shared drive or USB stick works better. A smaller depth or Notes only makes it smaller." : "";
     const count = (reason) => preview.skipped.filter((s) => s.reason === reason).length;
@@ -202,7 +246,9 @@ export function exportNoteBundle(notePath, { status = () => {} } = {}) {
       other ? `${plural(other, "link")} to missing files or outside the vault` : "",
     ].filter(Boolean);
     skippedLine.hidden = !bits.length;
-    skippedLine.textContent = bits.length ? `Left out: ${bits.join("; ")}. Those links stay as plain text.` : "";
+    skippedLine.textContent = bits.length
+      ? `Left out: ${bits.join("; ")}. Those links stay as plain text.`
+      : "";
     const files = [...preview.files].sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || a.bundlePath.localeCompare(b.bundlePath, undefined, { numeric: true }));
     listCount.textContent = `(${files.length})`;
     list.replaceChildren(
@@ -222,12 +268,13 @@ export function exportNoteBundle(notePath, { status = () => {} } = {}) {
     if (busy || saved) return;
     if (change.depth !== undefined) {
       depth = change.depth;
-      savePref(DEPTH_KEY, String(depth));
+      savePref(isNook ? NOOK_DEPTH_KEY : DEPTH_KEY, String(depth));
     }
-    if (change.files !== undefined) {
+    if (change.files !== undefined && !isNook) {
       withFiles = change.files;
       savePref(FILES_KEY, withFiles ? "1" : "0");
     }
+    if (isNook) withFiles = false;
     const setOn = (b, on) => {
       b.classList.toggle("on", on);
       b.setAttribute("aria-pressed", String(on));
@@ -277,7 +324,7 @@ export function exportNoteBundle(notePath, { status = () => {} } = {}) {
       }
       previews.delete(d);
       saved = written;
-      showResult(preview, written);
+      showExportResult(preview, written);
       status(`Saved ${written.path.split(/[\\/]/).pop()}.`);
     } catch (error) {
       const stale = previews.get(d);
@@ -292,7 +339,43 @@ export function exportNoteBundle(notePath, { status = () => {} } = {}) {
     }
   }
 
-  function showResult(preview, written) {
+  async function sendNookNow() {
+    if (busy || saved) return;
+    busy = true;
+    panel.classList.add("busy");
+    go.disabled = true;
+    cancel.disabled = true;
+    const d = keyNow();
+    try {
+      const preview = await previewFor(d);
+      say("Building simplified pages for the Nook…");
+      const written = await electron.nookSendFromPlan(preview.planId);
+      if (!written || written.error) {
+        say(written?.error || "Could not send to the Nook.", "warn");
+        return;
+      }
+      previews.delete(d);
+      saved = written;
+      showNookResult(preview, written);
+      status(
+        written.unchanged
+          ? `Already on the Nook: ${written.title}`
+          : `On the Nook: ${written.title}`,
+      );
+    } catch (error) {
+      const stale = previews.get(d);
+      previews.delete(d);
+      stale?.then((p) => electron.bundleCancel(p.planId)).catch(() => {});
+      say(error?.message || "Could not send to the Nook.", "warn");
+    } finally {
+      busy = false;
+      panel.classList.remove("busy");
+      cancel.disabled = false;
+      if (!saved) go.disabled = false;
+    }
+  }
+
+  function showExportResult(preview, written) {
     const name = written.path.split(/[\\/]/).pop();
     const section = (title, lines) => el("section", { class: "qmSection" }, el("div", { class: "qmSectionHead" }, el("span", { text: title })), el("ul", { class: "bxReport" }, lines.map((t) => el("li", { text: t }))));
     result.replaceChildren(
@@ -314,6 +397,23 @@ export function exportNoteBundle(notePath, { status = () => {} } = {}) {
     cancel.focus({ preventScroll: true });
   }
 
+  function showNookResult(preview, written) {
+    const n = preview.counts?.notes || 1;
+    result.replaceChildren(
+      el("section", { class: "qmSection" },
+        el("p", { class: "bxSaved", text: written.unchanged
+          ? `Already on the shelf: “${written.title}”.`
+          : `Sent “${written.title}” (${plural(n, "note")}).` }),
+        el("p", { class: "bxHint", text: "On the Nook: Library → open it, or Get from Kula if it’s on Wi‑Fi." })),
+    );
+    setup.hidden = true;
+    result.hidden = false;
+    say("");
+    go.hidden = true;
+    cancel.textContent = "Close";
+    cancel.focus({ preventScroll: true });
+  }
+
   function close() {
     if (busy || closed) return;
     closed = true;
@@ -325,6 +425,22 @@ export function exportNoteBundle(notePath, { status = () => {} } = {}) {
 
   pick();
   return done;
+}
+
+/**
+ * The export dialog. Resolves the write result, or null when closed without saving.
+ * @param {string} notePath absolute path of a .md note
+ * @param {{ status?: (msg: string) => void }} [ui]
+ */
+export function exportNoteBundle(notePath, { status = () => {} } = {}) {
+  return openBundleDialog(notePath, { status, mode: "export" });
+}
+
+/**
+ * Send-to-Nook dialog (same linked-files UI, notes only). Resolves the send result or null.
+ */
+export function sendNoteBundleToNook(notePath, { status = () => {} } = {}) {
+  return openBundleDialog(notePath, { status, mode: "nook" });
 }
 
 /**

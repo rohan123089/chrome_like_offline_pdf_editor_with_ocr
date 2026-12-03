@@ -240,9 +240,24 @@ export function createNoteSurfaces({
     return isDocOpen() && docView?.kind === "html" && docView?.mode === "preview";
   }
 
-  function syncHtmlAppOpen() {
-    document.body.classList.toggle("html-app-open", isHtmlPreviewDoc());
+  function clearHostSelection() {
+    if (!document.body.classList.contains("html-app-open")) return;
+    const sel = window.getSelection?.();
+    if (sel && sel.rangeCount) sel.removeAllRanges();
   }
+
+  function syncHtmlAppOpen() {
+    const on = isHtmlPreviewDoc();
+    document.body.classList.toggle("html-app-open", on);
+    // A host-page selection over the iframe paints a tint across the whole app; drop any that came in with it.
+    if (on) clearHostSelection();
+  }
+  // Clicking into the iframe blurs this window; clear any host selection then so a stray tint can't stick.
+  window.addEventListener("blur", clearHostSelection);
+  document.addEventListener("selectionchange", () => {
+    const sel = window.getSelection?.();
+    if (sel && !sel.isCollapsed) clearHostSelection();
+  });
 
   function showDoc() {
     if (!isDocOpen()) {

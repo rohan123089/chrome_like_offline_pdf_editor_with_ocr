@@ -241,6 +241,93 @@ contextBridge.exposeInMainWorld("electronAPI", {
   bundleImport(source) {
     return ipcRenderer.invoke("bundle-import", { source });
   },
+  /** Nook USB: copy a .md / .epub as a simplified Library item under My Files/Kula. */
+  nookSendNote(notePath, forcePick = false) {
+    return ipcRenderer.invoke("nook-send-note", { notePath, forcePick });
+  },
+  nookSendFile(filePath, { forcePick = false, queueIfOffline = true } = {}) {
+    return ipcRenderer.invoke("nook-send-file", { filePath, forcePick, queueIfOffline });
+  },
+  /** Send the notes from a linked-files preview plan as one Nook Library item. */
+  nookSendFromPlan(planId, { forcePick = false } = {}) {
+    return ipcRenderer.invoke("nook-send-from-plan", { planId, forcePick });
+  },
+  nookSendFromPaths({ rootPath, notePaths, forcePick = false } = {}) {
+    return ipcRenderer.invoke("nook-send-from-paths", { rootPath, notePaths, forcePick });
+  },
+  /** Remove a Library item from the Nook shelf (mirror / USB / ADB). Never deletes vault notes. */
+  nookRemoveItem(itemId, { kulaRoot } = {}) {
+    return ipcRenderer.invoke("nook-remove-item", { itemId, kulaRoot });
+  },
+  /** Open a file dialog and send .md / .epub to the Nook (no vault browsing). */
+  nookPickAndSend({ queueIfOffline = true } = {}) {
+    return ipcRenderer.invoke("nook-pick-and-send", { queueIfOffline });
+  },
+  nookInspectEpub(filePath) {
+    return ipcRenderer.invoke("nook-inspect-epub", { filePath });
+  },
+  nookGetSettings() {
+    return ipcRenderer.invoke("nook-get-settings");
+  },
+  nookSetSettings(patch) {
+    return ipcRenderer.invoke("nook-set-settings", patch || {});
+  },
+  nookPickLibrary() {
+    return ipcRenderer.invoke("nook-pick-library");
+  },
+  nookListLibrary(kulaRoot) {
+    return ipcRenderer.invoke("nook-list-library", { kulaRoot });
+  },
+  nookSetSleepPicture(imagePath, kulaRoot) {
+    return ipcRenderer.invoke("nook-set-sleep-picture", { imagePath, kulaRoot });
+  },
+  nookSetSleepInfo(fields, kulaRoot) {
+    return ipcRenderer.invoke("nook-set-sleep-info", { fields, kulaRoot });
+  },
+  nookOpenLibraryFolder() {
+    return ipcRenderer.invoke("nook-open-library-folder");
+  },
+  nookConnected() {
+    return ipcRenderer.invoke("nook-connected");
+  },
+  nookLanStatus() {
+    return ipcRenderer.invoke("nook-lan-status");
+  },
+  nookLanStart() {
+    return ipcRenderer.invoke("nook-lan-start");
+  },
+  nookLanStop() {
+    return ipcRenderer.invoke("nook-lan-stop");
+  },
+  nookLanNewCode() {
+    return ipcRenderer.invoke("nook-lan-new-code");
+  },
+  nookOpenMirrorFolder() {
+    return ipcRenderer.invoke("nook-open-mirror-folder");
+  },
+  tabletSendFile(filePath, { forcePick = false, queueIfOffline = true } = {}) {
+    return ipcRenderer.invoke("tablet-send-file", { filePath, forcePick, queueIfOffline });
+  },
+  tabletPickFolder() {
+    return ipcRenderer.invoke("tablet-pick-folder");
+  },
+  tabletConnected() {
+    return ipcRenderer.invoke("tablet-connected");
+  },
+  deviceSendQueueList() {
+    return ipcRenderer.invoke("device-send-queue-list");
+  },
+  deviceSendQueueCancel(id) {
+    return ipcRenderer.invoke("device-send-queue-cancel", { id });
+  },
+  deviceSendQueueFlush() {
+    return ipcRenderer.invoke("device-send-queue-flush");
+  },
+  onDeviceSendQueue(callback) {
+    const handler = (_event, payload) => callback?.(payload);
+    ipcRenderer.on("device-send-queue", handler);
+    return () => ipcRenderer.removeListener("device-send-queue", handler);
+  },
   /** Local share workspaces (W1): list / create / add copies / keep fileIds on move. */
   workspaceList() {
     return ipcRenderer.invoke("workspace-list");
@@ -308,6 +395,27 @@ contextBridge.exposeInMainWorld("electronAPI", {
   },
   syncKitDeployCloudflare(payload) {
     return ipcRenderer.invoke("sync-kit-deploy-cloudflare", payload || {});
+  },
+  todoScan() {
+    return ipcRenderer.invoke("todo-scan");
+  },
+  todoEdit(payload) {
+    return ipcRenderer.invoke("todo-edit", payload || {});
+  },
+  cloudVault: {
+    status: () => ipcRenderer.invoke("cloud-vault-status"),
+    folders: () => ipcRenderer.invoke("cloud-vault-folders"),
+    setFolder: (p) => ipcRenderer.invoke("cloud-vault-set-folder", p || {}),
+    setEnabled: (on) => ipcRenderer.invoke("cloud-vault-set-enabled", { on }),
+    setup: (p) => ipcRenderer.invoke("cloud-vault-setup", p || {}),
+    sync: () => ipcRenderer.invoke("cloud-vault-sync"),
+    recovery: () => ipcRenderer.invoke("cloud-vault-recovery"),
+    useRecovery: (p) => ipcRenderer.invoke("cloud-vault-use-recovery", p || {}),
+    suggestions: () => ipcRenderer.invoke("cloud-vault-suggestions"),
+    decide: (id, apply) => ipcRenderer.invoke("cloud-vault-decide", { id, apply }),
+    fileState: (path) => ipcRenderer.invoke("cloud-vault-file-state", { path }),
+    onProgress(cb) { const h = (_e, v) => cb?.(v); ipcRenderer.on("cloud-vault-progress", h); return () => ipcRenderer.removeListener("cloud-vault-progress", h); },
+    onSetupProgress(cb) { const h = (_e, v) => cb?.(v); ipcRenderer.on("cloud-vault-setup-progress", h); return () => ipcRenderer.removeListener("cloud-vault-setup-progress", h); },
   },
   onSyncKitDeployProgress(callback) {
     const handler = (_e, line) => callback?.(line);
@@ -698,6 +806,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
   /** Script-driven window drag: { type: "start" | "move" | "end" | "toggleMaximize", dx?, dy? }. */
   windowDrag(msg) {
     ipcRenderer.send("window-drag", msg);
+  },
+  /** Sample the open HTML app's top-edge color and recolor the window buttons to it: { color, symbolColor } | null. */
+  sampleHtmlFrameColor() {
+    return ipcRenderer.invoke("html-frame-color");
   },
   setTitleBarColors(colors) {
     return ipcRenderer.invoke("window-chrome-colors", colors);

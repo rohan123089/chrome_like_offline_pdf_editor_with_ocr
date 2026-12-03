@@ -1145,6 +1145,7 @@ body.wco::before{content:"";position:fixed;top:0;left:0;right:0;height:4px;z-ind
 .save-pill[data-state="saved"] .save-pill-dot{background:var(--color-green-600)}
 .save-pill[data-state="pending"] .save-pill-dot,.save-pill[data-state="saving"] .save-pill-dot{background:var(--color-blue-600);animation:savePulse 1s ease-in-out infinite}
 .save-pill[data-state="unlinked"] .save-pill-dot{background:var(--color-amber-600)}
+.save-pill[data-state="saved"][data-cloud="waiting"] .save-pill-dot{background:var(--color-blue-600);animation:savePulse 1.6s ease-in-out infinite}
 .save-pill[data-state="error"],.save-pill[data-state="conflict"],.save-pill[data-state="readonly"]{border-color:var(--color-red-200);background:var(--color-red-50);color:var(--color-red-700)}
 .save-pill[data-state="error"] .save-pill-dot,.save-pill[data-state="conflict"] .save-pill-dot,.save-pill[data-state="readonly"] .save-pill-dot{background:var(--color-red-600)}
 @keyframes savePulse{0%,100%{opacity:1}50%{opacity:.35}}
@@ -1417,6 +1418,7 @@ body.dark .homeContinueLabel{color:var(--color-accent-300)}
   margin:8px 0;padding:8px 12px;border-radius:10px;font-size:12.5px;
   background:var(--color-accent-100);color:var(--color-accent-800);
 }
+.homeInboxBanner{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}
 body.dark .homeBanner{background:color-mix(in srgb,var(--color-accent) 20%,transparent);color:var(--color-text)}
 
 #homePreview{min-height:0;overflow:auto;padding:18px 18px 24px;border-left:1px solid var(--color-divider);display:none}
@@ -1961,14 +1963,20 @@ body.file-viewer-open :is(#editBar,#editBarPalette,.docDivider,#zoomMenuBtn,#sav
 /* HTML files in Reading mode: full-window app (body.html-app-open from noteSurfaces). Back only. */
 #htmlTakeoverBar{display:none}
 body.html-app-open :is(#toolbar,#statusStrip,#docBanner,#sidebar,#sidebarEdgeStrip,#sidebarBackdrop,#aiPanel,#studyPanel,#statusBubble,.docFolderNav,#editBarPalette,#noteDoc > .noteDocBar,#noteDoc .noteOutline){display:none!important}
-body.html-app-open #noteDoc{position:fixed;inset:0;z-index:110;width:100vw;height:100vh;border-radius:0;box-shadow:none;background:var(--color-white)}
+body.html-app-open #noteDoc{position:fixed;inset:48px 0 0 0;z-index:110;width:100vw;height:calc(100vh - 48px);border-radius:0;box-shadow:none;background:var(--color-white)}
+/* The iframe is a replaced element: if the host page's selection covers it, Chromium tints the whole frame and
+   clicks inside the frame can't clear it. Keep the host page unselectable here (the frame's own text still selects). */
+body.html-app-open,body.html-app-open #noteDoc,body.html-app-open #noteDoc .noteHtmlPreview,body.html-app-open #htmlTakeoverBar{user-select:none;-webkit-user-select:none}
 body.html-app-open #noteDoc :is(.noteView,.noteScroll,.noteArticle,.noteBody,.noteDocBody){height:100%;max-width:none;padding:0;margin:0;overflow:hidden}
 body.html-app-open #noteDoc .noteHtmlPreview{height:100%;min-height:0;width:100%;border:0;display:block}
 body.html-app-open #htmlTakeoverBar{
-  display:flex;position:fixed;top:0;left:0;z-index:120;align-items:center;padding:6px 14px 6px 8px;-webkit-app-region:drag}
+  /* Its own 48px strip above the page (same height as the window-button overlay), so Back never covers page content.
+     Colors are sampled from the page's top edge (--html-bar-bg/fg set in app.js) so the strip and window buttons blend in. */
+  display:flex;position:fixed;top:0;left:0;right:0;height:48px;box-sizing:border-box;z-index:120;align-items:center;padding:0 14px 0 8px;
+  background:var(--html-bar-bg,var(--color-white));color:var(--html-bar-fg,var(--color-text));-webkit-app-region:drag}
 #htmlTakeoverBar button{-webkit-app-region:no-drag;display:inline-flex;align-items:center;gap:6px;padding:5px 12px 5px 8px;border-radius:999px;
-  border:1px solid var(--color-divider);background:var(--color-bg);color:var(--color-text);font:inherit;font-size:12.5px;cursor:pointer;box-shadow:var(--shadow-lg)}
-#htmlTakeoverBar button:hover{background:var(--color-surface)}
+  border:0;background:transparent;color:inherit;font:inherit;font-size:12.5px;cursor:pointer}
+#htmlTakeoverBar button:hover{background:color-mix(in srgb,currentColor 12%,transparent)}
 .noteDocBar{display:flex;align-items:center;gap:10px;padding:8px 12px 8px 14px;border-bottom:1px solid var(--color-divider);flex:0 0 auto}
 .noteDocTitleWrap{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
 .noteDocTitle{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-heading);font-weight:400;font-size:17px}
@@ -2510,6 +2518,110 @@ body.docChromeNavDropTarget #splitPane{
   outline:2px dashed var(--color-accent);outline-offset:-4px;
 }
 
+/* ── Calm top bar ─────────────────────────────────────────────────────────
+   One focal point: the document name (left) and the active tool (middle, the only
+   filled accent). Everything else is flat, quiet text/icons with no pill backgrounds. */
+#toolbar{gap:14px;padding:7px 16px;min-height:50px;background:var(--color-bg)}
+#toolbar .toolbar-left{gap:12px}
+#toolbar .toolbar-right{gap:4px}
+/* Where you are: Home is faint, the document name is the headline. */
+#toolbar .docCrumbHome{font-weight:500;font-size:12.5px;color:var(--muted);opacity:.8;padding:4px 6px;border-radius:6px}
+#toolbar .docCrumbSep{opacity:.45}
+#toolbar #fileNameLabel{font-weight:650;font-size:14px;letter-spacing:-.005em}
+#toolbar .docCrumb{max-width:300px}
+/* Menus: plain text, no capsule. */
+#toolbar .menubar{background:transparent;padding:0;gap:0}
+#toolbar .menubar .menubarBtn{height:28px;padding:0 9px;border-radius:6px;font-weight:500;font-size:13px;color:var(--muted)}
+#toolbar .menubar .menubarBtn:hover{background:color-mix(in srgb,var(--color-text) 7%,transparent);color:var(--color-text)}
+#toolbar .menubarDivider{display:none}
+#toolbar .docDivider{height:20px;margin:0 2px;opacity:.7}
+/* Tools: flat strip of small rounded squares; only the active one is filled. */
+#toolbar .tool-pocket{background:transparent;padding:0;gap:1px}
+#toolbar .icon-btn,#toolbar .tool.icon-btn{width:30px;height:30px;border-radius:7px;color:var(--muted)}
+#toolbar .icon-btn:hover,#toolbar .tool.icon-btn:hover{color:var(--color-text)}
+#toolbar .tool.active,#toolbar .icon-btn.active{color:var(--color-bg)!important}
+#toolbar .tool svg,#toolbar .icon-btn svg{stroke-width:2}
+/* The drag handle only shows when you reach for it. */
+#toolbar .editBarGrip{opacity:0;width:12px;transition:opacity .12s}
+#toolbar #editBar:hover .editBarGrip,#toolbar .editBarGrip:focus-visible{opacity:.6}
+/* Undo/redo/delete: quiet; delete turns red only on hover. */
+#toolbar .history-cluster{gap:0}
+#toolbar #deleteBtn{color:var(--muted)}
+#toolbar #deleteBtn:hover{color:var(--danger);background:color-mix(in srgb,var(--danger) 10%,transparent)}
+#toolbar #editBar>.divider{height:18px;margin:0 4px;opacity:.6}
+/* Right side: status and utilities fade into the background. */
+#toolbar .zoomMenuBtn{font-weight:500;font-size:12.5px;color:var(--muted);padding:5px 8px;border-radius:6px}
+#toolbar .zoomMenuBtn:hover,#toolbar .zoomMenuBtn[aria-expanded="true"]{color:var(--color-text)}
+#toolbar .save-pill{border:0;background:transparent;padding:4px 8px;border-radius:6px;font-size:12px;color:var(--muted)}
+#toolbar .save-pill:hover{background:color-mix(in srgb,var(--color-text) 7%,transparent)}
+#toolbar .recStartBtn{color:var(--muted)}
+#toolbar #accountBtn.settings-gear{color:var(--muted)}
+#toolbar #accountBtn.settings-gear:hover{color:var(--color-text)}
+
+/* ── Calm sidebar header ──────────────────────────────────────────────────
+   One search field with Find tucked inside it, text tabs with an underline for the
+   current one, and no "Drag to reorder" hint (thumbnails still drag). */
+#sidebar{padding:12px 12px 8px;gap:10px;box-shadow:var(--shadow-sm)}
+#sidebar #dragHint{display:none}
+#sidebarHeader{gap:8px}
+#searchRow{position:relative;display:block}
+#searchRow .search-wrap{display:block}
+#searchRow #searchInput{height:34px;border-radius:8px;padding:0 52px 0 32px;font-size:13px;background:var(--color-surface);border:1px solid transparent;box-shadow:none}
+#searchRow #searchInput:focus{border-color:var(--color-accent);outline:none;background:var(--color-bg)}
+#searchRow .search-ico{left:10px}
+#searchRow #searchBtn{position:absolute;right:4px;top:50%;transform:translateY(-50%);height:26px;padding:0 10px;border:0;border-radius:6px;background:transparent;color:var(--muted);font-size:12px;font-weight:600;box-shadow:none}
+#searchRow #searchBtn:hover{background:color-mix(in srgb,var(--color-text) 8%,transparent);color:var(--color-accent)}
+#sidebarTabs{background:transparent;padding:0;gap:16px;border-radius:0;border-bottom:1px solid var(--color-divider)}
+#sidebarTabs > button{padding:6px 0 8px;border-radius:0;font-size:13px;font-weight:500;color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px}
+#sidebarTabs > button:hover{color:var(--color-text)}
+#sidebarTabs button.active{background:transparent;box-shadow:none;color:var(--color-text);font-weight:650;border-bottom-color:var(--color-accent)}
+
+/* ── Top bar skeleton: [≡ ⌂ File Edit View Tools] [ document name ] [ tools · zoom · AI · save · ⚙ ] ── */
+#toolbar{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:14px}
+#toolbar .appMark{display:none!important}
+#toolbar .toolbar-left{flex:none;overflow:visible;padding-bottom:0;gap:2px}
+#toolbar .toolbar-center{min-width:0;text-align:center;display:flex;justify-content:center}
+#toolbar .toolbar-center #fileNameLabel{max-width:100%;font-weight:650;font-size:14px;letter-spacing:-.005em}
+#toolbar .toolbar-right{margin-left:0;justify-self:end}
+#toolbar #recStartBtn{display:none!important} /* recording lives in Tools; the live indicator shows while recording */
+#toolbar .toolbar-right>.divider{height:20px;margin:0 6px;opacity:.6}
+#toolbar .aiBtn{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;border:0;border-radius:7px;background:transparent;color:var(--muted);font:500 13px var(--font-body)}
+#toolbar .aiBtn:hover{background:color-mix(in srgb,var(--color-text) 7%,transparent);color:var(--color-text)}
+#toolbar .aiBtn.active{color:var(--color-bg)!important}
+#toolbar .homeIconBtn{color:var(--muted)}
+
+/* Edit tools hidden until the Edit button is on; AI dot gets its label; Home sits with the name. */
+body:not(.editToolsOn) #editBar,body:not(.editToolsOn) #editBarPalette,body:not(.editToolsOn) #editBarSlot{display:none!important}
+#toolbar .toolbar-center{gap:6px;align-items:center}
+#toolbar .toolbar-center .homeIconBtn{width:28px;height:28px}
+#toolbar #aiAccessDot{width:auto;height:28px;padding:0 8px;gap:6px;border-radius:7px;display:inline-flex;align-items:center;color:var(--muted);font:500 13px var(--font-body)}
+#toolbar #aiAccessDot::after{content:"AI"}
+#toolbar #aiAccessDot[hidden],#toolbar .aiBtn[hidden]{display:none!important}
+/* The green dot already says "active"; don't also fill the whole button orange. */
+#toolbar #aiAccessDot.active,#toolbar #aiAccessDot.paused{background:transparent!important;color:var(--color-text)!important}
+/* Doc-chrome button: lift it clear of the scrollbar. */
+#docChromeNavTrigger{right:34px;bottom:26px}
+#toolbar #aiAccessDot:hover{background:color-mix(in srgb,var(--color-text) 7%,transparent);color:var(--color-text)}
+
+/* Right-hand buttons: each its own soft chip so they read as separate controls. */
+#toolbar .toolbar-right{gap:8px}
+#toolbar .toolbar-right :is(#editToolsToggle,#zoomMenuBtn,#aiAccessDot,#saveStatusPill,#accountBtn){
+  background:color-mix(in srgb,var(--color-text) 6%,transparent);border-radius:8px;height:30px;box-sizing:border-box;
+}
+#toolbar .toolbar-right :is(#editToolsToggle,#zoomMenuBtn,#aiAccessDot,#saveStatusPill,#accountBtn):hover{background:color-mix(in srgb,var(--color-text) 12%,transparent)}
+#toolbar .toolbar-right #editToolsToggle.active{background:var(--color-accent)!important}
+#toolbar .toolbar-right #accountBtn{width:30px;display:inline-flex;align-items:center;justify-content:center;padding:0}
+#toolbar .toolbar-right #zoomMenuBtn,#toolbar .toolbar-right #saveStatusPill{padding:0 10px}
+
+/* Home: a floating round button at the top right of the viewer, matching the bottom-right one. */
+.floatHomeBtn{
+  position:fixed;right:34px;top:72px;z-index:56;width:40px;height:40px;border-radius:999px;border:1px solid var(--color-divider);
+  background:color-mix(in srgb,var(--color-neutral-100) 92%,transparent);box-shadow:0 4px 16px rgba(32,30,29,.14);backdrop-filter:blur(6px);
+  color:var(--color-text);cursor:pointer;opacity:.72;transition:opacity .18s ease,transform .18s ease;display:inline-flex;align-items:center;justify-content:center;padding:0;
+}
+.floatHomeBtn:hover,.floatHomeBtn:focus-visible{opacity:1}
+body.libraryHome:not(.note-doc-open) .floatHomeBtn,body.note-doc-open .floatHomeBtn,body.file-viewer-open .floatHomeBtn,body.boardMode .floatHomeBtn,body.presentation .floatHomeBtn,body.focusMode .floatHomeBtn{display:none!important}
+
 </style>
 <link rel="stylesheet" href="homeBase.css" />
 <link rel="stylesheet" href="journal.css" />
@@ -2522,21 +2634,17 @@ body.docChromeNavDropTarget #splitPane{
   <button type="button" id="sidebarToggle" class="icon-btn" title="Pages &amp; library" aria-label="Toggle sidebar" aria-expanded="false" aria-controls="sidebar">
     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
   </button>
-  <nav class="docCrumb" aria-label="Location">
-    <button type="button" id="libraryBtn" class="docCrumbHome" title="Back to Home">Home</button>
-    <span class="docCrumbSep" aria-hidden="true">›</span>
-    <span id="fileNameLabel" class="docCrumbName"></span>
-  </nav>
-  <div class="divider menubarDivider"></div>
 <div id="appMenubar" class="menubar" role="menubar" aria-label="Application menu">
   <button type="button" class="menubarBtn" role="menuitem" data-menu="appMenuFile" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenuFile">File</button>
   <button type="button" class="menubarBtn" role="menuitem" data-menu="appMenuEdit" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenuEdit">Edit</button>
   <button type="button" class="menubarBtn" role="menuitem" data-menu="appMenuView" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenuView">View</button>
-  <button type="button" id="aiToolsMenubarBtn" class="menubarBtn" role="menuitem" title="AI side chat — ask, summarize, agent (also under Tools)" aria-label="AI" aria-controls="aiPanel" aria-pressed="false">AI</button>
   <button type="button" class="menubarBtn" role="menuitem" data-menu="appMenuTools" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenuTools">Tools</button>
   <button type="button" id="menuAllBtn" class="menubarBtn" role="menuitem" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenus">Menu <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 10l4 4 4-4"/></svg></button>
 </div>
-  <div class="divider docDivider"></div>
+</div>
+<div class="toolbar-center">
+  <span id="fileNameLabel" class="docCrumbName"></span></div>
+<div class="toolbar-right">
   <div id="editBarSlot">
   <div id="editBar" role="toolbar" aria-label="Editing tools" data-dock="topbar">
   <button type="button" id="editBarGrip" class="editBarGrip" title="Drag to move the tools. Double-click to put them back in the top bar." aria-label="Move editing tools"><svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></svg></button>
@@ -2571,12 +2679,13 @@ body.docChromeNavDropTarget #splitPane{
   </div>
   </div>
   </div>
-</div>
-<div class="toolbar-right">
+  <div class="divider"></div>
   <button type="button" id="recStartBtn" class="recStartBtn" title="Record &amp; transcribe (Ctrl+Shift+R)" aria-label="Record and transcribe" hidden><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
   <div id="recIndicator" class="recIndicator" role="group" aria-label="Recording" hidden></div>
   <button type="button" id="transcriptsBtn" class="transcriptsBtn" title="Transcripts linked to this PDF" aria-haspopup="menu" aria-expanded="false" hidden></button>
+  <button type="button" id="editToolsToggle" class="icon-btn editToggle" title="Edit tools" aria-label="Edit tools" aria-pressed="false"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l4-1 11-11a2.1 2.1 0 0 0-3-3L5 16z"/><path d="M14 7l3 3"/></svg></button>
   <button type="button" id="zoomMenuBtn" class="zoomMenuBtn" title="Zoom" aria-label="Zoom" aria-haspopup="dialog" aria-expanded="false" aria-controls="zoomMenu"><span id="zoomMenuLabel">150%</span><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 10l4 4 4-4"/></svg></button>
+  <button type="button" id="aiToolsMenubarBtn" class="aiBtn" hidden title="AI side chat — ask, summarize, agent" aria-label="AI" aria-controls="aiPanel" aria-pressed="false"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z"/></svg><span>AI</span></button>
   <button type="button" id="saveStatusPill" class="save-pill" data-state="idle" hidden><span class="save-pill-dot" aria-hidden="true"></span><span class="save-pill-text">Save</span></button>
   <button type="button" id="accountBtn" class="settings-gear" title="Settings (Ctrl+,)" aria-label="Settings"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"/></svg></button>
 </div>
@@ -2591,6 +2700,7 @@ body.docChromeNavDropTarget #splitPane{
     <button type="button" class="menu-row" role="menuitem" data-proxy="libraryBtn"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11l8-7 8 7"/><path d="M6 10v10h12V10"/></svg> Home</button>
     <button type="button" id="noteObsidianMenuBtn" class="menu-row" role="menuitem" title="Open the note you're reading in Obsidian" hidden><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l6.5 6-1.5 11.5L12 22l-5-2.5L5.5 8z"/><path d="M12 2l-1.5 9 1.5 11M10.5 11l7 -3M10.5 11L5.5 8"/></svg> Open note in Obsidian</button>
     <button type="button" id="noteBundleMenuBtn" class="menu-row" role="menuitem" hidden><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 7.5L12 3l8.5 4.5v9L12 21l-8.5-4.5z"/><path d="M3.5 7.5L12 12l8.5-4.5M12 12v9"/></svg> Export with linked files…</button>
+    <button type="button" class="menu-row" role="menuitem" data-action="history" title="See what changed, and undo AI edits"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg> History…</button>
     <div class="menuSep" role="separator"></div>
     <button type="button" id="saveAsPdfBtn" class="menu-row" role="menuitem" data-needs-doc title="Save edits into the opened PDF (Ctrl+S)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4"/><path d="M8 20v-6h8v6"/></svg> Save<kbd>Ctrl+S</kbd></button>
     <button type="button" id="saveAsMenuBtn" class="menu-row" role="menuitem" data-needs-doc title="Save to a new file and keep editing that file (Ctrl+Shift+S)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4"/><path d="M8 20v-6h8v6"/></svg> Save As…<kbd>Ctrl+Shift+S</kbd></button>
@@ -2771,7 +2881,7 @@ body.docChromeNavDropTarget #splitPane{
       <div id="noteDocModeSwitch" class="noteModeSwitch" role="group" aria-label="View (Ctrl+E switches between reading and editing)" hidden></div>
       <button type="button" id="noteDocStudyBtn" class="linkBtn noteStudyBtn" title="Study: quiz yourself on the questions in this note" aria-label="Study this note">Study</button>
       <button type="button" id="noteDocPopBtn" class="icon-btn noteIconBtn" title="Open this note in its own window" aria-label="Pop out" hidden><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></button>
-      <button type="button" id="noteDocCloseBtn" class="icon-btn" title="Close note (Esc)" aria-label="Close note"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button>
+      <button type="button" id="noteDocCloseBtn" class="icon-btn" title="Home (Esc)" aria-label="Close note and go Home"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11l8-7 8 7"/><path d="M6 10v10h12V10"/></svg></button>
     </header>
     <div id="noteDocBody" class="noteDocBody"></div>
   </section>
@@ -3137,6 +3247,7 @@ body.docChromeNavDropTarget #splitPane{
     <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l6 6-6 6"/><path d="M13 6l6 6-6 6"/></svg>
   </button>
 </nav>
+<button type="button" id="libraryBtn" class="floatHomeBtn"  title="Home" aria-label="Home"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11l8-7 8 7"/><path d="M6 10v10h12V10"/></svg></button>
 <button type="button" id="docChromeNavTrigger" title="Open documents (Ctrl+Shift+O)" aria-label="Open documents, Recents, and chapters" aria-expanded="false" aria-controls="docChromeNavSheet">
   <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 9h8M8 12h8M8 15h5"/></svg>
 </button>
@@ -3313,6 +3424,7 @@ body.docChromeNavDropTarget #splitPane{
 <div id="stickerExportModal" class="panelModal"><div class="panelCard" style="width:min(440px,96vw)"><h2>Study stickers</h2><p class="mini docOpsHint">This document has study stickers. Choose how they appear in the exported PDF. Stickers always remain in your project / Drive sidecar for study later.</p><div class="panelRow" style="flex-direction:column;align-items:stretch;gap:10px"><button type="button" id="stickerExportCoversBtn" class="primary">Include covers</button><button type="button" id="stickerExportRevealBtn">Reveal all (no covers)</button><button type="button" id="stickerExportOmitBtn">Omit stickers</button><button type="button" id="stickerExportCancelBtn">Cancel</button></div></div></div>
 <script src="libs/qrcode.min.js"></script>
 <script type="module" src="js/syncPanel.js"></script>
+<script type="module" src="js/home/nookPanel.js"></script>
 <script src="libs/tesseract.min.js"></script>
 <script>
 window.__pdfEditorBooted = false;

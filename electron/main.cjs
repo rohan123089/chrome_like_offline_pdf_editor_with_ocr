@@ -34,6 +34,7 @@ const { registerAiAccess } = require("./aiAccessHost.cjs");
 const { registerAgentHost } = require("./agentHost.cjs");
 const { registerExportBundle } = require("./exportBundle.cjs");
 const { registerImportBundle } = require("./importBundle.cjs");
+const { registerNookBundle } = require("./nookBundle.cjs");
 const { registerWorkspaces } = require("./workspaces.cjs");
 const { registerSyncKit } = require("./syncKitHost.cjs");
 const { journalVaultWrite } = require("./vaultWrite.cjs");
@@ -729,6 +730,7 @@ registerSharedOcrCache();
 registerVocabIndex({ getWindow: () => getEditorWindow() });
 registerExportBundle({ getWindow: () => getEditorWindow() });
 registerImportBundle({ getWindow: () => getEditorWindow() });
+registerNookBundle({ getWindow: () => getEditorWindow() });
 const { api: syncApi, readEngineInfo, health: syncHealth } = require("./syncEngine.cjs");
 const workspaceApi = registerWorkspaces({
   app,
@@ -750,6 +752,13 @@ const workspaceApi = registerWorkspaces({
   },
 });
 registerSyncKit({ app, ipcMain, workspaceApi, safeStorage });
+require("./cloudVaultHost.cjs").registerCloudVault({
+  app, ipcMain, safeStorage, BrowserWindow,
+  getVaultRoots: () => {
+    const s = aiAccess?.host?.settings || {};
+    return [...(s.homeRoots || []), ...(s.extraRoots || [])];
+  },
+});
 // E2E runs delete into their own profile so test files never land in the real Recycle Bin.
 registerLinkRewrite();
 registerNotePrint();
@@ -797,6 +806,8 @@ const aiAccess = registerAiAccess({
   snipStage,
   getAgentTask: () => agentSessions.getActiveAgentTask(),
 });
+
+require("./todoHost.cjs").registerTodo({ ipcMain, getFiles: () => aiAccess.host?.files });
 
 registerAgentHost({
   getHost: () => aiAccess.host,

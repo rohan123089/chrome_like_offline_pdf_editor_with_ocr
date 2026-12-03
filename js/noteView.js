@@ -1168,6 +1168,7 @@ export function createNoteView(opts) {
           readOnly: !current.canWrite,
           hooks: editorHooks,
           onChange: (text) => onEdit(text),
+          onDirty: () => markEdited(),
           onFollow: followFromEditor,
           listNoteNames: () => opts.listNoteNames?.() ?? [],
           listTags: () => opts.listTags?.() ?? [],
@@ -1561,6 +1562,11 @@ export function createNoteView(opts) {
 
   function onEdit(text) {
     current.text = text;
+    markEdited();
+  }
+
+  /** Dirty bookkeeping for an edit; save() reads the live editor text, so this needs no text. */
+  function markEdited() {
     const wasDirty = dirty;
     const hadError = Boolean(saveError);
     dirty = true;

@@ -33,7 +33,10 @@ let dragging = false;
 
 function loadPosition() {
   try {
-    return normalizePosition(JSON.parse(localStorage.getItem(STORAGE_KEY) || "null"));
+    const raw = localStorage.getItem(STORAGE_KEY);
+    // First run: a floating bar docked to the right edge, mid-height (the Edit button shows/hides it).
+    if (!raw) return { dock: "right", y: Math.round(window.innerHeight / 2) };
+    return normalizePosition(JSON.parse(raw));
   } catch {
     return { ...DEFAULT_POSITION };
   }

@@ -773,6 +773,18 @@ export function createDocChromeNavPanel(deps) {
       map.append(sib);
     }
 
+    if (st.backlinks?.length) {
+      const back = el("div", { class: "dcnSiblings" }, el("div", { class: "dcnMapLabel", text: `Linked from ${st.backlinks.length}` }));
+      const chips = el("div", { class: "dcnSibChips" });
+      for (const b of st.backlinks) {
+        const chip = el("button", { type: "button", class: "dcnSib", title: b.count > 1 ? `${b.name} (${b.count} links)` : b.name, text: b.name });
+        chip.addEventListener("click", () => openNote(b.path, b.name));
+        chips.append(chip);
+      }
+      back.append(chips);
+      map.append(back);
+    }
+
     /* inside this document */
     inside.append(el("div", { class: "dcnMapLabel", text: "Inside" }));
     const head = el("div", { class: "dcnInsideHead" }, icon("note", 16), el("span", { class: "dcnInsideTitle", text: st.current.name || "This note" }));

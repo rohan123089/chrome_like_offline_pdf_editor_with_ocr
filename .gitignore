@@ -18,3 +18,12 @@ sandbox/**/*.local
 relay/**/node_modules/
 relay/**/.wrangler/
 relay/**/dist-worker/
+tests/.bigpdf-bench-*.json
+
+# Android build output for the Nook apps (rebuilt from source)
+nook/bin/
+nook/gen/
+nook-home/bin/
+nook-home/gen/
+nook-pomodoro/bin/
+nook-pomodoro/gen/

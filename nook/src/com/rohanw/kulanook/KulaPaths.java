@@ -1,0 +1,222 @@
+package com.rohanw.kulanook;
+
+import android.content.Context;
+import android.os.Environment;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+
+/**
+ * Library folders on the Nook.
+ * USB MSC parks {@code /media/My Files} on the PC — while plugged in that path
+ * vanishes — so we also keep a copy under the app files dir (ADB-pushed from Kula).
+ */
+public final class KulaPaths {
+    private KulaPaths() {}
+
+    public static final String FOLDER_NAME = "Kula";
+
+    /** True when the USB mass-storage share is mounted on the PC (My Files gone). */
+    public static boolean mediaUnmounted() {
+        File media = new File("/media");
+        File myFiles = new File("/media/My Files");
+        return media.isDirectory() && !myFiles.isDirectory();
+    }
+
+    public static File mediaLibraryRoot() {
+        return new File("/media/My Files", FOLDER_NAME);
+    }
+
+    /** Always-available copy (survives USB MSC). Created on first use. */
+    public static File internalLibraryRoot(Context ctx) {
+        File f = new File(ctx.getFilesDir(), FOLDER_NAME);
+        if (!f.exists()) {
+            f.mkdirs();
+        }
+        return f;
+    }
+
+    private static boolean hasIndex(File root) {
+        return root != null && root.isDirectory() && indexFile(root).isFile();
+    }
+
+    private static long indexMtime(File root) {
+        File idx = indexFile(root);
+        return idx.isFile() ? idx.lastModified() : 0L;
+    }
+
+    /**
+     * Prefer My Files when the USB share is back on the device; otherwise the
+     * internal ADB copy so Library still works while plugged into the PC.
+     */
+    public static File libraryRoot(Context ctx) {
+        File media = mediaLibraryRoot();
+        File internal = internalLibraryRoot(ctx);
+        boolean mediaOk = hasIndex(media);
+        boolean internalOk = hasIndex(internal);
+        if (mediaOk && internalOk) {
+            return indexMtime(media) >= indexMtime(internal) ? media : internal;
+        }
+        if (mediaOk) {
+            return media;
+        }
+        if (internalOk) {
+            return internal;
+        }
+        // Fallbacks when nothing has been sent yet.
+        if (media.isDirectory()) {
+            return media;
+        }
+        File[] candidates = new File[] {
+            new File(Environment.getExternalStorageDirectory(), FOLDER_NAME),
+            new File("/sdcard", FOLDER_NAME),
+        };
+        for (int i = 0; i < candidates.length; i++) {
+            if (candidates[i] != null && candidates[i].isDirectory()) {
+                return candidates[i];
+            }
+        }
+        return internal;
+    }
+
+    /** No-Context callers (legacy): media first, then sdcard. Prefer {@link #libraryRoot(Context)}. */
+    public static File libraryRoot() {
+        File media = mediaLibraryRoot();
+        if (media.isDirectory()) {
+            return media;
+        }
+        File fallback = new File(Environment.getExternalStorageDirectory(), FOLDER_NAME);
+        if (!fallback.exists()) {
+            fallback.mkdirs();
+        }
+        return fallback;
+    }
+
+    /**
+     * When My Files is mounted, copy newer bundles into the internal folder so
+     * the next USB-plugged session still has them without waiting for ADB.
+     * @return number of item folders copied/updated
+     */
+    public static int ingestMediaIntoInternal(Context ctx) {
+        File media = mediaLibraryRoot();
+        if (!hasIndex(media)) {
+            return 0;
+        }
+        File internal = internalLibraryRoot(ctx);
+        int copied = 0;
+        File[] kids = media.listFiles();
+        if (kids != null) {
+            for (int i = 0; i < kids.length; i++) {
+                File src = kids[i];
+                if (src == null) {
+                    continue;
+                }
+                String name = src.getName();
+                if (src.isFile()) {
+                    if ("state.json".equals(name)) {
+                        continue;
+                    }
+                    if (copyFileIfNewer(src, new File(internal, name))) {
+                        copied += 1;
+                    }
+                } else if (src.isDirectory() && metaFile(src).isFile()) {
+                    File dst = new File(internal, name);
+                    if (copyItemDir(src, dst)) {
+                        copied += 1;
+                    }
+                }
+            }
+        }
+        return copied;
+    }
+
+    private static boolean copyItemDir(File src, File dst) {
+        if (!dst.exists() && !dst.mkdirs()) {
+            return false;
+        }
+        boolean any = false;
+        File[] files = src.listFiles();
+        if (files == null) {
+            return false;
+        }
+        for (int i = 0; i < files.length; i++) {
+            File f = files[i];
+            if (f == null || !f.isFile()) {
+                continue;
+            }
+            // Keep the Nook's own resume position if present.
+            if ("state.json".equals(f.getName()) && new File(dst, "state.json").isFile()) {
+                continue;
+            }
+            if (copyFileIfNewer(f, new File(dst, f.getName()))) {
+                any = true;
+            }
+        }
+        return any;
+    }
+
+    private static boolean copyFileIfNewer(File src, File dst) {
+        if (!src.isFile()) {
+            return false;
+        }
+        if (dst.isFile() && dst.length() == src.length() && dst.lastModified() >= src.lastModified()) {
+            return false;
+        }
+        try {
+            InputStream in = new FileInputStream(src);
+            try {
+                OutputStream out = new FileOutputStream(dst);
+                try {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                    }
+                } finally {
+                    out.close();
+                }
+            } finally {
+                in.close();
+            }
+            dst.setLastModified(src.lastModified());
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static File indexFile(File root) {
+        return new File(root, "index.json");
+    }
+
+    public static File prefsFile(File root) {
+        return new File(root, "prefs.json");
+    }
+
+    public static File sleepImage(File root) {
+        return new File(root, "sleep.png");
+    }
+
+    public static File sleepInfo(File root) {
+        return new File(root, "sleep-info.json");
+    }
+
+    public static File itemDir(File root, String folder) {
+        return new File(root, folder);
+    }
+
+    public static File metaFile(File itemDir) {
+        return new File(itemDir, "meta.json");
+    }
+
+    public static File stateFile(File itemDir) {
+        return new File(itemDir, "state.json");
+    }
+
+    public static File coverFile(File itemDir) {
+        return new File(itemDir, "cover.png");
+    }
+}

@@ -238,7 +238,6 @@ body.printPanelOpen #noteDoc{flex:1 1 0;min-width:320px}
 .blOpen{border:0;background:transparent;color:var(--color-accent-700);cursor:pointer;padding:2px 0;font:inherit;white-space:nowrap}
 body.dark .blOpen{color:var(--color-accent-300)}
 .blRaw{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-.noteBacklinksBtn.isEmpty{opacity:.6}
 /* Settings (js/settingsPage.js) */
 .stPage{width:min(680px,100%)}
 .stRow{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:10px 2px;border-bottom:1px solid color-mix(in srgb,var(--color-divider) 60%,transparent)}

@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="fill_parent"
+    android:layout_height="fill_parent"
+    android:orientation="vertical"
+    android:background="@color/eink_bg"
+    android:padding="8dp">
+
+    <Button
+        android:id="@+id/btn_continue"
+        android:layout_width="fill_parent"
+        android:layout_height="wrap_content"
+        android:minHeight="56dp"
+        android:text="@string/continue_reading"
+        android:textColor="@color/eink_fg"
+        android:textSize="22sp"
+        android:textStyle="bold"
+        android:background="@drawable/eink_button_hero"
+        android:padding="16dp" />
+
+    <TextView
+        android:id="@+id/continue_detail"
+        android:layout_width="fill_parent"
+        android:layout_height="wrap_content"
+        android:paddingLeft="8dp"
+        android:paddingRight="8dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="10dp"
+        android:textColor="@color/eink_fg"
+        android:textSize="15sp"
+        android:visibility="gone" />
+
+    <View
+        android:layout_width="fill_parent"
+        android:layout_height="2dp"
+        android:background="@color/eink_line" />
+
+    <LinearLayout
+        android:layout_width="fill_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp">
+
+        <Button
+            android:id="@+id/btn_get_things"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:minHeight="48dp"
+            android:layout_marginRight="6dp"
+            android:text="@string/get_new_things"
+            android:textColor="@color/eink_fg"
+            android:textSize="16sp"
+            android:background="@drawable/eink_button"
+            android:padding="12dp" />
+
+        <Button
+            android:id="@+id/btn_sort"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:minWidth="88dp"
+            android:text="@string/sort_recent"
+            android:textColor="@color/eink_fg"
+            android:textSize="16sp"
+            android:background="@drawable/eink_button"
+            android:padding="12dp" />
+    </LinearLayout>
+
+    <View
+        android:layout_width="fill_parent"
+        android:layout_height="1dp"
+        android:background="@color/eink_line" />
+
+    <TextView
+        android:id="@+id/empty"
+        android:layout_width="fill_parent"
+        android:layout_height="wrap_content"
+        android:padding="20dp"
+        android:text="@string/empty_library"
+        android:textColor="@color/eink_fg"
+        android:textSize="17sp"
+        android:lineSpacingExtra="4dp"
+        android:visibility="gone" />
+
+    <ListView
+        android:id="@+id/list"
+        android:layout_width="fill_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:cacheColorHint="#00000000"
+        android:divider="@color/eink_line"
+        android:dividerHeight="2dp"
+        android:listSelector="@drawable/eink_row"
+        android:paddingTop="4dp" />
+</LinearLayout>

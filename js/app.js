@@ -27,6 +27,7 @@ import { createFileViewerHost } from "./viewers/fileViewerHost.js";
 import { isViewerFileName, openKindForName } from "./home/openKinds.js";
 import { createFindBar } from "./find/findBar.js";
 import { createPdfFind } from "./find/pdfFind.js";
+import { createPdfTextStore, plainText } from "./find/pdfTextStore.js";
 import { createDocTabs, tabKey } from "./docTabs.js";
 import { createDocChromeNavPanel } from "./docChromeNavPanel.js";
 import { initTopBar, flashStatus } from "./topBar.js";
@@ -147,6 +148,7 @@ import { initDeviceProfile, onDeviceProfileChange, getDeviceProfile } from "./de
 import { applyCapabilityUi, confirmHeavyIfNeeded, getCapability } from "./capabilities.js";
 import {
   notePenActivity,
+  hasActivePenPointer,
   notePenPointerDown,
   notePenPointerUp,
   shouldAcceptInkPointer,
@@ -181,11 +183,14 @@ import { initAiAccess } from "./mcp/aiAccessPanel.js";
 import { resolvePerfBudgets } from "./core/perfBudgets.js";
 import { perfEnabled, perfTimer, perfOpenStarted, perfWatchScroll, perfRecord } from "./core/perfTrace.js";
 import { createComfortUi, createCommandPalette } from "./comfortUi.js";
+import { createAmbientControl } from "./ambient/ambientControl.js";
 import { createHotkeys } from "./hotkeys.js";
 import { createPrintPanel } from "./printPanel.js";
 import { createBrokenLinksPanel } from "./brokenLinksPanel.js";
 import { createSettingsPage } from "./settingsPage.js";
 import { homeConnections } from "./home/connections.js";
+import { openQuickCapture, seedQuickCaptureHotkey } from "./capture/quickCapture.js";
+import { openTodo } from "./todo/todoPanel.js";
 import { renderObsidianHtml } from "./core/obsidianMarkdown.js";
 import { createWordLookup } from "./lookup/wordLookup.js";
 import { showMenu as showHomeMenu } from "./home/homeView.js";
@@ -531,7 +536,12 @@ const findBar = createFindBar({
   nextBtn: $("findNextBtn"),
   closeBtn: $("findCloseBtn"),
 });
+/** Page text read once per document (kept on disk for big ones): Find and the page-text cache share it. */
+/** Documents opened with a password: their page text stays in memory, never in the on-disk copy. */
+const passwordDocs = new WeakSet();
+const pdfTextStore = createPdfTextStore({ canPersist: (doc) => !passwordDocs.has(doc) });
 const pdfFind = createPdfFind({
+  textStore: pdfTextStore,
   pagesEl,
   viewer,
   getPdfDoc: () => (isBoardMode() ? null : state.pdfDoc),
@@ -5525,15 +5535,9 @@ function handleOverlayDown(event, page, overlay) {
 const pageTextJob = { runner: null };
 
 async function readPageText(doc, pageNumber) {
-  const pageRef = await doc.getPage(pageNumber);
-  const content = await pageRef.getTextContent();
   // Line breaks are kept: they're what separates slide bullets for the study question builder.
-  let text = "";
-  for (const item of content.items) {
-    if (typeof item.str !== "string") continue;
-    text += item.str + (item.hasEOL ? "\n" : " ");
-  }
-  return text.replace(/[ \t]+/g, " ").replace(/ ?\n ?/g, "\n").trim();
+  // Shared with Ctrl+F through the page-text store (and its saved copy for big documents).
+  return plainText(await pdfTextStore.pieces(doc, pageNumber));
 }
 
 function pageTextComplete() {
@@ -6496,6 +6500,11 @@ async function loadPdf(arrayBuffer, password = "", { view = null } = {}) {
       loadedDoc.destroy?.().catch?.(() => {});
       throw Object.assign(new Error("Superseded by a newer open."), { name: "StaleOpenError" });
     }
+    if (password) passwordDocs.add(loadedDoc);
+    // The same file rewritten in place (page edits, OCR, undo): its saved page text is out of date.
+    if (prevDoc && prevDoc !== loadedDoc && pdfTextStore.sameFile(prevDoc, loadedDoc)) {
+      pdfTextStore.discard(prevDoc);
+    }
     state.pdfDoc = loadedDoc;
     syncDocChrome();
     // Page 1's thumbnail first: the first page layout blits it in, so page 1 is never blank.
@@ -7178,6 +7187,20 @@ function pathInNoteLinkNav(abs) {
   return (noteLinkNav.items || []).some((item) => notePathKey(item.path) === key);
 }
 
+/** Ordered note list the open note steps through: opened-from links first, else its binder's chapters. */
+function activeNoteStepList(abs) {
+  if (noteLinkNav?.items?.length && pathInNoteLinkNav(abs)) {
+    return { items: noteLinkNav.items, sourcePath: noteLinkNav.sourcePath, kind: "links" };
+  }
+  if (noteBinderNav?.chapters?.length) {
+    const key = notePathKey(abs);
+    const inBinder =
+      key === notePathKey(noteBinderNav.indexPath) || noteBinderNav.chapters.some((c) => notePathKey(c.path) === key);
+    if (inBinder) return { items: noteBinderNav.chapters, sourcePath: noteBinderNav.indexPath, kind: "binder" };
+  }
+  return null;
+}
+
 /** Palette + chrome: next/prev in the opened-from note's link list, else same-folder siblings. */
 async function navigateFolderSibling(direction) {
   const abs = currentOpenAbsPath();
@@ -7191,8 +7214,9 @@ async function navigateFolderSibling(direction) {
     if (!noteLinkNav?.items?.length && noteLinkNav?.sourcePath) {
       await rebuildNoteLinkNav(noteLinkNav.sourcePath);
     }
-    if (noteLinkNav?.items?.length && pathInNoteLinkNav(abs)) {
-      const step = stepLinkList(noteLinkNav.items, abs, direction, { sourcePath: noteLinkNav.sourcePath });
+    const list = activeNoteStepList(abs);
+    if (list) {
+      const step = stepLinkList(list.items, abs, direction, { sourcePath: list.sourcePath });
       if (!step.ok) {
         status(step.message);
         syncDocFolderNav();
@@ -7311,11 +7335,12 @@ async function syncDocFolderNav() {
   let canPrev = false;
   let canNext = false;
   try {
-    if (noteOpen && noteLinkNav?.items?.length && pathInNoteLinkNav(abs)) {
-      canPrev = stepLinkList(noteLinkNav.items, abs, "prev", { sourcePath: noteLinkNav.sourcePath }).ok;
-      canNext = stepLinkList(noteLinkNav.items, abs, "next", { sourcePath: noteLinkNav.sourcePath }).ok;
+    const stepList = noteOpen ? activeNoteStepList(abs) : null;
+    if (stepList) {
+      canPrev = stepLinkList(stepList.items, abs, "prev", { sourcePath: stepList.sourcePath }).ok;
+      canNext = stepLinkList(stepList.items, abs, "next", { sourcePath: stepList.sourcePath }).ok;
     }
-    if (!canPrev && !canNext) {
+    if (!stepList) {
       const listed = await listFolderSiblingEntries(abs);
       if (gen !== docFolderNavListGen) return;
       if (listed.files.length) {
@@ -7327,7 +7352,7 @@ async function syncDocFolderNav() {
     /* ignore */
   }
   if (gen !== docFolderNavListGen) return;
-  const linkMode = Boolean(noteOpen && noteLinkNav?.items?.length);
+  const linkMode = Boolean(noteOpen && activeNoteStepList(abs));
   if (prevFileBtn) {
     prevFileBtn.disabled = !canPrev;
     prevFileBtn.title = linkMode ? "Previous note in the list you opened from" : "Previous file in folder";
@@ -7433,6 +7458,7 @@ let resumedGen = -1;
 let pageJumps = 0;
 
 function scheduleStatsPage(page) {
+  if (state.pdfDoc && page) ambientControl.notePage(state.pdfFingerprint || state.pdfName, page);
   if (!state.pdfDoc || statsPageGen !== openGeneration || !page) return;
   if (!pagesEl.querySelector(".pageShell")) return;
   if (pendingStatsPage?.gen !== openGeneration) {
@@ -9069,6 +9095,30 @@ function renderSaveStatus({ status: st, message = "" } = {}) {
   pill.querySelector(".save-pill-text").textContent = text;
   pill.title = title;
   pill.setAttribute("aria-label", `${text}. ${title}`);
+  void addCloudToSavePill(pill, shown, text, title);
+}
+
+try { globalThis.electronAPI?.cloudVault?.onProgress?.((p) => { if (p?.phase === "idle" && $("saveStatusPill")?.dataset.state === "saved") renderSaveStatus(); }); } catch { /* not in the desktop app */ }
+
+/** Online copy: say whether the saved file is also backed up online (only when its folder has a private copy). */
+let cloudPillSeq = 0;
+async function addCloudToSavePill(pill, shown, text, title) {
+  const seq = ++cloudPillSeq;
+  delete pill.dataset.cloud;
+  const cv = globalThis.electronAPI?.cloudVault;
+  const src = state.pdfSourcePath;
+  if (!cv || shown !== "saved" || !src) return;
+  let where = "off";
+  try { where = await cv.fileState(src); } catch { return; }
+  if (seq !== cloudPillSeq || pill.dataset.state !== "saved" || where === "off") return;
+  const label = where === "online" ? "Saved · backed up" : "Saved · backing up soon";
+  const extra = where === "online"
+    ? "Saved on this computer and backed up in your private online copy."
+    : "Saved on this computer. It goes into your private online copy within about 10 minutes.";
+  pill.dataset.cloud = where;
+  pill.querySelector(".save-pill-text").textContent = label;
+  pill.title = `${extra} Click to save now (Ctrl+S).`;
+  pill.setAttribute("aria-label", `${label}. ${extra}`);
 }
 
 async function onSavePillClick() {
@@ -10235,6 +10285,59 @@ const PANEL_MODAL_IDS = [
 ];
 
 const comfortUi = createComfortUi({ openModal, closeModal, status });
+
+// Background motion: one switch for the whole app. The layer itself loads only when it is on.
+const ambientControl = createAmbientControl({
+  $,
+  status,
+  closeMenu: () => setMoreMenuOpen(false),
+  // Questions, missed topics and concept notes come from the vault; only in the desktop app.
+  vaultApi:
+    window.electronAPI?.scanDocFolder && window.electronAPI?.readTextFile
+      ? {
+          roots: () => listRoots().filter((r) => r.kind === "electron" && r.path),
+          scan: (dir) => window.electronAPI.scanDocFolder(dir),
+          read: (file, maxBytes) => window.electronAPI.readTextFile(file, maxBytes),
+        }
+      : null,
+  layerDeps: {
+    workspace: $("workspace"),
+    hasPen: hasActivePenPointer,
+    // Only the PDF that is actually showing. Notes, Home, the board and file viewers have no highlights to offer yet.
+    getDoc: () => {
+      const b = document.body.classList;
+      if (b.contains("note-doc-open")) {
+        const v = noteSurfaces.view("doc");
+        if (!v?.path || !/\.md$/i.test(v.path)) return null;
+        // `text` is read only when the note changes, not every second.
+        return { kind: "note", key: v.path, sig: v.path, path: v.path, get text() { return String(v.liveText?.() || ""); } };
+      }
+      if (!state.pdfDoc || b.contains("note-doc-open") || b.contains("file-viewer-open") || b.contains("libraryHome") || b.contains("boardMode")) return null;
+      const marks = state.annotations.filter((a) => a.type === "highlight").length;
+      const key = state.pdfFingerprint || state.pdfName || "pdf";
+      return { kind: "pdf", key, sig: `${key}:${marks}`, annotations: state.annotations };
+    },
+    getPageText: async (pageNumber) => {
+      const doc = state.pdfDoc;
+      if (!doc || pageNumber < 1 || pageNumber > doc.numPages) return null;
+      const page = await doc.getPage(pageNumber);
+      const viewport = page.getViewport({ scale: 1, rotation: effectiveRotation(page, state.rotation) });
+      const content = await page.getTextContent();
+      return { items: content.items, toView: (x, y) => viewport.convertToViewportPoint(x, y) };
+    },
+    openSource: (item) => {
+      if (item.page != null && item.kind === "highlight") {
+        if (!state.pdfDoc) return;
+        scrollToPage(item.page);
+        if (item.id && state.annotations.some((a) => a.id === item.id)) requestAnimationFrame(() => selectAnnotation(item.id));
+        return;
+      }
+      if (item.path && window.electronAPI?.readTextFile) {
+        noteSurfaces.openDoc(item.path, item.line ? `L${item.line}` : "", { navigated: true }).catch(() => status("Couldn't open that note."));
+      }
+    },
+  },
+});
 /**
  * Palette jumps for the open document: "#…" lists its headings (note headings or the PDF's
  * outline), a number goes to that page of the PDF; plain text also offers close heading hits.
@@ -10281,6 +10384,28 @@ function paletteJumpItems(raw) {
 const cmdPalette = createCommandPalette({
   dynamic: paletteJumpItems,
   commands: [
+    ...ambientControl.palette(),
+    {
+      id: "quick-capture",
+      label: "Quick capture",
+      keywords: "capture inbox dump thought keep jot quick ctrl shift c",
+      when: () => Boolean(window.electronAPI?.writeNewFileInFolder),
+      run: () => openQuickCapture({ status }),
+    },
+    {
+      id: "open-todo",
+      label: "Open to-do list",
+      keywords: "to-do todo tasks checklist things to do due today overdue",
+      when: () => Boolean(window.electronAPI?.todoScan),
+      run: () => openTodo({ status }),
+    },
+    {
+      id: "open-inbox",
+      label: "Open Inbox",
+      keywords: "capture inbox folder home dumps",
+      when: () => Boolean(homeBrowser?.goInbox),
+      run: () => homeBrowser.goInbox(),
+    },
     {
       id: "new-blank-note",
       label: "New blank note",
@@ -10564,6 +10689,7 @@ var settingsPage = createSettingsPage({
   hotkeys: { openSettings: () => hotkeys.openSettings(), count: () => Object.keys(hotkeys.bindings || {}).length },
   autoFix: { get: autoFixEnabled, set: setAutoFixEnabled },
   openComfort: () => comfortUi.open(),
+  openAmbientOptions: () => ambientControl.openOptions(),
   openAiSettings: () => openAiTools("settings"),
   openAccount: () => {
     openModal("accountModal");
@@ -10642,19 +10768,6 @@ var notePrintPanel = createPrintPanel({
     btn.addEventListener("click", () => notePrintPanel.toggle());
     studyBtn.before(btn);
   }
-  if (studyBtn && !$("noteDocBacklinksBtn") && window.electronAPI?.vaultBacklinks) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.id = "noteDocBacklinksBtn";
-    btn.className = "linkBtn noteBacklinksBtn";
-    btn.title = "Notes that link to this one";
-    btn.textContent = "Linked from…";
-    btn.addEventListener("click", (event) => {
-      const r = event.currentTarget.getBoundingClientRect();
-      void showBacklinksMenu({ x: r.left, y: r.bottom + 4 });
-    });
-    studyBtn.before(btn);
-  }
 }
 
 /* ---------- Backlinks: notes that link to the open note or PDF ---------- */
@@ -10704,19 +10817,24 @@ async function fetchBacklinks(targetPath) {
   return res?.ok === false ? null : res;
 }
 
-/** Update the note header's "Linked from N" count (in the background after a note opens). */
+/** Notes that link to the open note, kept for the Structure view's "Linked from" list (fetched in the background). */
+var noteBacklinks = [];
+
 function scheduleBacklinksCount() {
   clearTimeout(backlinksTimer);
-  const btn = $("noteDocBacklinksBtn");
-  if (!btn) return;
-  btn.textContent = "Linked from…";
+  noteBacklinks = [];
   backlinksTimer = setTimeout(async () => {
     const seq = ++backlinksSeq;
     const target = backlinksTargetPath();
     const res = await fetchBacklinks(target).catch(() => null);
     if (seq !== backlinksSeq || !res) return;
-    btn.textContent = res.notes.length ? `Linked from ${res.notes.length}` : "No backlinks";
-    btn.classList.toggle("isEmpty", !res.notes.length);
+    noteBacklinks = (res.notes || []).slice(0, 40).map((n) => ({
+      path: n.note,
+      name: String(n.note).replace(/\\/g, "/").split("/").pop().replace(/\.md$/i, ""),
+      count: (n.links || []).length,
+      line: n.links?.[0]?.line || 0,
+    }));
+    docChromeNav?.refresh();
   }, 600);
 }
 
@@ -10755,6 +10873,7 @@ async function showBacklinksMenu(point) {
   showHomeMenu(point, items);
 }
 // Your own hotkeys: right-click any button → Set hotkey…, or More → Keyboard shortcuts.
+seedQuickCaptureHotkey();
 const hotkeys = createHotkeys({
   commands: () => cmdPalette.list().filter((c) => c.id !== "hotkeys"),
   status,
@@ -10818,6 +10937,8 @@ createWordLookup({
   }
 }
 comfortUi.initFromStorage();
+ambientControl.init();
+window.kulaAmbient = ambientControl; // dev handle for checks: kulaAmbient.stats()
 wireDocFolderNav();
 $("comfortMenuBtn")?.addEventListener("click", () => {
   setMoreMenuOpen(false);
@@ -11507,6 +11628,38 @@ $("libraryBtn")?.addEventListener("click", () => {
   );
   bar.append(back);
   document.body.append(bar);
+
+  // Blend the strip and the window buttons into the page: sample its top-edge color while it is open.
+  const api = window.electronAPI;
+  let active = false;
+  async function sampleColors() {
+    const c = await api.sampleHtmlFrameColor().catch(() => null);
+    if (!c || !active) return;
+    bar.style.setProperty("--html-bar-bg", c.color);
+    bar.style.setProperty("--html-bar-fg", c.symbolColor);
+  }
+  if (api?.sampleHtmlFrameColor) {
+    // The page's iframe may finish loading after the view opens: sample once more when it does (load doesn't bubble, so capture).
+    document.addEventListener(
+      "load",
+      (e) => {
+        if (e.target instanceof HTMLIFrameElement && e.target.classList.contains("noteHtmlPreview")) void sampleColors();
+      },
+      true,
+    );
+    new MutationObserver(() => {
+      const on = document.body.classList.contains("html-app-open");
+      if (on === active) return;
+      active = on;
+      if (on) {
+        void sampleColors();
+      } else {
+        bar.style.removeProperty("--html-bar-bg");
+        bar.style.removeProperty("--html-bar-fg");
+        window.dispatchEvent(new Event("chrome:resync-titlebar"));
+      }
+    }).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+  }
 }
 $("newTabBtn")?.addEventListener("click", () => {
   void goHomeAsNewTab();
@@ -14163,6 +14316,7 @@ function docChromeNavSnapshot() {
     noteParent,
     browse: docChromeBrowseSnapshot(noteOpen),
     noteKids: noteLinkNav?.items || [],
+    backlinks: noteOpen ? noteBacklinks : [],
     noteCurrentPath: noteOpen ? currentOpenAbsPath() || "" : "",
     binder: noteBinderNav
       ? {
@@ -14518,6 +14672,7 @@ initTopBar({
     find: () => {
       if (!openFindBar()) status("Open a PDF or note to search it.");
     },
+    history: () => void openJournalHistory(),
   },
 });
 $("toolsMoreBtn")?.addEventListener("click", () => setToolsMenuOpen(Boolean($("toolsMenu")?.hidden)));

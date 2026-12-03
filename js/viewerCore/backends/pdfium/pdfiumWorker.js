@@ -134,6 +134,25 @@ async function openDoc(data, password) {
 
   const count = api.FPDF_GetPageCount(docPtr);
   pageSizes = [];
+  // Sizes from each page's dictionary (MediaBox/CropBox + Rotate, same numbers as the loaded
+  // page gives) without parsing its content. Loading every page made a big book (First Aid:
+  // 865 dense pages) take ~13 s before anything painted.
+  const sizePtr = typeof api.FPDF_GetPageSizeByIndexF === "function" ? api.pdfium.wasmExports.malloc(8) : 0;
+  try {
+    for (let i = 0; sizePtr && i < count; i += 1) {
+      if (!api.FPDF_GetPageSizeByIndexF(docPtr, i, sizePtr)) break;
+      const heap = api.pdfium.HEAPF32;
+      const width = heap[sizePtr >> 2];
+      const height = heap[(sizePtr >> 2) + 1];
+      pageSizes.push({ page: i + 1, width: Number(width) || 612, height: Number(height) || 792 });
+    }
+  } catch {
+    /* fall through to loading the pages */
+  } finally {
+    if (sizePtr) api.pdfium.wasmExports.free(sizePtr);
+  }
+  if (pageSizes.length === count) return { pageCount: pageSizes.length, pages: pageSizes.slice() };
+  pageSizes = [];
   for (let i = 0; i < count; i += 1) {
     const pagePtr = api.FPDF_LoadPage(docPtr, i);
     if (!pagePtr) {

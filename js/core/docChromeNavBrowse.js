@@ -154,6 +154,7 @@ export function buildStructure(snap = {}, base = null) {
       kind: surface === "pdf" ? "pdf" : "note",
     },
     siblings: [],
+    backlinks: (snap.backlinks || []).map((b) => ({ path: b.path, name: stripExt(b.name || ""), count: b.count || 1 })),
     pdf: null,
     pageCount: 0,
     currentPage: 1,

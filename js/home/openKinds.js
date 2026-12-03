@@ -15,12 +15,13 @@ export const UNSAFE_EXT =
 
 /**
  * @param {string} name
- * @returns {"pdf"|"note"|"docx"|"pptx"|"sheet"|"media"|"image"|"unsafe"|"other"}
+ * @returns {"pdf"|"note"|"epub"|"docx"|"pptx"|"sheet"|"media"|"image"|"unsafe"|"other"}
  */
 export function openKindForName(name) {
   const n = String(name || "");
   if (/\.pdf$/i.test(n)) return "pdf";
   if (/\.(md|markdown|txt|json|ya?ml|toml|csv|html?)$/i.test(n)) return "note";
+  if (/\.epub$/i.test(n)) return "epub";
   if (DOCX_EXT.test(n)) return "docx";
   if (PPTX_EXT.test(n)) return "pptx";
   if (SHEET_EXT.test(n)) return "sheet";

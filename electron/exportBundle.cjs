@@ -418,16 +418,29 @@ function previewOf(planId, plan) {
   };
 }
 
+/** Live preview plans (shared so Nook send can reuse the same inclusion set). */
+const plans = new Map();
+
+function prunePlans() {
+  const now = Date.now();
+  for (const [id, p] of plans) if (now - p.at > PLAN_TTL_MS) plans.delete(id);
+}
+
+function getPlan(planId) {
+  prunePlans();
+  const entry = plans.get(String(planId || ""));
+  return entry ? entry.plan : null;
+}
+
+function releasePlan(planId) {
+  return plans.delete(String(planId || ""));
+}
+
 function registerExportBundle({ getWindow } = {}) {
   const { app, dialog, ipcMain } = require("electron");
-  const plans = new Map();
-  const prune = () => {
-    const now = Date.now();
-    for (const [id, p] of plans) if (now - p.at > PLAN_TTL_MS) plans.delete(id);
-  };
 
   ipcMain.handle("bundle-preview", async (_event, { notePath, depth, includeFiles = true } = {}) => {
-    prune();
+    prunePlans();
     const plan = await collectBundle(notePath, { depth, includeFiles: includeFiles !== false });
     const planId = crypto.randomUUID();
     plans.set(planId, { at: Date.now(), plan });
@@ -435,7 +448,7 @@ function registerExportBundle({ getWindow } = {}) {
   });
 
   ipcMain.handle("bundle-write", async (_event, { planId, pages, indexHtml } = {}) => {
-    prune();
+    prunePlans();
     const entry = plans.get(String(planId || ""));
     if (!entry) throw new Error("This export expired. Start it again.");
     const { plan } = entry;
@@ -476,5 +489,7 @@ module.exports = {
   previewOf,
   htmlPathFor,
   hashFile,
+  getPlan,
+  releasePlan,
   registerExportBundle,
 };
