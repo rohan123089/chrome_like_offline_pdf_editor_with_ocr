@@ -1,0 +1,30 @@
+name = "kula-mcp"
+main = "src/index.js"
+compatibility_date = "2025-03-10"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+# One Durable Object (SQLite + FTS5) holds the mirror. Free-plan compatible.
+[[durable_objects.bindings]]
+name = "MIRROR"
+class_name = "KulaMirror"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["KulaMirror"]
+
+# OAuth token/grant storage for the connector.
+# Create once:  npx wrangler kv namespace create OAUTH_KV   then paste the id below.
+[[kv_namespaces]]
+binding = "OAUTH_KV"
+id = "REPLACE_WITH_KV_ID"
+
+# Encrypted file storage (PDFs, photos, anything you choose). 10 GB free; Kula sets this up for you.
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "kula-files"
+
+# Secrets (never in this file; Kula sets them for you from your recovery key):
+#   OWNER_PASSPHRASE  the one login for the connector's sign-in page
+#   INGEST_TOKEN      Kula uses this to push files and pull pending changes
+#   CONTENT_KEY / SEARCH_KEY  derived keys so Claude can read notes + PDF text (never the file key)

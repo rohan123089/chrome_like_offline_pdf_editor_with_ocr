@@ -1,0 +1,16 @@
+{
+  "name": "kula-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Always-on remote MCP endpoint for Kula: serves a searchable mirror of the vault to Claude (claude.ai, phone, Claude Code) with OAuth, no laptop needed.",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node test/mirror.test.mjs"
+  },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "0.0.5",
+    "wrangler": "4.170.0"
+  }
+}

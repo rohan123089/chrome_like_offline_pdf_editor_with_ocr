@@ -8,6 +8,7 @@ const COUNT_KEY = "chromeLikePdf.brokenLinks.count.v1";
 const CONNECTION_HINTS = {
   "device-sync": "Pair a tablet or another of your computers (Syncthing). Not for classmates.",
   "ai-access": "Let Claude, Cursor or ChatGPT read and edit your notes and PDFs, and choose which folders they see.",
+  nook: "Send notes or EPUBs to your Nook over USB (pick files once — no vault hunting). Sleep face is TRMNL on the device.",
 };
 const STALE_MS = 10 * 60 * 1000;
 
@@ -395,6 +396,130 @@ export function createSettingsPage(deps) {
     return rows;
   }
 
+  /** Online copy: private encrypted backup of chosen folders + optional reading access for Claude. */
+  function cloudRows() {
+    const cv = api?.cloudVault;
+    if (!cv) return [];
+    const box = h("div", { class: "stCloud" });
+    const bytes = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(0, Math.round(n / 1e3))} KB`);
+    let unsubP = null, unsubS = null, setupMsg = "", recovery = null, genPass = null, busyLine = "";
+    const note = (t, tone) => h("div", { class: "stSub", style: tone === "warn" ? "color:var(--color-amber-700,#b45309)" : tone === "bad" ? "color:var(--color-red-700,#b91c1c)" : "", text: t });
+    const copy = (text, label) => button(label, async () => { try { await navigator.clipboard.writeText(text); deps.status("Copied."); } catch { deps.status("Couldn't copy. Select it and press Ctrl+C."); } });
+    const bar = (used, total) => {
+      const pct = Math.min(100, (used / total) * 100);
+      return h("div", { style: "height:8px;border-radius:4px;background:var(--color-slate-200,#e2e8f0);overflow:hidden;margin:6px 0;min-width:12rem" },
+        h("div", { style: `height:100%;width:${pct}%;background:${pct >= 80 ? "var(--color-amber-600,#d97706)" : "var(--color-green-600,#16a34a)"}` }));
+    };
+
+    function setupForm() {
+      const tok = h("input", { type: "password", class: "stInput", placeholder: "Paste your Cloudflare token", style: "min-width:16rem", autocomplete: "off" });
+      const pass = h("input", { type: "password", class: "stInput", placeholder: "Passphrase (leave blank for a strong one)", style: "min-width:16rem", autocomplete: "new-password" });
+      const msg = h("div", { class: "stSub", text: setupMsg });
+      const goBtn = button("Set up", async () => {
+        goBtn.disabled = true; setupMsg = "";
+        unsubS?.(); unsubS = cv.onSetupProgress?.((l) => { msg.textContent = String(l || "").slice(0, 140); });
+        try {
+          const r = await cv.setup({ apiToken: tok.value.trim(), passphrase: pass.value });
+          tok.value = ""; pass.value = "";
+          recovery = r.recoveryKey || null; genPass = r.passphrase || null;
+          if (!recovery && !genPass) deps.status("Online copy reconnected.");
+        } catch (e) { setupMsg = String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ""); }
+        finally { unsubS?.(); unsubS = null; }
+        render();
+      }, true);
+      return h("div", { class: "stRow", style: "flex-direction:column;align-items:stretch;gap:8px" },
+        note("1. In Cloudflare (free account) open My Profile, then API Tokens, then Create Token. Give it Edit access to Workers Scripts, Workers KV Storage and Workers R2 Storage. Kula uses it once to build your private online space, then forgets it."),
+        note("2. The passphrase is what you'll type once when you connect Claude. Leave it blank and Kula makes a long random one and shows it to you once. If you type your own, use at least 16 characters."),
+        tok, pass, h("div", { class: "stControls" }, goBtn), msg);
+    }
+
+    function recoveryCard() {
+      const ok = h("input", { type: "checkbox" });
+      const done = button("Done", () => { recovery = null; genPass = null; render(); }, true);
+      done.disabled = true; ok.onchange = () => { done.disabled = !ok.checked; };
+      return h("div", { class: "stRow", style: "flex-direction:column;align-items:stretch;gap:8px" },
+        h("div", { class: "stTitle", text: recovery ? "Save your recovery key" : "Save your sign-in passphrase" }),
+        genPass ? note("This passphrase is what you'll type when you connect Claude. It is shown only now. Put it in a password manager.", "warn") : null,
+        genPass ? h("code", { style: "user-select:all;font-size:1.05em;word-break:break-all", text: genPass }) : null,
+        genPass ? h("div", { class: "stControls" }, copy(genPass, "Copy passphrase")) : null,
+        !recovery ? null : note("This is the only way to get your files back on a new computer or phone. Kula can't recover it for you, and neither can anyone else. Put it in a password manager or print it.", "warn"),
+        !recovery ? null : h("code", { style: "user-select:all;font-size:1.05em;word-break:break-all", text: recovery }),
+        !recovery ? null : h("div", { class: "stControls" }, copy(recovery, "Copy key")),
+        h("label", { class: "stSwitch" }, ok, h("span", { text: "I've saved it somewhere safe" })),
+        h("div", { class: "stControls" }, done));
+    }
+
+    async function render() {
+      box.replaceChildren(note("Checking…"));
+      let st = null;
+      try { st = await cv.status(); } catch (e) { st = { configured: false, error: String(e?.message || e) }; }
+      if (!layer) return;
+      const kids = [];
+      if (recovery || genPass) { box.replaceChildren(recoveryCard()); return; }
+      if (!st.configured) {
+        kids.push(row("Keep a private copy online", "Back up the folders you choose, encrypted so only you can open them, and let Claude read your notes from anywhere, even with this computer off. Free for up to about 10 GB.", button("Set up…", () => { kids.length = 0; box.replaceChildren(setupForm()); }, true)));
+        if (!st.canSeal && st.canSeal !== undefined) kids.push(note("This computer's secure key storage isn't available, so this can't be set up yet.", "warn"));
+        box.replaceChildren(...kids); return;
+      }
+      const on = st.enabled;
+      const sw = h("input", { type: "checkbox", checked: on, onchange: async (e) => { await cv.setEnabled(e.target.checked); deps.status(e.target.checked ? "Online copy is on." : "Online copy is paused. What's already online stays there."); render(); } });
+      kids.push(row("Keep a private copy online", on ? "On. Chosen folders are backed up about every 10 minutes while Kula is open." : "Paused. Nothing new goes online.", h("label", { class: "stSwitch" }, sw, h("span", { text: "On" }))));
+
+      if (st.online === false) kids.push(note(st.error || "Can't reach your online copy right now. Your files here are fine.", "bad"));
+      else if (st.usedBytes != null) {
+        const pct = (st.usedBytes / st.freeBytes) * 100;
+        const top = (st.breakdown || []).slice().sort((a, b) => b.bytes - a.bytes).slice(0, 5);
+        kids.push(h("div", { class: "stRow", style: "flex-direction:column;align-items:stretch" },
+          h("div", { class: "stTitle", text: `${bytes(st.usedBytes)} of ${bytes(st.freeBytes)} free space used` }), bar(st.usedBytes, st.freeBytes),
+          pct >= 80 ? note(pct >= 100 ? "Your free space is full, so new files can't go online. Turn off a big folder below, or add space in Cloudflare." : "Getting full. Turn off a big folder below before it runs out.", "warn") : null,
+          top.length ? note("Taking the most space: " + top.map((t) => `${t.folder} ${bytes(t.bytes)}`).join(" · ")) : null,
+          st.readable ? note(`Claude can read ${st.readable.total ?? st.readable.files ?? 0} notes and PDFs.`) : null));
+      }
+      const r = st.lastResult;
+      if (st.syncing) kids.push(note(busyLine || "Backing up…"));
+      else kids.push(row(st.lastSync ? `Last backed up ${ago(st.lastSync)}` : "Not backed up yet", r ? (r.errors?.length ? `${r.errors.length} file${r.errors.length === 1 ? "" : "s"} couldn't go online and will be tried again.` : r.storedNew ? `${r.storedNew} new or changed file${r.storedNew === 1 ? "" : "s"} went online.` : "Everything is up to date.") : "", button("Back up now", async () => { busyLine = "Backing up…"; unsubP?.(); unsubP = cv.onProgress?.((p) => { busyLine = p.phase === "files" ? `Backing up ${p.done} of ${p.total}… ${p.current ? p.current.split("/").pop() : ""}` : "Backing up…"; }); deps.status("Backing up…"); try { await cv.sync(); deps.status("Backup finished."); } catch (e) { deps.status(String(e?.message || e)); } unsubP?.(); render(); }, true)));
+      if (r?.pdfNeedsOcr?.length) kids.push(note(`${r.pdfNeedsOcr.length} PDF${r.pdfNeedsOcr.length === 1 ? " is" : "s are"} scanned pictures with no text, so Claude can't search ${r.pdfNeedsOcr.length === 1 ? "it" : "them"} yet. They're still backed up.`));
+
+      // folders
+      kids.push(h("div", { class: "hkSection", text: "Which folders" }));
+      let fl = { folders: [] };
+      try { fl = await cv.folders(); } catch {}
+      for (const f of fl.folders) {
+        if (f.private) { kids.push(row(f.name, "Private. This folder never goes online.")); continue; }
+        const store = h("input", { type: "checkbox", checked: !!f.store, onchange: async (e) => {
+          if (!e.target.checked && f.store && !confirm(`Stop keeping "${f.name}" online? Its online copy is removed at the next backup. Files on this computer aren't touched.`)) { e.target.checked = true; return; }
+          await cv.setFolder({ name: f.name, store: e.target.checked, readable: e.target.checked ? f.readable : false }); render(); } });
+        const read = h("input", { type: "checkbox", checked: !!f.readable, onchange: async (e) => { await cv.setFolder({ name: f.name, store: e.target.checked || f.store, readable: e.target.checked }); render(); } });
+        kids.push(row(f.name, `${f.files} file${f.files === 1 ? "" : "s"} · ${bytes(f.bytes)}`,
+          h("label", { class: "stSwitch" }, store, h("span", { text: "Private copy" })),
+          h("label", { class: "stSwitch", title: "Claude can search and read notes and PDF text in this folder, from anywhere" }, read, h("span", { text: "Claude can read" }))));
+      }
+      kids.push(note("Private copy: every file is locked on this computer before it goes online, so even Cloudflare can't open it. Claude can read: notes and PDF text are also stored in a form Claude can search. Photos and other files are never read by Claude."));
+
+      // Claude's suggestions
+      let sug = [];
+      try { sug = await cv.suggestions(); } catch {}
+      if (sug.length) {
+        kids.push(h("div", { class: "hkSection", text: "Changes Claude suggested" }));
+        for (const s of sug) kids.push(row(s.path, `${s.op === "append" ? "Add to the end" : s.op === "create" ? "New note" : "Replace a section"}`,
+          button("Skip", async () => { await cv.decide(s.id, false); render(); }), button("Apply", async () => { try { const x = await cv.decide(s.id, true); deps.status(x.applied ? "Applied. Your old version is kept next to it." : "Couldn't apply that change."); } catch (e) { deps.status(String(e?.message || e)); } render(); }, true)));
+      }
+
+      // connect / recovery
+      kids.push(h("div", { class: "hkSection", text: "Connect Claude" }));
+      const addr = `${st.url}/mcp`;
+      kids.push(h("div", { class: "stRow", style: "flex-direction:column;align-items:stretch;gap:6px" },
+        note("In Claude, open Settings, Connectors, Add custom connector, and paste this address. When it asks you to sign in, type the passphrase you chose."),
+        h("code", { style: "user-select:all;word-break:break-all", text: addr }), h("div", { class: "stControls" }, copy(addr, "Copy address"))));
+      kids.push(row("Recovery key", "Needed to open your online copy on a new computer or phone.", button("Show…", async () => { try { recovery = await cv.recovery(); render(); } catch (e) { deps.status(String(e?.message || e)); } })));
+      kids.push(note("When you save a file, it's saved on this computer first. If its folder has a private copy, it goes online within about 10 minutes. The Saved badge says which."));
+      box.replaceChildren(...kids);
+    }
+
+    render();
+    return [h("div", {}, box)];
+  }
+
   function open() {
     if (layer) return;
     const count = readBrokenLinksCount();
@@ -415,6 +540,7 @@ export function createSettingsPage(deps) {
     const otherConnections = (deps.connections?.() || []).filter((c) => c.id !== "device-sync" && c.id !== "ai-access");
 
     const sharingRows = sharingAndSyncRows();
+    const cloudSection = cloudRows();
     const sections = [
       ["Links", [
         h(
@@ -436,6 +562,9 @@ export function createSettingsPage(deps) {
       ["Keyboard", [
         row("Keyboard shortcuts", `${hotkeyCount} custom hotkey${hotkeyCount === 1 ? "" : "s"}. Tip: right-click any button to give it one.`, deps.hotkeys ? button("Open", go(deps.hotkeys.openSettings)) : null),
       ]],
+      deps.openAmbientOptions
+        ? ["Study", [row("Background motion", "Calm shapes and now and then a term from your notes, drifting over what you read. Off until you turn it on.", button("Options…", go(deps.openAmbientOptions)))]]
+        : null,
       ["Appearance", [
         deps.dark
           ? row(
@@ -457,6 +586,7 @@ export function createSettingsPage(deps) {
       sharingRows.length
         ? ["Sharing & sync", sharingRows]
         : null,
+      cloudSection.length ? ["Online copy", cloudSection] : null,
       otherConnections.length
         ? ["More connections", otherConnections.map((c) => row(c.label.replace(/…$/, ""), CONNECTION_HINTS[c.id] || "", button("Open…", go(c.onClick))))]
         : null,
