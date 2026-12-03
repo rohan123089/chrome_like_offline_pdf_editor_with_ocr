@@ -1,0 +1,16 @@
+# Keep line endings the same on every computer. Files are stored with LF; Windows scripts keep CRLF on disk.
+* text=auto
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.pdf binary
+*.wasm binary
+*.apk binary
+*.zip binary
+*.mcpb binary
