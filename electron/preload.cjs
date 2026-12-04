@@ -402,6 +402,15 @@ contextBridge.exposeInMainWorld("electronAPI", {
   todoEdit(payload) {
     return ipcRenderer.invoke("todo-edit", payload || {});
   },
+  todoListsLoad() {
+    return ipcRenderer.invoke("todo-lists-load");
+  },
+  todoListsSave(payload) {
+    return ipcRenderer.invoke("todo-lists-save", payload || {});
+  },
+  todoAdd(payload) {
+    return ipcRenderer.invoke("todo-add", payload || {});
+  },
   cloudVault: {
     status: () => ipcRenderer.invoke("cloud-vault-status"),
     folders: () => ipcRenderer.invoke("cloud-vault-folders"),
