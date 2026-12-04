@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>To-do look check</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<script src="/js/ui/appearanceBoot.js"></script>
+<link rel="stylesheet" href="/tokens.css" />
+<link rel="stylesheet" href="/fonts.css" />
+<style>body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--font-ui)}</style>
+</head>
+<body>
+<main style="padding:24px"><h1 style="font-family:var(--font-read)">Whatever is open</h1><p>The shade pulls down over this.</p></main>
+<script type="module">
+  import { installTodoShortcut, openTodo, closeTodo, isTodoOpen } from "/js/todo/todoPanel.js";
+  installTodoShortcut({ status: () => {}, openNote: (p) => { window.__opened = p; } });
+  window.__open = () => openTodo({ status: () => {} });
+  window.__close = closeTodo;
+  window.__isOpen = isTodoOpen;
+  window.__ready = true;
+</script>
+</body>
+</html>

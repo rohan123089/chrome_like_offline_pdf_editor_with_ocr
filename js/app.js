@@ -191,7 +191,7 @@ import { createSettingsPage } from "./settingsPage.js";
 import { createAppearance } from "./ui/appearance.js";
 import { homeConnections } from "./home/connections.js";
 import { openQuickCapture, seedQuickCaptureHotkey } from "./capture/quickCapture.js";
-import { openTodo } from "./todo/todoPanel.js";
+import { installTodoShortcut, openTodo } from "./todo/todoPanel.js";
 import { renderObsidianHtml } from "./core/obsidianMarkdown.js";
 import { createWordLookup } from "./lookup/wordLookup.js";
 import { showMenu as showHomeMenu } from "./home/homeView.js";
@@ -10382,6 +10382,13 @@ function paletteJumpItems(raw) {
   return { items, only: q.heading };
 }
 
+// To-do pull-down: Ctrl+J and the palette entry share these options (wiring block for js/todo).
+const todoOptions = {
+  status: (message) => status(message),
+  openNote: (absPath) => window.electronAPI?.readPdfFile?.(absPath).then((read) => openDocumentFromElectronRead(read, absPath)).catch((error) => handleError(error, "Couldn't open that note.")),
+};
+installTodoShortcut(todoOptions);
+
 const cmdPalette = createCommandPalette({
   dynamic: paletteJumpItems,
   commands: [
@@ -10398,7 +10405,7 @@ const cmdPalette = createCommandPalette({
       label: "Open to-do list",
       keywords: "to-do todo tasks checklist things to do due today overdue",
       when: () => Boolean(window.electronAPI?.todoScan),
-      run: () => openTodo({ status }),
+      run: () => openTodo(todoOptions),
     },
     {
       id: "review-inbox",

@@ -19,7 +19,7 @@ const ROOT = path.resolve(__dirname, "..");
 const TOKENS = path.join(ROOT, "tokens.css");
 
 /** Folders that must be clean. Missing folders are skipped (they are added by later steps). */
-const NEW_FOLDERS = ["js/ui", "js/inbox", "js/keep", "js/satchel", "js/calendar"];
+const NEW_FOLDERS = ["js/ui", "js/inbox", "js/keep", "js/satchel", "js/calendar", "js/todo"];
 /** Old files counted for information only. */
 const LEGACY_REPORT = ["js", "homeBase.css", "note.css", "chrome_like_offline_pdf_editor.html"];
 const EXT = new Set([".js", ".mjs", ".cjs", ".css", ".html"]);
