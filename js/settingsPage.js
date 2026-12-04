@@ -83,6 +83,7 @@ export function createSettingsPage(deps) {
   const api = globalThis.electronAPI;
   let layer = null;
   let checking = null;
+  let lastGroup = "";
 
   function close() {
     layer?.remove();
@@ -402,7 +403,7 @@ export function createSettingsPage(deps) {
     if (!cv) return [];
     const box = h("div", { class: "stCloud" });
     const bytes = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(0, Math.round(n / 1e3))} KB`);
-    let unsubP = null, unsubS = null, setupMsg = "", recovery = null, genPass = null, busyLine = "";
+    let unsubP = null, unsubS = null, setupMsg = "", recovery = null, genPass = null, busyLine = "", tab = "overview", folderQ = "", folderSort = "size";
     const note = (t, tone) => h("div", { class: "stSub", style: tone === "warn" ? "color:var(--color-amber-700,#b45309)" : tone === "bad" ? "color:var(--color-red-700,#b91c1c)" : "", text: t });
     const copy = (text, label) => button(label, async () => { try { await navigator.clipboard.writeText(text); deps.status("Copied."); } catch { deps.status("Couldn't copy. Select it and press Ctrl+C."); } });
     const bar = (used, total) => {
@@ -428,7 +429,7 @@ export function createSettingsPage(deps) {
         render();
       }, true);
       return h("div", { class: "stRow", style: "flex-direction:column;align-items:stretch;gap:8px" },
-        note("1. In Cloudflare (free account) open My Profile, then API Tokens, then Create Token. Give it Edit access to Workers Scripts, Workers KV Storage and Workers R2 Storage. Kula uses it once to build your private online space, then forgets it."),
+        note("1. In Cloudflare (free account) open My Profile, then API Tokens, then Create Token. Start from the \"Edit Cloudflare Workers\" template, then add Account, Workers R2 Storage, Edit. Under Account Resources pick your account. Kula uses it once to build your private online space, then forgets it."),
         note("2. The passphrase is what you'll type once when you connect Claude. Leave it blank and Kula makes a long random one and shows it to you once. If you type your own, use at least 16 characters."),
         tok, pass, h("div", { class: "stControls" }, goBtn), msg);
     }
@@ -463,56 +464,97 @@ export function createSettingsPage(deps) {
       }
       const on = st.enabled;
       const sw = h("input", { type: "checkbox", checked: on, onchange: async (e) => { await cv.setEnabled(e.target.checked); deps.status(e.target.checked ? "Online copy is on." : "Online copy is paused. What's already online stays there."); render(); } });
-      kids.push(row("Keep a private copy online", on ? "On. Chosen folders are backed up about every 10 minutes while Kula is open." : "Paused. Nothing new goes online.", h("label", { class: "stSwitch" }, sw, h("span", { text: "On" }))));
+      const tabs = h("div", { class: "stTabs", role: "tablist" }, ...[["overview", "Overview"], ["folders", "Folders"], ["connect", "Connect Claude"]].map(([id, label]) =>
+        h("button", { type: "button", role: "tab", class: `stTab${tab === id ? " on" : ""}`, "aria-selected": tab === id ? "true" : "false", text: label, onclick: () => { tab = id; render(); } })));
+      kids.push(h("div", { class: "stRow stHead" }, h("div", { class: "stText" }, h("div", { class: "stTitle", text: "Private copy online" }), h("div", { class: "stSub", text: on ? "On. Chosen folders are backed up about every 10 minutes while Kula is open." : "Paused. Nothing new goes online." })), h("label", { class: "stSwitch" }, sw, h("span", { text: "On" }))), tabs);
 
-      if (st.online === false) kids.push(note(st.error || "Can't reach your online copy right now. Your files here are fine.", "bad"));
-      else if (st.usedBytes != null) {
-        const pct = (st.usedBytes / st.freeBytes) * 100;
-        const top = (st.breakdown || []).slice().sort((a, b) => b.bytes - a.bytes).slice(0, 5);
-        kids.push(h("div", { class: "stRow", style: "flex-direction:column;align-items:stretch" },
-          h("div", { class: "stTitle", text: `${bytes(st.usedBytes)} of ${bytes(st.freeBytes)} free space used` }), bar(st.usedBytes, st.freeBytes),
-          pct >= 80 ? note(pct >= 100 ? "Your free space is full, so new files can't go online. Turn off a big folder below, or add space in Cloudflare." : "Getting full. Turn off a big folder below before it runs out.", "warn") : null,
-          top.length ? note("Taking the most space: " + top.map((t) => `${t.folder} ${bytes(t.bytes)}`).join(" · ")) : null,
-          st.readable ? note(`Claude can read ${st.readable.total ?? st.readable.files ?? 0} notes and PDFs.`) : null));
-      }
-      const r = st.lastResult;
-      if (st.syncing) kids.push(note(busyLine || "Backing up…"));
-      else kids.push(row(st.lastSync ? `Last backed up ${ago(st.lastSync)}` : "Not backed up yet", r ? (r.errors?.length ? `${r.errors.length} file${r.errors.length === 1 ? "" : "s"} couldn't go online and will be tried again.` : r.storedNew ? `${r.storedNew} new or changed file${r.storedNew === 1 ? "" : "s"} went online.` : "Everything is up to date.") : "", button("Back up now", async () => { busyLine = "Backing up…"; unsubP?.(); unsubP = cv.onProgress?.((p) => { busyLine = p.phase === "files" ? `Backing up ${p.done} of ${p.total}… ${p.current ? p.current.split("/").pop() : ""}` : "Backing up…"; }); deps.status("Backing up…"); try { await cv.sync(); deps.status("Backup finished."); } catch (e) { deps.status(String(e?.message || e)); } unsubP?.(); render(); }, true)));
-      if (r?.pdfNeedsOcr?.length) kids.push(note(`${r.pdfNeedsOcr.length} PDF${r.pdfNeedsOcr.length === 1 ? " is" : "s are"} scanned pictures with no text, so Claude can't search ${r.pdfNeedsOcr.length === 1 ? "it" : "them"} yet. They're still backed up.`));
-
-      // folders
-      kids.push(h("div", { class: "hkSection", text: "Which folders" }));
-      let fl = { folders: [] };
-      try { fl = await cv.folders(); } catch {}
-      for (const f of fl.folders) {
-        if (f.private) { kids.push(row(f.name, "Private. This folder never goes online.")); continue; }
-        const store = h("input", { type: "checkbox", checked: !!f.store, onchange: async (e) => {
-          if (!e.target.checked && f.store && !confirm(`Stop keeping "${f.name}" online? Its online copy is removed at the next backup. Files on this computer aren't touched.`)) { e.target.checked = true; return; }
-          await cv.setFolder({ name: f.name, store: e.target.checked, readable: e.target.checked ? f.readable : false }); render(); } });
-        const read = h("input", { type: "checkbox", checked: !!f.readable, onchange: async (e) => { await cv.setFolder({ name: f.name, store: e.target.checked || f.store, readable: e.target.checked }); render(); } });
-        kids.push(row(f.name, `${f.files} file${f.files === 1 ? "" : "s"} · ${bytes(f.bytes)}`,
-          h("label", { class: "stSwitch" }, store, h("span", { text: "Private copy" })),
-          h("label", { class: "stSwitch", title: "Claude can search and read notes and PDF text in this folder, from anywhere" }, read, h("span", { text: "Claude can read" }))));
-      }
-      kids.push(note("Private copy: every file is locked on this computer before it goes online, so even Cloudflare can't open it. Claude can read: notes and PDF text are also stored in a form Claude can search. Photos and other files are never read by Claude."));
-
-      // Claude's suggestions
-      let sug = [];
-      try { sug = await cv.suggestions(); } catch {}
-      if (sug.length) {
-        kids.push(h("div", { class: "hkSection", text: "Changes Claude suggested" }));
-        for (const s of sug) kids.push(row(s.path, `${s.op === "append" ? "Add to the end" : s.op === "create" ? "New note" : "Replace a section"}`,
-          button("Skip", async () => { await cv.decide(s.id, false); render(); }), button("Apply", async () => { try { const x = await cv.decide(s.id, true); deps.status(x.applied ? "Applied. Your old version is kept next to it." : "Couldn't apply that change."); } catch (e) { deps.status(String(e?.message || e)); } render(); }, true)));
+      if (tab === "overview") {
+        if (st.online === false) kids.push(note(st.error || "Can't reach your online copy right now. Your files here are fine.", "bad"));
+        else if (st.usedBytes != null) {
+          const pct = (st.usedBytes / st.freeBytes) * 100;
+          const top = (st.breakdown || []).slice().sort((a, b) => b.bytes - a.bytes).slice(0, 5);
+          kids.push(h("div", { class: "stCard" },
+            h("div", { class: "stTitle", text: `${bytes(st.usedBytes)} of ${bytes(st.freeBytes)} free space used` }), bar(st.usedBytes, st.freeBytes),
+            pct >= 80 ? note(pct >= 100 ? "Your free space is full, so new files can't go online. Turn off a big folder in Folders, or add space in Cloudflare." : "Getting full. Turn off a big folder in Folders before it runs out.", "warn") : null,
+            top.length ? note("Taking the most space: " + top.map((t) => `${t.folder} ${bytes(t.bytes)}`).join(" · ")) : null,
+            st.readable ? note(`Claude can read ${st.readable.total ?? st.readable.files ?? 0} notes and PDFs.`) : null));
+        }
+        const r = st.lastResult;
+        if (st.syncing) kids.push(note(busyLine || "Backing up…"));
+        else kids.push(row(st.lastSync ? `Last backed up ${ago(st.lastSync)}` : "Not backed up yet", r ? (r.errors?.length ? `${r.errors.length} file${r.errors.length === 1 ? "" : "s"} couldn't go online and will be tried again.` : r.storedNew ? `${r.storedNew} new or changed file${r.storedNew === 1 ? "" : "s"} went online.` : "Everything is up to date.") : "", button("Back up now", async () => { busyLine = "Backing up…"; unsubP?.(); unsubP = cv.onProgress?.((p) => { busyLine = p.phase === "files" ? `Backing up ${p.done} of ${p.total}… ${p.current ? p.current.split("/").pop() : ""}` : "Backing up…"; }); deps.status("Backing up…"); try { await cv.sync(); deps.status("Backup finished."); } catch (e) { deps.status(String(e?.message || e)); } unsubP?.(); render(); }, true)));
+        if (r?.pdfNeedsOcr?.length) kids.push(note(`${r.pdfNeedsOcr.length} PDF${r.pdfNeedsOcr.length === 1 ? " is" : "s are"} scanned pictures with no text, so Claude can't search ${r.pdfNeedsOcr.length === 1 ? "it" : "them"} yet. They're still backed up.`));
+        let sug = [];
+        try { sug = await cv.suggestions(); } catch {}
+        if (sug.length) {
+          kids.push(h("div", { class: "hkSection", text: "Changes Claude suggested" }));
+          for (const s of sug) kids.push(row(s.path, `${s.op === "append" ? "Add to the end" : s.op === "create" ? "New note" : "Replace a section"}`,
+            button("Skip", async () => { await cv.decide(s.id, false); render(); }), button("Apply", async () => { try { const x = await cv.decide(s.id, true); deps.status(x.applied ? "Applied. Your old version is kept next to it." : "Couldn't apply that change."); } catch (e) { deps.status(String(e?.message || e)); } render(); }, true)));
+        }
+        kids.push(note("When you save a file, it's saved on this computer first. If its folder has a private copy, it goes online within about 10 minutes. The Saved badge says which."));
       }
 
-      // connect / recovery
-      kids.push(h("div", { class: "hkSection", text: "Connect Claude" }));
-      const addr = `${st.url}/mcp`;
-      kids.push(h("div", { class: "stRow", style: "flex-direction:column;align-items:stretch;gap:6px" },
-        note("In Claude, open Settings, Connectors, Add custom connector, and paste this address. When it asks you to sign in, type the passphrase you chose."),
-        h("code", { style: "user-select:all;word-break:break-all", text: addr }), h("div", { class: "stControls" }, copy(addr, "Copy address"))));
-      kids.push(row("Recovery key", "Needed to open your online copy on a new computer or phone.", button("Show…", async () => { try { recovery = await cv.recovery(); render(); } catch (e) { deps.status(String(e?.message || e)); } })));
-      kids.push(note("When you save a file, it's saved on this computer first. If its folder has a private copy, it goes online within about 10 minutes. The Saved badge says which."));
+      if (tab === "folders") {
+        let fl = { folders: [] };
+        try { fl = await cv.folders(); } catch {}
+        const all = fl.folders;
+        const kept = all.filter((f) => !f.private && f.store);
+        const summary = note("");
+        const refreshSummary = () => {
+          const eligible = all.filter((f) => !f.private), on2 = eligible.filter((f) => f.store);
+          summary.textContent = `${on2.length} of ${eligible.length} folders backed up (${bytes(on2.reduce((a, f) => a + (f.bytes || 0), 0))}) · ${all.filter((f) => f.readable).length} readable by Claude.`;
+        };
+        refreshSummary();
+        kids.push(summary);
+        const q = h("input", { type: "search", class: "stInput stGrow", placeholder: "Filter folders", value: folderQ, oninput: (e) => { folderQ = e.target.value; paint(); } });
+        const sortSel = h("select", { class: "stInput", onchange: (e) => { folderSort = e.target.value; paint(); } }, ...[["size", "Biggest first"], ["name", "A to Z"], ["on", "Backed up first"]].map(([v, t]) => h("option", { value: v, text: t, selected: folderSort === v })));
+        const bulk = async (store) => {
+          const targets = all.filter((f) => !f.private && !!f.store !== store);
+          if (!targets.length) return;
+          if (!store && !confirm(`Stop keeping ${targets.length} folder${targets.length === 1 ? "" : "s"} online? Their online copies are removed at the next backup. Files on this computer aren't touched.`)) return;
+          for (const f of targets) { await cv.setFolder({ name: f.name, store, readable: store ? f.readable : false }); f.store = store; if (!store) f.readable = false; }
+          refreshSummary(); paint();
+        };
+        kids.push(h("div", { class: "stToolbar" }, q, sortSel, button("Back up all", () => bulk(true)), button("Back up none", () => bulk(false))));
+        const list = h("div", { class: "stFolders" });
+        const maxB = Math.max(1, ...all.map((f) => f.bytes || 0));
+        function paint() {
+          const needle = folderQ.trim().toLowerCase();
+          const rows = all.filter((f) => !needle || f.name.toLowerCase().includes(needle)).sort((a, b) => folderSort === "name" ? a.name.localeCompare(b.name) : folderSort === "on" ? (Number(!!b.store) - Number(!!a.store)) || b.bytes - a.bytes : b.bytes - a.bytes);
+          list.replaceChildren(...(rows.length ? rows.map((f) => {
+            const meter = h("div", { class: "stMeter" }, h("div", { style: `width:${Math.max(2, ((f.bytes || 0) / maxB) * 100)}%` }));
+            if (f.private) return h("div", { class: "stFolder isPrivate" }, h("div", { class: "stText" }, h("div", { class: "stTitle", text: f.name }), h("div", { class: "stSub", text: `Private · ${f.files} file${f.files === 1 ? "" : "s"} · ${bytes(f.bytes)} · never goes online` })), meter);
+            // Update this row in place (no re-render) so you can tick many folders in a row.
+            let rowEl = null;
+            const store = h("input", { type: "checkbox", checked: !!f.store, onchange: async (e) => {
+              const want = e.target.checked;
+              if (!want && f.store && !confirm(`Stop keeping "${f.name}" online? Its online copy is removed at the next backup. Files on this computer aren't touched.`)) { e.target.checked = true; return; }
+              f.store = want; if (!want) { f.readable = false; read.checked = false; }
+              rowEl.classList.toggle("isOn", want); refreshSummary();
+              try { await cv.setFolder({ name: f.name, store: want, readable: want ? f.readable : false }); } catch (err) { deps.status(String(err?.message || err)); } } });
+            const read = h("input", { type: "checkbox", checked: !!f.readable, onchange: async (e) => {
+              const want = e.target.checked;
+              f.readable = want; if (want) { f.store = true; store.checked = true; rowEl.classList.add("isOn"); } refreshSummary();
+              try { await cv.setFolder({ name: f.name, store: f.store, readable: want }); } catch (err) { deps.status(String(err?.message || err)); } } });
+            return rowEl = h("div", { class: `stFolder${f.store ? " isOn" : ""}` },
+              h("div", { class: "stText" }, h("div", { class: "stTitle", text: f.name }), h("div", { class: "stSub", text: `${f.files} file${f.files === 1 ? "" : "s"} · ${bytes(f.bytes)}` })),
+              h("div", { class: "stControls" },
+                h("label", { class: "stSwitch" }, store, h("span", { text: "Back up" })),
+                h("label", { class: "stSwitch", title: "Claude can search and read notes and PDF text in this folder, from anywhere" }, read, h("span", { text: "Claude can read" }))),
+              meter);
+          }) : [note("No folders match.")]));
+        }
+        paint();
+        kids.push(list, note("Back up: every file is locked on this computer before it goes online, so even Cloudflare can't open it. Claude can read: notes and PDF text are also stored in a form Claude can search. Photos and other files are never read by Claude."));
+      }
+
+      if (tab === "connect") {
+        const addr = `${st.url}/mcp`;
+        kids.push(h("div", { class: "stCard" },
+          h("div", { class: "stTitle", text: "Add Kula to Claude" }),
+          note("In Claude, open Settings, Connectors, Add custom connector, and paste this address. When it asks you to sign in, type the passphrase you chose."),
+          h("code", { style: "user-select:all;word-break:break-all", text: addr }), h("div", { class: "stControls" }, copy(addr, "Copy address"))));
+        kids.push(row("Recovery key", "Needed to open your online copy on a new computer or phone.", button("Show…", async () => { try { recovery = await cv.recovery(); render(); } catch (e) { deps.status(String(e?.message || e)); } })));
+      }
       box.replaceChildren(...kids);
     }
 
@@ -595,11 +637,43 @@ export function createSettingsPage(deps) {
         : null,
     ].filter(Boolean);
 
+    // Left menu groups the sections; the right side shows one group at a time. Typing in the search box
+    // searches every setting instead.
+    const GROUPS = [
+      ["General", ["Links", "Writing", "Keyboard", "Study", "Appearance"]],
+      ["AI", ["AI"]],
+      ["Sharing & sync", ["Sharing & sync"]],
+      ["Online copy", ["Online copy"]],
+      ["Other", ["More connections", "System"]],
+    ];
+    const byTitle = new Map(sections);
+    const groups = GROUPS.map(([name, titles]) => [name, titles.filter((t) => byTitle.has(t))]).filter(([, t]) => t.length);
+    if (!groups.some(([n]) => n === lastGroup)) lastGroup = groups[0][0];
+    const content = h("div", { class: "stContent" });
+    const nav = h("nav", { class: "stNav", "aria-label": "Settings sections" });
+    const search = h("input", { type: "search", class: "hkSearch", placeholder: "Search settings", "aria-label": "Search settings", oninput: () => paint() });
+    function paint() {
+      const q = search.value.trim().toLowerCase();
+      nav.replaceChildren(...groups.map(([name]) => h("button", { type: "button", class: `stNavItem${!q && name === lastGroup ? " on" : ""}`, text: name, onclick: () => { search.value = ""; lastGroup = name; paint(); } })));
+      if (q) {
+        const hits = [];
+        for (const [title, rows] of sections) {
+          const m = rows.filter((r) => r.textContent.toLowerCase().includes(q) || title.toLowerCase().includes(q));
+          if (m.length) hits.push(h("div", { class: "hkSection", text: title }), ...m);
+        }
+        content.replaceChildren(...(hits.length ? hits : [h("div", { class: "stSub", text: "No settings match that." })]));
+        return;
+      }
+      const [, titles] = groups.find(([n]) => n === lastGroup);
+      content.replaceChildren(...titles.flatMap((t) => [titles.length > 1 ? h("div", { class: "hkSection", text: t }) : null, ...byTitle.get(t)].filter(Boolean)));
+    }
+    paint();
     const panel = h(
       "div",
-      { class: "hkDialog hkSettings stPage", role: "dialog", "aria-modal": "true", "aria-label": "Settings" },
+      { class: "hkDialog hkSettings stPage stShell", role: "dialog", "aria-modal": "true", "aria-label": "Settings" },
       h("div", { class: "hkHead" }, h("div", { class: "hkTitle", text: "Settings" }), button("Done", close)),
-      h("div", { class: "hkList" }, ...sections.flatMap(([title, rows]) => [h("div", { class: "hkSection", text: title }), ...rows])),
+      search,
+      h("div", { class: "stBody" }, nav, content),
     );
     layer = h("div", { class: "hkLayer", onmousedown: (e) => e.target === layer && close() }, panel);
     document.body.append(layer);

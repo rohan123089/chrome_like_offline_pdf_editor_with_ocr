@@ -116,10 +116,14 @@ async function deployCloudflareRelay(opts) {
     }
   }
 
+  let hasNode = false;
+  try { hasNode = require("node:child_process").spawnSync("node", ["--version"], { windowsHide: true, shell: process.platform === "win32" }).status === 0; } catch {}
   const env = {
     CLOUDFLARE_API_TOKEN: apiToken,
     // Avoid interactive prompts
     WRANGLER_SEND_METRICS: "false",
+    // process.execPath is the Kula exe inside Electron; run it as plain Node so it runs wrangler.
+    ...(hasNode ? {} : { ELECTRON_RUN_AS_NODE: "1" }),
   };
   if (opts.accountId) env.CLOUDFLARE_ACCOUNT_ID = String(opts.accountId).trim();
 
@@ -128,7 +132,7 @@ async function deployCloudflareRelay(opts) {
   const args = fs.existsSync(wranglerJs)
     ? [wranglerJs, "deploy"]
     : ["wrangler", "deploy"];
-  const cmd = fs.existsSync(wranglerJs) ? process.execPath : "npx";
+  const cmd = fs.existsSync(wranglerJs) ? (hasNode ? "node" : process.execPath) : "npx";
   const deploy = await run(cmd, args, { cwd: work, env, onLine: opts.onProgress });
   if (deploy.code !== 0) {
     const tip = /authentication|api token|unauthorized|login/i.test(deploy.combined)

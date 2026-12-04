@@ -6,7 +6,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 
 function sourceDir() {
   const c = [path.join(__dirname, "..", "..", "relay", "kula-mcp")];
@@ -37,11 +37,37 @@ function run(cmd, args, { cwd, env, onLine } = {}) {
   });
 }
 
+/** A real Node for running wrangler. Electron-as-node makes yargs treat the script path as a command ("Unknown arguments: cli.js, kv, ..."), so prefer Node from PATH. */
+function nodeCommand() {
+  try { if (spawnSync("node", ["--version"], { windowsHide: true, shell: process.platform === "win32" }).status === 0) return { cmd: "node", electron: false }; } catch {}
+  return { cmd: process.execPath, electron: true };
+}
+
 const friendly = (text) => {
+  if (/Unknown arguments?/i.test(text)) return "";
   if (/10042|enable R2|R2 is not enabled|Please enable R2/i.test(text)) return "Turn on R2 storage once in your Cloudflare account (dash.cloudflare.com, then R2). It may ask for a card; the first 10 GB stay free. Then try again.";
-  if (/authentication|api token|unauthorized|10000|forbidden/i.test(text)) return "Cloudflare didn't accept that token. Create one with the permissions listed (Workers Scripts, Workers KV Storage, Workers R2 Storage: Edit) and paste it again.";
+  if (/authentication|api token|unauthorized|10000|forbidden/i.test(text)) return "Cloudflare didn't accept that token. Make a new one from the \"Edit Cloudflare Workers\" template, add Account, Workers R2 Storage, Edit, set Account Resources to your account, and paste it again.";
   return "";
 };
+
+/** Look up (or create) the OAUTH_KV namespace through Cloudflare's REST API, bypassing wrangler's console output. */
+async function kvIdViaApi(token, accountId) {
+  const api = async (p, init) => {
+    const r = await fetch(`https://api.cloudflare.com/client/v4${p}`, { ...init, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" } });
+    const j = await r.json().catch(() => ({}));
+    return j.success ? j.result : null;
+  };
+  try {
+    let acct = String(accountId || "").trim();
+    if (!acct) { const a = await api("/accounts"); acct = Array.isArray(a) && a.length === 1 ? a[0].id : ""; }
+    if (!acct) return "";
+    const list = (await api(`/accounts/${acct}/storage/kv/namespaces?per_page=100`)) || [];
+    const hit = list.find((n) => /OAUTH_KV$/.test(n.title));
+    if (hit) return hit.id;
+    const made = await api(`/accounts/${acct}/storage/kv/namespaces`, { method: "POST", body: JSON.stringify({ title: "OAUTH_KV" }) });
+    return made?.id || "";
+  } catch { return ""; }
+}
 
 /** @returns {Promise<{url:string}>} */
 async function deployKulaMcp({ userDataDir, apiToken, accountId, secrets, onProgress }) {
@@ -58,25 +84,49 @@ async function deployKulaMcp({ userDataDir, apiToken, accountId, secrets, onProg
     say("Getting ready (one time, a minute or two)…");
     // `npm ci` installs exactly the versions in the lockfile, so a newer (or tampered) release can't slip in.
     const locked = fs.existsSync(path.join(work, "package-lock.json"));
-    const npm = await run("npm", [locked ? "ci" : "install", "--omit=dev", "--no-fund", "--no-audit"], { cwd: work });
+    const npm = await run("npm", [locked ? "ci" : "install", "--omit=dev", "--no-fund", "--no-audit"], { cwd: work })
+      .catch(() => { throw new Error("Setup needs Node.js installed (nodejs.org), then try again."); });
     if (npm.code !== 0) throw new Error(`Setup tools didn't install: ${(npm.err || npm.out).slice(-300)}`);
   }
+  // process.execPath is Kula.exe inside Electron: without ELECTRON_RUN_AS_NODE it launches another Kula
+  // (which exits silently, code 0, no output) instead of running wrangler.
+  const nodeRun = nodeCommand();
   const env = { CLOUDFLARE_API_TOKEN: token, WRANGLER_SEND_METRICS: "false" };
+  if (nodeRun.electron) env.ELECTRON_RUN_AS_NODE = "1";
   if (accountId) env.CLOUDFLARE_ACCOUNT_ID = String(accountId).trim();
   const wr = path.join(work, "node_modules", "wrangler", "bin", "wrangler.js");
-  const w = (args, o) => run(process.execPath, [wr, ...args], { cwd: work, env, ...o });
-  const fail = (what, r) => { throw new Error(friendly(r.all) || `${what} failed: ${(r.err || r.out).slice(-400)}`); };
+  const w = (args, o) => run(nodeRun.cmd, [wr, ...args], { cwd: work, env, ...o });
+  // Keep Cloudflare's own words next to the friendly hint so a wrong guess about the cause is visible.
+  const fail = (what, r) => {
+    const raw = (r.err || r.out).replace(/\s+/g, " ").trim().slice(-300);
+    const hint = friendly(r.all);
+    throw new Error(hint ? `${hint} (${what}: ${raw})` : `${what} failed: ${raw}`);
+  };
 
   say("Setting up sign-in storage…");
   let kvId = "";
   const list = await w(["kv", "namespace", "list"]);
   if (list.code !== 0) fail("Looking up storage", list);
-  try { kvId = JSON.parse(list.out.slice(list.out.indexOf("["))).find((n) => /OAUTH_KV$/.test(n.title))?.id || ""; } catch {}
+  const findKv = (text) => {
+    // Banner/warning lines can contain "[", so scan every flat {...} block instead of parsing from the first bracket.
+    for (const m of text.match(/\{[^{}]*\}/g) || []) {
+      try { const n = JSON.parse(m); if (/OAUTH_KV$/.test(n.title || "") && n.id) return String(n.id); } catch {}
+    }
+    return "";
+  };
+  kvId = findKv(list.out);
   if (!kvId) {
     const mk = await w(["kv", "namespace", "create", "OAUTH_KV"]);
     if (mk.code !== 0) fail("Creating sign-in storage", mk);
-    kvId = (mk.all.match(/"?id"?\s*[:=]\s*"([a-f0-9]{32})"/i) || [])[1] || "";
-    if (!kvId) throw new Error("Cloudflare made the storage but didn't say its id. Run setup again.");
+    // Newer wrangler prints the id in varying layouts (JSON, TOML snippet, "id: ..."), so accept any quoting
+    // and fall back to a bare 32-hex id; if still nothing, look the namespace up by name.
+    kvId = (mk.all.match(/["']?\bid["']?\s*[:=]\s*["']?([a-f0-9]{32})\b/i) || mk.all.match(/\b([a-f0-9]{32})\b/i) || [])[1] || "";
+    if (!kvId) {
+      const again = await w(["kv", "namespace", "list"]);
+      kvId = findKv(again.out);
+    }
+    if (!kvId) kvId = await kvIdViaApi(token, accountId);
+    if (!kvId) throw new Error(`Cloudflare made the storage but didn't say its id. What it said: ${mk.all.replace(/\s+/g, " ").slice(-300)}`);
   }
   const toml = path.join(work, "wrangler.toml");
   fs.writeFileSync(toml, fs.readFileSync(toml, "utf8").replace("REPLACE_WITH_KV_ID", kvId).replace(/^name\s*=\s*".*"$/m, `name = "${name}"`));
@@ -88,7 +138,18 @@ async function deployKulaMcp({ userDataDir, apiToken, accountId, secrets, onProg
   say("Putting it online…");
   const dep = await w(["deploy"], { onLine: (l) => /https:\/\//.test(l) && say(l) });
   if (dep.code !== 0) fail("Putting it online", dep);
-  const m = dep.all.match(/https:\/\/[a-z0-9.-]+\.workers\.dev/i);
+  let m = dep.all.match(/https:\/\/[a-z0-9.-]+\.workers\.dev/i);
+  if (!m) {
+    // Fallback: build the address from the account's workers.dev subdomain.
+    try {
+      let acct = String(accountId || "").trim();
+      const hdr = { Authorization: `Bearer ${token}` };
+      const get = async (p) => { const j = await (await fetch(`https://api.cloudflare.com/client/v4${p}`, { headers: hdr })).json(); return j.success ? j.result : null; };
+      if (!acct) { const a = await get("/accounts"); acct = Array.isArray(a) && a.length === 1 ? a[0].id : ""; }
+      const sub = acct && (await get(`/accounts/${acct}/workers/subdomain`))?.subdomain;
+      if (sub) m = [`https://${name}.${sub}.workers.dev`];
+    } catch {}
+  }
   if (!m) throw new Error("It went online but I couldn't read its address. Open Cloudflare, Workers, kula-mcp, and paste the address in Kula.");
 
   say("Locking it with your keys…");
