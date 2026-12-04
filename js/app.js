@@ -10387,8 +10387,8 @@ const cmdPalette = createCommandPalette({
     ...ambientControl.palette(),
     {
       id: "quick-capture",
-      label: "Quick capture",
-      keywords: "capture inbox dump thought keep jot quick ctrl shift c",
+      label: "Add to Inbox (link, text or file)",
+      keywords: "add capture inbox dump thought keep jot quick link file ctrl shift c",
       when: () => Boolean(window.electronAPI?.writeNewFileInFolder),
       run: () => openQuickCapture({ status }),
     },
@@ -10398,6 +10398,13 @@ const cmdPalette = createCommandPalette({
       keywords: "to-do todo tasks checklist things to do due today overdue",
       when: () => Boolean(window.electronAPI?.todoScan),
       run: () => openTodo({ status }),
+    },
+    {
+      id: "review-inbox",
+      label: "Review Inbox (open, file away, delete)",
+      keywords: "inbox triage review file away delete captures process",
+      when: () => Boolean(homeBrowser?.openInboxTriage),
+      run: () => homeBrowser.openInboxTriage(),
     },
     {
       id: "open-inbox",

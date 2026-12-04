@@ -95,6 +95,7 @@ import { canSendToDevice, canSendToNook, canSendToTablet, isSendableToNookName, 
 import { openEpubPreview } from "./epubPreview.js";
 import { pickCaptureRoot } from "../capture/captureFormat.js";
 import { openQuickCapture } from "../capture/quickCapture.js";
+import { openInboxPanel } from "../capture/inboxPanel.js";
 import {
   countNewInboxCaptures,
   inboxCaptureFiles,
@@ -2244,6 +2245,43 @@ export function initHome(hooks) {
     return countNewInboxCaptures(allFilesOf(root), readInboxLookAt());
   }
 
+  /** Vault folders a capture can be filed into (two levels deep, no Inbox / hidden / underscore folders). */
+  function fileAwayFolders(root) {
+    const entry = trees.get(root.id);
+    const out = [];
+    const walk = (node, depth) => {
+      for (const d of node?.dirs || []) {
+        if (/^(inbox|_|\.)/i.test(d.name)) continue;
+        out.push(d.rel);
+        if (depth < 1) walk(d, depth + 1);
+      }
+    };
+    walk(entry?.tree, 0);
+    return out.sort((a, b) => a.localeCompare(b));
+  }
+
+  async function openInboxTriage() {
+    const root = captureVaultRoot();
+    if (!root) {
+      hooks.status("Pin your Organized vault folder on Home first — captures land in Inbox/ there.");
+      return;
+    }
+    await ensureTree(root, { force: true });
+    markInboxLooked();
+    openInboxPanel({
+      root,
+      files: allFilesOf(root),
+      folders: fileAwayFolders(root),
+      status: hooks.status,
+      onChanged: () => {
+        ensureTree(root, { force: true }).then(() => {
+          renderContent();
+          renderPlaces();
+        });
+      },
+    });
+  }
+
   function goInbox() {
     const root = captureVaultRoot();
     if (!root) {
@@ -3211,10 +3249,11 @@ export function initHome(hooks) {
             { class: "homeBanner homeInboxBanner" },
             el("span", {
               text: total
-                ? `${total} capture${total === 1 ? "" : "s"} — open one, or move / dismiss from the usual menus.`
-                : "Inbox is empty. Quick capture drops notes here.",
+                ? `${total} capture${total === 1 ? "" : "s"} waiting.`
+                : "Inbox is empty. Add a link, a thought or a file.",
             }),
-            actionButton("Quick capture", () => openQuickCapture({ status: hooks.status }), true),
+            total ? actionButton("Review Inbox", () => void openInboxTriage(), true) : null,
+            actionButton("Add", () => openQuickCapture({ status: hooks.status }), !total),
           ),
           "inbox-banner",
         ),
@@ -5207,6 +5246,7 @@ export function initHome(hooks) {
     quizFiles,
     newNote,
     goInbox,
+    openInboxTriage,
     newFolder,
     /**
      * File actions for an absolute path inside a pinned desktop folder (for the Documents drawer),

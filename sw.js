@@ -206,6 +206,7 @@ const SHELL_URLS = [
   "./js/capture/captureFormat.js",
   "./js/capture/quickCapture.js",
   "./js/capture/inboxSeen.js",
+  "./js/capture/inboxPanel.js",
   "./js/home/questionMaker.js",
   "./js/home/bundleActions.js",
   "./js/home/shareActions.js",

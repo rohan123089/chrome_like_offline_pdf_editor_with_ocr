@@ -38,3 +38,12 @@ Keep wall (desktop and phone), tinted cards, drag to arrange, per-page style, ne
 4. Real Cloudflare deploy test of the online copy and the relay.
 5. Desktop: Inbox triage, pull-down to-do with the global shortcut, then the Keep wall.
 6. Phone: capture and share-in, then the rest.
+
+## Update 2026-12-03 (evening)
+The checks above were from the morning. Since then: the online copy was deployed to a real Cloudflare account and the Claude connector works (540 notes, 552 PDFs mirrored); the desktop was rebuilt with the new build; the Add to Inbox box opens in the app. The three commits are made locally; pushing to GitHub is still pending. Still not done: Inbox triage screen, phone share-in, Keep wall, calendar. Decisions are locks 26 to 31 on `Kula-Master-Plan` (vault); the forward plan is `Kula-Implementation-Plan` P0 and P3a to P3f; board-work context is `Kula-Plan`. Look: Paper & Ink. Phone app: Kula Satchel (separate app). Keep cards: `Keep/` folder.
+
+## Update 2026-12-04
+- The forward plan is now complete: `Projects/Kula-Implementation-Plan` (in the vault) has the end product, rules for every step, the Paper & Ink look with contrast-checked values, file-format contracts, release gates R1 to R6, and a card for each step.
+- Decided: Kula Satchel is one app with two layouts; desktop first, then phone; the calendar uses Kula's own Google sign-in (narrow scope, consent screen in production).
+- Nothing new is built yet. First work: P0.1 (audit the running app into the note `Kula today`) and P0.3 (online-copy fixes), then P3e (the look).
+- Handoff for agents: `docs/claude-code-handoff.md`.
