@@ -176,6 +176,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
   homeMoveEntries(payload) {
     return ipcRenderer.invoke("home-move-entries", payload);
   },
+  /** Inbox triage: journaled move / quarantine (makes the destination folder). Resolves { results, batchId }. */
+  inboxMoveEntries(payload) {
+    return ipcRenderer.invoke("inbox-move-entries", payload);
+  },
   /** Home: send items of a pinned folder to the Recycle Bin. */
   homeTrashEntries(payload) {
     return ipcRenderer.invoke("home-trash-entries", payload);

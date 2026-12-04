@@ -235,6 +235,69 @@ async function moveEntries({ rootPath, items, destRootPath = rootPath, destDirRe
   return { results };
 }
 
+/** The Obsidian vault (folder with `.obsidian`) at or above `dir`, or "". */
+async function vaultAbove(dir) {
+  let d = dir;
+  for (let i = 0; i < 12; i += 1) {
+    if (await fs.promises.stat(path.join(d, ".obsidian")).then((st) => st.isDirectory(), () => false)) return d;
+    const up = path.dirname(d);
+    if (up === d) return "";
+    d = up;
+  }
+  return "";
+}
+
+/**
+ * Inbox triage move: like moveEntries (never overwrites, a taken name is numbered) but it makes the
+ * destination folder, and writes one journal line per moved file (actor human/inbox, op "move" or
+ * "quarantine", the reason) in one batch, so History shows it and journalUndo can reverse it.
+ * Quarantine is a move into `_Quarantine/<same folders>`, the layout journalUndo.quarantineTarget uses.
+ * No file is ever deleted. Journal trouble never undoes a move the person already made.
+ */
+async function inboxMoveEntries({ rootPath, items, destDirRel = "", quarantine = false, reason = "" } = {}) {
+  if (!isHomeRoot(rootPath)) throw new Error("Only files in folders shown on Home can be moved.");
+  const dest = resolveInside(rootPath, String(destDirRel || ""));
+  await fs.promises.mkdir(dest, { recursive: true });
+  const { results } = await moveEntries({ rootPath, items, destRootPath: rootPath, destDirRel, onConflict: "rename" });
+  const moved = results.filter((r) => r.ok);
+  let batchId = "";
+  if (moved.length) {
+    try {
+      const vw = require("./vaultWrite.cjs");
+      const vault = await vaultAbove(path.resolve(rootPath));
+      if (vault) {
+        batchId = vw.newBatchId();
+        const j = vw.getJournal();
+        const op = quarantine ? "quarantine" : "move";
+        const entries = moved.flatMap((r) => [{ from: r.rel, to: r.toRel }, ...(r.companions || []).map((c) => ({ from: c.rel, to: c.toRel }))]);
+        for (const e of entries) {
+          const rel = path.relative(vault, path.resolve(rootPath, ...e.from.split("/"))).split(path.sep).join("/");
+          const toRel = path.relative(vault, path.resolve(rootPath, ...e.to.split("/"))).split(path.sep).join("/");
+          await j.append(vault, {
+            v: 1,
+            id: vw.newBatchId(),
+            batch_id: batchId,
+            actor: vw.humanActor("inbox"),
+            kind: "note",
+            tool: "inbox",
+            op,
+            path: rel,
+            path_from: rel,
+            path_to: toRel,
+            moved_to: toRel,
+            created: false,
+            ...(reason ? { reason: String(reason).slice(0, 300) } : {}),
+            approval: { state: "auto" },
+          });
+        }
+      }
+    } catch {
+      batchId = "";
+    }
+  }
+  return { results, batchId };
+}
+
 async function anyExists(paths) {
   for (const p of paths) if (await exists(p)) return true;
   return false;
@@ -442,6 +505,7 @@ async function asResult(fn) {
 function registerHomeFileOps({ trash }) {
   const { ipcMain } = require("electron");
   ipcMain.handle("home-move-entries", (_event, payload = {}) => asResult(() => moveEntries(payload)));
+  ipcMain.handle("inbox-move-entries", (_event, payload = {}) => asResult(() => inboxMoveEntries(payload)));
   ipcMain.handle("home-trash-entries", (_event, payload = {}) => asResult(() => trashEntries(payload, { trash })));
   ipcMain.handle("home-rename-entry", (_event, payload = {}) => asResult(() => renameEntry(payload)));
   ipcMain.handle("home-duplicate-entry", (_event, payload = {}) => asResult(() => duplicateEntry(payload)));
@@ -457,6 +521,7 @@ module.exports = {
   resolveInside,
   numberedName,
   moveEntries,
+  inboxMoveEntries,
   trashEntries,
   makeFolder,
   renameEntry,

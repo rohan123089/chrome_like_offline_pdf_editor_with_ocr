@@ -1,13 +1,11 @@
 /**
  * The real vault-ops adapter for the Inbox (see actions.js for the contract), desktop only.
  *
- * What goes through the journal today:
- *   - edits to an existing note (`write-text-file`)   -> journaled, op edit
- *   - new notes (`write-new-file-in-folder`)           -> journaled, op create
- * What does NOT yet:
- *   - moves and quarantine use Home's `home-move-entries`, which has no journal call, no actor and
- *     no reason. Those two methods are the only seam that must change when the main process
- *     offers a journaled move (the MCP `md_move` / `quarantine` path already is one).
+ * Everything goes through the journal:
+ *   - edits to an existing note (`write-text-file`)   -> op edit
+ *   - new notes (`write-new-file-in-folder`)           -> op create
+ *   - moves and quarantine (`inbox-move-entries`)      -> op move / quarantine, actor human/inbox, with the reason
+ *     (older builds without that IPC fall back to Home's unjournaled move)
  * Quarantine lands in `_Quarantine/<same folders>`, the layout journalUndo.quarantineTarget uses.
  */
 import {
@@ -45,10 +43,18 @@ export function createVaultOps(root, { getFiles = () => [] } = {}) {
     }
   }
 
-  async function moveTo(rel, destDirRel, companions) {
+  async function moveTo(rel, destDirRel, companions, { reason = "", quarantine = false } = {}) {
     if (!canChangeFiles(root)) throw new Error("Files in this folder can't be moved here.");
-    await ensureDir(destDirRel);
-    const results = await moveRootEntries(root, [{ rel, companions }], root, destDirRel, { onConflict: "rename" });
+    let results;
+    if (api()?.inboxMoveEntries) {
+      // Journaled in the main process (actor human/inbox, the reason, one batch); makes the folder.
+      const res = await api().inboxMoveEntries({ rootPath: root.path, items: [{ rel, companions }], destDirRel, quarantine, reason });
+      if (res?.ok === false) throw new Error(res.error || "Couldn't move it.");
+      results = res.results;
+    } else {
+      await ensureDir(destDirRel);
+      results = await moveRootEntries(root, [{ rel, companions }], root, destDirRel, { onConflict: "rename" });
+    }
     const r = results?.[0];
     if (!r?.ok) throw new Error(r?.error || "Couldn't move it.");
     mtimes.delete(rel);
@@ -99,9 +105,9 @@ export function createVaultOps(root, { getFiles = () => [] } = {}) {
         .filter((r) => r !== rel && r.startsWith(`${stem}.`) && !r.slice(stem.length + 1).includes("/"));
     },
 
-    move: (rel, destDirRel, { companions = [] } = {}) => moveTo(rel, destDirRel, companions),
+    move: (rel, destDirRel, { companions = [], reason = "" } = {}) => moveTo(rel, destDirRel, companions, { reason }),
 
-    quarantine: (rel, { companions = [] } = {}) => moveTo(rel, `${QUARANTINE_DIR}/${dirOf(rel)}`.replace(/\/$/, ""), companions),
+    quarantine: (rel, { companions = [], reason = "" } = {}) => moveTo(rel, `${QUARANTINE_DIR}/${dirOf(rel)}`.replace(/\/$/, ""), companions, { reason, quarantine: true }),
 
     /** The `rank` of every card already in Keep/ (heads only), for "a rank at the end". */
     async keepRanks() {
