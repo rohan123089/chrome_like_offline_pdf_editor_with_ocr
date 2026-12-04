@@ -192,6 +192,7 @@ import { createAppearance } from "./ui/appearance.js";
 import { homeConnections } from "./home/connections.js";
 import { openQuickCapture, seedQuickCaptureHotkey } from "./capture/quickCapture.js";
 import { installTodoShortcut, openTodo } from "./todo/todoPanel.js";
+import { openKeep, openKeepImport } from "./keep/index.js"; // P3c Keep wall
 import { renderObsidianHtml } from "./core/obsidianMarkdown.js";
 import { createWordLookup } from "./lookup/wordLookup.js";
 import { showMenu as showHomeMenu } from "./home/homeView.js";
@@ -10406,6 +10407,20 @@ const cmdPalette = createCommandPalette({
       keywords: "to-do todo tasks checklist things to do due today overdue",
       when: () => Boolean(window.electronAPI?.todoScan),
       run: () => openTodo(todoOptions),
+    },
+    {
+      id: "open-keep",
+      label: "Open Keep (cards, lists, labels)",
+      keywords: "keep wall cards notes labels google keep sticky archive",
+      when: () => Boolean(window.electronAPI?.keep),
+      run: () => openKeep({ status, onOpenTodo: () => openTodo(todoOptions) }),
+    },
+    {
+      id: "keep-import",
+      label: "Bring in notes from Google Keep",
+      keywords: "import google keep takeout bring in notes",
+      when: () => Boolean(window.electronAPI?.keep),
+      run: () => openKeepImport({ status }),
     },
     {
       id: "review-inbox",

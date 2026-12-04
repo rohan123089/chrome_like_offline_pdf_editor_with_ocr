@@ -1,0 +1,16 @@
+{
+  "color": "GREEN",
+  "isTrashed": false,
+  "isPinned": false,
+  "isArchived": false,
+  "textContent": "Photo of the whiteboard",
+  "attachments": [
+    {
+      "filePath": "photo1.png",
+      "mimetype": "image/png"
+    }
+  ],
+  "userEditedTimestampUsec": 1700000006000000,
+  "createdTimestampUsec": 1700000004000000,
+  "title": "Whiteboard"
+}

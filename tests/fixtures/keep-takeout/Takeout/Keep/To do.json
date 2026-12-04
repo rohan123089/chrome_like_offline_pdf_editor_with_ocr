@@ -1,0 +1,28 @@
+{
+  "color": "YELLOW",
+  "isTrashed": false,
+  "isPinned": true,
+  "isArchived": false,
+  "listContent": [
+    {
+      "text": "Email Dr. Sackett",
+      "isChecked": false
+    },
+    {
+      "text": "Book flights",
+      "isChecked": true
+    },
+    {
+      "text": "Renew passport",
+      "isChecked": false
+    }
+  ],
+  "labels": [
+    {
+      "name": "Ideas"
+    }
+  ],
+  "userEditedTimestampUsec": 1700000009000000,
+  "createdTimestampUsec": 1700000001000000,
+  "title": "To do"
+}

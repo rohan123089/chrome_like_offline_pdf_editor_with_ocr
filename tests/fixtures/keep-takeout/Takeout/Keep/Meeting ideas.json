@@ -1,0 +1,18 @@
+{
+  "color": "BLUE",
+  "isTrashed": false,
+  "isPinned": false,
+  "isArchived": false,
+  "textContent": "Ask about the poster session.\nBring the printed abstract.",
+  "labels": [
+    {
+      "name": "Ideas"
+    },
+    {
+      "name": "School"
+    }
+  ],
+  "userEditedTimestampUsec": 1700000008000000,
+  "createdTimestampUsec": 1700000002000000,
+  "title": "Meeting ideas"
+}

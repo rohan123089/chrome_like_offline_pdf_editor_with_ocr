@@ -1,0 +1,99 @@
+<!doctype html>
+<!-- Dev harness for the Keep wall: the real wall and store over an in-memory bridge (no Electron).
+     Open through any static server:  /tests/keep-wall-harness.html?n=500&mode=dark
+     Used for the look gate screenshots and the open-time / drag-frame measurements (see docs/keep-import-notes.md). -->
+<html lang="en" data-theme="paper">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keep wall harness</title>
+<link rel="stylesheet" href="../fonts.css">
+<link rel="stylesheet" href="../tokens.css">
+<style>html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font-family:var(--font-ui)}</style>
+</head>
+<body>
+<script type="module">
+import { createStore } from "../js/keep/store.js";
+import { createWall } from "../js/keep/wall.js";
+import { newCardText } from "../js/keep/cardModel.js";
+import { evenRanks } from "../js/keep/rank.js";
+
+const q = new URLSearchParams(location.search);
+const N = Number(q.get("n") || 500);
+const dark = q.get("mode") === "dark";
+document.documentElement.setAttribute("data-mode", dark ? "dark" : "light");
+document.body.classList.toggle("dark", dark);
+if (q.get("reduce")) document.documentElement.setAttribute("data-reduce", "1");
+
+const root = "/vault";
+const COLORS = ["plain", "butter", "blush", "sage", "sky", "lilac", "teal", "rose"];
+const LABELS = ["Ideas", "School", "Clinic", "Reading", "Life"];
+const WORDS = "lecture pathway receptor dose renal cardiac sample review email draft paper poster abstract flights passport rent groceries idea build tool app plan".split(" ");
+let seed = 7;
+const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+const pick = (a) => a[Math.floor(rnd() * a.length)];
+const words = (n) => Array.from({ length: n }, () => pick(WORDS)).join(" ");
+const ranks = evenRanks(N);
+
+const files = new Map();
+for (let i = 0; i < N; i++) {
+  const r = rnd();
+  const kind = r < 0.35 ? "list" : r < 0.55 ? "link" : r < 0.7 ? "photo" : r < 0.78 ? "file" : "note";
+  let body = words(3);
+  const extra = {};
+  if (kind === "list") {
+    const items = Array.from({ length: 3 + Math.floor(rnd() * 9) }, (_, k) => `- [${rnd() < 0.3 ? "x" : " "}] ${words(2 + Math.floor(rnd() * 3))}`);
+    body += "\n\n" + items.join("\n");
+  } else if (kind === "link") {
+    body += "\n\n" + words(8);
+    extra.url = `https://example.org/${i}`;
+    extra.title = "Saved page " + i;
+    extra.site = "example.org";
+  } else if (kind === "photo") {
+    body += "\n\n" + words(4);
+    extra.image = `Keep/_attachments/${i}/p.png`;
+  } else if (kind === "file") {
+    body += "\n\n" + words(6);
+    extra.file = `Keep/_attachments/${i}/Lecture ${i}.pdf`;
+    extra.mime = "application/pdf";
+  } else body += "\n\n" + words(5 + Math.floor(rnd() * 50));
+  const labels = rnd() < 0.5 ? [pick(LABELS)] : [];
+  let text = newCardText({ kind, color: pick(COLORS), labels, rank: ranks[i], created: new Date(2026, 11, 1, 8, 0, i).toISOString(), body, extra });
+  if (i < 4) text = text.replace("pinned: false", "pinned: true");
+  if (i === 5) text = text.replace("archived: false", "archived: true");
+  files.set(`${root}/Keep/card-${i}.md`, { text, mtimeMs: 1000 + i });
+}
+
+// A picture with real pixels for photo cards
+const canvas = document.createElement("canvas");
+canvas.width = 480; canvas.height = 270;
+const g = canvas.getContext("2d");
+const grad = g.createLinearGradient(0, 0, 480, 270);
+grad.addColorStop(0, "#8aa6b8"); grad.addColorStop(1, "#d8c9a8");
+g.fillStyle = grad; g.fillRect(0, 0, 480, 270);
+const thumbUrl = canvas.toDataURL("image/jpeg", 0.7);
+
+let mtime = 5000;
+const bridge = {
+  async scan({ known }) {
+    return { ok: true, entries: [...files].map(([path, f]) => known?.[path] === f.mtimeMs ? { path, unchanged: true } : { path, rel: path.slice(root.length + 1), linked: false, mtimeMs: f.mtimeMs, size: f.text.length, truncated: false, text: f.text }) };
+  },
+  async write({ writes }) {
+    const mtimes = {};
+    for (const w of writes) { mtime += 1; files.set(w.path, { text: w.text, mtimeMs: mtime }); mtimes[w.path] = mtime; }
+    return { ok: true, changed: true, batchId: "b" + mtime, mtimes };
+  },
+  async archive({ path }) { return { ok: true, moved: false, path }; },
+  async thumb() { return { ok: true, url: thumbUrl }; },
+};
+
+const t0 = performance.now();
+const store = createStore({ bridge, root });
+await store.load();
+const wall = createWall({ store, bridge, root, status: (m) => (window.__status = m), onOpenTodo() {}, onImport() {} }).mount();
+await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+window.__keep = { wall, store, files, openMs: performance.now() - t0, count: N };
+document.title = "ready " + N;
+</script>
+</body>
+</html>

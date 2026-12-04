@@ -808,6 +808,16 @@ const aiAccess = registerAiAccess({
 });
 
 require("./todoHost.cjs").registerTodo({ ipcMain, getFiles: () => aiAccess.host?.files });
+// P3c Keep wall (js/keep): cards, previews, Google Takeout import.
+require("../js/keep/keepHost.cjs").registerKeep({
+  ipcMain,
+  dialog,
+  getFiles: () => aiAccess.host?.files,
+  getRoots: () => {
+    const st = aiAccess.host?.settings || {};
+    return [...(st.homeRoots || []), ...(st.extraRoots || [])];
+  },
+});
 
 registerAgentHost({
   getHost: () => aiAccess.host,

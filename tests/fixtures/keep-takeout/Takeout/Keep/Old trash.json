@@ -1,0 +1,10 @@
+{
+  "color": "DEFAULT",
+  "isTrashed": true,
+  "isPinned": false,
+  "isArchived": false,
+  "textContent": "gone",
+  "userEditedTimestampUsec": 1700000005000000,
+  "createdTimestampUsec": 1700000005000000,
+  "title": "Old trash"
+}
