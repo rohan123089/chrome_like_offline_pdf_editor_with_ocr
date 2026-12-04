@@ -2196,7 +2196,7 @@ function createMcpFiles(deps) {
       const destRoot = vault || path.dirname(toAbs);
       const destDirRel = toPosix(path.relative(destRoot, path.dirname(toAbs)));
       const items = [{ rel: fromRel }];
-      const results = await moveEntries(
+      const { results } = await moveEntries(
         { rootPath, items, destRootPath: destRoot, destDirRel: destDirRel === "." ? "" : destDirRel, onConflict: "ask" },
         { requireRoot: false },
       );
