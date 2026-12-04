@@ -32,8 +32,8 @@ function isProtectedPath(p) {
 
 /**
  * Applies one proposal to the vault. The write is journaled through the same function the note editor uses
- * (electron/vaultWrite.cjs `recordWrite`): actor `claude-cloud`, tool `cloud_apply`, and the proposal id in
- * `task_id`, so it shows in History and Undo puts the note back. If the history entry can't be written, the
+ * (electron/vaultWrite.cjs `recordWrite`): actor `claude-cloud`, tool `cloud_apply`, and the proposal id as
+ * `reason` (also `task_id`), so it shows in History and Undo puts the note back. If the history entry can't be written, the
  * note is put back and the proposal is rejected: a cloud edit never lands without a way to undo it.
  * `opts.excluded`: top-level folders kept off the online copy; proposals under them are refused.
  */
@@ -64,7 +64,7 @@ function diskApplier(vaultRoot, readableFolders, opts = {}) {
     fs.renameSync(tmp, abs);
     const rec = await recordWrite({
       vaultRoot: root, absPath: abs, before: exists ? cur : null, after: next, created: !exists,
-      actor: "claude-cloud", tool: "cloud_apply", op: exists ? "edit" : "create", task_id: `cloud-proposal-${it.id}`,
+      actor: "claude-cloud", tool: "cloud_apply", op: exists ? "edit" : "create", task_id: `cloud-proposal-${it.id}`, reason: `cloud-proposal-${it.id}`,
       journal: opts.journal || null, now: opts.now,
     });
     if (!rec) {

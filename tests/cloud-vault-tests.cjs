@@ -136,10 +136,20 @@ function fakeClient() {
     const { entries } = await readMerged(root, { limit: 0, order: "asc" });
     const e = entries.find((x) => x.batch_id === res.batchId);
     assert.ok(e, "a journal entry exists for the cloud edit");
-    assert.equal(e.actor, "claude-cloud"); assert.equal(e.path, "Med/a.md"); assert.equal(e.op, "edit"); assert.equal(e.task_id, "cloud-proposal-42"); assert.match(e.tool, /cloud_apply/);
+    assert.equal(e.actor, "claude-cloud"); assert.equal(e.path, "Med/a.md"); assert.equal(e.op, "edit"); assert.equal(e.task_id, "cloud-proposal-42"); assert.equal(e.reason, "cloud-proposal-42", "proposal id is the reason"); assert.match(e.tool, /cloud_apply/);
     const un = await undoBatch(root, res.batchId, { journal });
     assert.equal(un.ok, true, JSON.stringify(un));
     assert.equal(fs.readFileSync(note, "utf8"), "# A\noriginal\n", "Undo put the note back");
+    { // additive: a write with no reason has no reason key, and History + Undo work the same
+      const { recordWrite } = require("../electron/vaultWrite.cjs"); const { historyFor } = require("../electron/journalUndo.cjs");
+      const V0 = "# A\noriginal\n", V1 = "# A\nhuman v1\n";
+      fs.writeFileSync(note, V1);
+      const rw = await recordWrite({ vaultRoot: root, absPath: note, before: V0, after: V1, client: "app-ui", journal });
+      const { entries: all2 } = await readMerged(root, { limit: 0, order: "asc" });
+      const plain = all2.find((x) => x.batch_id === rw.batchId); assert.ok(plain); assert.equal("reason" in plain, false, "old-style entries are unchanged");
+      assert.ok((await historyFor(root, "Med/a.md")).length >= 2, "History lists both the human and the cloud entry");
+      assert.equal((await undoBatch(root, rw.batchId, { journal })).ok, true); assert.equal(fs.readFileSync(note, "utf8"), V0);
+    }
     // a new note is journaled too, and Undo moves it to _Quarantine instead of deleting it
     const made = await apply({ id: 43, op: "create", path: "Med/new.md", content: "# New\n" });
     assert.ok(fs.existsSync(path.join(root, "Med", "new.md")));

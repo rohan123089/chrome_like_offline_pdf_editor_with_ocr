@@ -71,7 +71,7 @@ const safeStorage = { isEncryptionAvailable: () => true, encryptString: (s) => B
     const { readMerged } = require("../electron/journal.cjs"); const { undoBatch } = require("../electron/journalUndo.cjs");
     const { entries } = await readMerged(vault, { limit: 0, order: "asc" });
     const e = entries.find((x) => x.actor === "claude-cloud"); assert.ok(e, "journal entry for the cloud edit");
-    assert.equal(e.path, "Med/kidney.md"); assert.equal(e.task_id, "cloud-proposal-p1");
+    assert.equal(e.path, "Med/kidney.md"); assert.equal(e.task_id, "cloud-proposal-p1"); assert.equal(e.reason, "cloud-proposal-p1");
     assert.equal((await undoBatch(vault, e.batch_id)).ok, true);
     assert.ok(!/Added by Claude/.test(fs.readFileSync(path.join(vault, "Med", "kidney.md"), "utf8")), "Undo put the note back");
   }
