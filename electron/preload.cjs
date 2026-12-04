@@ -176,6 +176,18 @@ contextBridge.exposeInMainWorld("electronAPI", {
   homeMoveEntries(payload) {
     return ipcRenderer.invoke("home-move-entries", payload);
   },
+  /** Inbox triage: journaled move / quarantine (makes the destination folder). Resolves { results, batchId }. */
+  inboxMoveEntries(payload) {
+    return ipcRenderer.invoke("inbox-move-entries", payload);
+  },
+  /** Inbox: save one link-preview picture under Inbox/_attachments/<id>/. */
+  inboxSaveAttachment(payload) {
+    return ipcRenderer.invoke("inbox-save-attachment", payload);
+  },
+  /** Inbox: fetch one public web page or picture (main process; see electron/linkFetch.cjs). */
+  linkFetch(req) {
+    return ipcRenderer.invoke("link-fetch", req);
+  },
   /** Home: send items of a pinned folder to the Recycle Bin. */
   homeTrashEntries(payload) {
     return ipcRenderer.invoke("home-trash-entries", payload);

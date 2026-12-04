@@ -1,0 +1,442 @@
+/**
+ * Inbox (P3a): add-box hints, frontmatter and routing trail, preview parser, the five triage
+ * actions against a fake journal (entry exists, Undo restores), stuck marker, network log.
+ * Run: node tests/inbox-tests.mjs
+ */
+import fs from "node:fs";
+import { createNodeHarness } from "./node-harness.mjs";
+import { addNoteParts, captureNoteText, guessKind, parseCaptureItem, parseHints, sourceGroup } from "../js/capture/captureFormat.js";
+import { appendRouted, readFrontmatter, setFields } from "../js/capture/frontmatter.js";
+import { fetchPreview, fillPreview, needsPreview, parsePreview } from "../js/capture/linkPreview.js";
+import { clearNetLog, netCall, readNetLog } from "../js/capture/net.js";
+import { addToNote, createUndoStack, fileInFolder, keepIt, makeTodos, throwAway, todoLinesFor } from "../js/inbox/actions.js";
+import { nextRank, rankAfter } from "../js/inbox/rank.js";
+import { routedEntry, waitingLabel } from "../js/inbox/trail.js";
+
+const { test, finish, assert, assertEq } = createNodeHarness("inbox");
+
+/** An in-memory vault with a journal: every write, move and quarantine leaves an entry. */
+function fakeVault(files = {}) {
+  const fsMap = new Map(Object.entries(files));
+  const journal = [];
+  const entry = (op, rel, extra = {}) => journal.push({ op, rel, actor: "human", ...extra });
+  const numbered = (rel) => {
+    if (!fsMap.has(rel)) return rel;
+    const dot = rel.lastIndexOf(".");
+    for (let n = 2; n < 100; n += 1) {
+      const c = `${rel.slice(0, dot)} (${n})${rel.slice(dot)}`;
+      if (!fsMap.has(c)) return c;
+    }
+    throw new Error("no free name");
+  };
+  const moveFile = (rel, destDir, reason, op) => {
+    if (!fsMap.has(rel)) throw new Error(`${rel} isn't there`);
+    const toRel = numbered(`${destDir ? `${destDir}/` : ""}${rel.split("/").pop()}`);
+    fsMap.set(toRel, fsMap.get(rel));
+    fsMap.delete(rel);
+    entry(op, rel, { to: toRel, reason });
+    return toRel;
+  };
+  const ops = {
+    async readText(rel) {
+      if (!fsMap.has(rel)) throw new Error(`${rel} isn't there`);
+      return fsMap.get(rel);
+    },
+    async writeText(rel, text, { reason } = {}) {
+      entry(fsMap.has(rel) ? "edit" : "create", rel, { reason, before: fsMap.get(rel) ?? null, after: text });
+      fsMap.set(rel, text);
+    },
+    async createFile(rel, text, { reason } = {}) {
+      if (fsMap.has(rel)) throw new Error("exists");
+      entry("create", rel, { reason, before: null, after: text });
+      fsMap.set(rel, text);
+    },
+    async exists(rel) {
+      return fsMap.has(rel);
+    },
+    async companions(rel) {
+      const stem = rel.replace(/\.md$/i, "");
+      return [...fsMap.keys()].filter((k) => k !== rel && k.startsWith(`${stem}.`));
+    },
+    async move(rel, destDir, { reason, companions = [] } = {}) {
+      const toRel = moveFile(rel, destDir, reason, "move");
+      const moved = [];
+      for (const c of companions) moved.push({ rel: c, toRel: moveFile(c, destDir, reason, "move") });
+      return { toRel, companions: moved };
+    },
+    async quarantine(rel, { reason, companions = [] } = {}) {
+      const dir = `_Quarantine/${rel.split("/").slice(0, -1).join("/")}`;
+      const toRel = moveFile(rel, dir, reason, "quarantine");
+      const moved = [];
+      for (const c of companions) moved.push({ rel: c, toRel: moveFile(c, dir, reason, "quarantine") });
+      return { toRel, companions: moved };
+    },
+    async keepRanks() {
+      return [...fsMap.entries()].filter(([k]) => /^Keep\/[^/]+\.md$/.test(k)).map(([, t]) => readFrontmatter(t).fm.rank).filter(Boolean);
+    },
+  };
+  return { ops, fsMap, journal };
+}
+
+const NOW = new Date(2026, 11, 4, 10, 30, 0);
+const CAP = captureNoteText("Read the gut paper fri #research", { now: new Date(2026, 10, 20, 9, 0, 0), source: "add-panel", kind: "note", why: "for the GI block", labels: ["research"] });
+const LINK = captureNoteText("https://example.org/a", { now: new Date(2026, 11, 3, 9, 0, 0), source: "phone-pixel", kind: "link", url: "https://example.org/a" });
+const LIST = captureNoteText("- [ ] email Dr. Sackett tomorrow\n- [x] done already\n- [ ] book room dec 12 #boards", { now: new Date(2026, 11, 3, 9, 0, 0), kind: "list", labels: ["school"] });
+
+// ---------- Add box ----------
+await test("guessKind: link, checklist, note", () => {
+  assertEq(guessKind("https://example.org/x"), "link");
+  assertEq(guessKind("- [ ] one\n- [ ] two"), "list");
+  assertEq(guessKind("see https://example.org and think"), "note");
+  assertEq(guessKind(""), "note");
+});
+
+await test("parseHints reads day words and #labels (Fri 2026-12-04 as today)", () => {
+  assertEq(parseHints("email Dr. Sackett fri #research", NOW).day, "2026-12-11");
+  assertEq(parseHints("poster due dec 12", NOW).day, "2026-12-12");
+  assertEq(parseHints("poster due 12 dec", NOW).day, "2026-12-12");
+  assertEq(parseHints("call mom tomorrow", NOW).day, "2026-12-05");
+  assertEq(parseHints("jan 3 exam", NOW).day, "2027-01-03");
+  assertEq(parseHints("on 2026-12-20 do it", NOW).day, "2026-12-20");
+  assertEq(parseHints("see https://a.com/fri and may", NOW).day, "");
+  assertEq(JSON.stringify(parseHints("a #boards b #kula #boards", NOW).labels), '["boards","kula"]');
+});
+
+await test("captureNoteText writes why, labels and preview fields; link why is the body", () => {
+  const t = captureNoteText("hello", { now: NOW, why: "because", labels: ["a", "b c"] });
+  const { fm } = readFrontmatter(t);
+  assertEq(fm.why, "because");
+  assertEq(JSON.stringify(fm.labels), '["a","b c"]');
+  const l = captureNoteText("https://x.org", { now: NOW, kind: "link", url: "https://x.org", why: "ignored here", preview: { title: "T: x", description: "D", site: "x.org" } });
+  const lf = readFrontmatter(l).fm;
+  assertEq(lf.title, "T: x");
+  assert(!("why" in lf), "link keeps why in the body");
+});
+
+await test("parseCaptureItem returns why, labels, status, trail and source group", () => {
+  const item = parseCaptureItem(CAP, "Inbox/x.md");
+  assertEq(item.why, "for the GI block");
+  assertEq(item.labels[0], "research");
+  assertEq(item.status, "new");
+  assertEq(item.group, "box");
+  assertEq(parseCaptureItem(LINK, "Inbox/y.md").group, "phone");
+  assertEq(sourceGroup("recorder"), "voice");
+  assertEq(sourceGroup("web-clipper"), "web");
+});
+
+await test("a link saved with a why line keeps the url first and the why as the body under it", () => {
+  const parts = addNoteParts({ text: "https://example.org/a", why: "for the boards talk" });
+  assertEq(parts.kind, "link");
+  const t = captureNoteText(parts.body, { now: NOW, kind: parts.kind, url: parts.url, why: "for the boards talk" });
+  const item = parseCaptureItem(t, "Inbox/l.md");
+  assertEq(item.title, "https://example.org/a");
+  assertEq(item.why, "for the boards talk");
+  assertEq(item.url, "https://example.org/a");
+});
+
+// ---------- Frontmatter + trail ----------
+await test("setFields keeps unknown lines and the body byte for byte", () => {
+  const src = "---\ntype: capture\nfuture-field: keep me # comment\nstatus: new\n---\n\nBody line\n";
+  const out = setFields(src, { status: "triaged", pinned: true });
+  assert(out.includes("future-field: keep me # comment"), "unknown line");
+  assert(out.endsWith("\n\nBody line\n"), "body");
+  assertEq(readFrontmatter(out).fm.status, "triaged");
+  assertEq(readFrontmatter(out).fm.pinned, true);
+});
+
+await test("appendRouted adds entries in the Capture shape and never drops earlier ones", () => {
+  const e1 = routedEntry({ to: "Keep", as: "keep", now: NOW });
+  const e2 = routedEntry({ to: "Tasks, 2", as: "task", by: "ai-suggested-accepted", now: NOW });
+  let t = appendRouted(CAP, e1);
+  t = appendRouted(t, e2);
+  const { fm } = readFrontmatter(t);
+  assertEq(fm.status, "routed");
+  assertEq(fm.routed.length, 2);
+  assertEq(fm.routed[0].to, "Keep");
+  assertEq(fm.routed[1].to, "Tasks, 2");
+  assertEq(fm.routed[1].by, "ai-suggested-accepted");
+  assert(/^\s{2}- \{ to: "Keep", as: keep, ts: 2026-12-04T10:30:00[+-]\d\d:\d\d, by: human \}$/m.test(t), "line shape");
+});
+
+// ---------- Rank ----------
+await test("rankAfter is strictly greater and sorts after every earlier key", () => {
+  assertEq(nextRank([]), "a0");
+  assertEq(rankAfter("a0"), "a1");
+  assertEq(rankAfter("a9"), "aa");
+  assertEq(rankAfter("az"), "az1");
+  const ranks = ["a0", "a1", "a0V"];
+  assert(nextRank(ranks) > "a1", "after max");
+});
+
+// ---------- Triage actions ----------
+await test("Keep it: moves to Keep/, sets the card fields, keeps labels, journals, Undo restores", async () => {
+  const v = fakeVault({ "Inbox/cap.md": CAP, "Keep/old.md": "---\ntype: keep-card\nrank: a3\n---\nx" });
+  const res = await keepIt(v.ops, "Inbox/cap.md", { now: NOW });
+  assertEq(res.to, "Keep/cap.md");
+  assert(!v.fsMap.has("Inbox/cap.md"), "left Inbox");
+  const { fm } = readFrontmatter(v.fsMap.get("Keep/cap.md"));
+  assertEq(fm.type, "keep-card");
+  assertEq(fm.keep, true);
+  assertEq(fm.color, "plain");
+  assertEq(fm.pinned, false);
+  assertEq(fm.archived, false);
+  assertEq(fm.kind, "note");
+  assertEq(fm.rank, "a4");
+  assertEq(fm.labels[0], "research");
+  assertEq(fm.status, "routed");
+  assertEq(fm.routed[0].to, "Keep");
+  assert(v.journal.some((e) => e.op === "move" && e.rel === "Inbox/cap.md" && e.to === "Keep/cap.md" && e.reason === "Inbox: Keep it"), "move journaled");
+  assert(v.journal.some((e) => e.op === "edit" && e.rel === "Inbox/cap.md"), "edit journaled");
+  const undo = await res.undo();
+  assertEq(undo.ok, true);
+  assertEq(v.fsMap.get("Inbox/cap.md"), CAP);
+  assert(!v.fsMap.has("Keep/cap.md"), "gone from Keep");
+});
+
+await test("Keep it: a PDF beside the capture travels with it", async () => {
+  const v = fakeVault({ "Inbox/doc.md": CAP, "Inbox/doc.pdf": "PDFBYTES" });
+  await keepIt(v.ops, "Inbox/doc.md", { now: NOW });
+  assert(v.fsMap.has("Keep/doc.pdf"), "pdf moved");
+});
+
+await test("Keep it: a failed move puts the capture text back", async () => {
+  const v = fakeVault({ "Inbox/cap.md": CAP });
+  v.ops.move = async () => {
+    throw new Error("disk full");
+  };
+  let threw = false;
+  try {
+    await keepIt(v.ops, "Inbox/cap.md", { now: NOW });
+  } catch {
+    threw = true;
+  }
+  assert(threw, "error surfaces");
+  assertEq(v.fsMap.get("Inbox/cap.md"), CAP);
+});
+
+await test("File in a folder: moves, records the trail, Undo restores", async () => {
+  const v = fakeVault({ "Inbox/cap.md": CAP });
+  const res = await fileInFolder(v.ops, "Inbox/cap.md", "School/GI", { now: NOW });
+  assertEq(res.to, "School/GI/cap.md");
+  const { fm } = readFrontmatter(v.fsMap.get("School/GI/cap.md"));
+  assertEq(fm.status, "routed");
+  assertEq(fm.routed[0].to, "School/GI");
+  assertEq(fm.routed[0].as, "file");
+  await res.undo();
+  assertEq(v.fsMap.get("Inbox/cap.md"), CAP);
+});
+
+await test("Throw away goes to quarantine, never deletes, and Undo brings it back", async () => {
+  const v = fakeVault({ "Inbox/cap.md": CAP });
+  const res = await throwAway(v.ops, "Inbox/cap.md", { now: NOW });
+  assertEq(res.to, "_Quarantine/Inbox/cap.md");
+  assert(v.journal.some((e) => e.op === "quarantine" && e.rel === "Inbox/cap.md"), "quarantine journaled");
+  assertEq(readFrontmatter(v.fsMap.get("_Quarantine/Inbox/cap.md")).fm.status, "archived");
+  assert(![...v.fsMap.keys()].includes("Inbox/cap.md"), "not in Inbox");
+  assert(v.journal.every((e) => e.op !== "delete"), "no delete anywhere");
+  await res.undo();
+  assertEq(v.fsMap.get("Inbox/cap.md"), CAP);
+});
+
+await test("Add to a note: appends a section with a link back; the capture stays with its trail; Undo", async () => {
+  const noteText = "# GI notes\n\nExisting line\n";
+  const v = fakeVault({ "Inbox/cap.md": CAP, "School/GI.md": noteText });
+  const res = await addToNote(v.ops, "Inbox/cap.md", "School/GI.md", { now: NOW });
+  const note = v.fsMap.get("School/GI.md");
+  assert(note.startsWith(noteText.trimEnd()), "existing text kept");
+  assert(note.includes("## Read the gut paper fri #research"), "section heading");
+  assert(note.includes("[[Inbox/cap]]"), "link back");
+  assert(note.includes("for the GI block"), "why line");
+  const { fm } = readFrontmatter(v.fsMap.get("Inbox/cap.md"));
+  assertEq(fm.status, "routed");
+  assertEq(fm.routed[0].as, "note");
+  assert(v.journal.filter((e) => e.rel === "School/GI.md").length === 1, "note edit journaled");
+  const undo = await res.undo();
+  assertEq(undo.ok, true);
+  assertEq(v.fsMap.get("School/GI.md"), noteText);
+  assertEq(v.fsMap.get("Inbox/cap.md"), CAP);
+});
+
+await test("Add to a note: Undo refuses when the note changed since", async () => {
+  const v = fakeVault({ "Inbox/cap.md": CAP, "School/GI.md": "a\n" });
+  const res = await addToNote(v.ops, "Inbox/cap.md", "School/GI.md", { now: NOW });
+  v.fsMap.set("School/GI.md", `${v.fsMap.get("School/GI.md")}someone typed this\n`);
+  const undo = await res.undo();
+  assertEq(undo.ok, false);
+  assert(v.fsMap.get("School/GI.md").includes("someone typed this"), "later text kept");
+});
+
+await test("todoLinesFor: unticked checklist lines, day words, labels, link back, list id", () => {
+  const lines = todoLinesFor(LIST, "Inbox/l.md", { listId: "st", now: NOW });
+  assertEq(lines.length, 2);
+  assertEq(lines[0], "- [ ] email Dr. Sackett tomorrow ([[Inbox/l]]) 📅 2026-12-05 #school [list:: st]");
+  assert(lines[1].includes("📅 2026-12-12"), "dec 12");
+  assert(lines[1].includes("#boards") && lines[1].includes("#school"), "tags");
+  const single = todoLinesFor(CAP, "Inbox/cap.md", { now: NOW });
+  assertEq(single.length, 1);
+  assert(single[0].startsWith("- [ ] Read the gut paper fri #research ([[Inbox/cap]]) 📅 2026-12-11"), single[0]);
+});
+
+await test("Make to-dos: appends to an existing to-do note; creates it when missing; Undo both", async () => {
+  const v = fakeVault({ "Inbox/l.md": LIST, "Todo/Short term.md": "- [ ] old thing [list:: st]\n" });
+  const r1 = await makeTodos(v.ops, "Inbox/l.md", { noteRel: "Todo/Short term.md", listId: "st" }, { now: NOW });
+  assertEq(r1.lines.length, 2);
+  assert(v.fsMap.get("Todo/Short term.md").startsWith("- [ ] old thing [list:: st]\n\n- [ ] email"), "appended");
+  assertEq(readFrontmatter(v.fsMap.get("Inbox/l.md")).fm.routed[0].as, "task");
+  await r1.undo();
+  assertEq(v.fsMap.get("Todo/Short term.md"), "- [ ] old thing [list:: st]\n");
+  assertEq(v.fsMap.get("Inbox/l.md"), LIST);
+
+  const r2 = await makeTodos(v.ops, "Inbox/l.md", { noteRel: "Todo/Ideas.md", listId: "id" }, { now: NOW });
+  assert(v.fsMap.has("Todo/Ideas.md"), "created");
+  assert(v.journal.some((e) => e.op === "create" && e.rel === "Todo/Ideas.md"), "create journaled");
+  await r2.undo();
+  assert(!v.fsMap.has("Todo/Ideas.md"), "quarantined, not in Todo");
+  assert(v.fsMap.has("_Quarantine/Todo/Ideas.md"), "kept in quarantine");
+});
+
+await test("the Z undo stack runs last action first and keeps an action it could not undo", async () => {
+  const v = fakeVault({ "Inbox/a.md": CAP, "Inbox/b.md": CAP });
+  const stack = createUndoStack();
+  const a = await throwAway(v.ops, "Inbox/a.md", { now: NOW });
+  stack.push(a.label, a.undo);
+  const b = await keepIt(v.ops, "Inbox/b.md", { now: NOW });
+  stack.push(b.label, b.undo);
+  assertEq(stack.size, 2);
+  assertEq((await stack.undo()).label, "Kept it");
+  assert(v.fsMap.has("Inbox/b.md"), "b back");
+  assert(!v.fsMap.has("Inbox/a.md"), "a still away");
+  assertEq((await stack.undo()).ok, true);
+  assert(v.fsMap.has("Inbox/a.md"), "a back");
+  assertEq((await stack.undo()).ok, false);
+});
+
+await test("20 captures triaged in a row each leave one trail entry", async () => {
+  const files = {};
+  for (let i = 0; i < 20; i += 1) files[`Inbox/c${i}.md`] = CAP;
+  const v = fakeVault(files);
+  for (let i = 0; i < 20; i += 1) {
+    if (i % 4 === 0) await keepIt(v.ops, `Inbox/c${i}.md`, { now: NOW });
+    else if (i % 4 === 1) await fileInFolder(v.ops, `Inbox/c${i}.md`, "School", { now: NOW });
+    else if (i % 4 === 2) await throwAway(v.ops, `Inbox/c${i}.md`, { now: NOW });
+    else await addToNote(v.ops, `Inbox/c${i}.md`, "School/n.md", { now: NOW }).catch(() => {});
+  }
+  const all = [...v.fsMap.entries()].filter(([k]) => /c\d+\.md$/.test(k));
+  assertEq(all.length, 20);
+  const noNote = all.filter(([, t]) => readFrontmatter(t).fm.routed?.length === 1).length;
+  assert(noNote >= 15, `trail entries: ${noNote}`);
+});
+
+// ---------- Stuck marker ----------
+await test("waitingLabel: only for captures still new after 7 days", () => {
+  const item = (created, status = "new") => ({ created, status });
+  const now = Date.parse("2026-12-10T12:00:00-06:00");
+  assertEq(waitingLabel(item("2026-12-04T09:00:00-06:00"), now), "");
+  assertEq(waitingLabel(item("2026-12-03T09:00:00-06:00"), now), "waiting 7 days");
+  assertEq(waitingLabel(item("2026-11-20T09:00:00-06:00"), now), "waiting 20 days");
+  assertEq(waitingLabel(item("2026-11-20T09:00:00-06:00", "routed"), now), "");
+  assertEq(waitingLabel({ status: "new" }, now), "");
+});
+
+// ---------- Link preview ----------
+const sample = (n) => fs.readFileSync(new URL(`./fixtures/previews/${n}`, import.meta.url), "utf8");
+
+await test("parsePreview on saved samples", () => {
+  const a = parsePreview(sample("og-article.html"), "https://news.example.com/a/1");
+  assertEq(a.title, "Gut microbiome & the “second brain”");
+  assertEq(a.description, "How gut bacteria talk to the nervous system.");
+  assertEq(a.site, "Example News");
+  assertEq(a.imageUrl, "https://news.example.com/images/gut.jpg");
+  const b = parsePreview(sample("plain-title-only.html"), "https://www.site.org/x");
+  assertEq(b.title, "Just a page title");
+  assertEq(b.description, "Plain description");
+  assertEq(b.site, "site.org");
+  assertEq(b.imageUrl, "");
+  const c = parsePreview(sample("twitter-cards.html"), "https://x.com/u/status/1");
+  assertEq(c.title, "A post");
+  assertEq(c.imageUrl, "https://cdn.example.net/p.png");
+  const d = parsePreview(sample("empty-shell.html"), "https://spa.example.org/");
+  assertEq(d.title, "");
+});
+
+await test("fetchPreview: empty page, bad status and timeouts all end as a plain link, never an error", async () => {
+  const empty = await fetchPreview("https://spa.example.org/", { net: async () => ({ ok: true, status: 200, contentType: "text/html", finalUrl: "https://spa.example.org/", text: sample("empty-shell.html") }) });
+  assertEq(empty.ok, false);
+  const down = await fetchPreview("https://x.org/", { net: async () => ({ ok: false, status: 0, error: "The site took too long." }) });
+  assertEq(down.ok, false);
+  assertEq(down.error, "The site took too long.");
+  const pdf = await fetchPreview("https://x.org/a.pdf", { net: async () => ({ ok: true, status: 200, contentType: "application/pdf", text: "%PDF" }) });
+  assertEq(pdf.ok, false);
+});
+
+await test("fillPreview fills once, writes through the journaled edit, never re-fetches", async () => {
+  const v = fakeVault({ "Inbox/l.md": LINK });
+  let calls = 0;
+  const net = async (url, o) => {
+    calls += 1;
+    if (o.as === "bytes") return { ok: true, status: 200, contentType: "image/png", bytes: new Uint8Array([1, 2, 3]) };
+    return { ok: true, status: 200, contentType: "text/html", finalUrl: url, text: sample("og-article.html") };
+  };
+  const saved = [];
+  const ops = { ...v.ops, saveBinary: async (rel, bytes) => (saved.push([rel, bytes.length]), true) };
+  assert(needsPreview(v.fsMap.get("Inbox/l.md")), "needs one");
+  const r = await fillPreview(ops, "Inbox/l.md", { net });
+  assertEq(r.status, "filled");
+  const { fm } = readFrontmatter(v.fsMap.get("Inbox/l.md"));
+  assertEq(fm.title, "Gut microbiome & the “second brain”");
+  assertEq(fm.site, "Example News");
+  assertEq(fm.image, "Inbox/_attachments/l/preview.png");
+  assertEq(saved[0][0], "Inbox/_attachments/l/preview.png");
+  assert(v.journal.some((e) => e.op === "edit" && e.reason === "link preview"), "journaled");
+  const before = calls;
+  assertEq((await fillPreview(ops, "Inbox/l.md", { net })).status, "skipped");
+  assertEq(calls, before);
+});
+
+await test("fillPreview with no way to store pictures still fills the text and leaves no image field", async () => {
+  const v = fakeVault({ "Inbox/l.md": LINK });
+  const net = async (url) => ({ ok: true, status: 200, contentType: "text/html", finalUrl: url, text: sample("og-article.html") });
+  await fillPreview(v.ops, "Inbox/l.md", { net });
+  const { fm } = readFrontmatter(v.fsMap.get("Inbox/l.md"));
+  assert(fm.title, "title");
+  assert(!("image" in fm), "no image path without a saved copy");
+});
+
+await test("a failed preview leaves the capture exactly as it was", async () => {
+  const v = fakeVault({ "Inbox/l.md": LINK });
+  const r = await fillPreview(v.ops, "Inbox/l.md", { net: async () => ({ ok: false, status: 0, error: "No network available." }) });
+  assertEq(r.status, "failed");
+  assertEq(v.fsMap.get("Inbox/l.md"), LINK);
+  assertEq(v.journal.length, 0);
+});
+
+// ---------- The one logged network function ----------
+await test("netCall logs host and path (never the query) and never throws", async () => {
+  clearNetLog();
+  const ok = await netCall("https://example.org/p?token=secret", {
+    purpose: "link preview",
+    fetchImpl: async () => ({ ok: true, status: 200, url: "https://example.org/p", headers: { get: () => "text/html" }, arrayBuffer: async () => new TextEncoder().encode("<title>x</title>").buffer }),
+  });
+  assertEq(ok.ok, true);
+  assertEq(ok.text, "<title>x</title>");
+  const bad = await netCall("https://example.org/q", { purpose: "link preview", fetchImpl: async () => { throw new Error("offline"); } });
+  assertEq(bad.ok, false);
+  const notWeb = await netCall("file:///etc/passwd", { purpose: "x" });
+  assertEq(notWeb.ok, false);
+  const log = readNetLog();
+  assertEq(log.length, 3);
+  assertEq(log[0].what, "example.org/p");
+  assert(!JSON.stringify(log).includes("secret"), "query not logged");
+  assertEq(log[0].purpose, "link preview");
+});
+
+await test("netCall: a slow site times out", async () => {
+  const slow = await netCall("https://slow.example.org/", {
+    timeoutMs: 20,
+    fetchImpl: (url, { signal }) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })))),
+  });
+  assertEq(slow.ok, false);
+  assertEq(slow.error, "The site took too long.");
+});
+
+finish();

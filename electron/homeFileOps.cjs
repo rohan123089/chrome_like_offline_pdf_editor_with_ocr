@@ -235,6 +235,101 @@ async function moveEntries({ rootPath, items, destRootPath = rootPath, destDirRe
   return { results };
 }
 
+/** The Obsidian vault (folder with `.obsidian`) at or above `dir`, or "". */
+async function vaultAbove(dir) {
+  let d = dir;
+  for (let i = 0; i < 12; i += 1) {
+    if (await fs.promises.stat(path.join(d, ".obsidian")).then((st) => st.isDirectory(), () => false)) return d;
+    const up = path.dirname(d);
+    if (up === d) return "";
+    d = up;
+  }
+  return "";
+}
+
+/**
+ * Inbox triage move: like moveEntries (never overwrites, a taken name is numbered) but it makes the
+ * destination folder, and writes one journal line per moved file (actor human/inbox, op "move" or
+ * "quarantine", the reason) in one batch, so History shows it and journalUndo can reverse it.
+ * Quarantine is a move into `_Quarantine/<same folders>`, the layout journalUndo.quarantineTarget uses.
+ * No file is ever deleted. Journal trouble never undoes a move the person already made.
+ */
+async function inboxMoveEntries({ rootPath, items, destDirRel = "", quarantine = false, reason = "" } = {}) {
+  if (!isHomeRoot(rootPath)) throw new Error("Only files in folders shown on Home can be moved.");
+  const dest = resolveInside(rootPath, String(destDirRel || ""));
+  await fs.promises.mkdir(dest, { recursive: true });
+  const { results } = await moveEntries({ rootPath, items, destRootPath: rootPath, destDirRel, onConflict: "rename" });
+  const moved = results.filter((r) => r.ok);
+  let batchId = "";
+  if (moved.length) {
+    try {
+      const vw = require("./vaultWrite.cjs");
+      const vault = await vaultAbove(path.resolve(rootPath));
+      if (vault) {
+        batchId = vw.newBatchId();
+        const j = vw.getJournal();
+        const op = quarantine ? "quarantine" : "move";
+        const entries = moved.flatMap((r) => [{ from: r.rel, to: r.toRel }, ...(r.companions || []).map((c) => ({ from: c.rel, to: c.toRel }))]);
+        for (const e of entries) {
+          const rel = path.relative(vault, path.resolve(rootPath, ...e.from.split("/"))).split(path.sep).join("/");
+          const toRel = path.relative(vault, path.resolve(rootPath, ...e.to.split("/"))).split(path.sep).join("/");
+          await j.append(vault, {
+            v: 1,
+            id: vw.newBatchId(),
+            batch_id: batchId,
+            actor: vw.humanActor("inbox"),
+            kind: "note",
+            tool: "inbox",
+            op,
+            path: rel,
+            path_from: rel,
+            path_to: toRel,
+            moved_to: toRel,
+            created: false,
+            ...(reason ? { reason: String(reason).slice(0, 300) } : {}),
+            approval: { state: "auto" },
+          });
+        }
+      }
+    } catch {
+      batchId = "";
+    }
+  }
+  return { results, batchId };
+}
+
+const IMAGE_MAGIC = [
+  [0x89, 0x50, 0x4e, 0x47], // png
+  [0xff, 0xd8, 0xff], // jpeg
+  [0x47, 0x49, 0x46, 0x38], // gif
+  [0x52, 0x49, 0x46, 0x46], // webp (RIFF)
+];
+
+/**
+ * Save one link-preview picture under `Inbox/_attachments/<id>/`. Narrow on purpose: that folder only,
+ * png/jpg/gif/webp whose first bytes match, 4 MB at most, never overwrites. Previews are a cache (the
+ * link is the source), so this is not a journaled vault write.
+ */
+async function saveInboxAttachment({ rootPath, rel, bytes } = {}) {
+  if (!isHomeRoot(rootPath)) throw new Error("Only files in folders shown on Home can be written.");
+  if (!/^Inbox\/_attachments\/[^/\:]+\/[^/\:]+\.(png|jpe?g|gif|webp)$/i.test(String(rel || "")) || String(rel).includes("..")) {
+    throw new Error("Pictures can only be saved under Inbox/_attachments/.");
+  }
+  const buf = Buffer.from(bytes || []);
+  if (!buf.length || buf.length > 4 * 1024 * 1024) throw new Error("That picture is empty or too large.");
+  if (!IMAGE_MAGIC.some((m) => m.every((b, i) => buf[i] === b))) throw new Error("That isn't a picture.");
+  const abs = resolveInside(rootPath, rel);
+  await fs.promises.mkdir(path.dirname(abs), { recursive: true });
+  try {
+    await fs.promises.writeFile(abs, buf, { flag: "wx" });
+  } catch (error) {
+    if (error?.code === "EEXIST") return { saved: false, exists: true };
+    throw error;
+  }
+  markSelfWrite(abs);
+  return { saved: true };
+}
+
 async function anyExists(paths) {
   for (const p of paths) if (await exists(p)) return true;
   return false;
@@ -442,6 +537,8 @@ async function asResult(fn) {
 function registerHomeFileOps({ trash }) {
   const { ipcMain } = require("electron");
   ipcMain.handle("home-move-entries", (_event, payload = {}) => asResult(() => moveEntries(payload)));
+  ipcMain.handle("inbox-move-entries", (_event, payload = {}) => asResult(() => inboxMoveEntries(payload)));
+  ipcMain.handle("inbox-save-attachment", (_event, payload = {}) => asResult(() => saveInboxAttachment(payload)));
   ipcMain.handle("home-trash-entries", (_event, payload = {}) => asResult(() => trashEntries(payload, { trash })));
   ipcMain.handle("home-rename-entry", (_event, payload = {}) => asResult(() => renameEntry(payload)));
   ipcMain.handle("home-duplicate-entry", (_event, payload = {}) => asResult(() => duplicateEntry(payload)));
@@ -457,6 +554,8 @@ module.exports = {
   resolveInside,
   numberedName,
   moveEntries,
+  inboxMoveEntries,
+  saveInboxAttachment,
   trashEntries,
   makeFolder,
   renameEntry,
