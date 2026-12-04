@@ -118,6 +118,9 @@ const NODE_SUITES = [
   { name: "home-ask", file: "tests/home-ask-tests.mjs" },
   { name: "cloud-vault", file: "tests/cloud-vault-tests.cjs" },
   { name: "cloud-vault-host", file: "tests/cloud-vault-host-tests.cjs" },
+  { name: "look", file: "tests/look-tests.mjs" },
+  { name: "check-tokens", file: "scripts/check-tokens.cjs" },
+  { name: "check-contrast", file: "scripts/check-contrast.cjs" },
 ];
 
 const SUITES = [

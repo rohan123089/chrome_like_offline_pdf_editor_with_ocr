@@ -3,6 +3,8 @@
  * under Sharing & sync; AI Access sits with AI; system defaults stay separate.
  */
 
+import { LOOKS, MODES, LOOK_LABELS, MODE_LABELS } from "./ui/appearance.js";
+
 const COUNT_KEY = "chromeLikePdf.brokenLinks.count.v1";
 
 const CONNECTION_HINTS = {
@@ -74,7 +76,7 @@ function isMacDesktop() {
  *   driveSummary?: () => { connected?: boolean, email?: string, available?: boolean } | null,
  *   importBundle?: ((source: "zip"|"folder") => void) | null,
  *   canImportBundles?: (() => boolean) | null,
- *   dark?: { get: () => boolean, toggle: () => void } | null,
+ *   appearance?: { get: () => { look: string, mode: string }, set: (next: { look?: string, mode?: string }) => unknown } | null,
  *   connections?: () => { id: string, label: string, onClick: () => void }[],
  *   setDefaultPdfApp?: (() => void) | null,
  * }} deps
@@ -100,6 +102,13 @@ export function createSettingsPage(deps) {
 
   const row = (title, sub, ...controls) =>
     h("div", { class: "stRow" }, h("div", { class: "stText" }, h("div", { class: "stTitle", text: title }), sub ? h("div", { class: "stSub", text: sub }) : null), h("div", { class: "stControls" }, ...controls));
+  /** A select bound to one field of the live appearance ({ look } or { mode }). */
+  const appearanceSelect = (field, values, labels, label) =>
+    h(
+      "select",
+      { class: "stInput", "aria-label": label, onchange: (e) => deps.appearance.set({ [field]: e.target.value }) },
+      ...values.map((v) => h("option", { value: v, text: labels[v], selected: deps.appearance.get()[field] === v })),
+    );
   const button = (text, onclick, primary = false) => h("button", { type: "button", class: `hkBtn${primary ? " primary" : ""}`, text, onclick });
   const go = (fn) => () => {
     close();
@@ -628,11 +637,18 @@ export function createSettingsPage(deps) {
         ? ["Study", [row("Background motion", "Calm shapes and now and then a term from your notes, drifting over what you read. Off until you turn it on.", button("Options…", go(deps.openAmbientOptions)))]]
         : null,
       ["Appearance", [
-        deps.dark
+        deps.appearance
           ? row(
-              "Dark mode",
-              "The whole app in dark colours.",
-              h("label", { class: "stSwitch" }, h("input", { type: "checkbox", checked: deps.dark.get(), onchange: () => deps.dark.toggle() }), h("span", { text: "On" })),
+              "Look",
+              "Paper & Ink is warm paper, near-black ink and one red-orange accent. Classic is the look Kula has had until now.",
+              appearanceSelect("look", LOOKS, LOOK_LABELS, "Look"),
+            )
+          : null,
+        deps.appearance
+          ? row(
+              "Colours",
+              "Light, dark, or follow this device.",
+              appearanceSelect("mode", MODES, MODE_LABELS, "Colours"),
             )
           : null,
         row("Reading comfort", "Font, size, spacing and page colour for notes.", deps.openComfort ? button("Open", go(deps.openComfort)) : null),

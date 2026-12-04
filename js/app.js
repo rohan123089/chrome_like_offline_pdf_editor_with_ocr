@@ -188,6 +188,7 @@ import { createHotkeys } from "./hotkeys.js";
 import { createPrintPanel } from "./printPanel.js";
 import { createBrokenLinksPanel } from "./brokenLinksPanel.js";
 import { createSettingsPage } from "./settingsPage.js";
+import { createAppearance } from "./ui/appearance.js";
 import { homeConnections } from "./home/connections.js";
 import { openQuickCapture, seedQuickCaptureHotkey } from "./capture/quickCapture.js";
 import { openTodo } from "./todo/todoPanel.js";
@@ -10688,6 +10689,10 @@ var brokenLinksPanel = createBrokenLinksPanel({
   status,
 });
 
+// Look and colours (Paper & Ink or Classic; light, dark, match device). Classic stays the default.
+var appearance = createAppearance({ onChange: () => comfortUi?.reapply?.() });
+appearance.init();
+
 // Settings: one page for what otherwise lives in menus and panels (broken-link count first).
 var settingsPage = createSettingsPage({
   status,
@@ -10709,7 +10714,7 @@ var settingsPage = createSettingsPage({
   },
   importBundle: (source) => homeBrowser?.importBundle?.(source),
   canImportBundles: () => Boolean(homeBrowser?.canImportBundles?.()),
-  dark: $("darkBtn") ? { get: () => document.body.classList.contains("dark"), toggle: () => $("darkBtn").click() } : null,
+  appearance,
   connections: () => homeConnections(),
   setDefaultPdfApp: window.electronAPI && $("setDefaultPdfBtn") ? () => $("setDefaultPdfBtn").click() : null,
 });
@@ -11825,7 +11830,7 @@ document.addEventListener("keydown", (event) => {
 });
 wireSidebarEdgeGestures();
 syncSidebarEdgeChrome();
-$("darkBtn").onclick = () => document.body.classList.toggle("dark");
+$("darkBtn").onclick = () => appearance.toggleDark();
 $("setDefaultPdfBtn").onclick = async () => {
   if (!window.electronAPI?.registerAsDefaultPdf) {
     status("Open the desktop app (Open Kula.bat / Kula.exe) to set the default PDF viewer.");
