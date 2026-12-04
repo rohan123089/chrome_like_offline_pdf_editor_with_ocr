@@ -34,3 +34,12 @@ assert.equal(record(Array.from({ length: 50 }, (_, i) => t + i), t + 60).length 
 import { isProtectedPath } from "../src/tokenize.js";
 assert.equal(isProtectedPath("agent/rules/x.md"), true); assert.equal(isProtectedPath("Med/a.md"), false);
 console.log("sign-in limit + protected paths ok");
+// folders kept off the online copy: records under them are refused, proposals under them are blocked
+import { cleanHashes, splitRecords, proposalBlocked } from "../src/excluded.js";
+const H1 = "0123456789abcdef", H2 = "fedcba9876543210";
+assert.deepEqual(cleanHashes([H1, H1, "bad", 7, null, H2]), [H1, H2]);
+assert.deepEqual(cleanHashes("nope"), []);
+const sp = splitRecords([{ id: "a", dirs: [H1, "aaaaaaaaaaaaaaaa"] }, { id: "b", dirs: ["bbbbbbbbbbbbbbbb"] }, { id: "c" }], [H1]);
+assert.deepEqual(sp.keep.map((r) => r.id), ["b", "c"]); assert.deepEqual(sp.refused.map((r) => r.id), ["a"]);
+assert.equal(proposalBlocked(H1, [H1, H2]), true); assert.equal(proposalBlocked("aaaaaaaaaaaaaaaa", [H1]), false); assert.equal(proposalBlocked(H1, []), false);
+console.log("excluded folders ok");

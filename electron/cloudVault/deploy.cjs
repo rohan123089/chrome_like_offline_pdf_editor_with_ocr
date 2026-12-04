@@ -7,6 +7,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawn, spawnSync } = require("node:child_process");
+const { idFromList, idFromCreate, alreadyExists } = require("./wranglerOutput.cjs");
 
 function sourceDir() {
   const c = [path.join(__dirname, "..", "..", "relay", "kula-mcp")];
@@ -69,6 +70,30 @@ async function kvIdViaApi(token, accountId) {
   } catch { return ""; }
 }
 
+/**
+ * Find the sign-in storage, or make it. A retry (after a half-finished first run) reuses what is already
+ * there instead of making a second one. `w` runs wrangler and returns { code, out, err, all }.
+ */
+async function ensureKvNamespace(w, { title, viaApi, fail }) {
+  const list = await w(["kv", "namespace", "list"]);
+  if (list.code !== 0) fail("Looking up storage", list);
+  let id = idFromList(list.out, title);
+  if (id) return id;
+  const mk = await w(["kv", "namespace", "create", title]);
+  if (mk.code !== 0 && !alreadyExists(mk.all)) fail("Creating sign-in storage", mk);
+  id = idFromCreate(mk.all);
+  if (!id) id = idFromList((await w(["kv", "namespace", "list"])).out, title);
+  if (!id && viaApi) id = await viaApi();
+  if (!id) throw new Error(`Cloudflare made the storage but didn't say its id. What it said: ${mk.all.replace(/\s+/g, " ").slice(-300)}`);
+  return id;
+}
+
+/** Make the file bucket; "already exists" is fine (a retry). */
+async function ensureBucket(w, name, fail) {
+  const r2 = await w(["r2", "bucket", "create", name]);
+  if (r2.code !== 0 && !/already exists|10004/i.test(r2.all)) fail("Creating file storage", r2);
+}
+
 /** @returns {Promise<{url:string}>} */
 async function deployKulaMcp({ userDataDir, apiToken, accountId, secrets, onProgress }) {
   const token = String(apiToken || "").trim();
@@ -104,36 +129,12 @@ async function deployKulaMcp({ userDataDir, apiToken, accountId, secrets, onProg
   };
 
   say("Setting up sign-in storage…");
-  let kvId = "";
-  const list = await w(["kv", "namespace", "list"]);
-  if (list.code !== 0) fail("Looking up storage", list);
-  const findKv = (text) => {
-    // Banner/warning lines can contain "[", so scan every flat {...} block instead of parsing from the first bracket.
-    for (const m of text.match(/\{[^{}]*\}/g) || []) {
-      try { const n = JSON.parse(m); if (/OAUTH_KV$/.test(n.title || "") && n.id) return String(n.id); } catch {}
-    }
-    return "";
-  };
-  kvId = findKv(list.out);
-  if (!kvId) {
-    const mk = await w(["kv", "namespace", "create", "OAUTH_KV"]);
-    if (mk.code !== 0) fail("Creating sign-in storage", mk);
-    // Newer wrangler prints the id in varying layouts (JSON, TOML snippet, "id: ..."), so accept any quoting
-    // and fall back to a bare 32-hex id; if still nothing, look the namespace up by name.
-    kvId = (mk.all.match(/["']?\bid["']?\s*[:=]\s*["']?([a-f0-9]{32})\b/i) || mk.all.match(/\b([a-f0-9]{32})\b/i) || [])[1] || "";
-    if (!kvId) {
-      const again = await w(["kv", "namespace", "list"]);
-      kvId = findKv(again.out);
-    }
-    if (!kvId) kvId = await kvIdViaApi(token, accountId);
-    if (!kvId) throw new Error(`Cloudflare made the storage but didn't say its id. What it said: ${mk.all.replace(/\s+/g, " ").slice(-300)}`);
-  }
+  const kvId = await ensureKvNamespace(w, { title: "OAUTH_KV", viaApi: () => kvIdViaApi(token, accountId), fail });
   const toml = path.join(work, "wrangler.toml");
   fs.writeFileSync(toml, fs.readFileSync(toml, "utf8").replace("REPLACE_WITH_KV_ID", kvId).replace(/^name\s*=\s*".*"$/m, `name = "${name}"`));
 
   say("Setting up your private file storage…");
-  const r2 = await w(["r2", "bucket", "create", "kula-files"]);
-  if (r2.code !== 0 && !/already exists|10004/i.test(r2.all)) fail("Creating file storage", r2);
+  await ensureBucket(w, "kula-files", fail);
 
   say("Putting it online…");
   const dep = await w(["deploy"], { onLine: (l) => /https:\/\//.test(l) && say(l) });
@@ -163,4 +164,4 @@ async function deployKulaMcp({ userDataDir, apiToken, accountId, secrets, onProg
   return { url: m[0] };
 }
 
-module.exports = { deployKulaMcp, friendly };
+module.exports = { deployKulaMcp, friendly, ensureKvNamespace, ensureBucket };

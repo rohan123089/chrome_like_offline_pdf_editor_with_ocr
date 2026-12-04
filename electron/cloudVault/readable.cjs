@@ -47,6 +47,8 @@ async function buildRecord(keys, relPath, bodyIn, { kind, mtime, size }) {
     dirs: dirPrefixes(norm).map((d) => hm(keys.search, "d:" + d, 8)),
   };
 }
+/** The keyed hash of a top-level folder name, as stored in each record's `dirs` (the Worker never sees the name). */
+const dirHash = (keys, name) => hm(keys.search, "d:" + String(name).trim().toLowerCase(), 8);
 const recordId = async (keys, relPath) => { const { normPath } = await loadTokenizer(); return hm(keys.search, "f:" + normPath(relPath).toLowerCase(), 16); };
 
-module.exports = { buildRecord, recordId, loadTokenizer };
+module.exports = { buildRecord, recordId, dirHash, loadTokenizer };

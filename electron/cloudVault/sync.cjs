@@ -11,6 +11,7 @@ const { isIgnored } = require("../kulaIgnore.cjs");
 const F = require("./files.cjs");
 const { buildRecord, recordId } = require("./readable.cjs");
 const { extractPdfText, joinPages } = require("./pdfText.cjs");
+const { isExcludedPath } = require("./excluded.cjs");
 
 const JUNK = new Set(["thumbs.db", "desktop.ini", ".ds_store"]);
 const BAK = /\.kula-bak-\d+$/;
@@ -31,11 +32,11 @@ function walk(dir, root, out) {
 
 /**
  * @param {{vaultRoot:string, stateDir:string, client:any, keys:any,
- *   folders:Record<string,{store?:boolean,readable?:boolean}>, log?:(s:string)=>void,
+ *   folders:Record<string,{store?:boolean,readable?:boolean}>, excluded?:string[], log?:(s:string)=>void,
  *   onProgress?:(p:any)=>void, force?:boolean}} o
  */
 async function runSync(o) {
-  const { vaultRoot, stateDir, client, keys, folders, log = () => {}, onProgress = () => {}, force = false } = o;
+  const { vaultRoot, stateDir, client, keys, folders, excluded = [], log = () => {}, onProgress = () => {}, force = false } = o;
   const root = path.resolve(vaultRoot);
   const stateFile = path.join(stateDir, "state.json");
   let state = { files: {} };
@@ -47,6 +48,7 @@ async function runSync(o) {
   const missing = new Set(); // switched-on folders that aren't on disk right now (drive unplugged, renamed)
   for (const [name, cfg] of Object.entries(folders)) {
     if (!cfg.store && !cfg.readable) continue;
+    if (isExcludedPath(name, excluded)) { log(`Folder "${name}" is kept off the online copy, skipping it.`); continue; } // never uploaded
     const dir = path.join(root, name);
     if (!fs.existsSync(dir)) { log(`Folder "${name}" not found, leaving its cloud copy alone.`); missing.add(name); continue; }
     const files = []; walk(dir, root, files);
@@ -60,8 +62,10 @@ async function runSync(o) {
   const known = Object.keys(state.files);
   const heldBack = (r) => missing.has(r.split("/")[0]);
   const gone = known.filter((r) => !local.has(r) && !heldBack(r));
-  if (!force && known.length >= 20 && gone.length > known.length * 0.5) {
-    throw new Error(`Stopping: ${gone.length} of ${known.length} files already in the cloud look missing here. If your drive is unplugged, reconnect it. If you really removed them, run again with force.`);
+  // Files under an excluded folder are always removed from the online copy; that is not a sign of an unplugged drive.
+  const missingNow = gone.filter((r) => !isExcludedPath(r, excluded));
+  if (!force && known.length >= 20 && missingNow.length > known.length * 0.5) {
+    throw new Error(`Stopping: ${missingNow.length} of ${known.length} files already in the cloud look missing here. If your drive is unplugged, reconnect it. If you really removed them, run again with force.`);
   }
 
   const manifest = await F.loadManifest(client, keys);
@@ -134,6 +138,8 @@ async function runSync(o) {
 
   // 4. things that are gone (or whose folder was switched off)
   const removeIds = [], orphanChunks = [];
+  // Anything the manifest still holds under an excluded folder goes too, even if local state forgot it.
+  for (const rel of Object.keys(manifest.entries)) if (isExcludedPath(rel, excluded) && !gone.includes(rel)) gone.push(rel);
   for (const rel of gone) {
     removeIds.push(await recordId(keys, rel));
     const e = manifest.entries[rel];

@@ -1,0 +1,14 @@
+
+ ⛅️ wrangler 4.170.0
+-------------------
+🌀 Creating namespace with title "kula-mcp-1a2b3c4d5e-OAUTH_KV"
+✨ Success!
+Add the following to your configuration file in your kv_namespaces array:
+{
+  "kv_namespaces": [
+    {
+      "binding": "OAUTH_KV",
+      "id": "0123456789abcdef0123456789abcdef"
+    }
+  ]
+}

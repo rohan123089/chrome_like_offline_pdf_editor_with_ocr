@@ -12,6 +12,7 @@ import { DurableObject } from "cloudflare:workers";
 import { b64, open, hmacHex } from "./crypto.js";
 import { tokenize, dirPrefixes, normPath, isProtectedPath } from "./tokenize.js";
 import { evaluate, record } from "./lockout.js";
+import { cleanHashes, splitRecords, proposalBlocked } from "./excluded.js";
 
 const GREP_SCAN_MAX = 300;
 const hex = (u) => [...u].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -42,7 +43,9 @@ export class KulaMirror extends DurableObject {
   /** records: [{id, kind, mtime, size, hash, truncated, encPath(b64), encBody(b64), toks, ptoks, dirs[]}] */
   upsert(records = [], removeIds = []) {
     let up = 0, same = 0, del = 0;
-    for (const r of records) {
+    // Nothing under a folder the owner keeps off the online copy is ever stored, whatever the sender says.
+    const { keep, refused } = splitRecords(records, this.excludedHashes());
+    for (const r of keep) {
       const cur = this.sql.exec("SELECT rid, hash FROM files WHERE id = ?", r.id).toArray()[0];
       if (cur && cur.hash === r.hash) { same++; continue; }
       const encPath = b64.toBytes(r.encPath), encBody = b64.toBytes(r.encBody);
@@ -71,7 +74,29 @@ export class KulaMirror extends DurableObject {
       del++;
     }
     this.sql.exec("INSERT INTO meta(k,v) VALUES('lastPush', ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", String(Date.now()));
-    return { upserted: up, unchanged: same, removed: del };
+    return { upserted: up, unchanged: same, removed: del, refused: refused.length };
+  }
+
+  // ---- folders kept off the online copy (as keyed hashes; the Worker never sees the names) ----
+  excludedHashes() {
+    const r = this.sql.exec("SELECT v FROM meta WHERE k='excluded'").toArray()[0];
+    try { return r ? cleanHashes(JSON.parse(r.v)) : []; } catch { return []; }
+  }
+
+  /** Save the list and drop everything already held under those folders. */
+  setExcluded(hashes) {
+    const list = cleanHashes(hashes);
+    this.sql.exec("INSERT INTO meta(k,v) VALUES('excluded', ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", JSON.stringify(list));
+    let removed = 0;
+    for (const h of list) {
+      for (const { rid } of this.sql.exec("SELECT DISTINCT rid FROM dirkeys WHERE h = ?", h).toArray()) {
+        this.sql.exec("DELETE FROM fts WHERE rowid = ?", rid);
+        this.sql.exec("DELETE FROM dirkeys WHERE rid = ?", rid);
+        this.sql.exec("DELETE FROM files WHERE rid = ?", rid);
+        removed++;
+      }
+    }
+    return { excludedFolders: list.length, removed };
   }
 
   /** id -> hash of everything held, so Kula sends only what differs. */
@@ -90,7 +115,7 @@ export class KulaMirror extends DurableObject {
       notes: get("md")?.n ?? 0, pdfs: get("pdf")?.n ?? 0,
       sourceBytes: (get("md")?.bytes ?? 0) + (get("pdf")?.bytes ?? 0),
       storedBytes: this.ctx.storage.sql.databaseSize,
-      lastPush: last ? Number(last.v) : null, pendingChanges: pend.n,
+      lastPush: last ? Number(last.v) : null, pendingChanges: pend.n, excludedFolders: this.excludedHashes().length,
     };
   }
 
@@ -206,6 +231,8 @@ export class KulaMirror extends DurableObject {
     const p = normPath(path);
     if (!p || p.includes("..") || !/\.md$/i.test(p)) throw new Error("path must be a relative .md path.");
     if (isProtectedPath(p)) throw new Error("that note is part of Kula's own settings, so it can't be changed from here.");
+    const top = p.split("/")[0].toLowerCase();
+    if (p.includes("/") && proposalBlocked(await hmacHex(this.env.SEARCH_KEY, "d:" + top), this.excludedHashes())) throw new Error("that folder is kept off the online copy, so it can't be changed from here.");
     if (typeof content !== "string" || !content.length || content.length > 200_000) throw new Error("content is required (max 200k chars).");
     if (op === "replace_section" && !heading) throw new Error("replace_section needs a heading.");
     const rid = this.sql.exec("INSERT INTO pending(op, created, enc) VALUES(?,?,x'') RETURNING id", op, Date.now()).toArray()[0].id;

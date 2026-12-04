@@ -1,0 +1,9 @@
+
+ ⛅️ wrangler 4.170.0
+-------------------
+🌀 Creating namespace with title "OAUTH_KV"
+✨ Success!
+{
+  "id": "0123456789abcdef0123456789abcdef",
+  "title": "OAUTH_KV"
+}

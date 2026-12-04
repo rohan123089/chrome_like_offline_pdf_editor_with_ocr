@@ -54,6 +54,7 @@ function humanActor(client) {
  *   tool?: string,
  *   op?: string,
  *   actor?: object | string,
+ *   reason?: string,   // optional why (e.g. a cloud proposal id); omitted from the entry when empty
  *   batchId?: string,
  *   journal?: ReturnType<typeof createJournal>,
  *   device?: string,
@@ -77,6 +78,7 @@ async function recordWrite({
   task_id = "",
   rules_version = "",
   removed = false,
+  reason = "",
 } = {}) {
   if (!vaultRoot || !absPath) return null;
   const j = journal || getJournal({ device, now });
@@ -105,6 +107,7 @@ async function recordWrite({
       base_hash: baseHash,
       new_hash: newHash,
       ...(removed ? { removed: true } : {}),
+      ...(reason ? { reason: String(reason).slice(0, 300) } : {}),
       approval: { state: "auto" },
     });
     return file ? { batchId: id, file, path: rel, device: j.device, base_hash: baseHash, new_hash: newHash } : null;
