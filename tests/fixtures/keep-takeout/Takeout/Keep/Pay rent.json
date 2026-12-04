@@ -1,0 +1,15 @@
+{
+  "color": "PURPLE",
+  "isTrashed": false,
+  "isPinned": false,
+  "isArchived": false,
+  "textContent": "Pay rent on the 1st",
+  "reminders": [
+    {
+      "time": "2026-12-01T09:00:00"
+    }
+  ],
+  "userEditedTimestampUsec": 1700000003000000,
+  "createdTimestampUsec": 1700000007000000,
+  "title": "Pay rent"
+}

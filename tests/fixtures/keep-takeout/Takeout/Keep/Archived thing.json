@@ -1,0 +1,10 @@
+{
+  "color": "RED",
+  "isTrashed": false,
+  "isPinned": false,
+  "isArchived": true,
+  "textContent": "Kept for later",
+  "userEditedTimestampUsec": 1700000004000000,
+  "createdTimestampUsec": 1700000006000000,
+  "title": "Archived thing"
+}

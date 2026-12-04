@@ -1,0 +1,19 @@
+{
+  "color": "TEAL",
+  "isTrashed": false,
+  "isPinned": false,
+  "isArchived": false,
+  "listContent": [
+    {
+      "text": "Learn Rust",
+      "isChecked": false
+    },
+    {
+      "text": "Write a paper",
+      "isChecked": false
+    }
+  ],
+  "userEditedTimestampUsec": 1700000002000000,
+  "createdTimestampUsec": 1700000008000000,
+  "title": "Long Term TO DO"
+}

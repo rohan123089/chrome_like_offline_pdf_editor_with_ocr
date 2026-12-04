@@ -816,6 +816,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   },
   /** S2 journal: changes, history, undoBatch, blob, health, lastAiBatch (electron/journalHost.cjs). */
   journal: require("./journalHost.cjs").preloadApi(ipcRenderer),
+  keep: require("../js/keep/keepHost.cjs").preloadApi(ipcRenderer), // P3c Keep wall
   /** AI Access: `handler(method, params)` answers requests from the AI connector in main. */
   mcpHandle(handler) {
     mcpHandler = typeof handler === "function" ? handler : null;
