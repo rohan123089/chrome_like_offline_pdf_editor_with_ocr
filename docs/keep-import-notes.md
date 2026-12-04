@@ -18,3 +18,8 @@ The importer was written against `tests/fixtures/keep-takeout/` (made up from Go
 - Archive is two journal steps (set `archived`, then move).
 - Search is an exact substring match over the loaded cards (title, text, labels, path), not the vault index.
 - Previews: pictures only (`.kula/thumbs/`). PDF page 1 needs the renderer; file cards show name and type.
+
+## For the integrator (decided with Rohan 2026-12-04)
+- **Fix `md_move`:** `electron/mcpFiles.cjs` `applyRenameMove` treats the return of `moveEntries` as an array, but it is `{ results }`. Every MCP `md_move` fails until `results` is read from `.results`. Not fixed in the A5 branch (shared file).
+- **Real Takeout export:** Rohan will supply one later. Do not import his real notes until the 10-note trial has been checked against it.
+- **To-do lists in the import:** if `Todo/_lists.md` does not exist yet, the four lists import as plain cards. Accepted.
