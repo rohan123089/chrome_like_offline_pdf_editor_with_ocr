@@ -7,6 +7,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawn, spawnSync } = require("node:child_process");
+const { checkToken } = require("./preflight.cjs");
 const { idFromList, idFromCreate, alreadyExists } = require("./wranglerOutput.cjs");
 
 function sourceDir() {
@@ -47,9 +48,19 @@ function nodeCommand() {
 const friendly = (text) => {
   if (/Unknown arguments?/i.test(text)) return "";
   if (/10042|enable R2|R2 is not enabled|Please enable R2/i.test(text)) return "Turn on R2 storage once in your Cloudflare account (dash.cloudflare.com, then R2). It may ask for a card; the first 10 GB stay free. Then try again.";
-  if (/authentication|api token|unauthorized|10000|forbidden/i.test(text)) return "Cloudflare didn't accept that token. Make a new one from the \"Edit Cloudflare Workers\" template, add Account, Workers R2 Storage, Edit, set Account Resources to your account, and paste it again.";
+  if (/authentication|api token|unauthorized|10000|forbidden|9109|invalid.*token/i.test(text)) return "Cloudflare didn't accept the saved token (it was probably deleted, expired or lacks permission). Make a new one: dash.cloudflare.com, My Profile, API Tokens, Create Token, \"Edit Cloudflare Workers\" template, add Account, Workers R2 Storage, Edit, set Account Resources to your account, then paste it into Kula again.";
+  if (/ENOTFOUND|ECONNRESET|ETIMEDOUT|fetch failed|network|getaddrinfo/i.test(text)) return "Couldn't reach Cloudflare. Check your internet connection (or VPN/firewall) and try again.";
+  if (/A request to the Cloudflare API failed/i.test(text)) return "Cloudflare refused the request. Most often the token is wrong, expired or missing a permission: make a fresh one from the \"Edit Cloudflare Workers\" template and paste it again.";
   return "";
 };
+
+/** Wrangler's output minus colour codes, its "open an issue" boilerplate and its log-file line, so the real reason survives trimming. */
+const cleanWrangler = (t) => String(t || "")
+  .replace(/\x1b\[[0-9;]*m/g, "").replace(/\[\d+(?:;\d+)*m/g, "")
+  .split(/\r?\n/)
+  .filter((l) => l.trim() && !/If you think this is a bug|Logs were written|workers-sdk\/issues|update available/i.test(l))
+  .map((l) => l.replace(/^X\s*\[ERROR\]\s*/i, "").trim())
+  .join(" ").replace(/\s+/g, " ").trim();
 
 /** Look up (or create) the OAUTH_KV namespace through Cloudflare's REST API, bypassing wrangler's console output. */
 async function kvIdViaApi(token, accountId) {
@@ -98,6 +109,11 @@ async function ensureBucket(w, name, fail) {
 async function deployKulaMcp({ userDataDir, apiToken, accountId, secrets, onProgress }) {
   const token = String(apiToken || "").trim();
   if (!token) throw new Error("Paste a Cloudflare token first.");
+  // Check the token first: seconds, no downloads, and the message says exactly what to fix.
+  onProgress?.("Checking your Cloudflare token…");
+  const pre = await checkToken({ apiToken: token, accountId });
+  if (!pre.ok) throw new Error(pre.message);
+  accountId = pre.accountId;
   const src = sourceDir();
   if (!src) throw new Error("The online-copy files are missing from this install.");
   const work = path.join(userDataDir, "kula-mcp-worker");
@@ -123,7 +139,7 @@ async function deployKulaMcp({ userDataDir, apiToken, accountId, secrets, onProg
   const w = (args, o) => run(nodeRun.cmd, [wr, ...args], { cwd: work, env, ...o });
   // Keep Cloudflare's own words next to the friendly hint so a wrong guess about the cause is visible.
   const fail = (what, r) => {
-    const raw = (r.err || r.out).replace(/\s+/g, " ").trim().slice(-300);
+    const raw = cleanWrangler(r.err || r.out).slice(0, 300);
     const hint = friendly(r.all);
     throw new Error(hint ? `${hint} (${what}: ${raw})` : `${what} failed: ${raw}`);
   };

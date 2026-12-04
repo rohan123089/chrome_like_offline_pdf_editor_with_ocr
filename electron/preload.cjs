@@ -408,6 +408,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
     setFolder: (p) => ipcRenderer.invoke("cloud-vault-set-folder", p || {}),
     setEnabled: (on) => ipcRenderer.invoke("cloud-vault-set-enabled", { on }),
     setup: (p) => ipcRenderer.invoke("cloud-vault-setup", p || {}),
+    checkToken: (p) => ipcRenderer.invoke("cloud-vault-check-token", p || {}),
     sync: () => ipcRenderer.invoke("cloud-vault-sync"),
     recovery: () => ipcRenderer.invoke("cloud-vault-recovery"),
     useRecovery: (p) => ipcRenderer.invoke("cloud-vault-use-recovery", p || {}),

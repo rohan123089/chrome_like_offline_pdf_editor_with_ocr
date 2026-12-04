@@ -14,12 +14,13 @@ const { applyPending, diskApplier } = require("./cloudVault/apply.cjs");
 const { effectiveExcluded, isExcludedPath, cleanExcluded } = require("./cloudVault/excluded.cjs");
 const { recordId, dirHash } = require("./cloudVault/readable.cjs");
 const { deployKulaMcp } = require("./cloudVault/deploy.cjs");
+const { checkToken } = require("./cloudVault/preflight.cjs");
 const { isIgnored } = require("./kulaIgnore.cjs");
 
 const FREE_BYTES = 10 * 1e9;
 const EVERY_MS = 10 * 60 * 1000;
 
-function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify = () => {}, makeClient = createClient, deploy = deployKulaMcp }) {
+function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify = () => {}, makeClient = createClient, deploy = deployKulaMcp, inWorker = false, settle = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   const dir = path.join(userDataDir, "cloud-vault");
   const cfgFile = path.join(dir, "config.json");
   let running = null, timer = null, lastResult = null, lastError = "";
@@ -46,6 +47,7 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
     if (!canSeal()) throw new Error("This computer's secure key storage isn't available, so keys can't be kept safely. Sign in to Windows with a password and try again.");
     const typed = String(passphrase || "").trim();
     if (typed && typed.length < 16) throw new Error("Pick a passphrase of at least 16 characters, or leave it blank and Kula will make a strong one. You'll use it once to connect Claude.");
+    remote = null;
     const pass = typed || makePassphrase();
     const cfg = readCfg();
     const fresh = !cfg.masterEnc;
@@ -59,8 +61,15 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
     const next = { ...cfg, url, tokenEnc: seal(ingestToken), masterEnc: cfg.masterEnc || seal(master.toString("base64")), folders: cfg.folders || {}, enabled: true };
     next.vaultRoot = next.vaultRoot || getVaultRoots()?.[0] || "";
     writeCfg(next);
-    const st = await client(next).status();
-    if (!st.keysSet || !st.filesBucket) throw new Error("It went online but isn't fully ready yet. Wait a minute and press Back up now.");
+    // A brand-new key (or the worker itself) can take up to a minute to reach every Cloudflare server, so the first
+    // checks may answer 401 or "not ready". Keep trying for about a minute before giving up.
+    let st = null, lastErr = null;
+    for (let i = 0; i < 13; i++) {
+      try { st = await client(next).status(); lastErr = null; if (st.keysSet && st.filesBucket) break; } catch (e) { lastErr = e; }
+      if (i < 12) { onProgress?.(`Waiting for Cloudflare to finish (${i + 1}/12)…`); await settle(5000); }
+    }
+    if (lastErr && !(st?.keysSet && st?.filesBucket)) throw new Error(`Your online copy was built, but Kula's first check of it was refused (${String(lastErr.message || lastErr).slice(0, 120)}). It was saved, so wait a minute and press Back up now. If it still fails, run Update… once more.`);
+    if (!st?.keysSet || !st?.filesBucket) throw new Error("It went online but isn't fully ready yet. Wait a minute and press Back up now.");
     startTimer();
     return { url, recoveryKey: fresh ? keysLib.toRecovery(master) : null, passphrase: typed ? null : pass };
   }
@@ -111,6 +120,7 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
   async function setExcluded({ name, on }) {
     const nm = String(name || "").trim();
     if (!nm || nm.includes("/") || nm.includes("\\") || nm.startsWith(".")) throw new Error("Pick a folder from the list.");
+    remote = null;
     const c = readCfg();
     const list = excludedList(c).filter((n) => n.toLowerCase() !== nm.toLowerCase());
     if (!on) { c.excluded = list; writeCfg(c); return { excluded: false, removed: 0 }; }
@@ -146,37 +156,67 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
     return rels.length;
   }
 
-  function setEnabled(on) { const c = readCfg(); c.enabled = Boolean(on); writeCfg(c); on ? startTimer() : stopTimer(); return c.enabled; }
+  function setEnabled(on) { remote = null; const c = readCfg(); c.enabled = Boolean(on); writeCfg(c); on ? startTimer() : stopTimer(); return c.enabled; }
+
+  function runInWorker(data, onProgress) {
+    return new Promise((resolve, reject) => {
+      let started = false, w;
+      try { w = new (require("node:worker_threads").Worker)(path.join(__dirname, "cloudVault", "syncWorker.cjs"), { workerData: data }); }
+      catch (e) { e.workerStart = true; return reject(e); }
+      w.on("message", (m) => {
+        started = true;
+        if (m.type === "progress") onProgress(m.p);
+        else if (m.type === "done") resolve(m.result);
+        else reject(new Error(m.message));
+      });
+      w.on("error", (e) => { if (!started) e.workerStart = true; reject(e); });
+      w.on("exit", (code) => { if (code !== 0) reject(Object.assign(new Error(`backup stopped (${code})`), { workerStart: !started })); });
+    });
+  }
 
   async function syncNow() {
     if (running) return running;
     const c = readCfg();
     if (!configured(c)) throw new Error("Not set up yet.");
-    lastError = "";
+    lastError = ""; remote = null;
     running = (async () => {
       try {
         const cl = client(c), k = keys(c);
         await cl.setExcluded?.(excludedList(c).map((n) => dirHash(k, n))); // the Worker refuses these too
-        const res = await runSync({
-          vaultRoot: vaultRoot(c), stateDir: dir, client: cl, keys: k, folders: c.folders, excluded: excludedList(c),
-          onProgress: (p) => notify("cloud-vault-progress", p),
-        });
+        const onProgress = (p) => notify("cloud-vault-progress", p);
+        const job = { vaultRoot: vaultRoot(c), stateDir: dir, folders: c.folders, excluded: excludedList(c) };
+        let res;
+        try {
+          // On its own thread, so a big backup never makes the app or Settings lag.
+          res = inWorker
+            ? await runInWorker({ ...job, url: c.url, token: unseal(c.tokenEnc), masterB64: unseal(c.masterEnc) }, onProgress)
+            : await runSync({ ...job, client: cl, keys: k, onProgress });
+        } catch (e) {
+          if (!e.workerStart) throw e;
+          res = await runSync({ ...job, client: cl, keys: k, onProgress }); // the thread couldn't start: do it here instead
+        }
         lastResult = { ...res, at: Date.now() };
         const c2 = readCfg(); c2.lastSync = lastResult.at; writeCfg(c2);
         return lastResult;
       } catch (e) { lastError = String(e.message || e); throw e; }
-      finally { running = null; notify("cloud-vault-progress", { phase: "idle" }); }
+      finally { running = null; remote = null; notify("cloud-vault-progress", { phase: "idle" }); }
     })();
     return running;
   }
 
+  let remote = null; // last online status, see status()
   async function status() {
     const c = readCfg();
     const base = { configured: configured(c), enabled: c.enabled !== false, url: c.url || "", vaultRoot: vaultRoot(c), lastSync: c.lastSync || 0, syncing: Boolean(running), error: lastError, lastResult, canSeal: canSeal() };
     if (!base.configured) return base;
     try {
-      const cl = client(c);
-      const [readable, usage, manifest] = await Promise.all([cl.status(), cl.usage(), F.loadManifest(cl, keys(c))]);
+      // The three online calls are slow (the file list is downloaded and decrypted), so reuse them for a minute; any backup, switch or set-up clears this.
+      if (!remote || Date.now() - remote.at > 60_000) {
+        const cl = client(c);
+        const [readable, usage, manifest] = await Promise.all([cl.status(), cl.usage(), F.loadManifest(cl, keys(c))]);
+        remote = { at: Date.now(), readable, usage, manifest };
+      }
+      const { readable, usage, manifest } = remote;
       return { ...base, excluded: excludedList(c), workerNeedsUpdate: readable.excludedFolders === undefined, readable, usedBytes: usage.files.bytes, freeBytes: FREE_BYTES, breakdown: F.breakdown(manifest), online: true };
     } catch (e) { return { ...base, online: false, error: lastError || `Can't reach your online copy right now (${String(e.message || e).slice(0, 80)}).` }; }
   }
@@ -222,13 +262,14 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
 
 function registerCloudVault({ app, ipcMain, safeStorage, getVaultRoots, BrowserWindow }) {
   const send = (channel, payload) => { for (const w of BrowserWindow.getAllWindows()) { try { if (!w.isDestroyed()) w.webContents.send(channel, payload); } catch {} } };
-  const host = createCloudVaultHost({ userDataDir: app.getPath("userData"), getVaultRoots, safeStorage, notify: send });
+  const host = createCloudVaultHost({ userDataDir: app.getPath("userData"), getVaultRoots, safeStorage, notify: send, inWorker: true });
   const h = (name, fn) => ipcMain.handle(`cloud-vault-${name}`, async (_e, p) => fn(p || {}));
   h("status", () => host.status());
   h("folders", () => host.folders());
   // One channel for both: { name, excluded } keeps a folder off the online copy; { name, store, readable } picks what goes online.
   h("set-folder", (p) => (p.excluded !== undefined ? host.setExcluded({ name: p.name, on: Boolean(p.excluded) }) : host.setFolder(p)));
   h("set-enabled", (p) => host.setEnabled(p.on));
+  h("check-token", (p) => checkToken(p));
   h("setup", (p) => host.setup({ ...p, onProgress: (line) => send("cloud-vault-setup-progress", line) }));
   h("sync", () => host.syncNow());
   h("recovery", () => host.revealRecovery());

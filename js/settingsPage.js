@@ -412,7 +412,7 @@ export function createSettingsPage(deps) {
     if (!cv) return [];
     const box = h("div", { class: "stCloud" });
     const bytes = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(0, Math.round(n / 1e3))} KB`);
-    let unsubP = null, unsubS = null, setupMsg = "", recovery = null, genPass = null, busyLine = "", tab = "overview", folderQ = "", folderSort = "size";
+    let unsubP = null, unsubS = null, setupMsg = "", recovery = null, genPass = null, busyLine = "", tab = "overview", cache = { st: null, sug: null, fl: null }, folderQ = "", folderSort = "size";
     const note = (t, tone) => h("div", { class: "stSub", style: tone === "warn" ? "color:var(--color-amber-700,#b45309)" : tone === "bad" ? "color:var(--color-red-700,#b91c1c)" : "", text: t });
     const copy = (text, label) => button(label, async () => { try { await navigator.clipboard.writeText(text); deps.status("Copied."); } catch { deps.status("Couldn't copy. Select it and press Ctrl+C."); } });
     const bar = (used, total) => {
@@ -421,26 +421,62 @@ export function createSettingsPage(deps) {
         h("div", { style: `height:100%;width:${pct}%;background:${pct >= 80 ? "var(--color-amber-600,#d97706)" : "var(--color-green-600,#16a34a)"}` }));
     };
 
-    function setupForm() {
+    function setupForm(st0configured = false) {
       const tok = h("input", { type: "password", class: "stInput", placeholder: "Paste your Cloudflare token", style: "min-width:16rem", autocomplete: "off" });
       const pass = h("input", { type: "password", class: "stInput", placeholder: "Passphrase (leave blank for a strong one)", style: "min-width:16rem", autocomplete: "new-password" });
       const msg = h("div", { class: "stSub", text: setupMsg });
+      const acctIn = h("input", { type: "text", class: "stInput", placeholder: "Account ID (only if you have several Cloudflare accounts)", style: "min-width:16rem", autocomplete: "off" });
+      const verdict = h("div", { class: "stSub", text: "" });
+      const setVerdict = (t, tone) => { verdict.textContent = t; verdict.style.color = tone === "ok" ? "var(--color-green-700,#15803d)" : tone === "bad" ? "var(--color-red-700,#b91c1c)" : ""; };
+      const checkBtn = button("Check token", async () => {
+        checkBtn.disabled = true; setVerdict("Checking with Cloudflare…");
+        try {
+          const r = await cv.checkToken({ apiToken: tok.value.trim(), accountId: acctIn.value.trim() });
+          if (r.ok) setVerdict(`Token works for ${r.accountName || "your account"}. Press "Set up" below.`, "ok"); else setVerdict(r.message, "bad");
+        } catch (e) { setVerdict(String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ""), "bad"); }
+        checkBtn.disabled = false;
+      });
+      const openCf = button("Open Cloudflare token page", () => { api.openExternalUrl?.("https://dash.cloudflare.com/profile/api-tokens"); });
       const goBtn = button("Set up", async () => {
-        goBtn.disabled = true; setupMsg = "";
+        goBtn.disabled = true; setupMsg = ""; msg.style.color = "";
         unsubS?.(); unsubS = cv.onSetupProgress?.((l) => { msg.textContent = String(l || "").slice(0, 140); });
         try {
-          const r = await cv.setup({ apiToken: tok.value.trim(), passphrase: pass.value });
+          const r = await cv.setup({ apiToken: tok.value.trim(), accountId: acctIn.value.trim(), passphrase: pass.value });
           tok.value = ""; pass.value = "";
           recovery = r.recoveryKey || null; genPass = r.passphrase || null;
           if (!recovery && !genPass) deps.status("Online copy reconnected.");
-        } catch (e) { setupMsg = String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ""); }
+        } catch (e) {
+          // Stay on this form and show the reason right here (re-rendering would hide it).
+          setupMsg = String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
+          msg.textContent = `Didn't work: ${setupMsg}`; msg.style.color = "var(--color-red-700,#b91c1c)";
+          goBtn.disabled = false; unsubS?.(); unsubS = null;
+          return;
+        }
         finally { unsubS?.(); unsubS = null; }
         render();
       }, true);
+      const cancel = st0configured ? button("Cancel", () => render(true)) : null;
       return h("div", { class: "stRow", style: "flex-direction:column;align-items:stretch;gap:8px" },
-        note("1. In Cloudflare (free account) open My Profile, then API Tokens, then Create Token. Start from the \"Edit Cloudflare Workers\" template, then add Account, Workers R2 Storage, Edit. Under Account Resources pick your account. Kula uses it once to build your private online space, then forgets it."),
-        note("2. The passphrase is what you'll type once when you connect Claude. Leave it blank and Kula makes a long random one and shows it to you once. If you type your own, use at least 16 characters."),
-        tok, pass, h("div", { class: "stControls" }, goBtn), msg);
+        h("div", { class: "stTitle", text: "Set up your private online copy (about 5 minutes, free)" }),
+        note("Cloudflare is the company that hosts it. You need a free Cloudflare account (cloudflare.com, Sign up). Kula needs one \"token\", a long password-like string that lets it build your private space. It uses it once and does not keep it."),
+        h("div", { class: "stTitle", text: "Step 1. Make the token on Cloudflare's website" }),
+        note("Open Cloudflare with the button below and sign in. The next pages are Cloudflare's, so their look may differ a little."),
+        h("div", { class: "stControls" }, openCf),
+        note("1) Press Create Token (blue button, top right)."),
+        note("2) In the list of templates, find \"Edit Cloudflare Workers\" and press Use template next to it."),
+        note("3) You'll see a Policies box with three parts (Zone, Account, User). Leave the Zone and User parts alone."),
+        note("4) In the Account part, press the pencil icon. Open the group called \"Developer Platform\" and tick Edit next to \"Workers R2 Storage\". Leave everything already ticked as it is. Save."),
+        note("5) Check the Account part says Include and your account name. Name the token anything (for example Kula). Leave expiration as No expiration."),
+        note("6) Scroll to the bottom. Press Continue to summary, then Create Token."),
+        note("7) Cloudflare shows the token once. Press Copy and come straight back here. Don't paste it anywhere except Kula."),
+        note("Free plan note: the first 10 GB are free. If R2 storage isn't turned on yet, Step 2 will say so with a link."),
+        h("div", { class: "stTitle", text: "Step 2. Paste it here and check it" }),
+        note("Press Check token. Green means it will work, and you can go on. Red tells you exactly what to fix on Cloudflare, then you check again. You can check as many times as you like."),
+        tok, acctIn, h("div", { class: "stControls" }, checkBtn), verdict,
+        h("div", { class: "stTitle", text: "Step 3. Set a passphrase, then press Set up" }),
+        note("The passphrase is the password you'll type once when you connect Claude to your notes. Easiest: leave it blank. Kula makes a long random one and shows it once; save it in a password manager. If you type your own, use at least 16 characters."),
+        note("Set up takes 1 to 3 minutes. You'll see progress lines, including \"Waiting for Cloudflare to finish\", which is normal. At the end Kula shows a recovery key: save it somewhere safe, it's the only way to get your files back on a new computer."),
+        pass, h("div", { class: "stControls" }, goBtn, cancel), msg);
     }
 
     function recoveryCard() {
@@ -459,10 +495,15 @@ export function createSettingsPage(deps) {
         h("div", { class: "stControls" }, done));
     }
 
-    async function render() {
-      box.replaceChildren(note("Checking…"));
-      let st = null;
-      try { st = await cv.status(); } catch (e) { st = { configured: false, error: String(e?.message || e) }; }
+    // Switching tabs reuses what was just fetched (the status and folder checks call the online service and are slow); every other action refreshes.
+    async function render(reuse = false) {
+      if (!reuse) cache = { st: null, sug: null, fl: null };
+      let st = cache.st;
+      if (!st) {
+        box.replaceChildren(note("Checking…"));
+        try { st = await cv.status(); } catch (e) { st = { configured: false, error: String(e?.message || e) }; }
+        cache.st = st;
+      }
       if (!layer) return;
       const kids = [];
       if (recovery || genPass) { box.replaceChildren(recoveryCard()); return; }
@@ -474,7 +515,7 @@ export function createSettingsPage(deps) {
       const on = st.enabled;
       const sw = h("input", { type: "checkbox", checked: on, onchange: async (e) => { await cv.setEnabled(e.target.checked); deps.status(e.target.checked ? "Online copy is on." : "Online copy is paused. What's already online stays there."); render(); } });
       const tabs = h("div", { class: "stTabs", role: "tablist" }, ...[["overview", "Overview"], ["folders", "Folders"], ["connect", "Connect Claude"]].map(([id, label]) =>
-        h("button", { type: "button", role: "tab", class: `stTab${tab === id ? " on" : ""}`, "aria-selected": tab === id ? "true" : "false", text: label, onclick: () => { tab = id; render(); } })));
+        h("button", { type: "button", role: "tab", class: `stTab${tab === id ? " on" : ""}`, "aria-selected": tab === id ? "true" : "false", text: label, onclick: () => { tab = id; render(true); } })));
       kids.push(h("div", { class: "stRow stHead" }, h("div", { class: "stText" }, h("div", { class: "stTitle", text: "Private copy online" }), h("div", { class: "stSub", text: on ? "On. Chosen folders are backed up about every 10 minutes while Kula is open." : "Paused. Nothing new goes online." })), h("label", { class: "stSwitch" }, sw, h("span", { text: "On" }))), tabs);
 
       if (tab === "overview") {
@@ -490,10 +531,12 @@ export function createSettingsPage(deps) {
         }
         const r = st.lastResult;
         if (st.syncing) kids.push(note(busyLine || "Backing up…"));
-        else kids.push(row(st.lastSync ? `Last backed up ${ago(st.lastSync)}` : "Not backed up yet", r ? (r.errors?.length ? `${r.errors.length} file${r.errors.length === 1 ? "" : "s"} couldn't go online and will be tried again.` : r.storedNew ? `${r.storedNew} new or changed file${r.storedNew === 1 ? "" : "s"} went online.` : "Everything is up to date.") : "", button("Back up now", async () => { busyLine = "Backing up…"; unsubP?.(); unsubP = cv.onProgress?.((p) => { busyLine = p.phase === "files" ? `Backing up ${p.done} of ${p.total}… ${p.current ? p.current.split("/").pop() : ""}` : "Backing up…"; }); deps.status("Backing up…"); try { await cv.sync(); deps.status("Backup finished."); } catch (e) { deps.status(String(e?.message || e)); } unsubP?.(); render(); }, true)));
+        else if (r?.errors?.length) kids.push(h("div", { class: "stCard" }, h("div", { class: "stTitle", text: "Files that couldn't go online" }), ...r.errors.slice(0, 8).map((x) => note(`${x.path}: ${String(x.error).slice(0, 140)}`)), r.errors.length > 8 ? note(`…and ${r.errors.length - 8} more.`) : null));
+        if (!st.syncing) kids.push(row(st.lastSync ? `Last backed up ${ago(st.lastSync)}` : "Not backed up yet", r ? (r.errors?.length ? `${r.errors.length} file${r.errors.length === 1 ? "" : "s"} couldn't go online and will be tried again.` : r.storedNew ? `${r.storedNew} new or changed file${r.storedNew === 1 ? "" : "s"} went online.` : "Everything is up to date.") : "", button("Back up now", async () => { busyLine = "Backing up…"; unsubP?.(); unsubP = cv.onProgress?.((p) => { busyLine = p.phase === "files" ? `Backing up ${p.done} of ${p.total}… ${p.current ? p.current.split("/").pop() : ""}` : "Backing up…"; }); deps.status("Backing up…"); try { await cv.sync(); deps.status("Backup finished."); } catch (e) { deps.status(String(e?.message || e)); } unsubP?.(); render(); }, true)));
+        kids.push(row("Update the online copy", "Only needed after a Kula update or if Claude can't connect. Backing up does not need this or a token. It re-sends Kula's online part to Cloudflare and asks for a Cloudflare token again (Kula doesn't keep it). Type the same passphrase you use for Claude, or Claude will need the new one.", button("Update…", () => { box.replaceChildren(setupForm(true)); })));
         if (r?.pdfNeedsOcr?.length) kids.push(note(`${r.pdfNeedsOcr.length} PDF${r.pdfNeedsOcr.length === 1 ? " is" : "s are"} scanned pictures with no text, so Claude can't search ${r.pdfNeedsOcr.length === 1 ? "it" : "them"} yet. They're still backed up.`));
         let sug = [];
-        try { sug = await cv.suggestions(); } catch {}
+        if (cache.sug) sug = cache.sug; else { try { sug = await cv.suggestions(); } catch {} cache.sug = sug; }
         if (sug.length) {
           kids.push(h("div", { class: "hkSection", text: "Changes Claude suggested" }));
           for (const s of sug) kids.push(row(s.path, `${s.op === "append" ? "Add to the end" : s.op === "create" ? "New note" : "Replace a section"}`,
@@ -504,7 +547,7 @@ export function createSettingsPage(deps) {
 
       if (tab === "folders") {
         let fl = { folders: [] };
-        try { fl = await cv.folders(); } catch {}
+        if (cache.fl) fl = cache.fl; else { try { fl = await cv.folders(); } catch {} cache.fl = fl; }
         const all = fl.folders;
         const kept = all.filter((f) => !f.private && f.store);
         const summary = note("");

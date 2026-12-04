@@ -6,10 +6,12 @@ function createClient({ url, token }) {
     let last;
     for (let i = 0; i < tries; i++) {
       try {
-        const res = await fetch(`${base}/ingest/${route}`, { method, body, headers: { authorization: `Bearer ${token}`, ...headers } });
+        // A request that never answers (Wi-Fi drop, sleeping laptop) must not freeze the whole backup: give up after a while and retry.
+        const limit = /^(blob|manifest-file)/.test(route) ? 4 * 60_000 : 90_000;
+        const res = await fetch(`${base}/ingest/${route}`, { method, body, headers: { authorization: `Bearer ${token}`, ...headers }, signal: AbortSignal.timeout(limit) });
         if (res.status >= 500 || res.status === 429) { last = new Error(`${method} ${route} -> ${res.status}`); }
         else return res;
-      } catch (e) { last = e; }
+      } catch (e) { last = e?.name === "TimeoutError" ? new Error(`${method} ${route}: Cloudflare didn't answer in time (check your internet)`) : e; }
       await new Promise((r) => setTimeout(r, 400 * 2 ** i));
     }
     throw last;
