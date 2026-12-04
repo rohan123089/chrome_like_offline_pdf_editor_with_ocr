@@ -46,6 +46,10 @@ async function ingest(request, env, url) {
     if (records.length > 20) return json(413, { error: "max 20 records per request" });
     return json(200, await m.upsert(records, remove));
   }
+  if (route === "excluded" && method === "PUT") {
+    const { hashes = [] } = await request.json();
+    return json(200, await m.setExcluded(hashes));
+  }
   if (route === "pending" && method === "GET") return json(200, await m.pending());
   if (route === "pending/ack" && method === "POST") {
     const { id, status, result } = await request.json();

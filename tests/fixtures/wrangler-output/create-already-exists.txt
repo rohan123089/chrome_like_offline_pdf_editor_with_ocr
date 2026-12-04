@@ -1,0 +1,2 @@
+✘ [ERROR] A request to the Cloudflare API (/accounts/abc/storage/kv/namespaces) failed.
+  A namespace with this account ID and title already exists. [code: 10014]

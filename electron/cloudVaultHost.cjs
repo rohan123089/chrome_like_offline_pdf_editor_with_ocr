@@ -11,6 +11,8 @@ const { createClient } = require("./cloudVault/client.cjs");
 const { runSync, walk } = require("./cloudVault/sync.cjs");
 const F = require("./cloudVault/files.cjs");
 const { applyPending, diskApplier } = require("./cloudVault/apply.cjs");
+const { effectiveExcluded, isExcludedPath, cleanExcluded } = require("./cloudVault/excluded.cjs");
+const { recordId, dirHash } = require("./cloudVault/readable.cjs");
 const { deployKulaMcp } = require("./cloudVault/deploy.cjs");
 const { isIgnored } = require("./kulaIgnore.cjs");
 
@@ -31,6 +33,7 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
   const vaultRoot = (c = readCfg()) => c.vaultRoot || getVaultRoots()?.[0] || "";
   const keys = (c = readCfg()) => keysLib.deriveAll(Buffer.from(unseal(c.masterEnc), "base64"));
   const client = (c = readCfg()) => makeClient({ url: c.url, token: unseal(c.tokenEnc) });
+  const excludedList = (c = readCfg()) => effectiveExcluded(c);
   const readState = () => { try { return JSON.parse(fs.readFileSync(path.join(dir, "state.json"), "utf8")); } catch { return { files: {} }; } };
 
   /** 24 random letters and digits in groups of four (about 119 bits). Easy to read out, hard to guess. */
@@ -76,13 +79,15 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
   async function folders() {
     const c = readCfg(); const root = vaultRoot(c);
     if (!root || !fs.existsSync(root)) return { root, folders: [] };
-    const out = [];
+    const out = []; const state = readState();
     for (const e of fs.readdirSync(root, { withFileTypes: true })) {
       if (!e.isDirectory() || isIgnored(path.join(root, e.name), root, { isDir: true })) continue;
       const files = []; walk(path.join(root, e.name), root, files);
       let bytes = 0; for (const f of files) { try { bytes += fs.statSync(f).size; } catch {} }
       const priv = fs.existsSync(path.join(root, e.name, ".kula-private"));
-      out.push({ name: e.name, files: files.length, bytes, private: priv, ...(c.folders[e.name] || { store: false, readable: false }) });
+      const excl = isExcludedPath(e.name, excludedList(c));
+      const mirrored = Object.keys(state.files).filter((r) => r.split("/")[0].toLowerCase() === e.name.toLowerCase()).length;
+      out.push({ name: e.name, files: files.length, bytes, private: priv, excluded: excl, mirrored, ...(excl ? { store: false, readable: false } : c.folders[e.name] || { store: false, readable: false }) });
     }
     out.sort((a, b) => b.bytes - a.bytes);
     return { root, folders: out };
@@ -91,9 +96,54 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
   function setFolder({ name, store, readable }) {
     const c = readCfg(); const root = vaultRoot(c);
     if (fs.existsSync(path.join(root, name, ".kula-private"))) throw new Error("That folder is marked private and never goes online.");
+    if ((store || readable) && isExcludedPath(name, excludedList(c))) throw new Error("That folder is kept off the online copy. Turn that off in \"Keep these folders off the online copy\" first.");
     if (!store && !readable) delete c.folders[name]; else c.folders[name] = { store: Boolean(store || readable), readable: Boolean(readable) };
     writeCfg(c);
     return c.folders[name] || { store: false, readable: false };
+  }
+
+  /**
+   * Turn "keep this folder off the online copy" on or off. Stored in Kula's own settings, not the vault.
+   * Turning it on also removes what is already online from that folder (the Settings page asks first and
+   * shows the count from `folders()`). Files on this computer are never touched.
+   * @returns {Promise<{excluded:boolean, removed:number, offline?:string}>}
+   */
+  async function setExcluded({ name, on }) {
+    const nm = String(name || "").trim();
+    if (!nm || nm.includes("/") || nm.includes("\\") || nm.startsWith(".")) throw new Error("Pick a folder from the list.");
+    const c = readCfg();
+    const list = excludedList(c).filter((n) => n.toLowerCase() !== nm.toLowerCase());
+    if (!on) { c.excluded = list; writeCfg(c); return { excluded: false, removed: 0 }; }
+    c.excluded = cleanExcluded([...list, nm]);
+    for (const k of Object.keys(c.folders || {})) if (k.toLowerCase() === nm.toLowerCase()) delete c.folders[k];
+    writeCfg(c); // saved first: even if the purge below can't reach the Worker, the next backup finishes the job
+    if (!configured(c)) return { excluded: true, removed: 0 };
+    try { return { excluded: true, removed: await purgeFolder(nm, c) }; }
+    catch (e) { return { excluded: true, removed: 0, offline: `Saved, but couldn't remove the online copy right now (${String(e.message || e).slice(0, 80)}). It will be removed at the next backup.` }; }
+  }
+
+  /** Remove everything already online from one top-level folder: file chunks, readable records, the Worker's own index. */
+  async function purgeFolder(name, c = readCfg()) {
+    if (running) await running.catch(() => {});
+    const cl = client(c), k = keys(c);
+    const st = readState();
+    const manifest = await F.loadManifest(cl, k);
+    const under = (rel) => isExcludedPath(rel, [name]);
+    const rels = [...new Set([...Object.keys(st.files), ...Object.keys(manifest.entries)].filter(under))];
+    // 1. the Worker's own copy (readable notes and PDF text), by folder, so it also catches what local state forgot
+    await cl.setExcluded(excludedList(c).map((n) => dirHash(k, n)));
+    const ids = []; for (const rel of rels) ids.push(await recordId(k, rel));
+    for (let i = 0; i < ids.length; i += 200) await cl.pushRecords([], ids.slice(i, i + 200));
+    // 2. the stored files and their chunks
+    const gone = [];
+    for (const rel of rels) { const e = manifest.entries[rel]; if (e) { gone.push(e); delete manifest.entries[rel]; } }
+    const still = new Set(Object.values(manifest.entries).map((e) => e.id));
+    const chunks = []; for (const e of gone) if (!still.has(e.id)) chunks.push(...F.chunkNames(e.id, e.size));
+    if (gone.length) await F.saveManifest(cl, k, manifest);
+    for (let i = 0; i < chunks.length; i += 500) await cl.deleteBlobs(chunks.slice(i, i + 500));
+    for (const rel of rels) delete st.files[rel];
+    fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, "state.json"), JSON.stringify(st));
+    return rels.length;
   }
 
   function setEnabled(on) { const c = readCfg(); c.enabled = Boolean(on); writeCfg(c); on ? startTimer() : stopTimer(); return c.enabled; }
@@ -105,8 +155,10 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
     lastError = "";
     running = (async () => {
       try {
+        const cl = client(c), k = keys(c);
+        await cl.setExcluded?.(excludedList(c).map((n) => dirHash(k, n))); // the Worker refuses these too
         const res = await runSync({
-          vaultRoot: vaultRoot(c), stateDir: dir, client: client(c), keys: keys(c), folders: c.folders,
+          vaultRoot: vaultRoot(c), stateDir: dir, client: cl, keys: k, folders: c.folders, excluded: excludedList(c),
           onProgress: (p) => notify("cloud-vault-progress", p),
         });
         lastResult = { ...res, at: Date.now() };
@@ -125,7 +177,7 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
     try {
       const cl = client(c);
       const [readable, usage, manifest] = await Promise.all([cl.status(), cl.usage(), F.loadManifest(cl, keys(c))]);
-      return { ...base, readable, usedBytes: usage.files.bytes, freeBytes: FREE_BYTES, breakdown: F.breakdown(manifest), online: true };
+      return { ...base, excluded: excludedList(c), workerNeedsUpdate: readable.excludedFolders === undefined, readable, usedBytes: usage.files.bytes, freeBytes: FREE_BYTES, breakdown: F.breakdown(manifest), online: true };
     } catch (e) { return { ...base, online: false, error: lastError || `Can't reach your online copy right now (${String(e.message || e).slice(0, 80)}).` }; }
   }
 
@@ -136,6 +188,7 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
     const root = path.resolve(vaultRoot(c)); const abs = path.resolve(absPath || "");
     const rel = path.relative(root, abs).split(path.sep).join("/");
     if (!rel || rel.startsWith("..")) return "off";
+    if (isExcludedPath(rel, excludedList(c))) return "off";
     const cfg = c.folders[rel.split("/")[0]];
     if (!cfg?.store) return "off";
     const e = readState().files[rel];
@@ -148,8 +201,9 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
     const item = (await cl.pending()).find((p) => p.id === id);
     if (!item) throw new Error("That suggestion is already gone.");
     if (!apply) { await cl.ack(id, "rejected", "Skipped"); return { ok: true }; }
-    const readable = Object.entries(c.folders).filter(([, v]) => v.readable).map(([k]) => k);
-    const r = await applyPending({ pending: async () => [item], ack: (i, s, m) => cl.ack(i, s, m) }, diskApplier(vaultRoot(c), readable));
+    const excluded = excludedList(c);
+    const readable = Object.entries(c.folders).filter(([k, v]) => v.readable && !isExcludedPath(k, excluded)).map(([k]) => k);
+    const r = await applyPending({ pending: async () => [item], ack: (i, s, m) => cl.ack(i, s, m) }, diskApplier(vaultRoot(c), readable, { excluded }));
     if (r.applied) syncNow().catch(() => {});
     return r;
   }
@@ -163,7 +217,7 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
   }
   function stopTimer() { if (timer) clearInterval(timer); timer = null; }
 
-  return { setup, useRecoveryKey, revealRecovery, folders, setFolder, setEnabled, syncNow, status, fileState, suggestions, decide, startTimer, stopTimer, isConfigured: () => configured() };
+  return { setup, useRecoveryKey, revealRecovery, folders, setFolder, setExcluded, setEnabled, syncNow, status, fileState, suggestions, decide, startTimer, stopTimer, isConfigured: () => configured() };
 }
 
 function registerCloudVault({ app, ipcMain, safeStorage, getVaultRoots, BrowserWindow }) {
@@ -172,7 +226,8 @@ function registerCloudVault({ app, ipcMain, safeStorage, getVaultRoots, BrowserW
   const h = (name, fn) => ipcMain.handle(`cloud-vault-${name}`, async (_e, p) => fn(p || {}));
   h("status", () => host.status());
   h("folders", () => host.folders());
-  h("set-folder", (p) => host.setFolder(p));
+  // One channel for both: { name, excluded } keeps a folder off the online copy; { name, store, readable } picks what goes online.
+  h("set-folder", (p) => (p.excluded !== undefined ? host.setExcluded({ name: p.name, on: Boolean(p.excluded) }) : host.setFolder(p)));
   h("set-enabled", (p) => host.setEnabled(p.on));
   h("setup", (p) => host.setup({ ...p, onProgress: (line) => send("cloud-vault-setup-progress", line) }));
   h("sync", () => host.syncNow());

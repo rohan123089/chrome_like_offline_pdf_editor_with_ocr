@@ -1,0 +1,10 @@
+
+ ⛅️ wrangler 4.170.0 [update available 4.171.0]
+-------------------
+[
+  {
+    "id": "0123456789abcdef0123456789abcdef",
+    "title": "kula-mcp-1a2b3c4d5e-OAUTH_KV",
+    "supports_url_encoding": true
+  }
+]

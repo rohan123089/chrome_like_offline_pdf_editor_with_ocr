@@ -6,9 +6,10 @@ const path = require("node:path");
 const { createCloudVaultHost } = require("../electron/cloudVaultHost.cjs");
 
 function fakeClient(pendingList) {
-  const blobs = new Map(), records = new Map(); let manifest = null; const acks = [];
+  const blobs = new Map(), records = new Map(); let manifest = null; const acks = []; const excludedPushed = [];
   return {
-    acks, blobs,
+    acks, blobs, records, excludedPushed,
+    setExcluded: async (h) => { excludedPushed.push(h); return { excludedFolders: h.length, removed: 0 }; },
     status: async () => ({ keysSet: true, filesBucket: true, total: records.size }),
     usage: async () => ({ files: { objects: blobs.size, bytes: [...blobs.values()].reduce((n, b) => n + b.length, 0) } }),
     manifest: async () => Object.fromEntries([...records].map(([id, r]) => [id, r.hash])),
@@ -66,7 +67,14 @@ const safeStorage = { isEncryptionAvailable: () => true, encryptString: (s) => B
   const ok = await host.decide("p1", true);
   assert.equal(ok.applied, 1);
   assert.match(fs.readFileSync(path.join(vault, "Med", "kidney.md"), "utf8"), /Added by Claude/);
-  assert.ok(fs.readdirSync(path.join(vault, "Med")).some((n) => /\.kula-bak-/.test(n)), "backup copy kept");
+  { // the cloud edit is in History as claude-cloud with the proposal id, and Undo puts the note back
+    const { readMerged } = require("../electron/journal.cjs"); const { undoBatch } = require("../electron/journalUndo.cjs");
+    const { entries } = await readMerged(vault, { limit: 0, order: "asc" });
+    const e = entries.find((x) => x.actor === "claude-cloud"); assert.ok(e, "journal entry for the cloud edit");
+    assert.equal(e.path, "Med/kidney.md"); assert.equal(e.task_id, "cloud-proposal-p1");
+    assert.equal((await undoBatch(vault, e.batch_id)).ok, true);
+    assert.ok(!/Added by Claude/.test(fs.readFileSync(path.join(vault, "Med", "kidney.md"), "utf8")), "Undo put the note back");
+  }
   const bad = await host.decide("p2", true);
   assert.equal(bad.rejected, 1); assert.equal(fs.readFileSync(path.join(vault, "Secret", "a.md"), "utf8"), "never");
 
@@ -76,6 +84,36 @@ const safeStorage = { isEncryptionAvailable: () => true, encryptString: (s) => B
   await host.syncNow();
   assert.equal(cl.blobs.size, 0, "no file chunks left online");
   assert.ok(fs.existsSync(path.join(vault, "Med", "kidney.md")));
+
+  // ---- folders kept off the online copy ----
+  assert.deepEqual((await host.status()).excluded, ["Personal Documents", "Records"], "defaults until he changes them");
+  for (const f of ["Records", "Personal Documents", "Notes"]) fs.mkdirSync(path.join(vault, f), { recursive: true });
+  fs.writeFileSync(path.join(vault, "Records", "grades.md"), "grades secret"); fs.writeFileSync(path.join(vault, "Notes", "n.md"), "plain note");
+  let list = (await host.folders()).folders; const rec = list.find((f) => f.name === "Records");
+  assert.equal(rec.excluded, true); assert.equal(rec.store, false);
+  assert.throws(() => host.setFolder({ name: "Records", store: true, readable: true }), /kept off the online copy/);
+  host.setFolder({ name: "Notes", store: true, readable: true });
+  await host.syncNow();
+  assert.ok(cl.excludedPushed.length > 0, "the Worker is told which folders are off limits");
+  assert.equal(host.fileState(path.join(vault, "Records", "grades.md")), "off");
+  // he turns Notes on the list: the page shows the count first (mirrored), then the purge removes it all
+  list = (await host.folders()).folders; assert.equal(list.find((f) => f.name === "Notes").mirrored, 1);
+  const before = cl.records.size; assert.ok(before >= 1);
+  const out = await host.setExcluded({ name: "Notes", on: true });
+  assert.equal(out.excluded, true); assert.equal(out.removed, 1);
+  assert.equal(cl.records.size, before - 1, "the readable copy is gone"); assert.equal(cl.blobs.size, 0, "and the stored chunks");
+  assert.ok(fs.existsSync(path.join(vault, "Notes", "n.md")), "the file on this computer is untouched");
+  assert.equal((await host.status()).excluded.includes("Notes"), true);
+  assert.equal((await host.folders()).folders.find((f) => f.name === "Notes").store, false, "its switches go off");
+  await host.syncNow(); assert.equal(cl.records.size, before - 1, "a later backup doesn't bring it back");
+  // a cloud edit under an excluded folder is refused
+  pend.push({ id: "p4", op: "append", path: "Notes/n.md", content: "should not land" }, { id: "p5", op: "append", path: "Records/grades.md", content: "nor this" });
+  for (const id of ["p4", "p5"]) { const x = await host.decide(id, true); assert.equal(x.rejected, 1); assert.equal(x.applied, 0); }
+  assert.match(cl.acks.find((a) => a[0] === "p4")[2], /kept off the online copy/);
+  assert.equal(fs.readFileSync(path.join(vault, "Notes", "n.md"), "utf8"), "plain note"); assert.equal(fs.readFileSync(path.join(vault, "Records", "grades.md"), "utf8"), "grades secret");
+  // he turns it back off the list: it can be backed up again
+  assert.deepEqual(await host.setExcluded({ name: "Notes", on: false }), { excluded: false, removed: 0 });
+  host.setFolder({ name: "Notes", store: true, readable: true });
   host.stopTimer();
   console.log("cloud vault host: all checks passed");
 })().catch((e) => { console.error(e); process.exit(1); });

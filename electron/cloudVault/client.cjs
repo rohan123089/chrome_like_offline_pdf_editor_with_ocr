@@ -27,6 +27,13 @@ function createClient({ url, token }) {
     pending: () => json("GET", "pending"),
     ack: (id, status, result) => json("POST", "pending/ack", { id, status, result }),
     deleteBlobs: (ids) => json("POST", "blob-delete", { ids }),
+    /** Tell the Worker which folders (as keyed hashes) are kept off the online copy; it drops what it holds under them. An older Worker has no such route. */
+    async setExcluded(hashes) {
+      const res = await call("PUT", "excluded", { body: JSON.stringify({ hashes }), headers: { "content-type": "application/json" } });
+      if (res.status === 404) return { unsupported: true };
+      if (!res.ok) throw new Error(`PUT excluded -> ${res.status} ${(await res.text()).slice(0, 200)}`);
+      return res.json();
+    },
     async putBlob(id, buf) {
       const res = await call("PUT", `blob/${id}`, { body: buf, headers: { "content-type": "application/octet-stream" } });
       if (!res.ok) throw new Error(`PUT blob ${id} -> ${res.status} ${(await res.text()).slice(0, 200)}`);

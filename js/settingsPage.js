@@ -500,15 +500,34 @@ export function createSettingsPage(deps) {
         const kept = all.filter((f) => !f.private && f.store);
         const summary = note("");
         const refreshSummary = () => {
-          const eligible = all.filter((f) => !f.private), on2 = eligible.filter((f) => f.store);
+          const eligible = all.filter((f) => !f.private && !f.excluded), on2 = eligible.filter((f) => f.store);
           summary.textContent = `${on2.length} of ${eligible.length} folders backed up (${bytes(on2.reduce((a, f) => a + (f.bytes || 0), 0))}) · ${all.filter((f) => f.readable).length} readable by Claude.`;
         };
         refreshSummary();
         kids.push(summary);
+        // "Keep these folders off the online copy": stored in Kula's settings (not the vault); defaults are Personal Documents and Records.
+        const exclList = h("div", { class: "stFolders" });
+        const paintExcl = () => exclList.replaceChildren(...all.filter((f) => !f.private).sort((a, b) => a.name.localeCompare(b.name)).map((f) => {
+          const sw = h("input", { type: "checkbox", checked: !!f.excluded, onchange: async (e) => {
+            const want = e.target.checked;
+            if (want && f.mirrored > 0 && !confirm(`${f.mirrored} item${f.mirrored === 1 ? "" : "s"} from "${f.name}" ${f.mirrored === 1 ? "is" : "are"} on your online copy. Turning this on removes ${f.mirrored === 1 ? "it" : "them"} from there. Files on this computer aren't touched. Continue?`)) { e.target.checked = false; return; }
+            try {
+              const res = await cv.setFolder({ name: f.name, excluded: want });
+              f.excluded = want; if (want) { f.store = false; f.readable = false; f.mirrored = 0; }
+              deps.status(res?.offline || (want ? (res?.removed ? `"${f.name}" is kept off the online copy. Removed ${res.removed} item${res.removed === 1 ? "" : "s"} from it.` : `"${f.name}" is kept off the online copy.`) : `"${f.name}" can be backed up again. Turn on Back up for it below.`));
+            } catch (err) { e.target.checked = !want; deps.status(String(err?.message || err)); }
+            refreshSummary(); paintExcl(); paint(); }, });
+          return h("div", { class: `stFolder${f.excluded ? " isOn" : ""}` }, h("div", { class: "stText" }, h("div", { class: "stTitle", text: f.name }), h("div", { class: "stSub", text: f.mirrored > 0 ? `${f.mirrored} item${f.mirrored === 1 ? "" : "s"} on your online copy now` : "Nothing from here is online" })), h("div", { class: "stControls" }, h("label", { class: "stSwitch" }, sw, h("span", { text: "Keep off" }))));
+        }));
+        paintExcl();
+        kids.push(h("div", { class: "stCard" }, h("div", { class: "stTitle", text: "Keep these folders off the online copy" }),
+          note("A folder switched on here is never backed up, never readable by Claude, and Claude can't change notes in it from the online copy. Turning one on removes what is already online from it."),
+          st.workerNeedsUpdate ? note("Your online copy is on an older version that can't enforce this on its own. Run Set up again (Overview) to update it. Kula still skips these folders either way.", "warn") : null,
+          exclList));
         const q = h("input", { type: "search", class: "stInput stGrow", placeholder: "Filter folders", value: folderQ, oninput: (e) => { folderQ = e.target.value; paint(); } });
         const sortSel = h("select", { class: "stInput", onchange: (e) => { folderSort = e.target.value; paint(); } }, ...[["size", "Biggest first"], ["name", "A to Z"], ["on", "Backed up first"]].map(([v, t]) => h("option", { value: v, text: t, selected: folderSort === v })));
         const bulk = async (store) => {
-          const targets = all.filter((f) => !f.private && !!f.store !== store);
+          const targets = all.filter((f) => !f.private && !f.excluded && !!f.store !== store);
           if (!targets.length) return;
           if (!store && !confirm(`Stop keeping ${targets.length} folder${targets.length === 1 ? "" : "s"} online? Their online copies are removed at the next backup. Files on this computer aren't touched.`)) return;
           for (const f of targets) { await cv.setFolder({ name: f.name, store, readable: store ? f.readable : false }); f.store = store; if (!store) f.readable = false; }
@@ -522,6 +541,7 @@ export function createSettingsPage(deps) {
           const rows = all.filter((f) => !needle || f.name.toLowerCase().includes(needle)).sort((a, b) => folderSort === "name" ? a.name.localeCompare(b.name) : folderSort === "on" ? (Number(!!b.store) - Number(!!a.store)) || b.bytes - a.bytes : b.bytes - a.bytes);
           list.replaceChildren(...(rows.length ? rows.map((f) => {
             const meter = h("div", { class: "stMeter" }, h("div", { style: `width:${Math.max(2, ((f.bytes || 0) / maxB) * 100)}%` }));
+            if (f.excluded) return h("div", { class: "stFolder isPrivate" }, h("div", { class: "stText" }, h("div", { class: "stTitle", text: f.name }), h("div", { class: "stSub", text: `Kept off the online copy · ${f.files} file${f.files === 1 ? "" : "s"} · ${bytes(f.bytes)}` })), meter);
             if (f.private) return h("div", { class: "stFolder isPrivate" }, h("div", { class: "stText" }, h("div", { class: "stTitle", text: f.name }), h("div", { class: "stSub", text: `Private · ${f.files} file${f.files === 1 ? "" : "s"} · ${bytes(f.bytes)} · never goes online` })), meter);
             // Update this row in place (no re-render) so you can tick many folders in a row.
             let rowEl = null;

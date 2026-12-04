@@ -1,0 +1,12 @@
+[
+  {
+    "id": "ffffffffffffffffffffffffffffffff",
+    "title": "SOMETHING_ELSE",
+    "supports_url_encoding": true
+  },
+  {
+    "id": "0123456789abcdef0123456789abcdef",
+    "title": "OAUTH_KV",
+    "supports_url_encoding": true
+  }
+]
