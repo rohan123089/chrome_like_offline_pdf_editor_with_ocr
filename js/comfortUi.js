@@ -35,7 +35,13 @@ export function createComfortUi(deps) {
   }
 
   function applyToDom(comfort = getComfort(SURFACE)) {
-    applyComfortCssVars(document.documentElement, comfort);
+    const root = document.documentElement;
+    applyComfortCssVars(root, comfort);
+    // Paper & Ink supplies its own page, ink and fonts until the user chooses their own in Comfort.
+    if (root.getAttribute("data-theme") === "paper" && !hasStoredComfort()) {
+      for (const v of ["--comfort-page", "--comfort-ink", "--comfort-font-writing", "--comfort-font-app", "--comfort-font-mono", "--font-body"]) root.style.removeProperty(v);
+      return;
+    }
     // App font affects chrome when the user has engaged Comfort.
     if (comfort?.appFontId) {
       const appStack = document.documentElement.style.getPropertyValue("--comfort-font-app");

@@ -131,3 +131,96 @@ body.dark{
   --comfort-pdf-tint:none;
 }
 
+
+/* ===== Shared motion, type and shape tokens (theme-independent; Kula-Implementation-Plan "The look") ===== */
+:root{
+  /* Motion table. Animate only transform and opacity (js/ui/motion.js reads these). */
+  --dur-lift:120ms;--dur-flip:200ms;--dur-settle:200ms;--dur-open:280ms;
+  --dur-strike:180ms;--dur-fold:240ms;--dur-shade:280ms;--dur-keep:240ms;--dur-theme:200ms;
+  --ease-lift:var(--ease-out);--ease-flip:var(--ease-out);--ease-settle:var(--ease-out);--ease-shade:cubic-bezier(.3,.7,.2,1);
+  --lift-y:2px;--grow:1.02;
+  /* Type scale (used by new screens; old screens keep their own sizes). */
+  --fs-label:12px;--fs-ui:14px;--fs-read:16px;--fs-title:20px;--fs-page:28px;--lh-body:1.5;--ls-label:.06em;
+  /* Space and shape for new screens. 4 px grid. */
+  --pad-card:14px;--gap-card:12px;--radius-card:8px;
+}
+@media (prefers-reduced-motion:reduce){
+  :root{--lift-y:0px;--grow:1}
+}
+
+/* ===== Look: Paper & Ink ===== */
+/* Selected by data-theme="paper" on <html>. Same variable names as Classic, so old screens adopt it unchanged. */
+/* data-theme="classic" (or no attribute) is the current look. Dark = body.dark (existing switch) or data-mode="dark". */
+/* scripts/check-contrast.cjs reads the two marked blocks below: keep one literal hex per colour variable. */
+
+/* @theme paper-light */
+:root[data-theme="paper"]{
+  --color-bg:#F6F1E7;--color-surface:#FBF8F1;--color-text:#1F1B16;--color-accent:#C8441B;--color-accent-2:#6B6358;
+  --color-divider:#DDD5C6;
+  --color-neutral-50:#FDFBF6;--color-neutral-100:#FBF8F1;--color-neutral-200:#EEE7D9;--color-neutral-300:#DDD5C6;--color-neutral-400:#C2B9A8;
+  --color-neutral-500:#8F8676;--color-neutral-600:#6B6358;--color-neutral-700:#52493F;--color-neutral-800:#3A342C;--color-neutral-900:#26221C;
+  --color-accent-100:#FBE9E2;--color-accent-200:#F5D2C5;--color-accent-300:#EDB09B;--color-accent-400:#E2866A;
+  --color-accent-500:#D45F3B;--color-accent-600:#C8441B;--color-accent-700:#A33714;--color-accent-800:#7C2A0F;--color-accent-900:#521C0A;
+  --color-accent-2-100:#EEE7D9;--color-accent-2-200:#DDD5C6;--color-accent-2-300:#C2B9A8;--color-accent-2-500:#8F8676;--color-accent-2-600:#6B6358;
+  --font-heading:"Newsreader",Georgia,serif;--font-body:"IBM Plex Sans",system-ui,sans-serif;--font-mono:"IBM Plex Mono",ui-monospace,Consolas,monospace;
+  --font-ui:"IBM Plex Sans",system-ui,sans-serif;--font-read:"Newsreader",Georgia,serif;
+  --radius-sm:8px;--radius-md:8px;--r-md:8px;--r-lg:8px;
+  --shadow-sm:0 1px 2px rgba(31,27,22,.08);
+  --shadow-md:0 6px 18px rgba(31,27,22,.10);
+  --shadow-lg:0 12px 32px rgba(31,27,22,.14);
+  --bg:var(--color-bg);--panel:var(--color-surface);--surface:var(--color-surface);--surface-2:var(--color-neutral-200);
+  --ink:var(--color-text);--muted:#6B6358;--faint:var(--color-neutral-500);
+  --line:var(--color-divider);--line-strong:var(--color-neutral-400);
+  --border:var(--color-divider);--blue:var(--color-accent);--blue2:var(--color-accent-200);
+  --accent:var(--color-accent);--accent-ink:#FFFFFF;
+  --note:#F3E7B8;--note-dark:#3A3321;--shadow:var(--shadow-lg);
+  --color-text-muted:var(--muted);--color-border:var(--border);
+  --comfort-page:var(--color-neutral-100);--comfort-ink:var(--color-text);--comfort-font-writing:var(--font-read);--comfort-font-app:var(--font-ui);--comfort-font-mono:var(--font-mono);
+  /* Card tints (muted, warm). Ink passes on all; --ink-2-on-tint is the secondary text colour picked by check-contrast.cjs. */
+  --tint-butter:#F3E7B8;--tint-blush:#F2D5CC;--tint-sage:#D7E3CB;--tint-sky:#D3E1EA;--tint-lilac:#E1D9EA;--tint-teal:#CDE3DF;--tint-rose:#F0CFD8;--tint-plain:var(--color-surface);
+  --ink-2-on-tint:#635B51;
+  --hb-lift:var(--shadow-md);--hb-lift-hi:var(--shadow-lg);
+}
+
+/* @theme paper-dark */
+:root[data-theme="paper"][data-mode="dark"],
+:root[data-theme="paper"] body.dark{
+  --color-bg:#17140F;--color-surface:#211D17;--color-text:#F1EADB;--color-accent:#E8643A;--color-accent-2:#A89F8F;
+  --color-divider:#38332B;
+  --color-neutral-50:#262119;--color-neutral-100:#211D17;--color-neutral-200:#2B2620;--color-neutral-300:#38332B;--color-neutral-400:#A89F8F;
+  --color-neutral-500:#7E7668;--color-neutral-600:#A89F8F;--color-neutral-700:#C2B9A8;--color-neutral-800:#DDD5C6;--color-neutral-900:#EEE7D9;
+  --color-accent-100:#33201A;--color-accent-200:#44271C;
+  --color-accent-2-300:#A89F8F;
+  --shadow-sm:0 1px 2px rgba(0,0,0,.4);
+  --shadow-md:0 6px 18px rgba(0,0,0,.4);
+  --shadow-lg:0 12px 32px rgba(0,0,0,.5);
+  --bg:var(--color-bg);--panel:var(--color-surface);--surface:var(--color-surface);--surface-2:var(--color-neutral-200);
+  --ink:var(--color-text);--muted:#A89F8F;--faint:#7E7668;
+  --line:var(--color-divider);--line-strong:var(--color-neutral-300);
+  --border:var(--color-divider);--blue:var(--color-accent);--blue2:var(--color-accent-800);
+  --accent:var(--color-accent);--accent-ink:#17140F;
+  --note:#3A3321;--note-dark:#3A3321;--shadow:var(--shadow-lg);
+  --color-text-muted:var(--muted);--color-border:var(--border);
+  --comfort-page:var(--color-neutral-100);--comfort-ink:var(--color-text);
+  --tint-butter:#3A3321;--tint-blush:#3B2A26;--tint-sage:#2B3326;--tint-sky:#26323A;--tint-lilac:#302B3A;--tint-teal:#243533;--tint-rose:#3A262D;--tint-plain:var(--color-surface);
+  --ink-2-on-tint:#A89F8F;
+  --hb-lift:var(--shadow-md);--hb-lift-hi:var(--shadow-lg);
+}
+
+/* Lift on hover or press: transform and opacity only. The shadow is a pseudo-element whose opacity fades in. */
+.k-lift{position:relative;transition:transform var(--dur-lift) var(--ease-lift)}
+.k-lift::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:var(--shadow-md);opacity:0;pointer-events:none;transition:opacity var(--dur-lift) var(--ease-lift)}
+.k-lift:hover,.k-lift:focus-visible{transform:translateY(calc(var(--lift-y) * -1))}
+.k-lift:hover::after,.k-lift:focus-visible::after{opacity:1}
+.k-lift:active{transform:translateY(calc(var(--lift-y) * -1))}
+
+/* Theme switch crossfade (View Transitions; only opacity animates). */
+::view-transition-old(root),::view-transition-new(root){animation-duration:var(--dur-theme);animation-timing-function:var(--ease-out)}
+@media (prefers-reduced-motion:reduce){
+  ::view-transition-old(root),::view-transition-new(root){animation-duration:var(--dur-lift)}
+  .k-lift,.k-lift::after{transition-duration:var(--dur-lift)}
+}
+
+/* Paper & Ink surface map: the one place old screens need a token choice, not a layout change.
+   The desk behind panels is the Background token (Classic used a darker neutral there). */
+:root[data-theme="paper"] #workspace{background:var(--color-bg)}
