@@ -298,6 +298,38 @@ async function inboxMoveEntries({ rootPath, items, destDirRel = "", quarantine =
   return { results, batchId };
 }
 
+const IMAGE_MAGIC = [
+  [0x89, 0x50, 0x4e, 0x47], // png
+  [0xff, 0xd8, 0xff], // jpeg
+  [0x47, 0x49, 0x46, 0x38], // gif
+  [0x52, 0x49, 0x46, 0x46], // webp (RIFF)
+];
+
+/**
+ * Save one link-preview picture under `Inbox/_attachments/<id>/`. Narrow on purpose: that folder only,
+ * png/jpg/gif/webp whose first bytes match, 4 MB at most, never overwrites. Previews are a cache (the
+ * link is the source), so this is not a journaled vault write.
+ */
+async function saveInboxAttachment({ rootPath, rel, bytes } = {}) {
+  if (!isHomeRoot(rootPath)) throw new Error("Only files in folders shown on Home can be written.");
+  if (!/^Inbox\/_attachments\/[^/\:]+\/[^/\:]+\.(png|jpe?g|gif|webp)$/i.test(String(rel || "")) || String(rel).includes("..")) {
+    throw new Error("Pictures can only be saved under Inbox/_attachments/.");
+  }
+  const buf = Buffer.from(bytes || []);
+  if (!buf.length || buf.length > 4 * 1024 * 1024) throw new Error("That picture is empty or too large.");
+  if (!IMAGE_MAGIC.some((m) => m.every((b, i) => buf[i] === b))) throw new Error("That isn't a picture.");
+  const abs = resolveInside(rootPath, rel);
+  await fs.promises.mkdir(path.dirname(abs), { recursive: true });
+  try {
+    await fs.promises.writeFile(abs, buf, { flag: "wx" });
+  } catch (error) {
+    if (error?.code === "EEXIST") return { saved: false, exists: true };
+    throw error;
+  }
+  markSelfWrite(abs);
+  return { saved: true };
+}
+
 async function anyExists(paths) {
   for (const p of paths) if (await exists(p)) return true;
   return false;
@@ -506,6 +538,7 @@ function registerHomeFileOps({ trash }) {
   const { ipcMain } = require("electron");
   ipcMain.handle("home-move-entries", (_event, payload = {}) => asResult(() => moveEntries(payload)));
   ipcMain.handle("inbox-move-entries", (_event, payload = {}) => asResult(() => inboxMoveEntries(payload)));
+  ipcMain.handle("inbox-save-attachment", (_event, payload = {}) => asResult(() => saveInboxAttachment(payload)));
   ipcMain.handle("home-trash-entries", (_event, payload = {}) => asResult(() => trashEntries(payload, { trash })));
   ipcMain.handle("home-rename-entry", (_event, payload = {}) => asResult(() => renameEntry(payload)));
   ipcMain.handle("home-duplicate-entry", (_event, payload = {}) => asResult(() => duplicateEntry(payload)));
@@ -522,6 +555,7 @@ module.exports = {
   numberedName,
   moveEntries,
   inboxMoveEntries,
+  saveInboxAttachment,
   trashEntries,
   makeFolder,
   renameEntry,

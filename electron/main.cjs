@@ -825,6 +825,19 @@ require("./journalHost.cjs").registerJournalIpc(ipcMain, {
   setApprovalPolicy: (p) => aiAccess.setApprovalPolicy(p),
 });
 
+// Inbox: link previews are fetched here (the renderer cannot read other sites), and a file that has
+// sat in _Quarantine/ for more than 30 days is removed (once a day, a minute after start).
+require("./linkFetch.cjs").registerLinkFetch(ipcMain);
+{
+  const { purgeAll } = require("./quarantinePurge.cjs");
+  const runQuarantinePurge = () => {
+    const s = aiAccess.host?.settings || {};
+    purgeAll([...(s.homeRoots || []), ...(s.extraRoots || [])], { readMerged: require("./journal.cjs").readMerged }).catch(() => {});
+  };
+  setTimeout(runQuarantinePurge, 60 * 1000).unref?.();
+  setInterval(runQuarantinePurge, 24 * 60 * 60 * 1000).unref?.();
+}
+
 function startAiAccess() {
   try {
     aiAccess.start();

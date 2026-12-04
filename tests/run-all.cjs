@@ -94,6 +94,7 @@ const NODE_SUITES = [
   { name: "capture-format", file: "tests/capture-format-tests.mjs" },
   { name: "inbox", file: "tests/inbox-tests.mjs" },
   { name: "inbox-move", file: "tests/inbox-move-tests.mjs" },
+  { name: "inbox-electron", file: "tests/inbox-electron-tests.mjs" },
   { name: "inbox-seen", file: "tests/inbox-seen-tests.mjs" },
   { name: "workspace", file: "tests/workspace-tests.mjs" },
   { name: "sync-kit", file: "tests/sync-kit-tests.mjs" },

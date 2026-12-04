@@ -98,6 +98,16 @@ export async function netCall(url, opts = {}) {
     return result;
   };
   if (!/^https?:\/\//i.test(String(url || ""))) return finish({ ok: false, status: 0, contentType: "", finalUrl: "", error: "Only web links can be fetched." });
+  const bridge = !opts.fetchImpl && globalThis.window?.electronAPI?.linkFetch;
+  if (bridge) {
+    // The desktop app fetches in its main process (the page itself cannot read other sites).
+    try {
+      const res = await bridge({ url, as, timeoutMs, maxBytes });
+      return finish({ contentType: "", finalUrl: url, ...res, ok: Boolean(res?.ok), status: res?.status || 0 });
+    } catch (error) {
+      return finish({ ok: false, status: 0, contentType: "", finalUrl: "", error: error?.message || "Couldn't reach the site." });
+    }
+  }
   const doFetch = opts.fetchImpl || globalThis.fetch;
   if (typeof doFetch !== "function") return finish({ ok: false, status: 0, contentType: "", finalUrl: "", error: "No network available." });
   const ctl = typeof AbortController === "function" ? new AbortController() : null;

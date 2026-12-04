@@ -89,6 +89,14 @@ export function createVaultOps(root, { getFiles = () => [] } = {}) {
       }
     },
 
+    /** Saves a link-preview picture under Inbox/_attachments/. Resolves true when the file is there. */
+    async saveBinary(rel, bytes) {
+      if (!api()?.inboxSaveAttachment) return false;
+      const res = await api().inboxSaveAttachment({ rootPath: root.path, rel, bytes });
+      if (res?.ok === false) throw new Error(res.error || "Couldn't save the picture.");
+      return Boolean(res?.saved || res?.exists);
+    },
+
     async exists(rel) {
       try {
         const read = await api().readTextFile(absPathFor(root, rel), 1);
