@@ -95,7 +95,7 @@ import { canSendToDevice, canSendToNook, canSendToTablet, isSendableToNookName, 
 import { openEpubPreview } from "./epubPreview.js";
 import { pickCaptureRoot } from "../capture/captureFormat.js";
 import { openQuickCapture } from "../capture/quickCapture.js";
-import { openInboxPanel } from "../capture/inboxPanel.js";
+import { openInboxScreen } from "../inbox/inboxScreen.js";
 import {
   countNewInboxCaptures,
   inboxCaptureFiles,
@@ -2268,11 +2268,13 @@ export function initHome(hooks) {
     }
     await ensureTree(root, { force: true });
     markInboxLooked();
-    openInboxPanel({
+    openInboxScreen({
       root,
       files: allFilesOf(root),
       folders: fileAwayFolders(root),
       status: hooks.status,
+      onBrowseFolder: goInbox,
+      onAdd: () => openQuickCapture({ status: hooks.status }),
       onChanged: () => {
         ensureTree(root, { force: true }).then(() => {
           renderContent();

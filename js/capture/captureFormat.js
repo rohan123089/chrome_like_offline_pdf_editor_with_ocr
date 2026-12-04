@@ -3,6 +3,8 @@
  * One `.md` per dump under `Inbox/` at the vault root.
  */
 
+import { readFrontmatter, yamlValue } from "./frontmatter.js";
+
 const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 
 /** Local calendar date YYYY-MM-DD. */
@@ -51,6 +53,94 @@ export function extractUrl(text) {
 export function classifyAdd(text) {
   const url = extractUrl(text);
   return url ? { kind: "link", url } : { kind: "note", url: "" };
+}
+
+const CHECKLIST_LINE = /^\s*[-*]\s\[[ xX]\]\s/m;
+
+/**
+ * Guess what the Add box was given, as you type: a lone link, a checklist (`- [ ]` lines),
+ * or a plain note. A hint only; the person can change it.
+ * @returns {"link"|"list"|"note"}
+ */
+export function guessKind(text) {
+  if (extractUrl(text)) return "link";
+  if (CHECKLIST_LINE.test(String(text || ""))) return "list";
+  return "note";
+}
+
+const DAY_NAMES = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+const DAY_WORD = { sun: 0, sunday: 0, mon: 1, monday: 1, tue: 2, tues: 2, tuesday: 2, wed: 3, wednesday: 3, thu: 4, thur: 4, thurs: 4, thursday: 4, fri: 5, friday: 5, sat: 6, saturday: 6 };
+const MONTH_WORD = { jan: 0, january: 0, feb: 1, february: 1, mar: 2, march: 2, apr: 3, april: 3, may: 4, jun: 5, june: 5, jul: 6, july: 6, aug: 7, august: 7, sep: 8, sept: 8, september: 8, oct: 9, october: 9, nov: 10, november: 10, dec: 11, december: 11 };
+
+function isoOf(y, m, d) {
+  return `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+
+/**
+ * Day words and `#labels` read from what was typed. One shared parser (the to-do box reuses it).
+ * A weekday name means the next one after today; "dec 12" means the next December 12.
+ * @param {string} text
+ * @param {Date} [now]
+ * @returns {{ day: string, dayText: string, labels: string[] }}
+ */
+export function parseHints(text, now = new Date()) {
+  const src = String(text || "").replace(/https?:\/\/\S+/gi, " ");
+  const labels = [];
+  for (const m of src.matchAll(/(?:^|\s)#([A-Za-z][\w-]*)/g)) if (!labels.includes(m[1])) labels.push(m[1]);
+  const base = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  let day = "";
+  let dayText = "";
+  const set = (iso, word) => {
+    if (!day) {
+      day = iso;
+      dayText = word;
+    }
+  };
+  let m = /(?:^|[^\w-])(\d{4})-(\d{2})-(\d{2})(?![\w-])/.exec(src);
+  if (m) set(`${m[1]}-${m[2]}-${m[3]}`, m[0].trim());
+  m = /(?:^|[^\w])(today|tomorrow|tmrw)(?![\w])/i.exec(src);
+  if (m && !day) {
+    const d = new Date(base);
+    if (/^t[om]/i.test(m[1]) && !/^today$/i.test(m[1])) d.setDate(d.getDate() + 1);
+    set(isoOf(d.getFullYear(), d.getMonth(), d.getDate()), m[1]);
+  }
+  m = /(?:^|[^\w])([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?![\w:])/.exec(src);
+  if (m && !day && MONTH_WORD[m[1].toLowerCase()] != null && Number(m[2]) >= 1 && Number(m[2]) <= 31) {
+    const mon = MONTH_WORD[m[1].toLowerCase()];
+    let y = base.getFullYear();
+    if (new Date(y, mon, Number(m[2])) < base) y += 1;
+    set(isoOf(y, mon, Number(m[2])), `${m[1]} ${m[2]}`);
+  }
+  m = /(?:^|[^\w])(\d{1,2})\s+([A-Za-z]{3,9})(?![\w])/.exec(src);
+  if (m && !day && MONTH_WORD[m[2].toLowerCase()] != null && Number(m[1]) >= 1 && Number(m[1]) <= 31) {
+    const mon = MONTH_WORD[m[2].toLowerCase()];
+    let y = base.getFullYear();
+    if (new Date(y, mon, Number(m[1])) < base) y += 1;
+    set(isoOf(y, mon, Number(m[1])), `${m[1]} ${m[2]}`);
+  }
+  if (!day) {
+    const re = /(?:^|[^\w#])([A-Za-z]{3,9})(?![\w])/g;
+    for (const w of src.matchAll(re)) {
+      const idx = DAY_WORD[w[1].toLowerCase()];
+      if (idx == null) continue;
+      const d = new Date(base);
+      let ahead = (idx - d.getDay() + 7) % 7;
+      if (ahead === 0) ahead = 7;
+      d.setDate(d.getDate() + ahead);
+      set(isoOf(d.getFullYear(), d.getMonth(), d.getDate()), DAY_NAMES[idx]);
+      break;
+    }
+  }
+  return { day, dayText, labels };
+}
+
+/** Which Inbox filter a capture's `source` belongs to: phone, add box, web or voice. */
+export function sourceGroup(source) {
+  const s = String(source || "").toLowerCase();
+  if (/^(phone|share|satchel|sticky)/.test(s)) return "phone";
+  if (/^(voice|recorder|google-home)/.test(s)) return "voice";
+  if (/^(web|clipper|email|browser)/.test(s)) return "web";
+  return "box";
 }
 
 /** Text files small enough to be written into the note itself. */
@@ -108,6 +198,11 @@ export function captureNoteText(body, opts = {}) {
   const extra = [];
   if (opts.url) extra.push(`url: ${JSON.stringify(String(opts.url))}`);
   if (opts.file) extra.push(`file: ${JSON.stringify(String(opts.file))}`);
+  const pv = opts.preview || {};
+  for (const k of ["title", "description", "site", "image"]) if (pv[k]) extra.push(`${k}: ${yamlValue(String(pv[k]))}`);
+  if (opts.why && kind !== "link") extra.push(`why: ${yamlValue(String(opts.why).replace(/\s+/g, " ").trim())}`);
+  const labels = (opts.labels || []).map((l) => String(l).trim()).filter(Boolean);
+  if (labels.length) extra.push(`labels: ${yamlValue(labels)}`);
   return [
     "---",
     "type: capture",
@@ -147,7 +242,11 @@ export function addNoteParts(input, stem = "") {
     return { body: lines.join("\n"), kind: "file", url: "", file: "" };
   }
   const { kind, url } = classifyAdd(text);
-  return { body: text, kind, url, file: "" };
+  // A link's "why keep this" line is the body under the link ([[Capture]] kinds table).
+  const why = String(input?.why || "").replace(/\s+/g, " ").trim();
+  return { body: kind === "link" && why ? `${text}
+
+${why}` : text, kind, url, file: "" };
 }
 
 /** Safe file stem for a user's file name (no extension). */
@@ -156,47 +255,41 @@ export function fileStem(name) {
   return captureSlug(base);
 }
 
-function frontmatterOf(text) {
-  const m = /^---\n([\s\S]*?)\n---\n?/.exec(String(text || "").replace(/\r\n/g, "\n").replace(/^﻿/, ""));
-  const fm = {};
-  if (!m) return { fm, body: String(text || "") };
-  for (const line of m[1].split("\n")) {
-    const kv = /^([A-Za-z][\w-]*):\s*(.*)$/.exec(line);
-    if (!kv) continue;
-    let v = kv[2].trim();
-    if (/^".*"$/.test(v)) {
-      try {
-        v = JSON.parse(v);
-      } catch {
-        v = v.slice(1, -1);
-      }
-    }
-    fm[kv[1]] = v;
-  }
-  return { fm, body: String(text).replace(/\r\n/g, "\n").slice(m[0].length) };
-}
-
 /**
- * What the Inbox list shows for one capture note.
- * @returns {{ title: string, preview: string, kind: string, source: string, url: string, file: string, created: string }}
+ * What the Inbox list and triage screen show for one capture note.
+ * @returns {{ title: string, preview: string, kind: string, source: string, group: string, url: string, file: string,
+ *   created: string, status: string, why: string, labels: string[], routed: object[], description: string, site: string,
+ *   image: string, body: string }}
  */
 export function parseCaptureItem(text, rel = "") {
-  const { fm, body } = frontmatterOf(text);
+  const { fm, body } = readFrontmatter(text);
   const lines = body.split("\n").map((l) => l.trim()).filter(Boolean);
+  const kind = fm.kind || "note";
   const url = fm.url || extractUrl(lines[0] || "");
   const stem = String(rel).split("/").pop().replace(/\.md$/i, "");
-  const clean = (l) => String(l || "").replace(/^#+\s*/, "").replace(/^📎\s*/, "");
-  let title = clean(lines[0]) || stem;
+  const clean = (l) => String(l || "").replace(/^#+\s*/, "").replace(/^📎\s*/, "").replace(/^[-*]\s\[[ xX]\]\s+/, "");
+  let title = fm.title || clean(lines[0]) || stem;
   if (title.length > 90) title = `${title.slice(0, 89)}…`;
-  const preview = lines.slice(1, 3).map(clean).join(" ").slice(0, 160);
+  const preview = (fm.title ? lines : lines.slice(1)).slice(0, 2).map(clean).join(" ").slice(0, 160);
+  const why = fm.why || (kind === "link" ? lines.filter((l) => l !== url && !extractUrl(l)).join(" ") : "");
+  const labels = Array.isArray(fm.labels) ? fm.labels : fm.labels ? [String(fm.labels)] : [];
   return {
     title,
     preview,
-    kind: fm.kind || "note",
+    kind,
     source: fm.source || "",
+    group: sourceGroup(fm.source),
     url,
     file: fm.file || "",
     created: fm.created || fm.date || "",
+    status: fm.status || "new",
+    why: String(why || ""),
+    labels,
+    routed: Array.isArray(fm.routed) ? fm.routed.filter((r) => r && typeof r === "object") : [],
+    description: fm.description || "",
+    site: fm.site || "",
+    image: fm.image || "",
+    body: body.trim(),
   };
 }
 

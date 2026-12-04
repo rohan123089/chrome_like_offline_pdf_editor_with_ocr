@@ -1,0 +1,126 @@
+/**
+ * The real vault-ops adapter for the Inbox (see actions.js for the contract), desktop only.
+ *
+ * What goes through the journal today:
+ *   - edits to an existing note (`write-text-file`)   -> journaled, op edit
+ *   - new notes (`write-new-file-in-folder`)           -> journaled, op create
+ * What does NOT yet:
+ *   - moves and quarantine use Home's `home-move-entries`, which has no journal call, no actor and
+ *     no reason. Those two methods are the only seam that must change when the main process
+ *     offers a journaled move (the MCP `md_move` / `quarantine` path already is one).
+ * Quarantine lands in `_Quarantine/<same folders>`, the layout journalUndo.quarantineTarget uses.
+ */
+import {
+  FileExistsError,
+  absPathFor,
+  canChangeFiles,
+  makeRootFolder,
+  moveRootEntries,
+  readRootText,
+  rootEntryInfo,
+  writeNewRootFile,
+} from "../home/folderSources.js";
+
+export const QUARANTINE_DIR = "_Quarantine";
+const READ_MAX = 1024 * 1024;
+
+const api = () => (typeof window !== "undefined" ? window.electronAPI : null);
+const dirOf = (rel) => rel.slice(0, Math.max(0, rel.lastIndexOf("/")));
+
+/**
+ * @param {object} root a pinned Home folder (kind "electron")
+ * @param {{ getFiles: () => { rel: string }[] }} deps the scanned files of that folder (companions, Keep ranks)
+ */
+export function createVaultOps(root, { getFiles = () => [] } = {}) {
+  const mtimes = new Map();
+
+  async function ensureDir(rel) {
+    if (!rel) return;
+    const parts = rel.split("/");
+    for (let i = 0; i < parts.length; i += 1) {
+      const here = parts.slice(0, i + 1).join("/");
+      if (await rootEntryInfo(root, here)) continue;
+      const made = await makeRootFolder(root, parts.slice(0, i).join("/"), parts[i]);
+      if (made.name !== parts[i]) throw new Error(`Couldn't make the folder “${here}”: the name was taken.`);
+    }
+  }
+
+  async function moveTo(rel, destDirRel, companions) {
+    if (!canChangeFiles(root)) throw new Error("Files in this folder can't be moved here.");
+    await ensureDir(destDirRel);
+    const results = await moveRootEntries(root, [{ rel, companions }], root, destDirRel, { onConflict: "rename" });
+    const r = results?.[0];
+    if (!r?.ok) throw new Error(r?.error || "Couldn't move it.");
+    mtimes.delete(rel);
+    return { toRel: r.toRel, companions: (r.companions || []).map((c) => ({ rel: c.rel, toRel: c.toRel })) };
+  }
+
+  return {
+    async readText(rel) {
+      const read = await api().readTextFile(absPathFor(root, rel), READ_MAX);
+      if (read.truncated) throw new Error(`“${rel}” is too large to change here.`);
+      mtimes.set(rel, read.mtimeMs);
+      return read.text;
+    },
+
+    async writeText(rel, text) {
+      if (!mtimes.has(rel)) await this.readText(rel);
+      const res = await api().writeTextFile(absPathFor(root, rel), text, mtimes.get(rel));
+      if (res?.conflict) {
+        mtimes.delete(rel);
+        throw new Error(`“${rel}” changed on disk while you were working. Open the Inbox again.`);
+      }
+      mtimes.set(rel, res.mtimeMs);
+    },
+
+    async createFile(rel, text) {
+      await ensureDir(dirOf(rel));
+      try {
+        await writeNewRootFile(root, rel, new TextEncoder().encode(text));
+      } catch (error) {
+        if (error instanceof FileExistsError) throw new Error(`“${rel}” already exists.`);
+        throw error;
+      }
+    },
+
+    async exists(rel) {
+      try {
+        const read = await api().readTextFile(absPathFor(root, rel), 1);
+        return Boolean(read);
+      } catch {
+        return false;
+      }
+    },
+
+    async companions(rel) {
+      const stem = rel.replace(/\.md$/i, "");
+      return getFiles()
+        .map((f) => f.rel)
+        .filter((r) => r !== rel && r.startsWith(`${stem}.`) && !r.slice(stem.length + 1).includes("/"));
+    },
+
+    move: (rel, destDirRel, { companions = [] } = {}) => moveTo(rel, destDirRel, companions),
+
+    quarantine: (rel, { companions = [] } = {}) => moveTo(rel, `${QUARANTINE_DIR}/${dirOf(rel)}`.replace(/\/$/, ""), companions),
+
+    /** The `rank` of every card already in Keep/ (heads only), for "a rank at the end". */
+    async keepRanks() {
+      const cards = getFiles().map((f) => f.rel).filter((r) => /^Keep\/[^/]+\.md$/i.test(r)).slice(0, 2000);
+      const ranks = [];
+      for (let i = 0; i < cards.length; i += 16) {
+        await Promise.all(
+          cards.slice(i, i + 16).map(async (rel) => {
+            try {
+              const { text } = await readRootText(root, rel, { maxBytes: 4096 });
+              const m = /^rank:\s*"?([0-9a-z]+)"?\s*$/im.exec(text);
+              if (m) ranks.push(m[1]);
+            } catch {
+              /* a card we cannot read has no rank to compare */
+            }
+          }),
+        );
+      }
+      return ranks;
+    },
+  };
+}

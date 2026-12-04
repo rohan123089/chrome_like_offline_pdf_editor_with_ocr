@@ -92,6 +92,7 @@ const NODE_SUITES = [
   { name: "export-bundle", file: "tests/export-bundle-tests.mjs" },
   { name: "nook-bundle", file: "tests/nook-bundle-tests.mjs" },
   { name: "capture-format", file: "tests/capture-format-tests.mjs" },
+  { name: "inbox", file: "tests/inbox-tests.mjs" },
   { name: "inbox-seen", file: "tests/inbox-seen-tests.mjs" },
   { name: "workspace", file: "tests/workspace-tests.mjs" },
   { name: "sync-kit", file: "tests/sync-kit-tests.mjs" },
