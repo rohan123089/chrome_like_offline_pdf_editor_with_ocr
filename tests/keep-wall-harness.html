@@ -85,10 +85,12 @@ const bridge = {
   },
   async archive({ path }) { return { ok: true, moved: false, path }; },
   async thumb() { return { ok: true, url: thumbUrl }; },
+  async saveImage({ bytes }) { window.__sketchBytes = bytes.length; return { ok: true, rel: "Keep/_attachments/sk/sketch.png", size: bytes.length }; },
+  async attach({ kind }) { return { ok: true, files: [{ rel: "Keep/_attachments/t/" + (kind === "photo" ? "snap.png" : "notes.pdf"), name: kind === "photo" ? "snap.png" : "notes.pdf", size: 10, mime: kind === "photo" ? "image/png" : "application/pdf" }], warnings: [] }; },
 };
 
 const t0 = performance.now();
-const store = createStore({ bridge, root });
+const store = createStore({ bridge, root, quarantine: async ({ items }) => { for (const it of items) files.delete(root + "/" + it.rel); return { results: [{ ok: true }] }; } });
 await store.load();
 const wall = createWall({ store, bridge, root, status: (m) => (window.__status = m), onOpenTodo() {}, onImport() {} }).mount();
 await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));

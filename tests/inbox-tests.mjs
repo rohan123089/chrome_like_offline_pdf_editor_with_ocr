@@ -277,6 +277,11 @@ await test("todoLinesFor: unticked checklist lines, day words, labels, link back
   assert(single[0].startsWith("- [ ] Read the gut paper fri #research ([[Inbox/cap]]) 📅 2026-12-11"), single[0]);
 });
 
+await test("todoLinesFor links to wherever the capture now lives (a Keep card keeps a working link)", () => {
+  const lines = todoLinesFor(CAP, "Keep/cap.md", { now: NOW });
+  assert(lines[0].includes("([[Keep/cap]])"), lines[0]);
+});
+
 await test("Make to-dos: appends to an existing to-do note; creates it when missing; Undo both", async () => {
   const v = fakeVault({ "Inbox/l.md": LIST, "Todo/Short term.md": "- [ ] old thing [list:: st]\n" });
   const r1 = await makeTodos(v.ops, "Inbox/l.md", { noteRel: "Todo/Short term.md", listId: "st" }, { now: NOW });

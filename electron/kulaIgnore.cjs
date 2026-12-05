@@ -29,7 +29,8 @@ const HARD_SKIP_DIRS = new Set([
 /** Used when no `.kulaignore` file exists at the vault root. */
 const DEFAULT_PATTERNS = ["**/_Backups/", "**/_backups*/"];
 
-const cache = new Map(); // vaultRoot → { mtimeMs, rules }
+const cache = new Map(); // vaultRoot → { mtimeMs, rules, checkedAt }
+const IGNORE_RECHECK_MS = 2000;
 
 function toPosix(p) {
   return String(p || "").replace(/\\/g, "/");
@@ -113,6 +114,9 @@ function loadIgnore(vaultRoot) {
   if (!root) {
     return { root: "", rules: parseRules(DEFAULT_PATTERNS.join("\n")), fromFile: false };
   }
+  // Scans call this for every entry; re-stat'ing the file each time blocks the main process.
+  const recent = cache.get(root);
+  if (recent && Date.now() - recent.checkedAt < IGNORE_RECHECK_MS) return recent;
   const file = path.join(root, ".kulaignore");
   let st = null;
   try {
@@ -122,7 +126,10 @@ function loadIgnore(vaultRoot) {
   }
   const mtimeMs = st?.mtimeMs || 0;
   const hit = cache.get(root);
-  if (hit && hit.mtimeMs === mtimeMs && hit.hasFile === Boolean(st)) return hit;
+  if (hit && hit.mtimeMs === mtimeMs && hit.hasFile === Boolean(st)) {
+    hit.checkedAt = Date.now();
+    return hit;
+  }
 
   let rules;
   let fromFile = false;
@@ -133,7 +140,7 @@ function loadIgnore(vaultRoot) {
   } else {
     rules = parseRules(DEFAULT_PATTERNS.join("\n"));
   }
-  const entry = { root, rules, mtimeMs, hasFile: Boolean(st), fromFile };
+  const entry = { root, rules, mtimeMs, hasFile: Boolean(st), fromFile, checkedAt: Date.now() };
   cache.set(root, entry);
   return entry;
 }

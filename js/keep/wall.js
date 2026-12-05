@@ -9,10 +9,14 @@ import { columnCount, masonry, visibleRange, dropIndex } from "./layout.js";
 import { wallOrder, railLabels, railCounts, planMove, keyboardTarget, neighbour } from "./wallModel.js";
 import { openCard } from "./cardEditor.js";
 import { ensureKeepCss } from "./keepCss.js";
-import { h } from "./dom.js";
+import { h, icon } from "./dom.js";
 import { listFromText } from "./cardModel.js";
+import { fetchPreview, hostOf } from "../capture/linkPreview.js";
+import { openSketch } from "./sketchPad.js";
+import { voiceSupported, startVoice } from "../capture/voiceCapture.js";
+import { BACKGROUNDS, SIZES, MIN_COL_BY_SIZE, PAGE_COLORS, pageRel } from "./wallStyle.js";
 
-const MIN_COL = 240; // narrowest a column gets before the wall drops a column
+const MIN_COL = MIN_COL_BY_SIZE.comfortable; // narrowest a column gets before the wall drops a column (the Style panel changes it)
 const DRAG_START = 5;
 const FACE_LINES = 10;
 
@@ -39,7 +43,10 @@ export function createWall(deps) {
   const { store, bridge, root, status, onOpenTodo, onOpenNote, onImport } = deps;
   ensureKeepCss();
 
+  let minCol = MIN_COL;
   let rail = { kind: "all" };
+  let pageId = ""; // the page being shown ("" = the first page)
+  let namingPage = false; // the "New page" box is open
   let query = "";
   let shown = []; // ordered entries on the wall right now
   let lay = { items: [], height: 0, colWidth: 0 };
@@ -55,19 +62,28 @@ export function createWall(deps) {
 
   // ---- DOM ----
   const live = h("div", { class: "kpLive", "aria-live": "polite", role: "status" });
-  const search = h("input", { class: "kpSearch", type: "search", placeholder: "Search your cards", "aria-label": "Search your cards" });
+  const search = h("input", { class: "kpSearch", type: "search", placeholder: "Search the wall", "aria-label": "Search the wall" });
   const railEl = h("nav", { class: "kpRail", "aria-label": "Keep" });
   const space = h("div", { class: "kpSpace" });
   const scroll = h("div", { class: "kpScroll", tabindex: "-1" }, space);
   const gap = h("div", { class: "kpGap", hidden: true });
   space.append(gap);
-  const addBox = h("textarea", { placeholder: "Take a note. Enter keeps it; Shift+Enter adds a line.", "aria-label": "Take a note", rows: "1" });
-  const listBtn = h("button", { class: "kpBtn", type: "button", text: "As a list", title: "Keep each line as a checklist item" });
-  const main = h("div", { class: "kpMain" }, h("div", { class: "kpAdd" }, addBox, listBtn), scroll);
-  const closeBtn = h("button", { class: "kpBtn", type: "button", text: "Close" });
-  const importBtn = h("button", { class: "kpBtn", type: "button", text: "Bring in notes" });
-  const top = h("header", { class: "kpTop" }, h("span", { class: "kpBrand", text: "Keep" }), search, h("span", { class: "kpGrow" }), importBtn, closeBtn);
-  const layer = h("div", { class: "kpLayer", role: "dialog", "aria-label": "Keep" }, top, railEl, main, live);
+  const addBox = h("textarea", { placeholder: "Take a note…", "aria-label": "Take a note. Enter keeps it; Shift+Enter adds a line.", rows: "1" });
+  const listBtn = h("button", { class: "kpIconBtn", type: "button", "aria-label": "Keep each line as a checklist item", title: "Keep each line as a checklist item" }, icon("check"));
+  const tool = (label, ico) => h("button", { class: "kpIconBtn", type: "button", "aria-label": label, title: label }, icon(ico));
+  const linkBtn = tool("Keep a link", "link");
+  const photoBtn = tool("Keep photos", "photo");
+  const fileBtn = tool("Keep files", "file");
+  const sketchBtn = tool("Draw a sketch", "pen");
+  const micBtn = voiceSupported() ? tool("Say a note", "mic") : null;
+  const compose = h("div", { class: "kpCompose" }, addBox, listBtn, linkBtn, photoBtn, fileBtn, sketchBtn, micBtn);
+  const searchBox = h("label", { class: "kpSearchBox" }, icon("search"), search);
+  const closeBtn = h("button", { class: "kpBtn kpClose", type: "button", text: "Close" });
+  const styleBtn = h("button", { class: "kpBtn kpStyleBtn", type: "button", "aria-haspopup": "dialog", "aria-expanded": "false" }, icon("style"), h("span", { text: "Style" }));
+  const stylePanel = h("div", { class: "kpStylePanel", role: "dialog", "aria-label": "Style this page", hidden: true });
+  const bar = h("header", { class: "kpToolbar" }, compose, searchBox, styleBtn, closeBtn, stylePanel);
+  const main = h("div", { class: "kpMain" }, bar, scroll);
+  const layer = h("div", { class: "kpLayer", role: "dialog", "aria-label": "Keep" }, railEl, main, live);
 
   const say = (m) => {
     live.textContent = "";
@@ -75,21 +91,82 @@ export function createWall(deps) {
     status?.(m);
   };
 
+  // ---- pages ----
+  /** Cards on the current page (the rail's counts and labels are about this page). */
+  const pageEntries = () => [...store.entries.values()].filter((e) => store.pageOfCard(e) === pageId);
+  /** What the wall draws from: the page, or every page while a search is typed. */
+  const pool = () => (query ? [...store.entries.values()] : pageEntries());
+
+  function setPage(id) {
+    if (id === pageId) return;
+    pageId = id;
+    rail = { kind: "all" };
+    namingPage = false;
+    scroll.scrollTop = 0;
+    setStyleOpen(false);
+    applyStyle();
+    refresh({ rail: true });
+  }
+
+  async function makePage(name) {
+    namingPage = false;
+    const r = await store.createPage(name);
+    if (!r.ok) {
+      renderRail();
+      return say(r.error || "Could not make the page.");
+    }
+    setPage(r.id);
+    say(`Made the page ${name.trim()}.`);
+  }
+
   // ---- rail ----
   function renderRail() {
-    const entries = [...store.entries.values()];
+    const entries = pageEntries();
     const counts = railCounts(entries);
-    const item = (label, count, on, attrs = {}) =>
-      h("button", { class: "kpRailItem", type: "button", "aria-current": on ? "true" : "false", onClick: attrs.onClick, ...(attrs.data || {}) }, h("span", { text: label }), count != null ? h("span", { class: "n", text: String(count) }) : null);
+    const item = (label, ico, on, attrs = {}) =>
+      h("button", { class: "kpRailItem", type: "button", "aria-current": on ? "true" : "false", onClick: attrs.onClick, ...(attrs.data || {}) }, icon(ico), h("span", { class: "t", text: label }), attrs.count ? h("span", { class: "n", text: String(attrs.count) }) : null);
     const isAll = rail.kind === "all";
     railEl.replaceChildren(
-      item("All", counts.all, isAll, { onClick: () => setRail({ kind: "all" }) }),
-      item("To-do", null, false, { onClick: () => onOpenTodo?.() }),
-      h("div", { class: "kpRailHead", text: "Labels" }),
-      ...railLabels(entries).map((l) => item(l.label, l.count, rail.kind === "label" && rail.label === l.label, { onClick: () => setRail({ kind: "label", label: l.label }), data: { "data-label": l.label } })),
-      h("div", { class: "kpRailHead", text: "Cards" }),
-      item("Archive", counts.archive, rail.kind === "archive", { onClick: () => setRail({ kind: "archive" }), data: { "data-archive": "1" } }),
+      h("div", { class: "kpBrand" }, h("span", { class: "kpDot" }), h("span", { text: "Keep" })),
+      item("Notes", "notes", isAll, { onClick: () => setRail({ kind: "all" }), count: counts.all }),
+      item("To-do", "todo", false, { onClick: () => onOpenTodo?.() }),
+      ...railLabels(entries).map((l) => item(l.label, "tag", rail.kind === "label" && rail.label === l.label, { onClick: () => setRail({ kind: "label", label: l.label }), data: { "data-label": l.label }, count: l.count })),
+      item("Archive", "archive", rail.kind === "archive", { onClick: () => setRail({ kind: "archive" }), data: { "data-archive": "1" }, count: counts.archive }),
+      item("Trash", "trash", rail.kind === "trash", { onClick: () => setRail({ kind: "trash" }), data: { "data-trash": "1" }, count: counts.trash }),
+      h("div", { class: "kpRailHead", text: "Pages" }),
+      ...store.pages().map((p) => {
+        const n = [...store.entries.values()].filter((e) => !e.card.archived && !e.card.trashed && store.pageOfCard(e) === p.id).length;
+        return h("button", { class: "kpRailItem", type: "button", "aria-current": pageId === p.id ? "true" : "false", "data-page": p.id, onClick: () => setPage(p.id) }, h("span", { class: "kpPageDot", "data-c": p.color || "" }), h("span", { class: "t", text: p.name }), n ? h("span", { class: "n", text: String(n) }) : null);
+      }),
+      pageBox(),
+      h("p", { class: "kpHint", text: "Drag a card onto a label or a page to file it there, or onto Archive or Trash. Nothing is deleted until you choose Delete forever in Trash." }),
     );
+    if (namingPage) railEl.querySelector(".kpPageIn")?.focus();
+  }
+
+  function pageBox() {
+    if (!namingPage) {
+      return h("button", { class: "kpRailItem kpNewPage", type: "button", onClick: () => { namingPage = true; renderRail(); } }, h("span", { class: "kpPlus", "aria-hidden": "true", text: "+" }), h("span", { class: "t", text: "New page" }));
+    }
+    const input = h("input", { class: "kpPageIn", placeholder: "Page name", "aria-label": "Name of the new page", maxlength: "60" });
+    input.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" && input.value.trim()) {
+        ev.preventDefault();
+        makePage(input.value);
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        namingPage = false;
+        renderRail();
+      }
+    });
+    input.addEventListener("blur", () => {
+      if (namingPage && !input.value.trim()) {
+        namingPage = false;
+        renderRail();
+      }
+    });
+    return h("div", { class: "kpPageNew" }, input);
   }
 
   function setRail(r) {
@@ -99,7 +176,7 @@ export function createWall(deps) {
   }
 
   // ---- layout and drawing ----
-  const heightOf = (e) => heights.get(e.id) ?? estimateHeight(e, lay.colWidth || MIN_COL);
+  const heightOf = (e) => heights.get(e.id) ?? estimateHeight(e, lay.colWidth || minCol);
 
   function measureWidth() {
     const cs = getComputedStyle(scroll);
@@ -110,7 +187,7 @@ export function createWall(deps) {
 
   function computeLayout(list = shown, opts = {}) {
     const { width, gapPx } = measureWidth();
-    columns = columnCount(width, MIN_COL, gapPx);
+    columns = columnCount(width, minCol, gapPx);
     const hs = list.map((e) => (opts.slotAt !== undefined && e === opts.slotEntry ? opts.slotHeight : heightOf(e)));
     return masonry(hs, { columns, width, gap: gapPx });
   }
@@ -208,13 +285,13 @@ export function createWall(deps) {
     const counts = checklistCounts(c.body);
     const hiddenOpen = lines.filter((l) => !(l.check && l.done)).length - open.length;
     const more = [];
-    if (hiddenOpen > 0) more.push(`${hiddenOpen} more`);
-    if (counts.done) more.push(`${counts.done} completed`);
+    if (hiddenOpen > 0) more.push(`+ ${hiddenOpen} more`);
+    if (counts.done) more.push(`${hiddenOpen > 0 ? "" : "+ "}${counts.done} done · folded`);
     if (more.length) face.append(h("div", { class: "kpMore", text: more.join(" · ") }));
     if (e.linked) face.append(h("div", { class: "kpMore", text: e.rel || "Linked page" }));
     if (c.labels.length) face.append(h("div", { class: "kpMeta" }, c.labels.slice(0, 4).map((l) => h("span", { class: "kpChip", text: l }))));
     if (c.kind === "link" || c.kind === "file" || c.kind === "voice" || c.kind === "photo" || c.props.image) {
-      const strip = h("div", { class: "kpStrip", "data-strip": "1" });
+      const strip = h("div", { class: "kpStrip", "data-strip": "1", "data-kind": c.kind });
       if (c.kind === "link") strip.append(h("div", { class: "s" }, h("b", { text: String(c.props.title || c.props.site || hostOf(c.props.url) || "Link") }), hostOf(c.props.url)));
       else if (c.kind === "file") strip.append(h("div", { class: "s" }, h("b", { text: nameOf(c.props.file) || "File" }), String(c.props.mime || extOf(c.props.file))));
       else if (c.kind === "voice") strip.append(h("div", { class: "s" }, h("b", { text: nameOf(c.props.audio) || "Voice note" }), c.props.duration ? String(c.props.duration) : ""));
@@ -268,7 +345,7 @@ export function createWall(deps) {
     const face = slot.firstElementChild;
     let strip = face.querySelector("[data-strip]");
     if (!strip) {
-      strip = h("div", { class: "kpStrip", "data-strip": "1" });
+      strip = h("div", { class: "kpStrip", "data-strip": "1", "data-kind": "photo" });
       face.append(strip);
     }
     if (strip.querySelector("img")) return;
@@ -285,7 +362,7 @@ export function createWall(deps) {
 
   // ---- refresh ----
   function refresh({ rail: railToo = true } = {}) {
-    shown = wallOrder([...store.entries.values()], { rail, query });
+    shown = wallOrder(pool(), { rail, query });
     for (const [id, slot] of els) {
       slot.remove();
       els.delete(id);
@@ -306,16 +383,29 @@ export function createWall(deps) {
 
   function emptyState() {
     if (query) return h("div", { class: "kpEmpty" }, h("b", { text: "Nothing matches" }), `No card has "${query}" in its words, labels or file name.`);
+    if (rail.kind === "trash") return h("div", { class: "kpEmpty" }, h("b", { text: "Trash is empty" }), "Cards you move to Trash wait here until you restore them or delete them for good.");
     if (rail.kind === "archive") return h("div", { class: "kpEmpty" }, h("b", { text: "Nothing archived" }), "Cards you archive wait here. Nothing is ever deleted.");
     if (rail.kind === "label") return h("div", { class: "kpEmpty" }, h("b", { text: `No cards labelled ${rail.label}` }), "Drag a card onto a label in the list on the left to file it there.");
-    return h("div", { class: "kpEmpty" }, h("b", { text: "Your wall is empty" }), "Type a note above, or use Bring in notes to import your Google Keep.");
+    return h("div", { class: "kpEmpty" }, h("b", { text: "Your wall is empty" }), "Type a note above, or import your Google Keep notes from Settings.");
   }
 
   /** After a change in the data: redraw what changed, letting neighbours slide to their new places. */
   function onStoreChange(why) {
-    if (drag || !layer.isConnected) return;
+    if (!layer.isConnected) return;
+    if (pageId && !store.pages().some((p) => p.id === pageId)) {
+      // the page was deleted (here, on another device or by Claude): back to the first page
+      pageId = "";
+      rail = { kind: "all" };
+      setStyleOpen(false);
+      applyStyle();
+      return refresh({ rail: true });
+    }
+    applyStyle();
+    if (!stylePanel.hidden) drawStylePanel();
+    if (why === "style" || why === "pages") return !namingPage && renderRail();
+    if (drag) return;
     const before = shown.map((e) => e.id).join("|");
-    const next = wallOrder([...store.entries.values()], { rail, query });
+    const next = wallOrder(pool(), { rail, query });
     const after = next.map((e) => e.id).join("|");
     renderRail();
     const wasEmpty = !shown.length;
@@ -359,9 +449,118 @@ export function createWall(deps) {
       refresh({ rail: false });
     }, 120);
   });
+  const isBareUrl = (t) => /^https?:\/\/[^\s]+$/i.test(String(t || "").trim());
+
+  /** A link card from a web address. The title and site are filled in a moment later when the page can be read. */
+  async function addLink(url) {
+    const clean = url.trim();
+    const host = hostOf(clean) || clean;
+    const res = await store.create({ page: pageId, kind: "link", body: host, labels: rail.kind === "label" ? [rail.label] : [], extra: { url: clean, site: host } });
+    if (!res.ok) return say(res.error || "Could not keep that link. Try again.");
+    addBox.value = "";
+    addBox.style.height = "";
+    say("Kept the link.");
+    try {
+      const got = await fetchPreview(clean);
+      if (!got.ok || !store.get(res.id)) return;
+      const p = got.preview;
+      const title = (p.title || host).replace(/\s+/g, " ").trim();
+      await store.setText(res.id, p.description ? `${title}\n\n${p.description}\n` : `${title}\n`);
+      await store.patch(res.id, { title, site: p.site || host, ...(p.description ? { description: p.description } : {}) });
+    } catch {
+      /* the card stays as the plain link */
+    }
+  }
+
+  async function onLinkButton() {
+    if (isBareUrl(addBox.value)) return addLink(addBox.value);
+    let clip = "";
+    try {
+      clip = (await navigator.clipboard?.readText?.()) || "";
+    } catch {
+      /* clipboard not allowed: fall through to the box */
+    }
+    if (isBareUrl(clip)) return addLink(clip);
+    addBox.focus();
+    say("Paste a web address in the box and press Enter.");
+  }
+
+  /** Photos or files: the person picks them, the host copies them into Keep/_attachments, one card each. */
+  async function addAttachments(kind) {
+    if (!bridge.attach) return say("Photos and files work in the desktop app.");
+    const res = await bridge.attach({ root, kind });
+    if (res?.canceled) return;
+    if (!res?.ok) return say(res?.error || "Could not keep that.");
+    const labels = rail.kind === "label" ? [rail.label] : [];
+    let made = 0;
+    for (const f of res.files) {
+      const extra = kind === "photo" ? { image: f.rel } : { file: f.rel, ...(f.mime ? { mime: f.mime } : {}) };
+      const r = await store.create({ page: pageId, kind, body: kind === "photo" ? "" : f.name, labels, extra });
+      if (r.ok) made++;
+    }
+    const what = kind === "photo" ? (made === 1 ? "photo" : "photos") : made === 1 ? "file" : "files";
+    say(made ? `Kept ${made} ${what}.${res.warnings?.length ? " " + res.warnings.join(" ") : ""}` : res.warnings?.join(" ") || "Nothing was kept.");
+  }
+
+  /** A sketch: drawn on the pad, saved as a PNG beside the cards, kept as a picture card. */
+  let sketching = false;
+  function addSketch() {
+    if (sketching) return;
+    if (!bridge.saveImage) return say("Sketches work in the desktop app.");
+    sketching = true;
+    openSketch({
+      layer,
+      say,
+      onClose: () => {
+        sketching = false;
+        addBox.focus();
+      },
+      onKeep: async (bytes) => {
+        const saved = await bridge.saveImage({ root, bytes });
+        if (!saved?.ok) return { ok: false, error: saved?.error || "Could not save the sketch." };
+        const r = await store.create({ page: pageId, kind: "photo", body: "Sketch", labels: rail.kind === "label" ? [rail.label] : [], extra: { image: saved.rel, sketch: true } });
+        if (!r.ok) return { ok: false, error: r.error || "Could not keep the sketch." };
+        say("Kept the sketch.");
+        return { ok: true };
+      },
+    });
+  }
+
+  /** Say a note: the words are written into the box (nothing is kept until you press Enter). */
+  let voice = null;
+  async function toggleVoice() {
+    if (voice) {
+      const v = voice;
+      voice = null;
+      micBtn.setAttribute("aria-pressed", "false");
+      say("Writing down what you said…");
+      try {
+        const text = await v.stop();
+        if (text) {
+          addBox.value = addBox.value ? `${addBox.value.replace(/\s+$/, "")} ${text}` : text;
+          addBox.dispatchEvent(new Event("input"));
+          say("Done. Press Enter to keep it.");
+        } else say("Didn't catch anything.");
+      } catch (e) {
+        say(String(e?.message || e));
+      }
+      addBox.focus();
+      return;
+    }
+    try {
+      voice = await startVoice();
+      micBtn.setAttribute("aria-pressed", "true");
+      say("Listening. Press the microphone again when you are done.");
+    } catch (e) {
+      voice = null;
+      say(String(e?.message || e));
+    }
+  }
+
   async function addCard(asList) {
     const text = addBox.value.replace(/\s+$/, "");
     if (!text.trim()) return;
+    if (!asList && isBareUrl(text)) return addLink(text);
     let body = text;
     let kind = "note";
     if (asList) {
@@ -372,7 +571,7 @@ export function createWall(deps) {
       kind = "list";
     }
     const labels = rail.kind === "label" ? [rail.label] : [];
-    const res = await store.create({ kind, body, labels });
+    const res = await store.create({ page: pageId, kind, body, labels });
     if (!res.ok) return say(res.error || "Could not keep that. Try again.");
     addBox.value = "";
     addBox.style.height = "";
@@ -389,7 +588,86 @@ export function createWall(deps) {
     addBox.style.height = `${Math.min(addBox.scrollHeight, 200)}px`;
   });
   listBtn.addEventListener("click", () => addCard(true));
-  importBtn.addEventListener("click", () => onImport?.());
+  linkBtn.addEventListener("click", onLinkButton);
+  photoBtn.addEventListener("click", () => addAttachments("photo"));
+  fileBtn.addEventListener("click", () => addAttachments("file"));
+  sketchBtn.addEventListener("click", addSketch);
+  micBtn?.addEventListener("click", toggleVoice);
+
+  // ---- style: background and card size, saved in Keep/_wall.md ----
+  function applyStyle() {
+    const st = store.getStyle(pageId);
+    layer.dataset.bg = st.background;
+    layer.dataset.size = st.size;
+    const next = MIN_COL_BY_SIZE[st.size] || MIN_COL;
+    if (next !== minCol) {
+      minCol = next;
+      if (els.size || shown.length) queueRelayout();
+    }
+  }
+  let confirmPageDelete = false;
+  function drawStylePanel() {
+    const st = store.getStyle(pageId);
+    const seg = (label, key, options, names) =>
+      h("div", { class: "kpSegGroup" }, h("div", { class: "kpSegLabel", text: label }), h("div", { class: "kpSeg", role: "group", "aria-label": label }, options.map((o) => {
+        const b = h("button", { type: "button", "aria-pressed": st[key] === o ? "true" : "false", text: names[o] });
+        b.addEventListener("click", async () => {
+          const r = await store.setStyle({ [key]: o }, pageId);
+          if (!r.ok) say(r.error || "Could not save the style.");
+        });
+        return b;
+      })));
+    const page = store.getPage(pageId);
+    const parts = [h("div", { class: "kpStyleHead", text: pageId ? "This page" : "Style this page" })];
+    if (pageId) {
+      const name = h("input", { class: "kpLabelIn kpPageName", value: page.name, "aria-label": "Page name", maxlength: "60" });
+      const save = async () => {
+        if (name.value.trim() === page.name) return;
+        const r = await store.renamePage(pageId, name.value);
+        if (!r.ok) {
+          name.value = page.name;
+          say(r.error || "Could not rename it.");
+        }
+      };
+      name.addEventListener("keydown", (ev) => ev.key === "Enter" && (ev.preventDefault(), name.blur()));
+      name.addEventListener("change", save);
+      const dots = h("div", { class: "kpSwatches", role: "group", "aria-label": "Page colour" }, PAGE_COLORS.map((c) => {
+        const b = h("button", { class: "kpSwatch", type: "button", "data-c": c, "aria-label": c, "aria-pressed": page.color === c ? "true" : "false", title: c });
+        b.addEventListener("click", () => store.setPageColor(pageId, c));
+        return b;
+      }));
+      parts.push(h("div", { class: "kpSegGroup" }, h("div", { class: "kpSegLabel", text: "Name" }), name), h("div", { class: "kpSegGroup" }, h("div", { class: "kpSegLabel", text: "Colour" }), dots));
+    }
+    parts.push(
+      seg("Background", "background", BACKGROUNDS, { plain: "Plain", dots: "Dots", grid: "Grid" }),
+      seg("Card size", "size", SIZES, { compact: "Compact", comfortable: "Comfortable", large: "Large" }),
+      h("p", { class: "kpStyleNote", text: `Light or dark and the accent colour follow the app's look in Settings. Saved in ${pageRel(pageId)}, so the phone and Claude see it too.` }),
+    );
+    if (pageId) {
+      const del = h("button", { class: "kpBtn kpDanger", type: "button", text: confirmPageDelete ? "Really delete? Its cards move to the first page" : "Delete this page" });
+      del.addEventListener("click", async () => {
+        if (!confirmPageDelete) {
+          confirmPageDelete = true;
+          return drawStylePanel();
+        }
+        confirmPageDelete = false;
+        const r = await store.deletePage(pageId);
+        say(r.ok ? "Page deleted. Its note is kept in _Quarantine for 30 days." : r.error || "Could not delete it.");
+      });
+      parts.push(del);
+    }
+    stylePanel.replaceChildren(...parts);
+  }
+  function setStyleOpen(on) {
+    stylePanel.hidden = !on;
+    if (!on) confirmPageDelete = false;
+    styleBtn.setAttribute("aria-expanded", on ? "true" : "false");
+    if (on) drawStylePanel();
+  }
+  styleBtn.addEventListener("click", () => setStyleOpen(stylePanel.hidden));
+  layer.addEventListener("pointerdown", (ev) => {
+    if (!stylePanel.hidden && !ev.target.closest?.(".kpStylePanel, .kpStyleBtn")) setStyleOpen(false);
+  });
 
   // ---- open a card ----
   function open(id) {
@@ -406,6 +684,7 @@ export function createWall(deps) {
       hideSource: (hide) => (slot.firstElementChild.style.visibility = hide ? "hidden" : ""),
       onOpenNote,
       say,
+      previewUrl: () => previews.get(id)?.url,
       onClose: () => {
         opened = null;
         const s = els.get(id);
@@ -476,8 +755,14 @@ export function createWall(deps) {
   });
 
   layer.addEventListener("keydown", async (ev) => {
-    if (opened) return;
+    if (opened || sketching) return;
     if (ev.key === "Escape") {
+      if (!stylePanel.hidden) {
+        setStyleOpen(false);
+        styleBtn.focus();
+        ev.stopPropagation();
+        return;
+      }
       if (ev.target === addBox) {
         addBox.blur();
         ev.stopPropagation();
@@ -631,7 +916,7 @@ export function createWall(deps) {
     drag.slot.style.transform = `translate(${p.x - drag.offX}px, ${p.y - drag.offY}px)`;
     // over a label or the archive in the rail?
     const under = document.elementFromPoint(ev.clientX, ev.clientY)?.closest?.(".kpRailItem");
-    const target = under && (under.dataset.label || under.dataset.archive) ? under : null;
+    const target = under && (under.dataset.label || under.dataset.archive || under.dataset.trash || under.hasAttribute("data-page")) ? under : null;
     railEl.querySelectorAll("[data-drop]").forEach((n) => n !== target && n.removeAttribute("data-drop"));
     if (target) target.dataset.drop = "1";
     drag.rail = target;
@@ -693,7 +978,15 @@ export function createWall(deps) {
       // dropped on a label or the archive: the card goes back to its place while it is filed
       endVisual(d, lay.items[shown.findIndex((x) => x.id === d.id)]);
       relayoutAfterDrag();
-      if (d.rail.dataset.archive) {
+      if (d.rail.hasAttribute("data-page")) {
+        const to = d.rail.dataset.page;
+        if (to === store.pageOfCard(d.entry)) return say("It is already on that page.");
+        const r = await store.setCardPage(d.id, to);
+        say(r.ok ? `Moved to ${store.getPage(to).name}.` : r.error || "Could not move it.");
+      } else if (d.rail.dataset.trash) {
+        const r = await store.trash(d.id, true);
+        say(r.ok ? "Moved to Trash." : r.error || "Could not move it to Trash.");
+      } else if (d.rail.dataset.archive) {
         const r = await store.archive(d.id, true);
         say(r.ok ? "Archived." : r.error || "Could not archive.");
       } else {
@@ -751,6 +1044,7 @@ export function createWall(deps) {
     el: layer,
     mount(parent = document.body) {
       parent.append(layer);
+      applyStyle();
       refresh();
       resizeObs = new ResizeObserver(() => {
         if (!drag) relayoutSoon();
@@ -762,12 +1056,16 @@ export function createWall(deps) {
     refresh: () => refresh(),
     close() {
       cancelDrag();
+      voice?.cancel?.();
       resizeObs?.disconnect();
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       unsub();
       layer.remove();
       deps.onClose?.();
+    },
+    get layer() {
+      return layer;
     },
     get shown() {
       return shown;

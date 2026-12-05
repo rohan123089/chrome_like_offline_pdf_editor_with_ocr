@@ -1002,6 +1002,8 @@ async function scanDocFolder(rootPath) {
 
   async function walk(abs, rel) {
     const node = { name: rel ? path.basename(abs) : path.basename(root) || root, rel, dirs: [], files: [] };
+    // Let the main process handle other work (window events, IPC) between folders.
+    await new Promise((resolve) => setImmediate(resolve));
     let entries;
     try {
       entries = await fs.promises.readdir(abs, { withFileTypes: true });

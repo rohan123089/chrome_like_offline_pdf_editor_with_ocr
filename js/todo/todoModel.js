@@ -439,8 +439,15 @@ export function whereGroups(tasks, mode) {
 }
 
 /** @param {{ kind: "all" } | { kind: "list", id: string } | { kind: "where", mode: string, key: string }} view */
+/** A to-do that is on one of the lists, has a day, or lives in the Todo folder: the ones the person put there on purpose. */
+export function isMine(task, lists = []) {
+  return Boolean((task.list && lists.some((l) => l.id === task.list)) || task.due || /(^|[\\/])Todo[\\/][^\\/]+$/i.test(String(task.path || "")));
+}
+
 export function inView(task, view, lists = []) {
   if (!view || view.kind === "all") return true;
+  if (view.kind === "mine") return isMine(task, lists);
+  if (view.kind === "notes") return !isMine(task, lists);
   if (view.kind === "list") {
     const known = lists.some((l) => l.id === task.list);
     return view.id ? task.list === view.id : !task.list || !known;

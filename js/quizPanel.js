@@ -109,8 +109,13 @@ export function createQuizPanel(deps) {
     srcFilter = "all";
     groupFilter = "all";
     const c = deps.getContext();
-    ctx = contextKey({ pdfKey: c.hasPdf ? c.pdfKey || "pdf" : "" });
-    sources = loadSelection(storage, ctx) || defaultSelection({ hasPdf: c.hasPdf, screenKind: c.screenKind });
+    ctx = contextKey({ pdfKey: c.hasPdf ? c.pdfKey || "pdf" : "", noteKey: c.hasPdf ? "" : c.screenKey || "" });
+    const legacy = c.hasPdf && c.legacyPdfKey ? contextKey({ pdfKey: c.legacyPdfKey }) : "";
+    // A lecture remembers its own picks. One that was never set up starts from its deck, not from
+    // whatever notes another lecture last used.
+    const remembered = loadSelection(storage, ctx, { alt: legacy, allowLast: !c.hasPdf });
+    sources = remembered || defaultSelection({ hasPdf: c.hasPdf, screenKind: c.screenKind });
+    if (remembered && legacy) saveSelection(storage, ctx, sources);
     // A remembered selection that only had the deck is wrong once there is no PDF.
     if (!c.hasPdf) sources = sources.filter((s) => s.kind !== "deck");
     if (!c.hasPdf && !sources.length) sources = defaultSelection({ hasPdf: false, screenKind: c.screenKind });
@@ -131,6 +136,8 @@ export function createQuizPanel(deps) {
 
   async function refresh() {
     const my = (token += 1);
+    // Notes switched off automatically for having no questions get another chance: they may have some now.
+    sources = sources.map((s) => (s.autoOff ? { ...s, enabled: true } : s));
     screenSig = screenSignature();
     progress = loadProgress(storage);
     sources = dedupeSources(sources);
@@ -144,15 +151,24 @@ export function createQuizPanel(deps) {
     pool = result.pool;
     reports = result.reports;
     // Study Journey / group-kit hubs with no questions of their own: leave them off so From stays clean.
-    let silenced = false;
+    let dirty = false;
+    // A pinned folder that was unpinned can never be read again: drop its notes instead of leaving a "!" chip.
+    const gone = new Set(reports.filter((r) => r.source.kind !== "current" && /no longer pinned/i.test(r.error || "")).map((r) => r.source.id));
+    if (gone.size) {
+      sources = sources.filter((s) => !gone.has(s.id));
+      reports = reports.filter((r) => !gone.has(r.source.id));
+      status(`Removed ${gone.size} source${gone.size === 1 ? "" : "s"} from a folder that is no longer pinned.`);
+      dirty = true;
+    }
     for (const s of sources) {
       if (s.kind !== "note" || s.enabled === false) continue;
       const r = reports.find((x) => x.source.id === s.id);
       if (!r || r.count || !r.error || !/no questions found/i.test(r.error)) continue;
       s.enabled = false;
-      silenced = true;
+      s.autoOff = true;
+      dirty = true;
     }
-    if (silenced) persist();
+    if (dirty) persist();
     const c = deps.getContext();
     const nowActive = sources.some((s) => s.enabled && s.kind !== "deck") || (!c.hasPdf && isOpen);
     const changed = nowActive !== active;

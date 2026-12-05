@@ -70,7 +70,11 @@ export function withoutSource(list, id) {
 }
 
 export function toggleSource(list, id) {
-  return list.map((s) => (s.id === id ? { ...s, enabled: !s.enabled } : s));
+  return list.map((s) => {
+    if (s.id !== id) return s;
+    const { autoOff, ...rest } = s; // a manual choice always wins over the automatic "no questions" switch-off
+    return { ...rest, enabled: !s.enabled };
+  });
 }
 
 /**
@@ -140,9 +144,14 @@ export function contextKey({ pdfKey = "", noteKey = "" } = {}) {
   return "none";
 }
 
-export function loadSelection(storage, ctx) {
-  const own = safeJson(storage, SEL_PREFIX + ctx, null);
-  const list = Array.isArray(own) ? own : safeJson(storage, LAST_KEY, null);
+/**
+ * `alt` is an older key for the same context (looked up when `ctx` has nothing yet); `allowLast: false`
+ * stops a context with no memory of its own from inheriting whatever was used last somewhere else.
+ */
+export function loadSelection(storage, ctx, { alt = "", allowLast = true } = {}) {
+  let own = safeJson(storage, SEL_PREFIX + ctx, null);
+  if (!Array.isArray(own) && alt && alt !== ctx) own = safeJson(storage, SEL_PREFIX + alt, null);
+  const list = Array.isArray(own) ? own : allowLast ? safeJson(storage, LAST_KEY, null) : null;
   return Array.isArray(list) ? dedupeSources(list.filter((s) => s && SOURCE_KINDS.includes(s.kind) && s.id)) : null;
 }
 
@@ -188,14 +197,20 @@ export function loadProgress(storage) {
   return p && typeof p === "object" && !Array.isArray(p) ? p : {};
 }
 
+/** Progress is kept per note + question; older saves used the question text alone, so reads fall back to that. */
+export function progressKey(q) {
+  return q?.from === "note" && q.uid ? q.uid : q?.key || "";
+}
+
 function recordOf(q) {
   return { box: q.box, right: q.right, wrong: q.wrong, last: q.last, due: q.due };
 }
 
 export function saveQuestionProgress(storage, q) {
-  if (!q?.key) return;
+  const key = progressKey(q);
+  if (!key) return;
   const all = loadProgress(storage);
-  all[q.key] = recordOf(q);
+  all[key] = recordOf(q);
   safeStore(storage, PROGRESS_KEY, all);
 }
 
@@ -274,7 +289,7 @@ export function toCard(parsed, { source, note, ord, progress = {} }) {
     related: [],
     line: parsed.line,
   };
-  return applyProgress(q, progress[parsed.key]);
+  return applyProgress(q, progress[q.uid] ?? progress[parsed.key]);
 }
 
 async function resolveRefs(parsed, note, env) {

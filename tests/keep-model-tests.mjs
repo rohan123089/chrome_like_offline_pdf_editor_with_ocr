@@ -6,7 +6,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createNodeHarness } from "./node-harness.mjs";
-import { parseCard, setProps, setBody, toggleItem, addItem, newCardText, checklistOf, checklistCounts, setItemText, setTitle, listFromText, faceLines } from "../js/keep/cardModel.js";
+import { parseCard, setProps, setBody, toggleItem, addItem, newCardText, checklistOf, checklistCounts, setItemText, setTitle, restOf, setRest, listFromText, faceLines } from "../js/keep/cardModel.js";
+import { parseStyle, styleText, isWallPath, pageIdOfPath, pageSlug, pageText, parsePage, pageRel } from "../js/keep/wallStyle.js";
+import { newStroke, addPoint, strokePath, isBlank, undone, PEN_SIZES, MAX_POINTS } from "../js/keep/sketchModel.js";
+import { railCounts } from "../js/keep/wallModel.js";
 import { rankBetween, ranksBetween, evenRanks, compareRank } from "../js/keep/rank.js";
 import { masonry, columnCount, visibleRange, dropIndex } from "../js/keep/layout.js";
 import { wallOrder, planMove, keyboardTarget, neighbour, railLabels, matchesQuery } from "../js/keep/wallModel.js";
@@ -65,6 +68,67 @@ await test("the body is replaced without touching the frontmatter", () => {
   const out = setBody(SAMPLE, "New words\n");
   assert(out.startsWith(SAMPLE.slice(0, SAMPLE.indexOf("---\nGroceries") + 4)));
   assert(out.endsWith("---\nNew words\n"));
+});
+
+await test("a note's words under the title are read and written apart from the title", () => {
+  assertEq(restOf("Title\n\nline one\nline two\n"), "line one\nline two\n");
+  assertEq(restOf("Only a title\n"), "");
+  assertEq(restOf("- [ ] a\n"), "- [ ] a\n");
+  assertEq(setRest("Title\n\nold\n", "new words"), "Title\n\nnew words");
+  assertEq(setRest("# Title\n\nold\n", ""), "# Title\n");
+  assertEq(setRest("", "just words"), "just words");
+});
+
+await test("wall style: read, write, and the style note is told apart from cards", () => {
+  assertEq(parseStyle(""), { background: "plain", size: "comfortable" });
+  assertEq(parseStyle("---\ntype: keep-page\nbackground: grid\nsize: huge\n---\n"), { background: "grid", size: "comfortable" });
+  const t = styleText("", { background: "dots" });
+  assert(t.includes("type: keep-page") && t.includes("background: dots"));
+  const t2 = styleText(t.replace("type: keep-page", "type: keep-page\nnote: keep me"), { size: "large", background: "nope" });
+  assertEq(parseStyle(t2), { background: "dots", size: "large" });
+  assert(t2.includes("note: keep me"), "other lines stay");
+  assert(isWallPath("C:\\v\\Keep\\_wall.md") && isWallPath("/v/Keep/_wall.md") && !isWallPath("/v/Keep/wall.md"));
+});
+
+await test("trashed cards only show in Trash and are not counted elsewhere", () => {
+  const mk = (id, extra) => ({ id, path: id, linked: false, card: { ...parseCard("---\nkeep: true\n---\nWords\n"), ...extra } });
+  const e = [mk("a", {}), mk("t", { trashed: true }), mk("x", { archived: true })];
+  assertEq(wallOrder(e).map((x) => x.id), ["a"]);
+  assertEq(wallOrder(e, { rail: { kind: "trash" } }).map((x) => x.id), ["t"]);
+  assertEq(wallOrder(e, { rail: { kind: "archive" } }).map((x) => x.id), ["x"]);
+  assertEq(railCounts(e), { all: 1, archive: 1, trash: 1 });
+});
+
+await test("sketch model: strokes, smoothing, undo, blank", () => {
+  assert(isBlank([]) && isBlank([{ color: "#000", size: 5, pts: [] }]));
+  const s = newStroke("#111", 99, 10, 10);
+  assertEq(s.size, PEN_SIZES[1], "an unknown width falls back to medium");
+  assertEq(strokePath(s), [{ op: "dot", x: 10, y: 10 }], "one point is a dot");
+  assert(!addPoint(s, 10.2, 10.2), "a point on top of the last one is skipped");
+  assert(addPoint(s, 20, 10) && addPoint(s, 30, 20) && addPoint(s, 40, 20));
+  assertEq(strokePath(s).map((p) => p.op), ["move", "quad", "quad", "line"]);
+  assertEq(strokePath(s)[1], { op: "quad", cx: 20, cy: 10, x: 25, y: 15 }, "curves run through the midpoints");
+  assert(!isBlank([s]));
+  const list = [s, newStroke("#111", 5, 1, 1)];
+  assertEq(undone(list).length, 1);
+  assertEq(list.length, 2, "undo does not change the old list");
+  const long = newStroke("#111", 5, 0, 0);
+  for (let i = 1; i < MAX_POINTS + 50; i++) addPoint(long, i * 2, 0);
+  assertEq(long.pts.length, MAX_POINTS, "a very long scribble is cut at the limit");
+});
+
+await test("pages: ids from paths and names, notes read and written", () => {
+  assertEq(pageIdOfPath("/v/Keep/_wall.md"), "");
+  assertEq(pageIdOfPath("C:\\v\\Keep\\_page-renal-study.md"), "renal-study");
+  assertEq([pageIdOfPath("/v/Keep/note.md"), pageIdOfPath("/v/Other/_page-x.md"), pageIdOfPath("/v/Keep/_page-.md")], [null, null, null]);
+  assertEq([pageSlug("Renal study"), pageSlug("  Clinics & SDOY!  "), pageSlug("???")], ["renal-study", "clinics-sdoy", "page"]);
+  assertEq(pageRel("renal-study"), "Keep/_page-renal-study.md");
+  const t = pageText("", { name: "  Renal   study ", color: "sky", background: "dots", created: "2026-12-04T10:00:00" });
+  assertEq(parsePage(t, "renal-study"), { id: "renal-study", name: "Renal study", color: "sky", created: "2026-12-04T10:00:00", background: "dots", size: "comfortable" });
+  assertEq(parsePage("", "x").name, "x");
+  assertEq(parsePage("---\ntype: keep-page\ncolor: pink\n---\n", "x").color, "", "an unknown colour is ignored");
+  assertEq(parseCard("---\nkeep: true\npage: renal-study\n---\nHi\n").page, "renal-study");
+  assertEq(parseCard("Hi").page, "");
 });
 
 await test("checklist tick round trip changes one line and adds then removes the day", () => {

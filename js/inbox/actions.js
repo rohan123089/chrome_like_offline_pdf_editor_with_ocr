@@ -61,14 +61,14 @@ export function captureBlock(text, rel) {
   const body = item.body.split("\n").filter((l) => l.trim() && !(url && l.trim() === url)).join("\n");
   const own = item.why && body.trim() === item.why.trim() ? "" : body;
   if (own && own.trim() !== item.title) lines.push(own, "");
-  lines.push(`Source: [[Inbox/${stemOf(rel)}]]`);
+  lines.push(`Source: [[${rel.replace(/\.md$/i, "")}]]`);
   return lines.join("\n");
 }
 
 /** One `- [ ]` line per to-do in a capture: its unticked checklist lines, else its title. */
 export function todoLinesFor(text, rel, { listId = "st", now = new Date() } = {}) {
   const item = parseCaptureItem(text, rel);
-  const back = `[[Inbox/${stemOf(rel)}]]`;
+  const back = `[[${rel.replace(/\.md$/i, "")}]]`; // wherever the capture is now: Inbox/, or Keep/ after "Keep it"
   const raw = [];
   for (const line of item.body.split("\n")) {
     const m = /^\s*[-*]\s\[ \]\s+(.*\S)\s*$/.exec(line);

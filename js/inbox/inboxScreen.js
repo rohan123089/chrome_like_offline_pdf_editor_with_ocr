@@ -10,6 +10,7 @@
 import { inboxItemsFrom, parseCaptureItem } from "../capture/captureFormat.js";
 import { fillPreview, hostOf, isUnverifiedPreviewHost, needsPreview } from "../capture/linkPreview.js";
 import { openExternalUrl, readRootText } from "../home/folderSources.js";
+import { placePage, toolClosed, toolOpened } from "../ui/tools.js";
 import { flip, prefersReducedMotion, readDuration } from "../ui/motion.js";
 import { addToNote, createUndoStack, fileInFolder, keepIt, makeTodos, throwAway } from "./actions.js";
 import { isOpenStatus, waitingLabel } from "./trail.js";
@@ -182,6 +183,8 @@ export function openInboxScreen(opts) {
     ),
   );
   document.body.append(layer);
+  if (opts.page) placePage(layer);
+  toolOpened("inbox");
 
   const say = (text) => {
     msg.textContent = text || "";
@@ -617,6 +620,7 @@ export function openInboxScreen(opts) {
     layer?.remove();
     layer = null;
     detach = null;
+    toolClosed("inbox");
   }
   detach = close;
   return { close };

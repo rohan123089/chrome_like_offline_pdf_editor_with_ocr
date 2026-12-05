@@ -4,6 +4,7 @@
  */
 
 import { LOOKS, MODES, LOOK_LABELS, MODE_LABELS } from "./ui/appearance.js";
+import { getVoiceLimitSec, setVoiceLimitSec } from "./capture/voiceCapture.js";
 
 const COUNT_KEY = "chromeLikePdf.brokenLinks.count.v1";
 
@@ -711,6 +712,16 @@ export function createSettingsPage(deps) {
       otherConnections.length
         ? ["More connections", otherConnections.map((c) => row(c.label.replace(/…$/, ""), CONNECTION_HINTS[c.id] || "", button("Open…", go(c.onClick))))]
         : null,
+      ["Capture", [
+        (() => {
+          const mins = h("input", { type: "number", class: "stInput", min: "0", max: "60", step: "0.5", value: String(Math.round((getVoiceLimitSec() / 60) * 10) / 10), "aria-label": "Minutes before a spoken capture moves to the Recorder", style: "width:6rem" });
+          mins.addEventListener("change", () => { setVoiceLimitSec(Number(mins.value) * 60); deps.status(Number(mins.value) > 0 ? `Spoken captures move to the Recorder after ${mins.value} min.` : "Spoken captures never move to the Recorder."); });
+          return row("Long voice notes move to the Recorder", "When a spoken capture runs past this many minutes, Kula stops it, puts what you said into Capture, and starts the Recorder. 0 means never. Change the keys for Capture, Capture by voice, the Recorder and To-do in Keyboard.", mins);
+        })(),
+      ]],
+      deps.keepImport
+        ? ["Notes", [row("Bring in notes from Google Keep", "Read a Google Takeout export of Keep and turn each note into a card. It tries 10 notes first and the whole import is one Undo.", button("Bring in notes…", go(deps.keepImport)))]]
+        : null,
       deps.setDefaultPdfApp
         ? ["System", [row("Default PDF app", "Open PDFs from File Explorer and Canvas in Kula (Windows asks you to confirm).", button("Set up…", go(deps.setDefaultPdfApp)))]]
         : null,
@@ -719,11 +730,11 @@ export function createSettingsPage(deps) {
     // Left menu groups the sections; the right side shows one group at a time. Typing in the search box
     // searches every setting instead.
     const GROUPS = [
-      ["General", ["Links", "Writing", "Keyboard", "Study", "Appearance"]],
+      ["General", ["Links", "Writing", "Keyboard", "Capture", "Study", "Appearance"]],
       ["AI", ["AI"]],
       ["Sharing & sync", ["Sharing & sync"]],
       ["Online copy", ["Online copy"]],
-      ["Other", ["More connections", "System"]],
+      ["Other", ["Notes", "More connections", "System"]],
     ];
     const byTitle = new Map(sections);
     const groups = GROUPS.map(([name, titles]) => [name, titles.filter((t) => byTitle.has(t))]).filter(([, t]) => t.length);

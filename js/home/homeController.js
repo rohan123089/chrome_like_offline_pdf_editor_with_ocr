@@ -95,7 +95,9 @@ import { canSendToDevice, canSendToNook, canSendToTablet, isSendableToNookName, 
 import { openEpubPreview } from "./epubPreview.js";
 import { pickCaptureRoot } from "../capture/captureFormat.js";
 import { openQuickCapture } from "../capture/quickCapture.js";
-import { openInboxScreen } from "../inbox/inboxScreen.js";
+import { closeInboxScreen, openInboxScreen } from "../inbox/inboxScreen.js";
+import { setVaultFilesProvider } from "../capture/vaultFiles.js";
+import { activeTool, closeActiveTool, onToolChange, openTool, registerTool } from "../ui/tools.js";
 import {
   countNewInboxCaptures,
   inboxCaptureFiles,
@@ -686,7 +688,10 @@ export function initHome(hooks) {
     entry.scannedAt = record.scannedAt || Date.now();
     entry.truncated = Boolean(record.truncated);
     remerge(root, entry);
-    syncRootText(root, allFilesOf(root)).catch(() => {});
+    // Text indexing walks every file; run it after the page has painted, not in the same tick.
+    setTimeout(() => {
+      if (trees.get(root.id) === entry) syncRootText(root, allFilesOf(root)).catch(() => {});
+    }, 250);
   }
 
   async function loadCache(root) {
@@ -710,7 +715,10 @@ export function initHome(hooks) {
     const previous = root.kind === "electron" && entry.base ? model.collectDeep(entry.base) : null;
     entry.scanning = (async () => {
       try {
-        applyScan(root, entry, await scanRoot(root, { interactive }));
+        const record = await scanRoot(root, { interactive });
+        // Let the page paint and handle input before the big tree processing starts.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        applyScan(root, entry, record);
         if (previous) noticeOutsideRenames(root, previous, model.collectDeep(entry.base));
         entry.error = null;
         clearPreloaded(root.id);
@@ -2260,15 +2268,16 @@ export function initHome(hooks) {
     return out.sort((a, b) => a.localeCompare(b));
   }
 
-  async function openInboxTriage() {
+  async function openInboxTriage({ page = false } = {}) {
     const root = captureVaultRoot();
     if (!root) {
       hooks.status("Pin your Organized vault folder on Home first — captures land in Inbox/ there.");
       return;
     }
-    await ensureTree(root, { force: true });
+    await ensureTree(root); // reuses the folder scan Home already has; no second full scan just to open this page
     markInboxLooked();
     openInboxScreen({
+      page,
       root,
       files: allFilesOf(root),
       folders: fileAwayFolders(root),
@@ -2283,6 +2292,19 @@ export function initHome(hooks) {
       },
     });
   }
+
+  setVaultFilesProvider(() => { const r = captureVaultRoot(); return r ? allFilesOf(r) : []; });
+  registerTool("inbox", { open: (o) => openInboxTriage({ page: o?.page }), close: closeInboxScreen });
+  onToolChange(() => renderPlaces());
+  // Choosing anything else in the rail leaves the tool page.
+  $("homePlaces")?.addEventListener(
+    "click",
+    (e) => {
+      const b = e.target.closest?.(".homePlace");
+      if (b && !["inbox", "todo", "keep"].includes(b.dataset.place)) closeActiveTool();
+    },
+    true,
+  );
 
   function goInbox() {
     const root = captureVaultRoot();
@@ -2627,11 +2649,13 @@ export function initHome(hooks) {
           label: "Inbox",
           icon: "inbox",
           count: n > 0 ? n : null,
-          active: isInboxFolderView(),
-          onClick: () => goInbox(),
+          active: activeTool() === "inbox" || isInboxFolderView(),
+          onClick: () => { try { openTool("inbox"); } catch (err) { hooks.status?.(`Couldn't open the Inbox (${String(err?.message || err).slice(0, 80)}). Showing the folder instead.`); goInbox(); } },
         }),
       );
     }
+    items.push(placeButton({ id: "todo", label: "To-do", icon: "list", active: activeTool() === "todo", onClick: () => openTool("todo") }));
+    items.push(placeButton({ id: "keep", label: "Keep", icon: "layers", active: activeTool() === "keep", onClick: () => openTool("keep") }));
     syncDriveCopies();
     const drive = hooks.getDriveState();
     items.push(
@@ -3254,7 +3278,7 @@ export function initHome(hooks) {
                 ? `${total} capture${total === 1 ? "" : "s"} waiting.`
                 : "Inbox is empty. Add a link, a thought or a file.",
             }),
-            total ? actionButton("Review Inbox", () => void openInboxTriage(), true) : null,
+            total ? actionButton("Review Inbox", () => void openTool("inbox"), true) : null,
             actionButton("Add", () => openQuickCapture({ status: hooks.status }), !total),
           ),
           "inbox-banner",

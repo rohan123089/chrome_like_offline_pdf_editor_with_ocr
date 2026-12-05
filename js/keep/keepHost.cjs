@@ -289,6 +289,79 @@ function registerKeep({ ipcMain, getFiles, getRoots, dialog, resize = electronRe
     }
   });
 
+  // ---- a drawn sketch (PNG bytes from the sketch pad), saved beside the cards ----
+
+  const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  const SKETCH_MAX_BYTES = 8 * 1024 * 1024;
+
+  /** Narrow on purpose: one PNG, 8 MB at most, first bytes checked, into a new folder under Keep/_attachments/. */
+  ipcMain.handle("keep-save-image", async (_e, { root, bytes } = {}) => {
+    try {
+      const r = await rootOf(root);
+      const buf = Buffer.from(bytes || []);
+      if (!buf.length || buf.length > SKETCH_MAX_BYTES) throw new Error("That picture is empty or too large.");
+      if (!PNG_MAGIC.every((b, i) => buf[i] === b)) throw new Error("That isn't a PNG picture.");
+      const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
+      const dirRel = `Keep/_attachments/${stamp}-sketch-${crypto.randomBytes(2).toString("hex")}`;
+      const abs = path.join(r, ...dirRel.split("/"), "sketch.png");
+      await fs.promises.mkdir(path.dirname(abs), { recursive: true });
+      await fs.promises.writeFile(abs, buf, { flag: "wx" });
+      return { ok: true, rel: `${dirRel}/sketch.png`, size: buf.length };
+    } catch (e) {
+      return { ok: false, error: String(e?.message || e) };
+    }
+  });
+
+  // ---- photos and files for a new card (picked by the person, copied into Keep/_attachments/) ----
+
+  const ATTACH_MAX_FILES = 20;
+  const ATTACH_MAX_BYTES = 200 * 1024 * 1024;
+  const MIME = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", pdf: "application/pdf", txt: "text/plain", md: "text/markdown", doc: "application/msword", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation", mp3: "audio/mpeg", m4a: "audio/mp4", wav: "audio/wav", mp4: "video/mp4", zip: "application/zip" };
+  const safeName = (n) => String(n || "file").replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").replace(/^\.+/, "_").slice(0, 120) || "file";
+
+  /** kind: "photo" (pictures only) or "file". Shows the file picker, copies what was picked, returns where it went. */
+  ipcMain.handle("keep-attach", async (_e, { root, kind } = {}) => {
+    try {
+      const r = await rootOf(root);
+      const photo = kind === "photo";
+      const res = await dialog.showOpenDialog({
+        title: photo ? "Pick photos to keep" : "Pick files to keep",
+        properties: ["openFile", "multiSelections"],
+        filters: photo ? [{ name: "Pictures", extensions: ["png", "jpg", "jpeg", "gif", "webp", "bmp"] }] : [{ name: "All files", extensions: ["*"] }],
+      });
+      if (res.canceled || !res.filePaths?.length) return { ok: false, canceled: true };
+      const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
+      const files = [];
+      const warnings = [];
+      let n = 0;
+      for (const from of res.filePaths.slice(0, ATTACH_MAX_FILES)) {
+        const st = await fs.promises.stat(from).catch(() => null);
+        const name = safeName(path.basename(from));
+        if (!st?.isFile()) {
+          warnings.push(`${name}: not a file`);
+          continue;
+        }
+        if (st.size > ATTACH_MAX_BYTES) {
+          warnings.push(`${name}: too big (over 200 MB)`);
+          continue;
+        }
+        if (photo && !IMAGE_EXT.test(name)) {
+          warnings.push(`${name}: not a picture`);
+          continue;
+        }
+        const dirRel = `Keep/_attachments/${stamp}-${++n}-${crypto.randomBytes(2).toString("hex")}`;
+        const to = path.join(r, ...dirRel.split("/"), name);
+        await fs.promises.mkdir(path.dirname(to), { recursive: true });
+        await fs.promises.copyFile(from, to, fs.constants.COPYFILE_EXCL);
+        files.push({ rel: `${dirRel}/${name}`, name, size: st.size, mime: MIME[path.extname(name).slice(1).toLowerCase()] || "" });
+      }
+      if (res.filePaths.length > ATTACH_MAX_FILES) warnings.push(`Only the first ${ATTACH_MAX_FILES} were taken.`);
+      return { ok: true, files, warnings };
+    } catch (e) {
+      return { ok: false, error: String(e?.message || e) };
+    }
+  });
+
   // ---- Google Takeout import (the export folder is only ever read) ----
 
   ipcMain.handle("keep-import-pick", async () => {
@@ -399,6 +472,8 @@ function preloadApi(ipcRenderer) {
     write: (p) => ipcRenderer.invoke("keep-write", p || {}),
     archive: (p) => ipcRenderer.invoke("keep-archive", p || {}),
     thumb: (p) => ipcRenderer.invoke("keep-thumb", p || {}),
+    attach: (p) => ipcRenderer.invoke("keep-attach", p || {}),
+    saveImage: (p) => ipcRenderer.invoke("keep-save-image", p || {}),
     importPick: () => ipcRenderer.invoke("keep-import-pick"),
     importRead: () => ipcRenderer.invoke("keep-import-read"),
     importApply: (p) => ipcRenderer.invoke("keep-import-apply", p || {}),

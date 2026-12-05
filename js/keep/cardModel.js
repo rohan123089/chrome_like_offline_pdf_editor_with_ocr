@@ -87,6 +87,8 @@ export function formatValue(v) {
  * @property {string} color
  * @property {boolean} pinned
  * @property {boolean} archived
+ * @property {boolean} trashed
+ * @property {string} page      id of the page it is on (empty = the first page)
  * @property {string[]} labels
  * @property {string} rank
  * @property {string} created
@@ -104,6 +106,8 @@ export function parseCard(text) {
     color: COLORS.includes(props.color) ? props.color : "plain",
     pinned: props.pinned === true,
     archived: props.archived === true,
+    trashed: props.trashed === true,
+    page: typeof props.page === "string" ? props.page : "",
     labels,
     rank: typeof props.rank === "string" ? props.rank : "",
     created: typeof props.created === "string" ? props.created : props.created ? String(props.created) : "",
@@ -259,6 +263,24 @@ export function setTitle(body, title) {
     else rows.splice(first, 1);
   } else if (clean) rows.splice(Math.max(0, first), 0, clean, "");
   return rows.join("\n");
+}
+
+/** The body without its title line (the words under the title). A body that starts with a checkbox has no title line. */
+export function restOf(body) {
+  const rows = String(body ?? "").split("\n");
+  const first = rows.findIndex((r) => r.trim());
+  if (first < 0 || CHECK.test(rows[first])) return String(body ?? "").replace(/^\n+/, "");
+  return rows.slice(first + 1).join("\n").replace(/^\n+/, "");
+}
+
+/** Replaces the words under the title, keeping the title line exactly as it was. */
+export function setRest(body, rest) {
+  const rows = String(body ?? "").split("\n");
+  const first = rows.findIndex((r) => r.trim());
+  const clean = String(rest ?? "");
+  if (first < 0 || CHECK.test(rows[first])) return clean;
+  const head = rows.slice(0, first + 1).join("\n");
+  return clean.trim() ? `${head}\n\n${clean.replace(/^\n+/, "")}` : `${head}\n`;
 }
 
 /** A checklist's lines from plain text, one item per non-empty line (a leading "- " or "- [ ] " is dropped). */

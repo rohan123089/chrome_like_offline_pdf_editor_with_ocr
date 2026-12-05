@@ -98,7 +98,7 @@ export function createStudyPanel(deps) {
             store.markDirty();
           },
         },
-        getContext: () => ({ pdfKey: docKey(), hasPdf: hasPdf(), screenKind: deps.quizEnv.screenKind?.() || "none" }),
+        getContext: () => ({ pdfKey: stableDocKey(), legacyPdfKey: docKey(), hasPdf: hasPdf(), screenKind: deps.quizEnv.screenKind?.() || "none", screenKey: deps.quizEnv.screenKey?.() || "" }),
         onActiveChange: (active) => {
           panel.classList.toggle("quizMode", active);
           document.body.classList.toggle("quiz-open", active && isOpen);
@@ -119,6 +119,14 @@ export function createStudyPanel(deps) {
     if (!name) return "";
     const t = deps.getTarget();
     return `${deps.getDocId?.() || ""}|${name}|${t?.kind}|${t?.pdfPath || t?.rel || ""}`;
+  }
+
+  /** Same as docKey() without the document id, which can appear or change after the first save and would orphan remembered picks. */
+  function stableDocKey() {
+    const name = deps.getPdfName();
+    if (!name) return "";
+    const t = deps.getTarget();
+    return `${name}|${t?.kind}|${t?.pdfPath || t?.rel || ""}`;
   }
 
   // ---------- loading ----------

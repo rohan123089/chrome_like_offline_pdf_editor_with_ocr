@@ -8,6 +8,7 @@
 import { listFolderRoots, writeNewRootFile, FileExistsError } from "../home/folderSources.js";
 import { captureNoteText, captureRelPath, pickCaptureRoot } from "../capture/captureFormat.js";
 import { flip, readDuration } from "../ui/motion.js";
+import { placePage, releasePage, toolClosed, toolOpened } from "../ui/tools.js";
 import {
   TINTS, addList, buildLists, buildTasks, dayLabel, dayOf, dueEdit, filterTasks, inView, layoutSections, listCounts, listEdit, moveList, newTaskLine, noteName, normalizeStars,
   parseListsNote, parseQuickAdd, parseWhen, recolorList, removeList, renameList, serializeListsNote, setDefaultList, starterState, stepsLabel, tickEdit, today, toggleStar, untickEdit,
@@ -126,7 +127,7 @@ const jset = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } cat
 
 const S = {
   raw: [], truncated: false, tasks: [], lists: starterState(), listsText: "", listsMtime: 0, listsExists: false,
-  view: { kind: "all" }, where: "folder", query: "", showAll: false, open: new Set(), pages: {}, openSteps: new Set(),
+  view: { kind: "mine" }, where: "folder", query: "", showAll: false, open: new Set(), pages: {}, openSteps: new Set(),
   sel: "", undo: [], toInbox: Boolean(jget(PREFS_KEY)?.toInbox), editing: false, deleting: "", loading: false, error: "",
 };
 
@@ -428,7 +429,7 @@ function renderMain() {
   if (S.loading && !S.raw.length) kids.push(h("div", { class: "tdEmpty", text: "Looking through your notes…" }));
   else if (S.error) kids.push(h("div", { class: "tdEmpty" }, h("div", { text: S.error }), h("button", { type: "button", class: "tdBtn", onclick: () => void load() }, "Try again")));
   else if (!tasks.length) {
-    kids.push(h("div", { class: "tdEmpty", text: filtering ? `No to-dos match "${S.query.trim()}".` : S.view.kind === "all" ? "Nothing to do. Add something above, or write - [ ] in any note." : "Nothing here." }));
+    kids.push(h("div", { class: "tdEmpty", text: filtering ? `No to-dos match "${S.query.trim()}".` : S.view.kind === "mine" ? "Nothing to do. Add something above." : S.view.kind === "notes" ? "No other open checkboxes in your notes." : "Nothing here." }));
   } else {
     const lists = buildLists(tasks, todayStr);
     const lay = layoutSections(lists, { stars: stars(), showAll: S.showAll || filtering, open: S.open, pages: S.pages, pageSize: PAGE });
@@ -477,7 +478,8 @@ function renderRail() {
   const counts = listCounts(S.tasks, lists);
   const kids = [];
   kids.push(h("div", { class: "tdLabel" }, h("span", { class: "tdGrow", text: "Lists" }), h("button", { type: "button", class: "tdBtn small", "aria-pressed": String(S.editing), onclick: () => { S.editing = !S.editing; S.deleting = ""; renderRail(); } }, S.editing ? "Done" : "Edit")));
-  kids.push(railRow({ label: "Everything", count: S.tasks.length, active: S.view.kind === "all", onclick: () => select({ kind: "all" }) }));
+  const mineCount = S.tasks.filter((t) => inView(t, { kind: "mine" }, lists)).length;
+  kids.push(railRow({ label: "My to-dos", count: mineCount, active: S.view.kind === "mine", onclick: () => select({ kind: "mine" }) }));
   if (!S.editing) {
     for (const l of lists) kids.push(railRow({ label: l.name, count: counts.get(l.id) || 0, color: l.color, active: S.view.kind === "list" && S.view.id === l.id, onclick: () => select({ kind: "list", id: l.id }) }));
     if (counts.get("")) kids.push(railRow({ label: "No list", count: counts.get(""), color: "plain", active: S.view.kind === "list" && S.view.id === "", onclick: () => select({ kind: "list", id: "" }) }));
@@ -485,6 +487,7 @@ function renderRail() {
     lists.forEach((l, i) => kids.push(editRow(l, i, lists.length, counts.get(l.id) || 0)));
     kids.push(newListRow());
   }
+  if (!S.editing) kids.push(railRow({ label: "From my notes", count: S.tasks.length - mineCount, active: S.view.kind === "notes", onclick: () => select({ kind: "notes" }) }));
   kids.push(h("div", { class: "tdLabel", text: "Where it lives" }));
   kids.push(h("div", { class: "tdSeg", role: "group", "aria-label": "Group by" }, ...[["folder", "Folder"], ["note", "Note"], ["tag", "Tag"]].map(([m, label]) => h("button", { type: "button", "aria-pressed": String(S.where === m), onclick: () => { S.where = m; renderRail(); } }, label))));
   for (const g of whereGroups(S.tasks, S.where).slice(0, 40)) {
@@ -635,18 +638,23 @@ function ensureUi() {
   layer = h("div", { class: "tdLayer", role: "dialog", "aria-modal": "true", "aria-label": "To-do list", hidden: "" }, shade);
   layer.addEventListener("mousedown", (e) => { if (e.target === layer) closeTodo(); });
   layer.addEventListener("keydown", onKey);
+  document.addEventListener("kula:todo-changed", () => { if (layer && !layer.hidden) void load({ keepMessage: true }); }); // a capture just added to-dos
   document.body.append(layer);
 }
 
 export function openTodo(options = {}) {
+  const asPage = Boolean(options.page);
   opts = { ...opts, ...options };
+  delete opts.page;
   if (!api()?.todoScan) {
     opts.status?.("The to-do list works in the desktop app.");
     return;
   }
   ensureUi();
   clearTimeout(closeTimer);
-  if (!layer.hidden && layer.classList.contains("open")) { addEls.text.focus(); return; }
+  if (!layer.hidden && layer.classList.contains("open") && layer.classList.contains("isPage") === asPage) { addEls.text.focus(); return; }
+  releasePage(layer);
+  if (asPage) placePage(layer);
   returnTo = document.activeElement;
   S.undo = [];
   S.showAll = false;
@@ -657,6 +665,8 @@ export function openTodo(options = {}) {
   void layer.offsetWidth; // let the shade start above the edge, then slide down
   layer.classList.add("open");
   addEls.text.focus();
+  toolOpened("todo");
+  if (S.raw.length) { rebuild(); renderRail(); renderMain(); } // show what was loaded last time at once, then refresh
   void load();
 }
 
@@ -664,7 +674,9 @@ export function closeTodo() {
   if (!layer || layer.hidden) return;
   layer.classList.remove("open");
   clearTimeout(closeTimer);
-  closeTimer = setTimeout(() => { layer.hidden = true; }, readDuration(shade, "--dur-shade"));
+  const wasPage = layer.classList.contains("isPage");
+  closeTimer = setTimeout(() => { layer.hidden = true; releasePage(layer); }, wasPage ? 0 : readDuration(shade, "--dur-shade"));
+  toolClosed("todo");
   try { returnTo?.focus?.(); } catch { /* it may be gone */ }
   returnTo = null;
 }
@@ -688,6 +700,8 @@ export function installTodoShortcut(options = {}) {
     if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== "j") return;
     if (!api()?.todoScan) return;
     e.preventDefault();
-    toggleTodo();
+    if (isTodoOpen()) { closeTodo(); return; }
+    if (opts.openPage) opts.openPage(); // the page, when Home is showing (see js/ui/tools.js)
+    else openTodo();
   }, true);
 }

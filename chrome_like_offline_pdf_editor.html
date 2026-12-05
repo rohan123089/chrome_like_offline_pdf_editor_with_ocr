@@ -2602,6 +2602,8 @@ body:not(.editToolsOn) #editBar,body:not(.editToolsOn) #editBarPalette,body:not(
 #toolbar #aiAccessDot.active,#toolbar #aiAccessDot.paused{background:transparent!important;color:var(--color-text)!important}
 /* Doc-chrome button: lift it clear of the scrollbar. */
 #docChromeNavTrigger{right:34px;bottom:26px}
+/* Study's From bar sits at the panel's bottom-right corner, right under that floating button: keep it clear. */
+body.study-open #studySources{padding-right:84px}
 #toolbar #aiAccessDot:hover{background:color-mix(in srgb,var(--color-text) 7%,transparent);color:var(--color-text)}
 
 /* Right-hand buttons: each its own soft chip so they read as separate controls. */

@@ -21,8 +21,10 @@ export function compareEntries(a, b) {
   return t || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
-/** `rail`: { kind: "all" } | { kind: "label", label } | { kind: "archive" }. */
+/** `rail`: { kind: "all" } | { kind: "label", label } | { kind: "archive" } | { kind: "trash" }. */
 export function matchesRail(entry, rail = { kind: "all" }) {
+  if (entry.card.trashed) return rail.kind === "trash";
+  if (rail.kind === "trash") return false;
   if (rail.kind === "archive") return entry.card.archived;
   if (entry.card.archived) return false;
   if (rail.kind === "label") return entry.card.labels.includes(rail.label);
@@ -46,7 +48,7 @@ export function wallOrder(entries, { rail = { kind: "all" }, query = "" } = {}) 
 export function railLabels(entries) {
   const counts = new Map();
   for (const e of entries) {
-    if (e.card.archived) continue;
+    if (e.card.archived || e.card.trashed) continue;
     for (const l of e.card.labels) counts.set(l, (counts.get(l) || 0) + 1);
   }
   return [...counts].map(([label, count]) => ({ label, count })).sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
@@ -55,11 +57,13 @@ export function railLabels(entries) {
 export function railCounts(entries) {
   let all = 0;
   let archive = 0;
+  let trash = 0;
   for (const e of entries) {
-    if (e.card.archived) archive++;
+    if (e.card.trashed) trash++;
+    else if (e.card.archived) archive++;
     else all++;
   }
-  return { all, archive };
+  return { all, archive, trash };
 }
 
 /**

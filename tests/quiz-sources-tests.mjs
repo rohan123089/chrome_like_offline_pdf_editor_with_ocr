@@ -30,6 +30,7 @@ import {
   shortSourceLabel,
   statsOf,
   toggleSource,
+  toCard,
   withSource,
   withoutSource,
 } from "../js/core/quizSources.js";
@@ -111,6 +112,34 @@ test("selection is remembered per context and falls back to the last one used", 
   assert.deepEqual(defaultSelection({ hasPdf: false, screenKind: "note" }).map((s) => s.kind), ["current"]);
   assert.deepEqual(defaultSelection({}), []);
   assert.doesNotThrow(() => saveSelection(null, "x", []));
+});
+
+test("a lecture can skip the last-used fallback and read an older key", () => {
+  const storage = memoryStorage();
+  const old = contextKey({ pdfKey: "id|a.pdf" });
+  const stable = contextKey({ pdfKey: "a.pdf" });
+  saveSelection(storage, old, [makeSource({ kind: "note", entry: E("a.md") })]);
+  assert.equal(loadSelection(storage, stable, { allowLast: false }), null, "no inheriting another lecture's notes");
+  assert.equal(loadSelection(storage, stable, { alt: old, allowLast: false })[0].kind, "note", "older key is migrated");
+});
+
+test("progress is kept per note, with a fallback to the older per-question save", () => {
+  const storage = memoryStorage();
+  const a = { from: "note", uid: "n1#h", key: "h", box: 3, right: 1, wrong: 0, last: "", due: "" };
+  saveQuestionProgress(storage, a);
+  const all = loadProgress(storage);
+  assert.ok(all["n1#h"] && !all.h, "saved under note + question");
+  const parsed = { key: "h", type: "short", prompt: "p", answer: "a", choices: [], correct: "", label: "", group: null, stepTitle: "", explanation: "", parts: [], lookBack: "", refs: [], line: 1 };
+  const card = (uid, prog) => toCard(parsed, { source: { id: "s" }, note: { key: uid, name: "x", title: "x", entry: null }, ord: 1, progress: prog });
+  assert.equal(card("n1", all).box, 3);
+  assert.equal(card("n2", all).box, 0, "an identical question in another note starts fresh");
+  assert.equal(card("n2", { h: { box: 2 } }).box, 2, "older saves still apply");
+});
+
+test("a manual toggle clears the automatic switch-off flag", () => {
+  const list = toggleSource([{ id: "a", kind: "note", enabled: false, autoOff: true }], "a");
+  assert.equal(list[0].enabled, true);
+  assert.equal(list[0].autoOff, undefined);
 });
 
 test("saved sets round-trip, replace by name, and never store 'current'", () => {

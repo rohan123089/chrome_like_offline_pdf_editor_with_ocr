@@ -57,7 +57,7 @@ const picked = path.join(tmp, "takeout");
 let resizeCalls = 0;
 registerKeep({
   ipcMain: { handle: (n, f) => (handlers[n] = f) },
-  dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [picked] }) },
+  dialog: { showOpenDialog: async (o) => ({ canceled: false, filePaths: o?.properties?.includes("multiSelections") ? attachPicks : [picked] }) },
   getFiles: () => files,
   getRoots: () => [vault],
   resize: (buf, width) => {
@@ -65,13 +65,14 @@ registerKeep({
     return Buffer.concat([Buffer.from("JPEG:"), buf.subarray(0, 4)]);
   },
 });
+var attachPicks = [];
 const call = (name, arg) => handlers[name]({}, arg);
 const sha = (p) => crypto.createHash("sha1").update(fs.readFileSync(p)).digest("hex");
 
 await test("the bridge exposes every channel the page uses", () => {
   const calls = [];
   const api = preloadApi({ invoke: (n, a) => (calls.push(n), Promise.resolve(a)) });
-  for (const k of ["scan", "read", "write", "archive", "thumb", "importPick", "importRead", "importApply"]) assert(typeof api[k] === "function", k);
+  for (const k of ["scan", "read", "write", "archive", "thumb", "attach", "saveImage", "importPick", "importRead", "importApply"]) assert(typeof api[k] === "function", k);
   api.scan({});
   api.importApply({});
   assertEq(calls, ["keep-scan", "keep-import-apply"]);
@@ -135,6 +136,143 @@ await test("a drag changes only the moved card's file", async () => {
   const undo = await undoBatch(vault, res.batchId);
   assert(undo.ok);
   assertEq(sha(D), snap[D]);
+});
+
+await test("the wall's style is saved to Keep/_wall.md and read back, and that note is not a card", async () => {
+  const mk = () => createStore({ bridge: { scan: (p) => call("keep-scan", p), write: (p) => call("keep-write", p) }, root: vault });
+  const store = mk();
+  await store.load();
+  const before = store.entries.size;
+  assertEq(store.getStyle(), { background: "plain", size: "comfortable" });
+  const res = await store.setStyle({ background: "dots" });
+  assert(res.ok, JSON.stringify(res));
+  const wallFile = path.join(vault, "Keep", "_wall.md");
+  assert(fs.readFileSync(wallFile, "utf8").includes("type: keep-page") && fs.readFileSync(wallFile, "utf8").includes("background: dots"));
+  assert((await store.setStyle({ size: "large" })).ok, "a second change goes through");
+  const fresh = mk();
+  await fresh.load();
+  assertEq(fresh.getStyle(), { background: "dots", size: "large" });
+  assertEq(fresh.entries.size, before, "the style note is not on the wall as a card");
+});
+
+await test("Trash marks the card, Restore clears it, Delete forever moves the file to _Quarantine", async () => {
+  const moves = [];
+  const quarantine = async (payload) => {
+    moves.push(payload);
+    const from = path.join(vault, ...payload.items[0].rel.split("/"));
+    const toDir = path.join(vault, ...payload.destDirRel.split("/"));
+    fs.mkdirSync(toDir, { recursive: true });
+    fs.renameSync(from, path.join(toDir, path.basename(from)));
+    return { results: [{ ok: true }] };
+  };
+  const store = createStore({ bridge: { scan: (p) => call("keep-scan", p), write: (p) => call("keep-write", p) }, root: vault, quarantine });
+  await store.load();
+  assert((await store.trash(C, true)).ok);
+  assert(fs.readFileSync(C, "utf8").includes("trashed: true"));
+  assertEq(wallOrder([...store.entries.values()], { rail: { kind: "trash" } }).map((e) => e.id), [C]);
+  assert(!wallOrder([...store.entries.values()]).some((e) => e.id === C), "gone from the wall");
+  assert((await store.trash(C, false)).ok);
+  assert(!fs.readFileSync(C, "utf8").includes("trashed"), "Restore removes the line");
+  assert(!store.canDestroy(LINKED), "a note that joins the wall can't be deleted from here");
+  const made = await store.create({ body: "Temporary card" });
+  assert(made.ok && store.canDestroy(made.id));
+  assert((await store.destroy(made.id)).ok);
+  assertEq(moves[0].destDirRel, "_Quarantine/Keep");
+  assert(!fs.existsSync(made.id) && fs.existsSync(path.join(vault, "_Quarantine", "Keep", path.basename(made.id))), "moved, not deleted");
+  assert(!store.get(made.id), "and gone from the wall");
+});
+
+await test("Keep a photo or file: the picked files are copied into Keep/_attachments, never moved", async () => {
+  const pic = path.join(tmp, "holiday.png");
+  const doc = path.join(tmp, "notes.pdf");
+  fs.writeFileSync(pic, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
+  fs.writeFileSync(doc, "%PDF-1.4 test");
+  attachPicks = [pic, doc];
+  const photos = await call("keep-attach", { root: vault, kind: "photo" });
+  assert(photos.ok, JSON.stringify(photos));
+  assertEq(photos.files.map((f) => f.name), ["holiday.png"], "only the picture is taken for a photo card");
+  assert(photos.warnings.some((w) => /notes\.pdf.*not a picture/.test(w)));
+  assert(/^Keep\/_attachments\/[^/]+\/holiday\.png$/.test(photos.files[0].rel));
+  assertEq(photos.files[0].mime, "image/png");
+  assert(fs.existsSync(path.join(vault, ...photos.files[0].rel.split("/"))) && fs.existsSync(pic), "copied, the original stays");
+  const files = await call("keep-attach", { root: vault, kind: "file" });
+  assertEq(files.files.map((f) => [f.name, f.mime]), [["holiday.png", "image/png"], ["notes.pdf", "application/pdf"]]);
+  attachPicks = ["C:\does\not\exist.bin"];
+  const none = await call("keep-attach", { root: vault, kind: "file" });
+  assert(none.ok && none.files.length === 0 && none.warnings.length === 1, "a missing file is reported, not a crash");
+});
+
+await test("a link, photo or file card is created with its own properties and reads back", async () => {
+  const store = createStore({ bridge: { scan: (p) => call("keep-scan", p), write: (p) => call("keep-write", p) }, root: vault });
+  await store.load();
+  const link = await store.create({ kind: "link", body: "example.org", extra: { url: "https://example.org/a?b=1", site: "example.org" } });
+  const photo = await store.create({ kind: "photo", body: "", extra: { image: "Keep/_attachments/t/snap.png" } });
+  const file = await store.create({ kind: "file", body: "notes.pdf", extra: { file: "Keep/_attachments/t/notes.pdf", mime: "application/pdf" } });
+  assert(link.ok && photo.ok && file.ok);
+  const fresh = createStore({ bridge: { scan: (p) => call("keep-scan", p) }, root: vault });
+  await fresh.load();
+  const l = fresh.get(link.id).card;
+  assertEq([l.kind, l.props.url, l.props.site], ["link", "https://example.org/a?b=1", "example.org"]);
+  assertEq(fresh.get(photo.id).card.props.image, "Keep/_attachments/t/snap.png");
+  assertEq([fresh.get(file.id).card.kind, fresh.get(file.id).card.props.mime], ["file", "application/pdf"]);
+  for (const id of [link.id, photo.id, file.id]) fs.rmSync(id);
+});
+
+await test("pages: made, renamed, cards moved between them, deleted without touching the cards", async () => {
+  const moves = [];
+  const quarantine = async (payload) => {
+    moves.push(payload);
+    const from = path.join(vault, ...payload.items[0].rel.split("/"));
+    const toDir = path.join(vault, ...payload.destDirRel.split("/"));
+    fs.mkdirSync(toDir, { recursive: true });
+    fs.renameSync(from, path.join(toDir, path.basename(from)));
+    return { results: [{ ok: true }] };
+  };
+  const mk = () => createStore({ bridge: { scan: (p) => call("keep-scan", p), write: (p) => call("keep-write", p) }, root: vault, quarantine, now: () => new Date(2026, 11, 4, 10, 0, 0) });
+  const store = mk();
+  await store.load();
+  const cards = store.entries.size;
+  assertEq(store.pages().map((p) => p.name), ["Keep wall"]);
+  const firstStyle = store.getStyle("");
+  const made = await store.createPage("Renal study");
+  assert(made.ok && made.id === "renal-study", JSON.stringify(made));
+  assert((await store.createPage("renal STUDY")).error, "a second page with the same name is refused");
+  assert(fs.readFileSync(path.join(vault, "Keep", "_page-renal-study.md"), "utf8").includes("name: Renal study"));
+  assert((await store.setStyle({ background: "grid" }, made.id)).ok);
+  assertEq(store.getStyle(made.id), { background: "grid", size: "comfortable" });
+  assertEq(store.getStyle(""), firstStyle, "the first page keeps its own style");
+  assert((await store.setPageColor(made.id, "sky")).ok);
+  assert((await store.setCardPage(C, made.id)).ok);
+  assert(fs.readFileSync(C, "utf8").includes("page: renal-study"));
+  const onPage = [...store.entries.values()].filter((e) => store.pageOfCard(e) === made.id).map((e) => e.id);
+  assertEq(onPage, [C]);
+  const newCard = await store.create({ body: "On the page", page: made.id });
+  assert(newCard.ok && fs.readFileSync(newCard.id, "utf8").includes("page: renal-study"));
+  const fresh = mk();
+  await fresh.load();
+  assertEq(fresh.pages().map((p) => [p.id, p.name, p.color]), [["", "Keep wall", ""], ["renal-study", "Renal study", "sky"]]);
+  assertEq(fresh.entries.size, cards + 1, "page notes are not cards");
+  assert((await fresh.renamePage(made.id, "Kidney")).ok);
+  assertEq(fresh.getPage(made.id).name, "Kidney");
+  assertEq(fresh.pageOfCard(fresh.get(C)), made.id, "cards follow the page id, so a rename keeps them");
+  assert((await fresh.deletePage(made.id)).ok);
+  assertEq(moves[0].items[0].rel, "Keep/_page-renal-study.md");
+  assert(fs.existsSync(path.join(vault, "_Quarantine", "Keep", "_page-renal-study.md")) && fs.existsSync(C), "the note is moved, the card stays");
+  assertEq(fresh.pageOfCard(fresh.get(C)), "", "its cards fall back to the first page");
+  assert((await fresh.setCardPage(C, "")).ok && !fs.readFileSync(C, "utf8").includes("page:"), "moving to the first page removes the line");
+  fs.rmSync(newCard.id);
+});
+
+await test("a sketch is saved as a PNG under Keep/_attachments, and nothing else is accepted", async () => {
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  const ok = await call("keep-save-image", { root: vault, bytes: png });
+  assert(ok.ok && /^Keep\/_attachments\/[^/]+-sketch-[0-9a-f]+\/sketch\.png$/.test(ok.rel), JSON.stringify(ok));
+  assertEq([...fs.readFileSync(path.join(vault, ...ok.rel.split("/")))], [...png]);
+  const second = await call("keep-save-image", { root: vault, bytes: png });
+  assert(second.ok && second.rel !== ok.rel, "each sketch gets its own folder");
+  assert(!(await call("keep-save-image", { root: vault, bytes: new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9]) })).ok, "not a PNG");
+  assert(!(await call("keep-save-image", { root: vault, bytes: new Uint8Array(0) })).ok, "empty");
+  assert(!(await call("keep-save-image", { root: vault, bytes: new Uint8Array(9 * 1024 * 1024).fill(0x89) })).ok, "too big");
 });
 
 await test("ticking a checklist item on a linked note changes that one line in the note", async () => {

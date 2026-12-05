@@ -191,8 +191,10 @@ import { createSettingsPage } from "./settingsPage.js";
 import { createAppearance } from "./ui/appearance.js";
 import { homeConnections } from "./home/connections.js";
 import { openQuickCapture, seedQuickCaptureHotkey } from "./capture/quickCapture.js";
-import { installTodoShortcut, openTodo } from "./todo/todoPanel.js";
-import { openKeep, openKeepImport } from "./keep/index.js"; // P3c Keep wall
+import { closeTodo, installTodoShortcut, openTodo } from "./todo/todoPanel.js";
+import { openKeep, openKeepImport, closeKeep } from "./keep/index.js"; // P3c Keep wall
+import { activeTool, closeActiveTool, openTool, registerTool } from "./ui/tools.js";
+import { setRecorderHandoff } from "./capture/voiceCapture.js";
 import { renderObsidianHtml } from "./core/obsidianMarkdown.js";
 import { createWordLookup } from "./lookup/wordLookup.js";
 import { showMenu as showHomeMenu } from "./home/homeView.js";
@@ -10388,7 +10390,10 @@ const todoOptions = {
   status: (message) => status(message),
   openNote: (absPath) => window.electronAPI?.readPdfFile?.(absPath).then((read) => openDocumentFromElectronRead(read, absPath)).catch((error) => handleError(error, "Couldn't open that note.")),
 };
-installTodoShortcut(todoOptions);
+todoOptions.openPage = () => openTool("todo"); // Ctrl+J opens the To-do page when Home is showing
+setRecorderHandoff(() => (recorderPanel?.supported ? recorderPanel.request({}) : undefined)); // Capture: long notes and the Recorder button
+registerTool("todo", { open: (o) => openTodo({ ...todoOptions, page: o?.page }), close: closeTodo });
+registerTool("keep", { open: (o) => openKeep({ status, page: o?.page, onOpenTodo: () => openTool("todo") }), close: closeKeep });
 
 const cmdPalette = createCommandPalette({
   dynamic: paletteJumpItems,
@@ -10396,38 +10401,45 @@ const cmdPalette = createCommandPalette({
     ...ambientControl.palette(),
     {
       id: "quick-capture",
-      label: "Add to Inbox (link, text or file)",
+      label: "Capture (link, text or file → Inbox, To-do or Keep)",
       keywords: "add capture inbox dump thought keep jot quick link file ctrl shift c",
       when: () => Boolean(window.electronAPI?.writeNewFileInFolder),
       run: () => openQuickCapture({ status }),
     },
     {
+      id: "capture-voice",
+      label: "Capture by voice (speak a note)",
+      keywords: "capture voice speak dictate note talk microphone",
+      when: () => Boolean(window.electronAPI?.whisperStatus),
+      run: () => openQuickCapture({ status, speak: true }),
+    },
+    {
+      id: "start-recording",
+      label: "Start the Recorder (lecture or long recording)",
+      keywords: "record recorder lecture meeting long recording transcript",
+      when: () => Boolean(recorderPanel?.supported),
+      run: () => recorderPanel.request({}),
+    },
+    {
       id: "open-todo",
-      label: "Open to-do list",
-      keywords: "to-do todo tasks checklist things to do due today overdue",
+      label: "To-do (open or close)",
+      keywords: "to-do todo tasks checklist things to do due today overdue ctrl j",
       when: () => Boolean(window.electronAPI?.todoScan),
-      run: () => openTodo(todoOptions),
+      run: () => (activeTool() === "todo" ? closeActiveTool() : openTool("todo")),
     },
     {
       id: "open-keep",
       label: "Open Keep (cards, lists, labels)",
       keywords: "keep wall cards notes labels google keep sticky archive",
       when: () => Boolean(window.electronAPI?.keep),
-      run: () => openKeep({ status, onOpenTodo: () => openTodo(todoOptions) }),
-    },
-    {
-      id: "keep-import",
-      label: "Bring in notes from Google Keep",
-      keywords: "import google keep takeout bring in notes",
-      when: () => Boolean(window.electronAPI?.keep),
-      run: () => openKeepImport({ status }),
+      run: () => openTool("keep"),
     },
     {
       id: "review-inbox",
       label: "Review Inbox (open, file away, delete)",
       keywords: "inbox triage review file away delete captures process",
       when: () => Boolean(homeBrowser?.openInboxTriage),
-      run: () => homeBrowser.openInboxTriage(),
+      run: () => openTool("inbox"),
     },
     {
       id: "open-inbox",
@@ -10723,6 +10735,7 @@ var settingsPage = createSettingsPage({
   hotkeys: { openSettings: () => hotkeys.openSettings(), count: () => Object.keys(hotkeys.bindings || {}).length },
   autoFix: { get: autoFixEnabled, set: setAutoFixEnabled },
   openComfort: () => comfortUi.open(),
+  keepImport: window.electronAPI?.keep ? () => openKeepImport({ status }) : null,
   openAmbientOptions: () => ambientControl.openOptions(),
   openAiSettings: () => openAiTools("settings"),
   openAccount: () => {
@@ -12697,6 +12710,11 @@ const quizEnv = {
     return null;
   },
   /** Cheap and synchronous: what kind of thing is on screen. */
+  /** Stable id of the note on screen (its path), so picks made while it is open are remembered for it. */
+  screenKey() {
+    const first = quizScreenItems()[0];
+    return first && first.kind === "note" ? String(first.path || first.name || "").toLowerCase() : "";
+  },
   screenKind() {
     const first = quizScreenItems()[0];
     return first ? first.kind : "none";

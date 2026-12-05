@@ -116,6 +116,13 @@ body.dark{
   --panel:#3a362f;--surface:#3a362f;--surface-2:#474238;--ink:#f5ead8;
   --muted:#c0b6a5;--faint:#a19786;--border:var(--color-divider);--line:var(--color-divider);
   --blue2:#643312;--note:#4a3d12;--shadow:0 12px 32px rgba(0,0,0,.45);
+  --tint-butter:#3A3321;--tint-blush:#3B2A26;--tint-sage:#2B3326;--tint-sky:#26323A;--tint-lilac:#302B3A;--tint-teal:#243533;--tint-rose:#3A262D;--tint-plain:var(--surface);
+  --ink-2-on-tint:#C0B6A5;
+}
+/* Keep card tints for the Classic look (Paper defines its own below). Without these every Keep card shows plain. */
+:root{
+  --tint-butter:#F3E7B8;--tint-blush:#F2D5CC;--tint-sage:#D7E3CB;--tint-sky:#D3E1EA;--tint-lilac:#E1D9EA;--tint-teal:#CDE3DF;--tint-rose:#F0CFD8;--tint-plain:var(--surface);
+  --ink-2-on-tint:#5E564B;
 }
 
 /* Comfort writing-surface vars (match current note chrome until Comfort applies). */

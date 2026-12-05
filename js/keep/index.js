@@ -9,6 +9,7 @@ import { pickCaptureRoot } from "../capture/captureFormat.js";
 import { createStore } from "./store.js";
 import { createWall } from "./wall.js";
 import { openImport } from "./import/importPanel.js";
+import { placePage, toolClosed, toolOpened } from "../ui/tools.js";
 
 let wall = null;
 let store = null;
@@ -24,13 +25,16 @@ function vaultRoot() {
 
 async function ensureStore(root) {
   if (store && storeRoot === root) return store;
-  store = createStore({ bridge: bridge(), root });
+  store = createStore({ bridge: bridge(), root, quarantine: (p) => globalThis.electronAPI?.inboxMoveEntries?.(p) });
   storeRoot = root;
   return store;
 }
 
-export async function openKeep({ status, onOpenTodo, onOpenNote } = {}) {
-  if (wall) return wall;
+export async function openKeep({ status, onOpenTodo, onOpenNote, page = false } = {}) {
+  if (wall) {
+    if (page && !wall.layer.classList.contains("isPage")) placePage(wall.layer);
+    return wall;
+  }
   const b = bridge();
   const root = vaultRoot();
   if (!b || !root) {
@@ -54,10 +58,13 @@ export async function openKeep({ status, onOpenTodo, onOpenNote } = {}) {
     onImport: () => openKeepImport({ status }),
     onClose: () => {
       wall = null;
+      toolClosed("keep");
       offWatch?.();
       offWatch = null;
     },
   }).mount();
+  if (page) placePage(wall.layer);
+  toolOpened("keep");
   // Claude, Obsidian or another device changed a card: take it in (only changed files are read again)
   const api = globalThis.electronAPI;
   api?.watchFolder?.(root);
@@ -71,6 +78,10 @@ export async function openKeep({ status, onOpenTodo, onOpenNote } = {}) {
     }) || null;
   wall.focusSearch?.();
   return wall;
+}
+
+export function closeKeep() {
+  wall?.close();
 }
 
 export async function openKeepImport({ status } = {}) {
