@@ -767,7 +767,7 @@ function createMcpFiles(deps) {
    * Write one plan: snapshot before/after into .journal/blobs (vault) or mcp-backups (non-vault),
    * change the note, journal it. Returns { path, created, changed, backupId, batchId, mtimeMs, text }.
    */
-  async function commitPlan(plan, { batchId, actor, tool }) {
+  async function commitPlan(plan, { batchId, actor, tool, reason = "" }) {
     const { abs, disk, live, next } = plan;
     const id = crypto.randomBytes(6).toString("hex");
     const vault = await vaultOf(abs);
@@ -788,6 +788,7 @@ function createMcpFiles(deps) {
     }
     const st = await fs.promises.stat(abs).catch(() => null);
     const agentTask = typeof deps.getAgentTask === "function" ? deps.getAgentTask() || {} : {};
+    const why = String(reason || "").slice(0, 300);
     await journal.append(vault, {
       batch_id: batchId,
       actor,
@@ -803,6 +804,7 @@ function createMcpFiles(deps) {
       after_sha1: sha1(next),
       base_hash: baseHash,
       new_hash: newHash,
+      ...(why ? { reason: why } : {}),
       approval: { state: "auto" },
     });
     return { path: abs, created: !disk, changed: true, backupId: id, batchId, version: "", mtimeMs: st?.mtimeMs || 0, text: next };
@@ -885,11 +887,11 @@ function createMcpFiles(deps) {
    * Apply: writes each note; if one fails, the ones already written are put back.
    * dryRun: nothing on disk; the plans wait under the batch id for applyPending.
    */
-  async function finishPlans(plans, conn, { dryRun = false, actor = "", tool = "", batchId = newBatchId() } = {}) {
+  async function finishPlans(plans, conn, { dryRun = false, actor = "", tool = "", reason = "", batchId = newBatchId() } = {}) {
     const todo = plans.filter(planChanged);
     if (dryRun) {
       if (!todo.length) return plans.map(unchangedResult).map((r) => ({ ...r, dryRun: true, batchId: "", diff: "" }));
-      journal.putPending({ batchId, owner: conn?.id || "", actor, tool, plans: todo });
+      journal.putPending({ batchId, owner: conn?.id || "", actor, tool, reason, plans: todo });
       return plans.map((p) => (planChanged(p) ? dryResult(p, batchId) : { ...unchangedResult(p), dryRun: true, batchId, diff: "" }));
     }
     if (todo.length) {
@@ -898,7 +900,7 @@ function createMcpFiles(deps) {
     }
     const done = new Map();
     try {
-      for (const plan of todo) done.set(plan, await commitPlan(plan, { batchId, actor, tool }));
+      for (const plan of todo) done.set(plan, await commitPlan(plan, { batchId, actor, tool, reason }));
     } catch (error) {
       for (const r of [...done.values()].reverse()) await undoOne(r.backupId).catch(() => {});
       throw error;
@@ -911,9 +913,9 @@ function createMcpFiles(deps) {
    * open there with unsaved edits. Returns { path, created, changed, backupId, mtimeMs, text };
    * with dryRun: { path, created, changed, dryRun, batchId, diff } and nothing is written.
    */
-  async function updateNote(abs, transform, { create = false, expectMtime = null, dryRun = false, actor = "", tool = "", conn = null } = {}) {
+  async function updateNote(abs, transform, { create = false, expectMtime = null, dryRun = false, actor = "", tool = "", reason = "", conn = null } = {}) {
     const plan = await planNote(abs, transform, { create, expectMtime, op: tool });
-    const [res] = await finishPlans([plan], conn, { dryRun, actor, tool });
+    const [res] = await finishPlans([plan], conn, { dryRun, actor, tool, reason });
     return res;
   }
 
@@ -1402,10 +1404,10 @@ function createMcpFiles(deps) {
     return { plan, extra };
   }
 
-  /** One note edit. `o`: { expectMtime, dryRun, actor } plus the op's own options. */
+  /** One note edit. `o`: { expectMtime, dryRun, actor, reason } plus the op's own options. */
   async function runOp(a, conn, o = {}) {
     const { plan, extra } = await planOp(a, conn);
-    const [res] = await finishPlans([plan], conn, { dryRun: Boolean(o.dryRun), actor: o.actor || "", tool: `md_${a.op}` });
+    const [res] = await finishPlans([plan], conn, { dryRun: Boolean(o.dryRun), actor: o.actor || "", tool: `md_${a.op}`, reason: o.reason || "" });
     return { ...res, ...extra };
   }
 
@@ -1421,7 +1423,7 @@ function createMcpFiles(deps) {
    * Several note edits under one batch id. Every edit is planned first (nothing is written if one
    * fails); later edits to the same note build on the earlier ones; one Undo covers the batch.
    */
-  async function mdBatch(edits, conn, { dryRun = false, actor = "", tool = "md_batch" } = {}) {
+  async function mdBatch(edits, conn, { dryRun = false, actor = "", tool = "md_batch", reason = "" } = {}) {
     const list = Array.isArray(edits) ? edits : [];
     if (!list.length) throw new McpFileError("Give at least one edit.", "invalid");
     if (list.length > BATCH_MAX) throw new McpFileError(`At most ${BATCH_MAX} edits per batch.`, "too_large");
@@ -1439,7 +1441,7 @@ function createMcpFiles(deps) {
       }
     }
     const batchId = newBatchId();
-    const notes = await finishPlans([...plans], conn, { dryRun, actor, tool, batchId });
+    const notes = await finishPlans([...plans], conn, { dryRun, actor, tool, reason, batchId });
     const held = notes.find((n) => n.pendingApproval);
     if (held) return { batchId, dryRun: false, changed: false, pendingApproval: true, inboxId: held.inboxId, tier: held.tier, reason: held.reason, message: held.message, notes, edits: summary, backupId: "" };
     return { batchId: dryRun && !notes.some((n) => n.changed) ? "" : batchId, dryRun, changed: notes.some((n) => n.changed), notes, edits: summary, backupId: dryRun ? "" : groupBatch(batchId, notes) };

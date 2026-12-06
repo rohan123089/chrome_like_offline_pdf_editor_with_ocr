@@ -102,7 +102,7 @@ function registerTodo({ ipcMain, getFiles }) {
       if (typeof p !== "string" || !/\.md$/i.test(p) || !path.isAbsolute(p)) throw new Error("That isn't a note.");
       if (typeof find !== "string" || typeof replace !== "string" || !ANY.test(find) || !ANY.test(replace)) throw new Error("That isn't a to-do.");
       if (find.length > 800 || replace.length > 800 || find.includes("\n") || replace.includes("\n")) throw new Error("That to-do is too long to change here.");
-      const r = await need().mdEdit(p, find, replace, user, { actor: ACTOR });
+      const r = await need().mdEdit(p, find, replace, user, { actor: ACTOR, reason: "todo: tick or re-date" });
       if (r?.pendingApproval) return { ok: true, pendingApproval: true };
       return { ok: true, changed: Boolean(r?.changed), batchId: r?.batchId || "" };
     } catch (e) {
@@ -155,11 +155,12 @@ function registerTodo({ ipcMain, getFiles }) {
           moved += 1;
         }
       }
-      const first = await files.mdBatch(edits.slice(0, BATCH + 1), user, { actor: ACTOR, tool: "todo_lists" });
+      const reason = retag ? "todo: delete list and move open items" : "todo: save lists";
+      const first = await files.mdBatch(edits.slice(0, BATCH + 1), user, { actor: ACTOR, tool: "todo_lists", reason });
       if (first?.pendingApproval) return { ok: true, pendingApproval: true };
       const batches = [first?.batchId].filter(Boolean);
       for (let i = BATCH + 1; i < edits.length; i += BATCH) {
-        const more = await files.mdBatch(edits.slice(i, i + BATCH), user, { actor: ACTOR, tool: "todo_lists" });
+        const more = await files.mdBatch(edits.slice(i, i + BATCH), user, { actor: ACTOR, tool: "todo_lists", reason });
         if (more?.batchId) batches.push(more.batchId);
       }
       return { ok: true, batchIds: batches, moved };
@@ -181,7 +182,7 @@ function registerTodo({ ipcMain, getFiles }) {
           if (!body.trim()) return `---\ntype: todo\n---\n\n# To-do\n\n${line}\n`;
           return `${body.replace(/\s+$/, "")}\n${line}\n`;
         },
-        { create: true, actor: ACTOR, tool: "todo_add", conn: user },
+        { create: true, actor: ACTOR, tool: "todo_add", reason: "todo: add line", conn: user },
       );
       if (r?.pendingApproval) return { ok: true, pendingApproval: true };
       return { ok: true, path: p, batchId: r?.batchId || "" };

@@ -382,6 +382,7 @@ test("ticking a step and a to-do writes through the journal as the person, and U
   assert(read("Projects/Plan.md").includes("  - [x] Draft ✅ 2026-12-03"));
   const line = journal().find((l) => l.batch_id === r.batchId);
   assert(line && line.actor === "human" && /Plan\.md$/.test(line.path), JSON.stringify(line));
+  assertEq(line.reason, "todo: tick or re-date", "journal carries a reason");
   await files.undo(r.batchId);
   assertEq(read("Projects/Plan.md"), before);
 });
