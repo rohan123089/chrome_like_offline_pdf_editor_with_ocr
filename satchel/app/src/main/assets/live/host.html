@@ -7,105 +7,22 @@
   <style>
     html, body { margin: 0; height: 100%; background: #f7f3eb; color: #1a1714; font: 16px/1.45 system-ui, sans-serif; }
     #bar { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid #ddd5c8; background: #fffaf2; }
-    #chip { font-size: 13px; color: #6b645c; }
+    #chip { font-size: 13px; color: #6b645c; flex: 1; }
     #chip.live { color: #c8441b; font-weight: 600; }
     #editor { box-sizing: border-box; width: 100%; height: calc(100% - 44px); border: 0; padding: 16px; resize: none; background: transparent; color: inherit; font: inherit; outline: none; }
     #ink { display: none; width: 100%; height: calc(100% - 44px); touch-action: none; background: #fff; }
     #ink.on { display: block; }
     #editor.hide { display: none; }
+    button { font: inherit; }
   </style>
 </head>
 <body>
   <div id="bar">
-    <span id="chip">Only on this device</span>
+    <span id="chip">Connecting…</span>
     <button type="button" id="leave">Leave live</button>
   </div>
   <textarea id="editor" placeholder="Connecting…"></textarea>
   <canvas id="ink" width="360" height="640"></canvas>
-  <script>
-    /* Minimal Live host: talks to Android via SatchelLive bridge.
-       Full Yjs Sync Kit core can replace this stub; v1 seeds/flushes markdown and ink JSON. */
-    const chip = document.getElementById("chip");
-    const editor = document.getElementById("editor");
-    const ink = document.getElementById("ink");
-    const leave = document.getElementById("leave");
-    let session = null;
-    let kind = "note";
-    let strokes = [];
-    let drawing = false;
-
-    function setStatus(s, peer) {
-      chip.className = s === "live" ? "live" : "";
-      if (s === "live") chip.textContent = peer ? ("Live with " + peer) : "Live";
-      else if (s === "catching-up") chip.textContent = "Catching up…";
-      else if (s === "synced") chip.textContent = "Synced";
-      else chip.textContent = "Only on this device";
-      try { SatchelLive?.onStatus?.(s, peer || ""); } catch (e) {}
-    }
-
-    function openLive(payload) {
-      session = typeof payload === "string" ? JSON.parse(payload) : payload;
-      kind = session.kind || "note";
-      const seed = session.seedText || "";
-      if (kind === "pdf") {
-        editor.classList.add("hide");
-        ink.classList.add("on");
-        try { strokes = JSON.parse(session.seedInk || "[]"); } catch (e) { strokes = []; }
-        redraw();
-      } else {
-        editor.classList.remove("hide");
-        ink.classList.remove("on");
-        editor.value = seed;
-      }
-      setStatus(session.relayUrl ? "live" : "offline", "laptop");
-      try { SatchelLive?.onReady?.(JSON.stringify({ fileId: session.fileId, relPath: session.relPath })); } catch (e) {}
-    }
-
-    function flush() {
-      if (!session) return;
-      if (kind === "pdf") {
-        try { SatchelLive?.flushInk?.(JSON.stringify(strokes)); } catch (e) {}
-      } else {
-        try { SatchelLive?.flushText?.(editor.value); } catch (e) {}
-      }
-      setStatus("synced");
-    }
-
-    leave.onclick = () => { flush(); try { SatchelLive?.leaveLive?.(); } catch (e) {} };
-    editor.addEventListener("input", () => setStatus("live", "laptop"));
-
-    function redraw() {
-      const ctx = ink.getContext("2d");
-      ctx.clearRect(0, 0, ink.width, ink.height);
-      ctx.strokeStyle = "#c8441b";
-      ctx.lineWidth = 2;
-      ctx.lineCap = "round";
-      for (const s of strokes) {
-        if (!s.points || s.points.length < 2) continue;
-        ctx.beginPath();
-        ctx.moveTo(s.points[0][0], s.points[0][1]);
-        for (let i = 1; i < s.points.length; i++) ctx.lineTo(s.points[i][0], s.points[i][1]);
-        ctx.stroke();
-      }
-    }
-    function pt(e) {
-      const r = ink.getBoundingClientRect();
-      const t = e.touches ? e.touches[0] : e;
-      return [((t.clientX - r.left) / r.width) * ink.width, ((t.clientY - r.top) / r.height) * ink.height];
-    }
-    ink.addEventListener("pointerdown", (e) => {
-      drawing = true; strokes.push({ points: [pt(e)] }); ink.setPointerCapture(e.pointerId);
-    });
-    ink.addEventListener("pointermove", (e) => {
-      if (!drawing) return;
-      strokes[strokes.length - 1].points.push(pt(e));
-      redraw();
-      setStatus("live", "laptop");
-    });
-    ink.addEventListener("pointerup", () => { drawing = false; });
-
-    window.SatchelLiveHost = { openLive, flush, setStatus };
-    try { SatchelLive?.hostReady?.(); } catch (e) {}
-  </script>
+  <script src="bundle.js"></script>
 </body>
 </html>

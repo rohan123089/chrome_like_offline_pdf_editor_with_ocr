@@ -14,8 +14,8 @@ import com.rohanw.kulasatchel.SatchelViewModel
 import org.json.JSONObject
 
 /**
- * WebView host for own-device Live (notes + PDF ink stub).
- * Bridge: SatchelLive.* ↔ assets/live/host.html
+ * WebView host for own-device Live (notes + PDF ink) over the Sync Kit / Yjs relay bundle.
+ * Bridge: SatchelLive.* ↔ assets/live/host.html + bundle.js
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -48,6 +48,21 @@ fun LiveHostScreen(vm: SatchelViewModel) {
             }
 
             @JavascriptInterface
+            fun persistYdoc(updateB64: String) {
+                vm.persistLiveYdoc(updateB64)
+            }
+
+            @JavascriptInterface
+            fun onPeers(n: Int) {
+                if (n > 0) vm.livePeer = "laptop"
+            }
+
+            @JavascriptInterface
+            fun onText(text: String) {
+                /* live mirror — flush on leave */
+            }
+
+            @JavascriptInterface
             fun leaveLive() {
                 vm.closeLive()
             }
@@ -74,9 +89,14 @@ fun LiveHostScreen(vm: SatchelViewModel) {
                             put("seedText", session.seedText)
                             put("seedInk", session.seedInk)
                             put("relayUrl", session.relayUrl)
+                            put("relayHttpUrl", session.relayUrl)
+                            put("relayToken", session.relayToken)
+                            put("relayWsUrl", session.relayWsUrl)
                             put("workspaceId", session.workspaceId)
+                            put("remoteWorkspaceId", session.workspaceId)
                             put("keyB64", session.keyB64)
                             put("displayName", session.deviceLabel)
+                            put("pageCount", 1)
                         }
                         val js = "window.SatchelLiveHost && window.SatchelLiveHost.openLive(${JSONObject.quote(payload.toString())});"
                         view?.evaluateJavascript(js, null)

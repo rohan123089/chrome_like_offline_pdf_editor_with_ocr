@@ -13,6 +13,7 @@ import com.rohanw.kulasatchel.cloud.BackupWorker
 import com.rohanw.kulasatchel.cloud.CloudPairing
 import com.rohanw.kulasatchel.cloud.FreeUpPolicy
 import com.rohanw.kulasatchel.cloud.LivePairing
+import com.rohanw.kulasatchel.cloud.LiveRoomProbe
 import com.rohanw.kulasatchel.cloud.PhoneStorage
 import com.rohanw.kulasatchel.cloud.StorageBreakdown
 import com.rohanw.kulasatchel.share.SharePayload
@@ -100,6 +101,8 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         val workspaceId: String,
         val keyB64: String,
         val relayUrl: String,
+        val relayToken: String = "",
+        val relayWsUrl: String = "",
         val deviceLabel: String,
     )
 
@@ -487,6 +490,21 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                     hostnameOf(card.props["url"].orEmpty().trim().trim('"'))
                 },
             )
+            // Auto-join when laptop is already Live (WS peers > 0). Ydoc alone is not enough —
+            // leftover snapshots must not force Live.
+            if (live.isPaired && live.relayUrl.isNotBlank()) {
+                val fileId = UUID.nameUUIDFromBytes(rel.toByteArray()).toString()
+                val peers = withContext(Dispatchers.IO) {
+                    LiveRoomProbe.peerCount(liveWsUrl(fileId))
+                }
+                if (peers > 0) {
+                    liveSession = buildLiveSession(rel, "note", text, "[]")
+                    liveStatus = "catching-up"
+                    cardSession = null
+                    openCardRel = null
+                    message = "Joining live with laptop…"
+                }
+            }
         }
     }
 
@@ -1079,6 +1097,43 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun liveWsUrl(fileId: String): String {
+        val base = live.relayUrl.trim().trimEnd('/')
+        if (base.isEmpty() || live.workspaceId.isBlank()) return ""
+        val wsBase = when {
+            base.startsWith("https://") -> "wss://" + base.removePrefix("https://")
+            base.startsWith("http://") -> "ws://" + base.removePrefix("http://")
+            else -> return ""
+        }
+        val token = live.relayToken
+        val q = if (token.isNotBlank()) "?token=${java.net.URLEncoder.encode(token, "UTF-8")}" else ""
+        return "$wsBase/v1/workspaces/${live.workspaceId}/ydocs/$fileId/ws$q"
+    }
+
+    private fun buildLiveSession(
+        rel: String,
+        kind: String,
+        seedText: String,
+        seedInk: String,
+    ): LiveSession {
+        val fileId =
+            if (kind == "pdf") "pdf:" + UUID.nameUUIDFromBytes(rel.toByteArray()).toString()
+            else UUID.nameUUIDFromBytes(rel.toByteArray()).toString()
+        return LiveSession(
+            rel = rel,
+            fileId = fileId,
+            kind = kind,
+            seedText = seedText,
+            seedInk = seedInk,
+            workspaceId = live.workspaceId,
+            keyB64 = live.keyB64,
+            relayUrl = live.relayUrl,
+            relayToken = live.relayToken,
+            relayWsUrl = liveWsUrl(fileId),
+            deviceLabel = live.deviceLabel,
+        )
+    }
+
     fun openLiveForCard() {
         val session = cardSession ?: return
         if (!live.isPaired) {
@@ -1086,20 +1141,11 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             message = "Pair for live editing first (Settings)"
             return
         }
-        val fileId = UUID.nameUUIDFromBytes(session.rel.toByteArray()).toString()
-        liveSession = LiveSession(
-            rel = session.rel,
-            fileId = fileId,
-            kind = "note",
-            seedText = session.fullText,
-            seedInk = "[]",
-            workspaceId = live.workspaceId,
-            keyB64 = live.keyB64,
-            relayUrl = live.relayUrl,
-            deviceLabel = live.deviceLabel,
-        )
-        liveStatus = "live"
-        livePeer = "laptop"
+        liveSession = buildLiveSession(session.rel, "note", session.fullText, "[]")
+        liveStatus = "catching-up"
+        livePeer = ""
+        cardSession = null
+        openCardRel = null
     }
 
     fun openLiveForPdf(rel: String, seedInk: String = "[]") {
@@ -1108,20 +1154,21 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             message = "Pair for live editing first (Settings)"
             return
         }
-        val fileId = "pdf:" + UUID.nameUUIDFromBytes(rel.toByteArray()).toString()
-        liveSession = LiveSession(
-            rel = rel,
-            fileId = fileId,
-            kind = "pdf",
-            seedText = "",
-            seedInk = seedInk,
-            workspaceId = live.workspaceId,
-            keyB64 = live.keyB64,
-            relayUrl = live.relayUrl,
-            deviceLabel = live.deviceLabel,
-        )
-        liveStatus = "live"
-        livePeer = "laptop"
+        liveSession = buildLiveSession(rel, "pdf", "", seedInk)
+        liveStatus = "catching-up"
+        livePeer = ""
+    }
+
+    fun persistLiveYdoc(updateB64: String) {
+        val session = liveSession ?: return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val rel = ".kula/collab-docs/${session.fileId.replace(Regex("[^a-zA-Z0-9._-]+"), "_")}.yjs.b64"
+                val before = vault.readText(rel)
+                if (before != null) vault.writeExisting(rel, updateB64, reason = "live ydoc", before = before)
+                else vault.createNew(rel, updateB64, reason = "live ydoc")
+            }
+        }
     }
 
     fun flushLiveText(text: String) {
