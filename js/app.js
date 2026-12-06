@@ -10391,6 +10391,7 @@ const todoOptions = {
   openNote: (absPath) => window.electronAPI?.readPdfFile?.(absPath).then((read) => openDocumentFromElectronRead(read, absPath)).catch((error) => handleError(error, "Couldn't open that note.")),
 };
 todoOptions.openPage = () => openTool("todo"); // Ctrl+J opens the To-do page when Home is showing
+installTodoShortcut(todoOptions);
 setRecorderHandoff(() => (recorderPanel?.supported ? recorderPanel.request({}) : undefined)); // Capture: long notes and the Recorder button
 registerTool("todo", { open: (o) => openTodo({ ...todoOptions, page: o?.page }), close: closeTodo });
 registerTool("keep", { open: (o) => openKeep({ status, page: o?.page, onOpenTodo: () => openTool("todo") }), close: closeKeep });

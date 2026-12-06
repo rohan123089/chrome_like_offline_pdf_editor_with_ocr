@@ -399,4 +399,12 @@ test("adding goes straight into Todo/To-do.md with the list, and the scan sees i
   for (const bad of ["not a task", "- [ ] two\n- [ ] lines", "- [x] done"]) assert(!(await handlers["todo-add"]({}, { line: bad })).ok, "refused: " + bad);
 });
 
+test("app.js wires Ctrl+J via installTodoShortcut", async () => {
+  const { fileURLToPath } = await import("node:url");
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const app = fs.readFileSync(path.join(root, "js", "app.js"), "utf8");
+  assert(/import\s*\{[^}]*\binstallTodoShortcut\b[^}]*\}\s*from\s*["']\.\/todo\/todoPanel\.js["']/.test(app), "imports installTodoShortcut");
+  assert(/\binstallTodoShortcut\s*\(\s*todoOptions\s*\)/.test(app), "calls installTodoShortcut(todoOptions) in the to-do wiring block");
+});
+
 finish();
