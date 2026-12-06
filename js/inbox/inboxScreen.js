@@ -9,7 +9,7 @@
  */
 import { inboxItemsFrom, parseCaptureItem } from "../capture/captureFormat.js";
 import { fillPreview, hostOf, isUnverifiedPreviewHost, needsPreview } from "../capture/linkPreview.js";
-import { openExternalUrl, readRootText } from "../home/folderSources.js";
+import { openExternalUrl, readNoteImage, readRootText } from "../home/folderSources.js";
 import { placePage, toolClosed, toolOpened } from "../ui/tools.js";
 import { flip, prefersReducedMotion, readDuration } from "../ui/motion.js";
 import { addToNote, createUndoStack, fileInFolder, keepIt, makeTodos, throwAway } from "./actions.js";
@@ -78,6 +78,8 @@ const STYLE = `
 .ixWait{font-size:var(--fs-label);font-weight:600;color:var(--ink);border-bottom:2px solid var(--accent);justify-self:start}
 .ixDetail h3{margin:0 0 4px;font-size:var(--fs-title);font-weight:600;overflow-wrap:anywhere}
 .ixWhy{margin:var(--gap-card) 0;padding-left:var(--gap-card);border-left:2px solid var(--accent);font-family:var(--font-read);font-size:var(--fs-read)}
+.ixPreview{margin:var(--gap-card) 0;max-width:100%;border-radius:var(--radius-card);overflow:hidden;border:1px solid var(--line);background:var(--surface)}
+.ixPreview img{display:block;width:100%;max-height:18rem;object-fit:cover}
 .ixDetail a{color:var(--ink);text-decoration:underline;text-decoration-color:var(--accent);text-underline-offset:3px}
 .ixText{white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--font-read);font-size:var(--fs-read);line-height:var(--lh-body);margin:var(--gap-card) 0}
 .ixTrail{margin:var(--gap-card) 0 0;padding:0;list-style:none;display:grid;gap:4px;font-size:var(--fs-label);color:var(--muted)}
@@ -152,6 +154,13 @@ export function openInboxScreen(opts) {
   const stack = createUndoStack();
   const state = { items: [], filter: "all", selected: "", picker: null, busy: false, loading: true, undoCount: 0 };
   let alive = true;
+  let previewObjectUrl = "";
+  const revokePreview = () => {
+    if (previewObjectUrl) {
+      URL.revokeObjectURL(previewObjectUrl);
+      previewObjectUrl = "";
+    }
+  };
 
   const msg = h("div", { class: "ixMsg", role: "status", "aria-live": "polite" });
   const filtersEl = h("div", { class: "ixFilters", role: "group", "aria-label": "Show captures from" });
@@ -282,6 +291,7 @@ export function openInboxScreen(opts) {
   }
 
   function renderDetail() {
+    revokePreview();
     detailEl.replaceChildren();
     const item = infoOf(state.selected);
     if (!item) {
@@ -306,6 +316,26 @@ export function openInboxScreen(opts) {
         info.description ? h("div", { class: "ixMeta", text: info.description }) : null,
         unsure ? h("div", { class: "ixMeta", text: "This site often gives no preview. The link is kept as it is." }) : null,
       );
+    }
+    if (info.image) {
+      const frame = h("div", { class: "ixPreview", hidden: "" });
+      const img = h("img", { alt: info.title ? `Preview of ${info.title}` : "Link preview" });
+      frame.append(img);
+      put(detailEl, frame);
+      const rel = item.rel;
+      const imageRel = info.image;
+      void (async () => {
+        try {
+          const blob = await readNoteImage(root, rel, imageRel);
+          if (!alive || !blob || state.selected !== rel) return;
+          revokePreview();
+          previewObjectUrl = URL.createObjectURL(blob);
+          img.src = previewObjectUrl;
+          frame.hidden = false;
+        } catch {
+          /* missing picture stays hidden; text detail is enough */
+        }
+      })();
     }
     put(detailEl, 
       info.why ? h("div", { class: "ixWhy" }, h("div", { class: "ixLabel", text: "Why keep this" }), info.why) : null,
@@ -616,6 +646,7 @@ export function openInboxScreen(opts) {
 
   function close() {
     alive = false;
+    revokePreview();
     document.removeEventListener("kula:inbox-changed", onAdded);
     layer?.remove();
     layer = null;

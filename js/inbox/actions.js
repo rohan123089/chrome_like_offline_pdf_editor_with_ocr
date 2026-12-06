@@ -65,6 +65,8 @@ export function keepCardText(text, { ranks = [], now = new Date(), by = "human" 
     labels: item.labels,
     rank,
     tags: null, // drop capture-only `tags: [type/capture]`; Keep cards do not use it
+    privacy: null, // capture-only; Keep cards do not carry privacy
+    date: null, // Keep cards use created / routed trail, not a calendar date field
   });
   // Contracts spell rank as a quoted fractional-index string (`rank: "a0"`).
   out = out.replace(/^rank:\s*.*$/m, `rank: ${JSON.stringify(rank)}`);

@@ -10437,8 +10437,8 @@ const cmdPalette = createCommandPalette({
     },
     {
       id: "review-inbox",
-      label: "Review Inbox (open, file away, delete)",
-      keywords: "inbox triage review file away delete captures process",
+      label: "Review Inbox (open, file away, Throw away)",
+      keywords: "inbox triage review file away throw away captures process",
       when: () => Boolean(homeBrowser?.openInboxTriage),
       run: () => openTool("inbox"),
     },

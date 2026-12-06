@@ -216,6 +216,8 @@ await test("Keep it: moves to Keep/, sets the card fields, keeps labels, journal
   assertEq(fm.rank, "a4");
   assert(/^rank: "a4"\s*$/m.test(v.fsMap.get("Keep/cap.md")), "rank quoted per Keep contract");
   assert(!/^tags:/m.test(v.fsMap.get("Keep/cap.md")), "capture tags dropped");
+  assert(!/^privacy:/m.test(v.fsMap.get("Keep/cap.md")), "capture privacy dropped");
+  assert(!/^date:/m.test(v.fsMap.get("Keep/cap.md")), "capture date dropped");
   assertEq(fm.labels[0], "research");
   assertEq(fm.status, "routed");
   assertEq(fm.routed[0].to, "Keep");
@@ -505,6 +507,21 @@ await test("netCall: a slow site times out", async () => {
   });
   assertEq(slow.ok, false);
   assertEq(slow.error, "The site took too long.");
+});
+
+await test("palette Review Inbox says Throw away, not delete", () => {
+  const src = fs.readFileSync(new URL("../js/app.js", import.meta.url), "utf8");
+  assert(src.includes('label: "Review Inbox (open, file away, Throw away)"'), "palette label");
+  assert(!src.includes('label: "Review Inbox (open, file away, delete)"'), "old delete wording");
+  assert(src.includes("throw away"), "keywords include throw away");
+});
+
+await test("triage detail shows the stored preview image when present", () => {
+  const src = fs.readFileSync(new URL("../js/inbox/inboxScreen.js", import.meta.url), "utf8");
+  assert(src.includes("readNoteImage"), "loads vault picture");
+  assert(src.includes("info.image"), "uses capture image field");
+  assert(src.includes("ixPreview"), "preview frame class");
+  assert(src.includes("createObjectURL"), "blob URL for img");
 });
 
 finish();

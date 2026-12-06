@@ -218,6 +218,16 @@ await test("look-shots covers desktop, phone (390x844) and one tablet size", () 
   const shots = fs.readFileSync(new URL("../scripts/look-shots.cjs", import.meta.url), "utf8");
   assert(shots.includes('require("./look-viewports.cjs")') || shots.includes("look-viewports"), "look-shots must use shared viewports");
   assert(shots.includes("phone") || shots.includes("VIEWPORTS"), "look-shots must iterate phone size");
+  const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1").replace(/%20/g, " ")), "..");
+  const dir = path.join(root, "docs", "look-checks");
+  for (const mode of ["light", "dark"]) {
+    for (const screen of ["home", "note", "pdf"]) {
+      for (const vp of ["phone", "tablet"]) {
+        const name = `paper-${mode}-${screen}-${vp}.png`;
+        assert(fs.existsSync(path.join(dir, name)), `missing look-shot ${name}`);
+      }
+    }
+  }
 });
 
 await test("legacy inboxPanel.js is gone", () => {
