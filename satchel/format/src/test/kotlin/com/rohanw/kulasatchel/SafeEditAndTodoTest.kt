@@ -53,6 +53,14 @@ class SafeEditAndTodoTest {
     }
 
     @Test
+    fun appendChecklistItem() {
+        val card = readFixture("contracts/keep-card.md")
+        val next = KeepFormat.appendChecklistItem(card, "new nested-looking item")
+        assertTrue(next.contains("- [ ] new nested-looking item"))
+        assertTrue(KeepFormat.checklistPreview(next).any { it.text == "new nested-looking item" && !it.done })
+    }
+
+    @Test
     fun listsFixture() {
         val lists = TodoFormat.parseListsNote(readFixture("contracts/todo-lists.md"))
         assertEquals(listOf("st", "lt", "id"), lists.map { it.id })

@@ -123,6 +123,7 @@ fun KeepWall(vm: SatchelViewModel) {
             empty = filtered.isEmpty(),
             emptyText = if (labelFilter == "Archive") "No archived cards here yet" else "No Keep cards yet",
             error = vm.paneError,
+            loadingText = "Loading Keep…",
         ) {
             LazyColumn(
                 Modifier
@@ -218,6 +219,30 @@ private fun KeepWallCard(card: SatchelViewModel.CardRow, vm: SatchelViewModel) {
                 color = Paper.colors.ink.copy(alpha = 0.85f),
                 maxLines = 4,
                 overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        val siteChip = when {
+            card.kind == "link" && card.site.isNotBlank() -> card.site
+            card.kind == "link" && card.url.isNotBlank() -> card.url
+                .removePrefix("https://")
+                .removePrefix("http://")
+                .removePrefix("www.")
+                .substringBefore('/')
+            else -> ""
+        }
+        if (siteChip.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                siteChip,
+                style = MaterialTheme.typography.labelMedium,
+                color = Paper.colors.accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Paper.colors.background.copy(alpha = 0.55f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
             )
         }
 

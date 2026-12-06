@@ -1,6 +1,7 @@
 package com.rohanw.kulasatchel.ui
 
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rohanw.kulasatchel.SatchelViewModel
@@ -75,6 +77,21 @@ fun PlusSheet(
 ) {
     var text by remember(vm.plusOpen) { mutableStateOf("") }
     var why by remember(vm.plusOpen) { mutableStateOf("") }
+    val context = LocalContext.current
+    val pickedName = remember(pickedUri) {
+        pickedUri?.let { uri ->
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+                ?: uri.lastPathSegment
+        }.orEmpty()
+    }
+    val isImagePick = pickedMime.startsWith("image/") ||
+        pickedName.endsWith(".jpg", true) ||
+        pickedName.endsWith(".jpeg", true) ||
+        pickedName.endsWith(".png", true) ||
+        pickedName.endsWith(".webp", true)
 
     LaunchedEffect(vm.plusOpen) {
         if (!vm.plusOpen) {
@@ -203,11 +220,39 @@ fun PlusSheet(
             }
 
             if (pickedUri != null) {
-                Text(
-                    "Attachment ready",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Paper.colors.muted,
-                )
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .border(1.dp, Paper.colors.line, RoundedCornerShape(8.dp))
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        if (isImagePick) Icons.Outlined.Image
+                        else if (pickedMime.startsWith("audio/")) Icons.Outlined.Mic
+                        else Icons.Outlined.AttachFile,
+                        contentDescription = null,
+                        tint = Paper.colors.accent,
+                        modifier = Modifier.size(28.dp),
+                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            pickedName.ifBlank { "Attachment ready" },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Paper.colors.ink,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            if (isImagePick) "Photo attached" else "File attached",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Paper.colors.muted,
+                        )
+                    }
+                    TextButton(onClick = onClearPick) { Text("Clear") }
+                }
             }
 
             HorizontalDivider(color = Paper.colors.line)

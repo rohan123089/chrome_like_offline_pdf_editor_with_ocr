@@ -78,6 +78,7 @@ fun CardScreen(vm: SatchelViewModel) {
     }
 
     val showChecklist = kind == "list" || session.checklist.isNotEmpty()
+    var newItem by remember(session.rel) { mutableStateOf("") }
 
     Column(
         Modifier
@@ -162,6 +163,32 @@ fun CardScreen(vm: SatchelViewModel) {
                         Spacer(Modifier.size(10.dp))
                         Text(line.text, style = MaterialTheme.typography.bodyLarge, color = Paper.colors.ink)
                     }
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = newItem,
+                        onValueChange = { newItem = it },
+                        modifier = Modifier.weight(1f),
+                        placeholder = { Text("+ Add item") },
+                        singleLine = true,
+                    )
+                    Text(
+                        "Add",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Paper.colors.accent,
+                        modifier = Modifier
+                            .clickable {
+                                val t = newItem.trim()
+                                if (t.isEmpty()) return@clickable
+                                vm.addChecklistItem(t)
+                                newItem = ""
+                            }
+                            .padding(8.dp),
+                    )
                 }
             } else {
                 OutlinedTextField(

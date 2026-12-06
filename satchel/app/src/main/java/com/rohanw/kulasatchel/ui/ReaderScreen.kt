@@ -120,7 +120,7 @@ fun ReaderScreen(vm: SatchelViewModel) {
                 .fillMaxWidth()
                 .background(Paper.colors.surface)
                 .border(1.dp, Paper.colors.line)
-                .padding(12.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             OutlinedTextField(
@@ -136,7 +136,11 @@ fun ReaderScreen(vm: SatchelViewModel) {
                 label = { Text("Note") },
                 modifier = Modifier.fillMaxWidth(),
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 TextButton(onClick = {
                     vm.readerHighlight(highlightNeedle.value)
                     highlightNeedle.value = ""
@@ -145,10 +149,10 @@ fun ReaderScreen(vm: SatchelViewModel) {
                     vm.readerNote(noteText.value)
                     noteText.value = ""
                 }) { Text("Note") }
+                Spacer(Modifier.weight(1f))
                 TextButton(onClick = { vm.readerDone() }) { Text("Done") }
                 TextButton(onClick = { vm.readerArchive() }) { Text("Archive") }
             }
-            Spacer(Modifier.height(4.dp))
         }
     }
 }

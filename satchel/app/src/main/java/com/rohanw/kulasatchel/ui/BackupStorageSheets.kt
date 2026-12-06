@@ -12,6 +12,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -52,11 +53,24 @@ fun BackupSheet(vm: SatchelViewModel, onClose: () -> Unit) {
                 color = Paper.colors.muted,
             )
             Text(
-                if (vm.cloud.isPaired) "Paired · ${vm.backupPrefs.lastStatus}"
-                else "Online copy not set up",
+                if (vm.cloud.isPaired) {
+                    val status = vm.backupPrefs.lastStatus
+                    if (status.isNotBlank()) "Paired · $status" else "Paired"
+                } else "Online copy not set up",
                 style = MaterialTheme.typography.bodySmall,
                 color = Paper.colors.muted,
             )
+            if (vm.cloud.isPaired &&
+                vm.backupPrefs.lastStatus.isNotBlank() &&
+                vm.backupPrefs.lastStatus != "Online copy not set up"
+            ) {
+                LinearProgressIndicator(
+                    progress = { 0.35f },
+                    modifier = Modifier.fillMaxWidth().height(6.dp),
+                    color = Paper.colors.accent,
+                    trackColor = Paper.colors.line,
+                )
+            }
             OutlinedTextField(
                 value = recovery.value,
                 onValueChange = { recovery.value = it },

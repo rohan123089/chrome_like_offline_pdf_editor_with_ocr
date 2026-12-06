@@ -96,6 +96,20 @@ object KeepFormat {
         }
     }
 
+    /** Append an open checklist item at the end of the markdown body (after title). */
+    fun appendChecklistItem(text: String, itemText: String): String {
+        val item = itemText.trim()
+        if (item.isEmpty()) return text
+        val card = parseCard(text)
+        val after = bodyWithoutTitle(card).trimEnd()
+        val line = "- [ ] $item"
+        val nextBody = when {
+            after.isEmpty() -> "${card.title}\n\n$line"
+            else -> "${card.title}\n\n$after\n$line"
+        }
+        return withMarkdownBody(text, nextBody)
+    }
+
     /** Tick one checklist line by exact item text; returns null if not found uniquely. */
     fun tickChecklistItem(text: String, itemText: String, done: Boolean = true): String? {
         val needle = itemText.trim()

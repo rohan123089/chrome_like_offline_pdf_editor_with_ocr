@@ -1,6 +1,7 @@
 package com.rohanw.kulasatchel.ui
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
@@ -18,11 +19,20 @@ fun PaneState(
     empty: Boolean,
     emptyText: String,
     error: String? = null,
+    loadingText: String = "Loading…",
     content: @Composable () -> Unit,
 ) {
     when {
-        loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = Paper.colors.accent)
+        loading -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator(color = Paper.colors.accent)
+                Text(
+                    loadingText,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = Paper.colors.muted,
+                    modifier = Modifier.padding(top = 16.dp),
+                )
+            }
         }
         error != null -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
             Text(error, style = MaterialTheme.typography.bodyLarge, color = Paper.colors.accent)

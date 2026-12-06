@@ -9,6 +9,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
 import android.view.Gravity
@@ -16,6 +17,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
@@ -65,17 +67,35 @@ class CaptureBubbleService : Service() {
         removeOverlay(expanded)
         expanded = null
         if (bubble != null) return
-        val btn = Button(this).apply {
+        val size = dp(56)
+        val circle = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(0xFFC8441B.toInt())
+        }
+        val label = TextView(this).apply {
             text = "+"
-            textSize = 22f
+            textSize = 24f
             setTextColor(0xFFFFF4E6.toInt())
-            setBackgroundColor(0xFFC8441B.toInt())
+            gravity = Gravity.CENTER
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val btn = FrameLayout(this).apply {
+            background = circle
+            contentDescription = "Capture"
+            addView(
+                label,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    Gravity.CENTER,
+                ),
+            )
             setOnClickListener { showExpanded() }
             setOnTouchListener(dragToHide())
         }
         val lp = baseParams().apply {
-            width = dp(56)
-            height = dp(56)
+            width = size
+            height = size
             gravity = Gravity.TOP or Gravity.END
             x = dp(12)
             y = dp(120)

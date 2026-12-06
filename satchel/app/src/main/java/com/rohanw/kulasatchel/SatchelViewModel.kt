@@ -25,6 +25,7 @@ import com.rohanw.kulasatchel.vault.OfflineQueue
 import com.rohanw.kulasatchel.vault.SafeEdit
 import com.rohanw.kulasatchel.vault.SavedFormat
 import com.rohanw.kulasatchel.vault.TodoFormat
+import com.rohanw.kulasatchel.vault.TodoStarsPrefs
 import com.rohanw.kulasatchel.vault.VaultAccess
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -40,6 +41,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
     val cloud = CloudPairing(app)
     val backupPrefs = BackupPrefs(app)
     val bubblePrefs = BubblePrefs(app)
+    val todoStars = TodoStarsPrefs(app)
     private val queue = OfflineQueue(File(app.filesDir, "outbox"))
 
     var tab by mutableStateOf(SatchelTab.Keep)
@@ -67,6 +69,8 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
     var storageBreakdown by mutableStateOf<StorageBreakdown?>(null)
     var freeUpCandidates by mutableStateOf<List<FreeUpPolicy.Candidate>>(emptyList())
     var showArchive by mutableStateOf(false)
+    /** Revision bump so Compose recomposes when local Top-3 stars change. */
+    var starsRevision by mutableStateOf(0)
 
     data class CardRow(
         val rel: String,
@@ -79,6 +83,8 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         val checklist: List<CheckItem>,
         val snapshot: SafeEdit.Snapshot,
         val body: String,
+        val url: String = "",
+        val site: String = "",
     )
     data class CheckItem(val text: String, val done: Boolean, val nested: Boolean)
     data class TodoRow(
@@ -211,6 +217,8 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             .drop(1)
             .joinToString(" ")
             .take(120)
+        val url = card.props["url"].orEmpty().trim().trim('"')
+        val site = card.props["site"].orEmpty().trim().trim('"').ifBlank { hostnameOf(url) }
         return CardRow(
             rel = rel,
             title = card.title.ifBlank { name },
@@ -222,7 +230,17 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             checklist = checklist,
             snapshot = SafeEdit.Snapshot(text),
             body = card.body,
+            url = url,
+            site = site,
         )
+    }
+
+    private fun hostnameOf(url: String): String {
+        if (url.isBlank()) return ""
+        return runCatching {
+            val u = java.net.URI(url)
+            (u.host ?: "").removePrefix("www.")
+        }.getOrDefault("")
     }
 
     private fun checklistItems(body: String): List<CheckItem> {
@@ -639,6 +657,42 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             refresh()
             cardSession?.let { if (it.rel == card.rel) openCard(card.rel) }
         }
+    }
+
+    fun addChecklistItem(itemText: String) {
+        val session = cardSession ?: return
+        val item = itemText.trim()
+        if (item.isEmpty()) return
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val current = vault.readText(session.rel) ?: return@withContext SafeEdit.Result.ChangedOnOtherDevice
+                val applied = SafeEdit.apply(session.snapshot, current) {
+                    KeepFormat.appendChecklistItem(it, item)
+                }
+                when (applied) {
+                    is SafeEdit.Result.Written -> {
+                        if (vault.writeExisting(session.rel, applied.text, reason = "add checklist item", before = current)) applied
+                        else SafeEdit.Result.ChangedOnOtherDevice
+                    }
+                    else -> applied
+                }
+            }
+            when (result) {
+                is SafeEdit.Result.Written -> openCard(session.rel)
+                SafeEdit.Result.ChangedOnOtherDevice -> message = "Changed on another device"
+                SafeEdit.Result.TransformMissed -> message = "Could not add item"
+            }
+        }
+    }
+
+    fun todoStarKey(row: TodoRow): String = todoStars.starKey(row.noteRel, row.title)
+
+    fun isTodoStarred(row: TodoRow): Boolean = todoStars.isStarred(todoStarKey(row))
+
+    fun toggleTodoStar(row: TodoRow) {
+        val result = todoStars.toggle(todoStarKey(row))
+        starsRevision++
+        if (result.full) message = "Top 3 already full for today"
     }
 
     fun setCardColor(row: CardRow, color: String) {
