@@ -49,6 +49,10 @@ Base: worktree `C:\KulaAgents\wt-a6-satchel` (`agent/a6-satchel`). Look: Paper &
 9. Backup: progress bar placeholder when lastStatus set.
 10. Dark theme screenshot pass after APK install.
 
+## Build note (2026-12-06)
+
+`:format:test` green (JDK 17). Node `satchel-contract-fixtures` 5/5. Local `:app:assembleDebug` blocked: `%LOCALAPPDATA%\Android\Sdk` has no platforms/build-tools installed (license/packages). CI job in `build-tablet-apk.yml` publishes `Kula-Satchel-Android.apk` when pushed. Commit on `agent/a6-satchel`: `110dcc2`.
+
 ## Done when (P3d)
 
 - [ ] APK installs; share → desktop Inbox &lt;1 min
