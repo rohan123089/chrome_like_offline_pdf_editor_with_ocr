@@ -16,12 +16,13 @@
  * earlier ones are put back.
  */
 import { parseCaptureItem, parseHints, extractUrl } from "../capture/captureFormat.js";
-import { appendRouted, setFields } from "../capture/frontmatter.js";
+import { appendRouted, readFrontmatter, setFields } from "../capture/frontmatter.js";
 import { nextRank } from "./rank.js";
 import { routedEntry } from "./trail.js";
 
 export const KEEP_DIR = "Keep";
 const KEEP_KINDS = new Set(["note", "list", "link", "photo", "file", "voice"]);
+const INBOX_ATT = /^Inbox\/_attachments\/([^/]+)\/([^/]+)$/i;
 
 const dirOf = (rel) => rel.slice(0, rel.lastIndexOf("/"));
 const baseOf = (rel) => rel.slice(rel.lastIndexOf("/") + 1);
@@ -30,6 +31,24 @@ const stemOf = (rel) => baseOf(rel).replace(/\.md$/i, "");
 /** What this capture can offer a Keep card as its `kind`. */
 export function keepKindFor(kind) {
   return KEEP_KINDS.has(kind) ? kind : "note";
+}
+
+/** Preview (and other) files under `Inbox/_attachments/<id>/` named in the capture. */
+export function previewAttachmentRels(text) {
+  const { fm, body } = readFrontmatter(text);
+  const found = new Set();
+  const add = (p) => {
+    const rel = String(p || "").replace(/\\/g, "/");
+    if (INBOX_ATT.test(rel)) found.add(rel);
+  };
+  if (fm.image) add(fm.image);
+  for (const m of String(body || "").matchAll(/!?\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g)) add(m[1]);
+  return [...found];
+}
+
+/** Point every `Inbox/_attachments/…` path at `Keep/_attachments/…` (frontmatter and body). */
+export function rewriteInboxAttachmentsToKeep(text) {
+  return String(text || "").replace(/Inbox\/_attachments\//gi, "Keep/_attachments/");
 }
 
 /** The Keep card text for a capture: contract fields set, trail appended, body untouched. */
@@ -115,19 +134,45 @@ function result(label, undo, extra = {}) {
   return { ok: true, label, undo, ...extra };
 }
 
-/** Keep it: edit the capture into a Keep card, then move it (and its companion files) into Keep/. */
+/** Keep it: edit into a Keep card, move preview pictures to Keep/_attachments/, then move the note into Keep/. */
 export async function keepIt(ops, rel, { now = new Date(), by = "human" } = {}) {
   const reason = "inbox triage: keep it";
   const ranks = await ops.keepRanks();
-  const { original } = await editCapture(ops, rel, (t) => keepCardText(t, { ranks, now, by }), reason);
+  const beforeEdit = await ops.readText(rel);
+  const attachments = previewAttachmentRels(beforeEdit);
+  const { original } = await editCapture(
+    ops,
+    rel,
+    (t) => rewriteInboxAttachmentsToKeep(keepCardText(t, { ranks, now, by })),
+    reason,
+  );
+  const attMoved = [];
   let moved;
   try {
+    for (const from of attachments) {
+      if (!(await ops.exists(from))) continue;
+      const destDir = dirOf(from.replace(/^Inbox\//i, "Keep/"));
+      const one = await ops.move(from, destDir, { reason });
+      attMoved.push({ from, to: one.toRel });
+    }
     moved = await ops.move(rel, KEEP_DIR, { reason, companions: await companionsOf(ops, rel) });
   } catch (error) {
-    await rollback([() => ops.writeText(rel, original, { reason: `${reason} (put back)` })]);
+    await rollback([
+      ...attMoved.map(({ from, to }) => () => ops.move(to, dirOf(from), { reason: `${reason} (put back)` })),
+      () => ops.writeText(rel, original, { reason: `${reason} (put back)` }),
+    ]);
     throw error;
   }
-  return result("Kept it", () => undoMove(ops, rel, moved, original, reason), { to: moved.toRel });
+  return result(
+    "Kept it",
+    async () => {
+      for (const a of [...attMoved].reverse()) {
+        await ops.move(a.to, dirOf(a.from), { reason: `${reason} (undo)` });
+      }
+      return undoMove(ops, rel, moved, original, reason);
+    },
+    { to: moved.toRel, attachments: attMoved },
+  );
 }
 
 /** File in a folder: record the trail, then move the capture there. */

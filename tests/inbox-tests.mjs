@@ -9,7 +9,7 @@ import { addNoteParts, captureNoteText, guessKind, parseCaptureItem, parseHints,
 import { appendRouted, readFrontmatter, setFields } from "../js/capture/frontmatter.js";
 import { fetchPreview, fillPreview, needsPreview, parsePreview } from "../js/capture/linkPreview.js";
 import { clearNetLog, netCall, readNetLog } from "../js/capture/net.js";
-import { addToNote, createUndoStack, fileInFolder, keepIt, makeTodos, throwAway, todoLinesFor } from "../js/inbox/actions.js";
+import { addToNote, createUndoStack, fileInFolder, keepIt, makeTodos, previewAttachmentRels, rewriteInboxAttachmentsToKeep, throwAway, todoLinesFor } from "../js/inbox/actions.js";
 import { nextRank, rankAfter } from "../js/inbox/rank.js";
 import { routedEntry, waitingLabel } from "../js/inbox/trail.js";
 
@@ -197,6 +197,31 @@ await test("Keep it: a PDF beside the capture travels with it", async () => {
   const v = fakeVault({ "Inbox/doc.md": CAP, "Inbox/doc.pdf": "PDFBYTES" });
   await keepIt(v.ops, "Inbox/doc.md", { now: NOW });
   assert(v.fsMap.has("Keep/doc.pdf"), "pdf moved");
+});
+
+await test("Keep it: preview picture moves to Keep/_attachments and image path is rewritten", async () => {
+  const img = "Inbox/_attachments/cap1/preview.jpg";
+  const link = captureNoteText("https://example.org/a", {
+    now: NOW,
+    source: "add-panel",
+    kind: "link",
+    url: "https://example.org/a",
+    preview: { title: "A", description: "D", site: "example.org", image: img },
+  });
+  assertEq(JSON.stringify(previewAttachmentRels(link)), JSON.stringify([img]));
+  assert(rewriteInboxAttachmentsToKeep(link).includes("image: Keep/_attachments/cap1/preview.jpg"), "rewrite");
+  const v = fakeVault({ "Inbox/cap1.md": link, [img]: "JPEGBYTES" });
+  const res = await keepIt(v.ops, "Inbox/cap1.md", { now: NOW });
+  assertEq(res.to, "Keep/cap1.md");
+  assert(!v.fsMap.has(img), "left Inbox attachments");
+  assert(v.fsMap.has("Keep/_attachments/cap1/preview.jpg"), "under Keep attachments");
+  const card = v.fsMap.get("Keep/cap1.md");
+  assert(card.includes("image: Keep/_attachments/cap1/preview.jpg"), "frontmatter path");
+  assert(!card.includes("Inbox/_attachments/"), "no Inbox attachment path left");
+  const undo = await res.undo();
+  assertEq(undo.ok, true);
+  assert(v.fsMap.has(img) && !v.fsMap.has("Keep/_attachments/cap1/preview.jpg"), "picture back");
+  assertEq(v.fsMap.get("Inbox/cap1.md"), link);
 });
 
 await test("Keep it: a failed move puts the capture text back", async () => {
