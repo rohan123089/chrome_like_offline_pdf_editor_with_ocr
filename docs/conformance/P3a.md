@@ -15,7 +15,7 @@ Date: 2026-12-05 (audit). Fixes applied 2026-12-06 (commits below). Sources: [[K
 | 3 | Keep cards drop `tags: [type/capture]`; `rank` quoted | **`9aecee1`** |
 | 4 | `parseHints` wraps shared `parseQuickAdd` (Inbox-only extras as thin wrapper; `js/todo/` untouched) | **`00172c3`** |
 | 5 | Capture contract documents `add-panel`; test in `capture-format-tests.mjs` | earlier + vault [[Capture]] / Implementation Plan |
-| 6 | `parseHints`: `lists` required; URL `/fri` not a day; mid-string `jan 3` / `12 dec` via `parseWhen`; `#list` → `listId` only with live lists; other `#tags` in `labels[]` and kept in title | **this commit** |
+| 6 | `parseHints`: `lists` required; URL `/fri` not a day; mid-string `jan 3` / `12 dec` via `parseWhen`; `#list` → `listId` only with live lists; other `#tags` in `labels[]` and kept in title | **`7d5bde1`** |
 
 ---
 
