@@ -350,7 +350,7 @@ private fun TodoRow(
                 .border(2.dp, if (overdue) Paper.colors.accent else Paper.colors.muted, CircleShape)
                 .clickable { vm.tickTodo(row) },
             contentAlignment = Alignment.Center,
-        )
+        ) {}
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f).clickable { vm.tickTodo(row) }) {
             Text(

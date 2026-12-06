@@ -185,7 +185,7 @@ class CaptureBubbleService : Service() {
         })
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         actions.addView(Button(this).apply {
-            text = "Keep it"
+            setText("Keep it")
             setOnClickListener {
                 openCapture(ACTION_LINK, url)
                 removeOverlay(clipboardBanner)
@@ -193,7 +193,7 @@ class CaptureBubbleService : Service() {
             }
         })
         actions.addView(Button(this).apply {
-            text = "Not this"
+            setText("Not this")
             setOnClickListener {
                 removeOverlay(clipboardBanner)
                 clipboardBanner = null

@@ -720,11 +720,12 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                 true
             } else {
                 val created = vault.createNew(item.relPath, item.body, reason = "offline queue flush")
-                if (created && item.attachmentBytes != null && item.attachmentName != null) {
+                val attachment = item.attachmentBytes
+                if (created && attachment != null && item.attachmentName != null) {
                     val (fm, _) = Frontmatter.split(item.body)
                     val attRel = fm["image"] ?: fm["audio"] ?: fm["file"]
                     if (!attRel.isNullOrBlank()) {
-                        vault.writeBytes(attRel.trim().trim('"'), item.attachmentBytes)
+                        vault.writeBytes(attRel.trim().trim('"'), attachment)
                     }
                 }
                 created
