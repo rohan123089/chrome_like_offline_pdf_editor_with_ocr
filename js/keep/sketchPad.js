@@ -36,9 +36,10 @@ function paint(ctx, stroke) {
  */
 export function openSketch({ layer, say, onKeep, onClose }) {
   const cs = getComputedStyle(layer);
-  const tok = (name, fallback) => cs.getPropertyValue(name).trim() || fallback;
-  const paper = tok("--surface", "#ffffff");
-  const colors = [tok("--ink", "#000000"), tok("--accent", "#c0392b"), tok("--color-accent-2", "#5a7a4a"), tok("--muted", "#777777")];
+  const tok = (name) => cs.getPropertyValue(name).trim();
+  // Tokens only (check-tokens). Paper/ink/accent come from the live look; no hex fallbacks.
+  const paper = tok("--surface") || tok("--color-surface");
+  const colors = [tok("--ink") || tok("--color-text"), tok("--accent"), tok("--color-accent-2"), tok("--muted")].filter(Boolean);
 
   const strokes = [];
   let live = null;
