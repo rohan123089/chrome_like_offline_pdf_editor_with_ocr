@@ -68,7 +68,7 @@ fun TodoScreen(vm: SatchelViewModel) {
         }
     }
 
-    val starKeys = remember(vm.starsRevision, todayStr) { vm.todoStars.keysForToday(todayStr) }
+    val starKeys = remember(vm.starsRevision, vm.starKeys, todayStr) { vm.starKeys }
     val starred = remember(inList, starKeys) {
         starKeys.mapNotNull { key -> inList.find { vm.todoStarKey(it) == key } }
             .take(TodoStarsPrefs.MAX_STARS)

@@ -14,6 +14,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -21,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.rohanw.kulasatchel.SatchelViewModel
@@ -32,6 +34,8 @@ fun ShareSheet(vm: SatchelViewModel, draft: SatchelViewModel.ShareDraft) {
     var text by remember(draft.text) { mutableStateOf(draft.text) }
     var why by remember(draft.why) { mutableStateOf(draft.why) }
     var dest by remember(draft.destination) { mutableStateOf(draft.destination) }
+    var saveVideo by remember { mutableStateOf(false) }
+    val isVideo = draft.mime.startsWith("video/")
 
     val title = if (draft.streamUri != null || draft.mime.startsWith("image/")) "Keep this" else "Keep something"
 
@@ -73,6 +77,20 @@ fun ShareSheet(vm: SatchelViewModel, draft: SatchelViewModel.ShareDraft) {
                 )
             }
 
+            if (isVideo) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Save video file", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            "Off by default — keeps the link/caption only. Large, and often against the source app’s rules.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Paper.colors.muted,
+                        )
+                    }
+                    Switch(checked = saveVideo, onCheckedChange = { saveVideo = it })
+                }
+            }
+
             Text(
                 if (dest.equals("Saved", ignoreCase = true)) "Fetches the article for offline reading"
                 else "Goes to Inbox — sort it later from the Inbox tab",
@@ -87,7 +105,7 @@ fun ShareSheet(vm: SatchelViewModel, draft: SatchelViewModel.ShareDraft) {
                 Button(
                     onClick = {
                         vm.shareDraft = draft.copy(text = text, why = why, destination = dest)
-                        vm.saveShare(why)
+                        vm.saveShare(why, saveVideo = saveVideo)
                     },
                     modifier = Modifier.weight(1f).height(48.dp),
                 ) { Text("Keep") }

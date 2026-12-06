@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Language
@@ -36,6 +37,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +51,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rohanw.kulasatchel.SatchelViewModel
+import com.rohanw.kulasatchel.capture.LiveCapture
 import com.rohanw.kulasatchel.ui.theme.Paper
 import com.rohanw.kulasatchel.vault.CaptureFormat
 
@@ -69,15 +72,20 @@ private val PLUS_KINDS = listOf(
 fun PlusSheet(
     vm: SatchelViewModel,
     onPickPhoto: () -> Unit = {},
+    onTakePhoto: () -> Unit = {},
     onPickVoice: () -> Unit = {},
     onPickFile: () -> Unit = {},
     pickedUri: Uri? = null,
     pickedMime: String = "",
     onClearPick: () -> Unit = {},
+    onLiveAudio: (Uri) -> Unit = {},
+    onEnsureMic: (onGranted: () -> Unit) -> Unit = { it() },
 ) {
     var text by remember(vm.plusOpen) { mutableStateOf("") }
     var why by remember(vm.plusOpen) { mutableStateOf("") }
     val context = LocalContext.current
+    val recorder = remember { LiveCapture.Recorder(context) }
+    var recording by remember { mutableStateOf(false) }
     val pickedName = remember(pickedUri) {
         pickedUri?.let { uri ->
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -93,11 +101,17 @@ fun PlusSheet(
         pickedName.endsWith(".png", true) ||
         pickedName.endsWith(".webp", true)
 
+    DisposableEffect(Unit) {
+        onDispose { recorder.stop() }
+    }
+
     LaunchedEffect(vm.plusOpen) {
         if (!vm.plusOpen) {
             text = ""
             why = ""
             vm.linkPreview = null
+            recording = false
+            recorder.stop()
             onClearPick()
         }
     }
@@ -143,8 +157,8 @@ fun PlusSheet(
                             .clickable {
                                 vm.plusKind = kind.id
                                 when (kind.id) {
-                                    "photo" -> onPickPhoto()
-                                    "voice" -> onPickVoice()
+                                    "photo" -> { /* show camera/library row below */ }
+                                    "voice" -> { /* show record/pick row below */ }
                                     "file" -> onPickFile()
                                 }
                             }
@@ -163,6 +177,51 @@ fun PlusSheet(
                             color = if (selected) Paper.colors.accent else Paper.colors.ink,
                         )
                     }
+                }
+            }
+
+            if (vm.plusKind == "photo") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    TextButton(onClick = onTakePhoto, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Outlined.CameraAlt, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text("Camera")
+                    }
+                    TextButton(onClick = onPickPhoto, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Outlined.Image, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text("Library")
+                    }
+                }
+            }
+
+            if (vm.plusKind == "voice") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    TextButton(
+                        onClick = {
+                            if (recording) {
+                                val uri = recorder.stop()
+                                recording = false
+                                if (uri != null) onLiveAudio(uri)
+                            } else {
+                                onEnsureMic {
+                                    if (recorder.start()) recording = true
+                                    else vm.message = "Could not start the mic"
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Outlined.Mic, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text(if (recording) "Stop" else "Record")
+                    }
+                    TextButton(onClick = onPickVoice, modifier = Modifier.weight(1f)) {
+                        Text("Pick audio")
+                    }
+                }
+                if (recording) {
+                    Text("Recording… tap Stop when done", style = MaterialTheme.typography.bodySmall, color = Paper.colors.accent)
                 }
             }
 
@@ -216,42 +275,52 @@ fun PlusSheet(
                     if (preview.site.isNotBlank()) {
                         Text(preview.site, style = MaterialTheme.typography.labelMedium, color = Paper.colors.muted)
                     }
+                    if (preview.imageUrl.isNotBlank()) {
+                        Text("Preview image ready", style = MaterialTheme.typography.labelMedium, color = Paper.colors.accent)
+                    }
                 }
             }
 
             if (pickedUri != null) {
-                Row(
+                Column(
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
                         .border(1.dp, Paper.colors.line, RoundedCornerShape(8.dp))
                         .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        if (isImagePick) Icons.Outlined.Image
-                        else if (pickedMime.startsWith("audio/")) Icons.Outlined.Mic
-                        else Icons.Outlined.AttachFile,
-                        contentDescription = null,
-                        tint = Paper.colors.accent,
-                        modifier = Modifier.size(28.dp),
-                    )
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            pickedName.ifBlank { "Attachment ready" },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Paper.colors.ink,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            if (isImagePick) "Photo attached" else "File attached",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Paper.colors.muted,
-                        )
+                    if (isImagePick) {
+                        UriThumb(pickedUri, height = 96.dp)
                     }
-                    TextButton(onClick = onClearPick) { Text("Clear") }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            if (isImagePick) Icons.Outlined.Image
+                            else if (pickedMime.startsWith("audio/")) Icons.Outlined.Mic
+                            else Icons.Outlined.AttachFile,
+                            contentDescription = null,
+                            tint = Paper.colors.accent,
+                            modifier = Modifier.size(28.dp),
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                pickedName.ifBlank { "Attachment ready" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Paper.colors.ink,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                if (isImagePick) "Photo attached" else if (pickedMime.startsWith("audio/")) "Voice attached" else "File attached",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Paper.colors.muted,
+                            )
+                        }
+                        TextButton(onClick = onClearPick) { Text("Clear") }
+                    }
                 }
             }
 

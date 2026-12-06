@@ -12,6 +12,7 @@ import com.rohanw.kulasatchel.cloud.BackupPrefs
 import com.rohanw.kulasatchel.cloud.BackupWorker
 import com.rohanw.kulasatchel.cloud.CloudPairing
 import com.rohanw.kulasatchel.cloud.FreeUpPolicy
+import com.rohanw.kulasatchel.cloud.LivePairing
 import com.rohanw.kulasatchel.cloud.PhoneStorage
 import com.rohanw.kulasatchel.cloud.StorageBreakdown
 import com.rohanw.kulasatchel.share.SharePayload
@@ -25,20 +26,27 @@ import com.rohanw.kulasatchel.vault.OfflineQueue
 import com.rohanw.kulasatchel.vault.SafeEdit
 import com.rohanw.kulasatchel.vault.SavedFormat
 import com.rohanw.kulasatchel.vault.TodoFormat
+import com.rohanw.kulasatchel.remind.RemindAlarms
+import com.rohanw.kulasatchel.vault.RankFormat
+import com.rohanw.kulasatchel.vault.TodoStarsFormat
 import com.rohanw.kulasatchel.vault.TodoStarsPrefs
 import com.rohanw.kulasatchel.vault.VaultAccess
+import com.rohanw.kulasatchel.vault.WallStyleFormat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.time.LocalDate
 import java.time.OffsetDateTime
+import java.util.Locale
+import java.util.UUID
 
 enum class SatchelTab { Keep, Todo, Inbox, Read }
 
 class SatchelViewModel(app: Application) : AndroidViewModel(app) {
     val vault = VaultAccess(app)
     val cloud = CloudPairing(app)
+    val live = LivePairing(app)
     val backupPrefs = BackupPrefs(app)
     val bubblePrefs = BubblePrefs(app)
     val todoStars = TodoStarsPrefs(app)
@@ -69,8 +77,31 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
     var storageBreakdown by mutableStateOf<StorageBreakdown?>(null)
     var freeUpCandidates by mutableStateOf<List<FreeUpPolicy.Candidate>>(emptyList())
     var showArchive by mutableStateOf(false)
-    /** Revision bump so Compose recomposes when local Top-3 stars change. */
+    /** Revision bump so Compose recomposes when Top-3 stars change. */
     var starsRevision by mutableStateOf(0)
+    /** In-memory star keys for today (vault-backed when possible). */
+    var starKeys by mutableStateOf<List<String>>(emptyList())
+    /** Backup progress tick so the sheet can recompose while WorkManager runs. */
+    var backupProgressTick by mutableStateOf(0)
+    var arrangeMode by mutableStateOf(false)
+    var wallStyle by mutableStateOf(WallStyleFormat.Style())
+    var styleSheetOpen by mutableStateOf(false)
+    var liveSession by mutableStateOf<LiveSession?>(null)
+    var liveStatus by mutableStateOf("")
+    var livePeer by mutableStateOf("")
+    var livePairOpen by mutableStateOf(false)
+
+    data class LiveSession(
+        val rel: String,
+        val fileId: String,
+        val kind: String,
+        val seedText: String,
+        val seedInk: String,
+        val workspaceId: String,
+        val keyB64: String,
+        val relayUrl: String,
+        val deviceLabel: String,
+    )
 
     data class CardRow(
         val rel: String,
@@ -85,6 +116,17 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         val body: String,
         val url: String = "",
         val site: String = "",
+        val image: String = "",
+        val file: String = "",
+        val audio: String = "",
+        val mime: String = "",
+        val sizeLabel: String = "",
+        val duration: String = "",
+        val remind: String = "",
+        val remindAt: String = "",
+        val rank: String = "",
+        val linkedPath: String = "",
+        val attachments: List<KeepFormat.Attachment> = emptyList(),
     )
     data class CheckItem(val text: String, val done: Boolean, val nested: Boolean)
     data class TodoRow(
@@ -127,6 +169,13 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         val checklist: List<CheckItem>,
         val fullText: String,
         val snapshot: SafeEdit.Snapshot,
+        val remind: String = "",
+        val attachments: List<KeepFormat.Attachment> = emptyList(),
+        val linkedPath: String = "",
+        val kind: String = "note",
+        val image: String = "",
+        val url: String = "",
+        val site: String = "",
     )
 
     fun refresh() {
@@ -150,8 +199,15 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                         toCardRow(f.rel, f.name, text)
                     }
                     val active = allCards.filter { !KeepFormat.parseCard(it.snapshot.text).archived }
-                        .sortedWith(compareByDescending<CardRow> { it.pinned }.thenBy { it.title })
+                        .sortedWith(
+                            compareByDescending<CardRow> { it.pinned }
+                                .thenBy { it.rank.isEmpty() } // unranked first (new Keep style)
+                                .thenComparator { a, b -> RankFormat.compare(a.rank, b.rank) }
+                                .thenByDescending { it.title },
+                        )
                     val archived = allCards.filter { KeepFormat.parseCard(it.snapshot.text).archived }
+                    val wallText = vault.readText(WallStyleFormat.PATH).orEmpty()
+                    val style = WallStyleFormat.parse(wallText)
                     val listsText = vault.readText(TodoFormat.LISTS_PATH).orEmpty()
                     val lists = TodoFormat.parseListsNote(listsText)
                     val todayStr = TodoFormat.today()
@@ -188,9 +244,28 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                         InboxRow(f.rel, item.title, item.preview, item.kind, item.source, item.why)
                     }
                     val savedRows = listSaved()
+                    val starsText = vault.readText(TodoStarsFormat.PATH).orEmpty()
+                    val todayStrStars = TodoFormat.today()
+                    val vaultStars = TodoStarsFormat.parse(starsText, todayStrStars).keys
+                    // Migrate phone-local prefs once into the vault file when vault has none yet.
+                    val localStars = todoStars.keysForToday(todayStrStars)
+                    val mergedStars = when {
+                        vaultStars.isNotEmpty() -> vaultStars
+                        localStars.isNotEmpty() -> {
+                            val body = TodoStarsFormat.serialize(todayStrStars, localStars)
+                            if (vault.uriFor(TodoStarsFormat.PATH) == null) {
+                                vault.createNew(TodoStarsFormat.PATH, body, reason = "migrate stars")
+                            } else {
+                                vault.writeExisting(TodoStarsFormat.PATH, body, reason = "migrate stars")
+                            }
+                            localStars
+                        }
+                        else -> emptyList()
+                    }
                     withContext(Dispatchers.Main) {
                         keepCards = active
                         keepArchived = archived
+                        wallStyle = style
                         todoLists = lists
                         if (lists.none { it.id == selectedListId }) {
                             selectedListId = lists.firstOrNull()?.id ?: "st"
@@ -198,7 +273,9 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                         todos = taskRows
                         inbox = inboxRows
                         saved = savedRows
+                        starKeys = mergedStars
                         loading = false
+                        rescheduleReminders(active)
                     }
                 }
             } catch (e: Exception) {
@@ -219,6 +296,15 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             .take(120)
         val url = card.props["url"].orEmpty().trim().trim('"')
         val site = card.props["site"].orEmpty().trim().trim('"').ifBlank { hostnameOf(url) }
+        val image = card.props["image"].orEmpty().trim().trim('"')
+        val file = card.props["file"].orEmpty().trim().trim('"')
+        val audio = card.props["audio"].orEmpty().trim().trim('"')
+        val mime = card.props["mime"].orEmpty().trim().trim('"')
+        val sizeLabel = card.props["size"].orEmpty().trim().trim('"')
+        val duration = card.props["duration"].orEmpty().trim().trim('"')
+        val remind = card.props["remind"].orEmpty().trim().trim('"')
+        val remindAt = card.props["remind_at"].orEmpty().trim().trim('"')
+        val linkedPath = KeepFormat.linkedPathOf(card)
         return CardRow(
             rel = rel,
             title = card.title.ifBlank { name },
@@ -232,6 +318,17 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             body = card.body,
             url = url,
             site = site,
+            image = image,
+            file = file,
+            audio = audio,
+            mime = mime,
+            sizeLabel = sizeLabel,
+            duration = duration,
+            remind = remind,
+            remindAt = remindAt,
+            rank = card.rank,
+            linkedPath = linkedPath,
+            attachments = KeepFormat.attachmentsOf(text),
         )
     }
 
@@ -301,27 +398,6 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissShare() {
         shareDraft = null
-    }
-
-    fun saveShare(why: String) {
-        val draft = shareDraft ?: return
-        viewModelScope.launch {
-            val dest = draft.destination
-            val ok = withContext(Dispatchers.IO) {
-                if (dest.equals("Saved", ignoreCase = true)) {
-                    savePageFromLink(draft.text, why)
-                } else {
-                    createCapture(draft.text, why, draft.streamUri, draft.mime)
-                }
-            }
-            shareDraft = null
-            message = when {
-                ok && dest.equals("Saved", ignoreCase = true) -> "Saved for offline reading"
-                ok -> "Kept in Inbox"
-                else -> "Saved offline — will send when the vault is ready"
-            }
-            refresh()
-        }
     }
 
     fun createFromPlus(kind: String, text: String, why: String = "") {
@@ -401,6 +477,15 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                 checklist = checklistItems(card.body),
                 fullText = text,
                 snapshot = SafeEdit.Snapshot(text),
+                remind = card.props["remind"].orEmpty().trim().trim('"'),
+                attachments = KeepFormat.attachmentsOf(text),
+                linkedPath = KeepFormat.linkedPathOf(card),
+                kind = card.kind,
+                image = card.props["image"].orEmpty().trim().trim('"'),
+                url = card.props["url"].orEmpty().trim().trim('"'),
+                site = card.props["site"].orEmpty().trim().trim('"').ifBlank {
+                    hostnameOf(card.props["url"].orEmpty().trim().trim('"'))
+                },
             )
         }
     }
@@ -491,9 +576,12 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         stream: Uri?,
         mime: String,
         preferredKind: String? = null,
+        saveVideo: Boolean = false,
     ): Boolean {
         val kind = preferredKind ?: when {
-            mime.startsWith("image/") || stream != null && mime.startsWith("image/") -> "photo"
+            mime.startsWith("image/") || (stream != null && mime.startsWith("image/")) -> "photo"
+            mime.startsWith("video/") && !saveVideo ->
+                if (CaptureFormat.extractUrl(text).isNotEmpty()) "link" else "note"
             CaptureFormat.extractUrl(text).isNotEmpty() || CaptureFormat.guessKind(text) == "link" -> "link"
             CaptureFormat.guessKind(text) == "list" -> "list"
             mime.startsWith("audio/") -> "voice"
@@ -501,33 +589,110 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             else -> "note"
         }
         val url = CaptureFormat.extractUrl(text)
-        val preview = if (kind == "link" && url.isNotEmpty()) {
+        val previewMap = mutableMapOf<String, String>()
+        if (kind == "link" && url.isNotEmpty()) {
             LinkPreview.fetch(url) { }?.let {
-                mapOf("title" to it.title, "description" to it.description, "site" to it.site)
-            }.orEmpty()
-        } else emptyMap()
+                if (it.title.isNotBlank()) previewMap["title"] = it.title
+                if (it.description.isNotBlank()) previewMap["description"] = it.description
+                if (it.site.isNotBlank()) previewMap["site"] = it.site
+                if (it.imageUrl.isNotBlank()) previewMap["imageUrl"] = it.imageUrl
+            }
+        }
         val body = CaptureFormat.addBody(text.ifBlank { url.ifBlank { "shared file" } }, why, kind)
         val now = OffsetDateTime.now()
-        val note = CaptureFormat.captureNoteText(
+        val rel = CaptureFormat.captureRelPath(body.ifBlank { url }, vault.deviceTag, now)
+        val attachId = CaptureFormat.captureSlug(body.ifBlank { url }).ifBlank { "cap" } + "-" +
+            UUID.randomUUID().toString().take(8)
+        val extraFields = mutableMapOf<String, String>()
+        var pendingAttName: String? = null
+        var pendingAttBytes: ByteArray? = null
+
+        fun storeAttachment(bytes: ByteArray, fileName: String, field: String): String? {
+            val attRel = "Inbox/_attachments/$attachId/$fileName"
+            extraFields[field] = CaptureFormat.yamlValue(attRel)
+            if (!vault.hasVault()) {
+                pendingAttName = fileName
+                pendingAttBytes = bytes
+                return attRel
+            }
+            return if (vault.writeBytes(attRel, bytes)) attRel else null
+        }
+
+        if (stream != null && (kind == "photo" || kind == "voice" || kind == "file" || (mime.startsWith("video/") && saveVideo))) {
+            val bytes = runCatching {
+                getApplication<Application>().contentResolver.openInputStream(stream)?.use { it.readBytes() }
+            }.getOrNull()
+            if (bytes != null) {
+                val ext = extensionFor(mime, stream)
+                val field = when (kind) {
+                    "photo" -> "image"
+                    "voice" -> "audio"
+                    else -> "file"
+                }
+                storeAttachment(bytes, "$field$ext", field)
+                if (mime.isNotBlank()) extraFields["mime"] = CaptureFormat.yamlValue(mime)
+                if (bytes.isNotEmpty()) extraFields["size"] = CaptureFormat.yamlValue(formatSize(bytes.size.toLong()))
+            }
+        }
+
+        previewMap.remove("imageUrl")?.let { imageUrl ->
+            val imgBytes = LinkPreview.downloadBytes(imageUrl) { }
+            if (imgBytes != null) {
+                val ext = when {
+                    imageUrl.contains(".png", true) -> ".png"
+                    imageUrl.contains(".webp", true) -> ".webp"
+                    else -> ".jpg"
+                }
+                storeAttachment(imgBytes, "preview$ext", "image")
+            }
+        }
+
+        var note = CaptureFormat.captureNoteText(
             body = body,
             source = "satchel",
             kind = kind,
             url = url,
             why = why,
-            preview = preview,
+            preview = previewMap.filterKeys { it != "imageUrl" },
             now = now,
         )
-        val rel = CaptureFormat.captureRelPath(body.ifBlank { url }, vault.deviceTag, now)
+        if (extraFields.isNotEmpty()) {
+            note = Frontmatter.setFields(note, extraFields)
+        }
         if (!vault.hasVault()) {
-            queue.enqueue(rel, note)
+            queue.enqueue(rel, note, pendingAttName, pendingAttBytes)
             return false
         }
         if (vault.createNew(rel, note, reason = "capture $kind")) {
             flushQueue()
             return true
         }
-        queue.enqueue(rel, note)
+        queue.enqueue(rel, note, pendingAttName, pendingAttBytes)
         return false
+    }
+
+    private fun extensionFor(mime: String, uri: Uri): String {
+        val fromMime = when {
+            mime.startsWith("image/jpeg") || mime == "image/jpg" -> ".jpg"
+            mime.startsWith("image/png") -> ".png"
+            mime.startsWith("image/webp") -> ".webp"
+            mime.startsWith("audio/mp4") || mime.startsWith("audio/m4a") -> ".m4a"
+            mime.startsWith("audio/mpeg") -> ".mp3"
+            mime.startsWith("audio/") -> ".m4a"
+            mime.startsWith("video/") -> ".mp4"
+            mime == "application/pdf" -> ".pdf"
+            else -> ""
+        }
+        if (fromMime.isNotEmpty()) return fromMime
+        val name = uri.lastPathSegment.orEmpty()
+        val dot = name.lastIndexOf('.')
+        return if (dot >= 0) name.substring(dot).lowercase(Locale.ROOT) else ".bin"
+    }
+
+    private fun formatSize(n: Long): String = when {
+        n < 1024 -> "$n B"
+        n < 1024 * 1024 -> "${n / 1024} KB"
+        else -> String.format(Locale.US, "%.1f MB", n / (1024.0 * 1024.0))
     }
 
     private fun flushQueue() {
@@ -535,7 +700,17 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         queue.flush { item ->
             if (vault.uriFor(item.relPath) != null) {
                 true
-            } else vault.createNew(item.relPath, item.body, reason = "offline queue flush")
+            } else {
+                val created = vault.createNew(item.relPath, item.body, reason = "offline queue flush")
+                if (created && item.attachmentBytes != null && item.attachmentName != null) {
+                    val (fm, _) = Frontmatter.split(item.body)
+                    val attRel = fm["image"] ?: fm["audio"] ?: fm["file"]
+                    if (!attRel.isNullOrBlank()) {
+                        vault.writeBytes(attRel.trim().trim('"'), item.attachmentBytes)
+                    }
+                }
+                created
+            }
         }
     }
 
@@ -687,12 +862,125 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
 
     fun todoStarKey(row: TodoRow): String = todoStars.starKey(row.noteRel, row.title)
 
-    fun isTodoStarred(row: TodoRow): Boolean = todoStars.isStarred(todoStarKey(row))
+    fun isTodoStarred(row: TodoRow): Boolean = todoStarKey(row) in starKeys
 
     fun toggleTodoStar(row: TodoRow) {
-        val result = todoStars.toggle(todoStarKey(row))
-        starsRevision++
-        if (result.full) message = "Top 3 already full for today"
+        viewModelScope.launch {
+            val key = todoStarKey(row)
+            val todayStr = TodoFormat.today()
+            val result = withContext(Dispatchers.IO) {
+                val existing = vault.readText(TodoStarsFormat.PATH).orEmpty()
+                val toggled = TodoStarsFormat.toggle(existing, key, todayStr)
+                if (toggled.full) return@withContext toggled
+                if (vault.uriFor(TodoStarsFormat.PATH) == null) {
+                    vault.createNew(TodoStarsFormat.PATH, toggled.text, reason = "star to-do")
+                } else {
+                    vault.writeExisting(TodoStarsFormat.PATH, toggled.text, reason = "star to-do", before = existing)
+                }
+                // Mirror into local prefs so offline UI stays consistent if vault write lags.
+                todoStars.toggle(key, todayStr)
+                toggled
+            }
+            starKeys = result.keys
+            starsRevision++
+            if (result.full) message = "Top 3 already full for today"
+        }
+    }
+
+    fun setCardRemind(remind: String, remindAtIso: String = "") {
+        val session = cardSession ?: return
+        val app = getApplication<Application>()
+        editCard(
+            CardRow(
+                session.rel, session.title, session.color, session.pinned, "", session.kind,
+                session.labels, session.checklist, session.snapshot, session.body,
+            ),
+            "set reminder",
+        ) { KeepFormat.withRemind(it, remind, remindAtIso) }
+        if (remind.isBlank() || remindAtIso.isBlank()) {
+            RemindAlarms.cancel(app, session.rel)
+        } else {
+            RemindAlarms.schedule(app, session.rel, session.title, remindAtIso, remind)
+            message = "Reminder set — will notify on this phone"
+        }
+        openCard(session.rel)
+    }
+
+    fun saveWallStyle(style: WallStyleFormat.Style) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val prev = vault.readText(WallStyleFormat.PATH).orEmpty()
+                val next = WallStyleFormat.serialize(prev, style)
+                if (vault.uriFor(WallStyleFormat.PATH) == null) {
+                    vault.createNew(WallStyleFormat.PATH, next, reason = "wall style")
+                } else {
+                    vault.writeExisting(WallStyleFormat.PATH, next, reason = "wall style", before = prev)
+                }
+            }
+            wallStyle = style
+            styleSheetOpen = false
+            message = "Wall style saved"
+        }
+    }
+
+    /** Move card one slot in the active Keep list (arrange mode). Writes only that card's rank. */
+    fun moveCard(rel: String, direction: Int) {
+        val list = keepCards.toMutableList()
+        val i = list.indexOfFirst { it.rel == rel }
+        if (i < 0) return
+        val j = i + direction
+        if (j !in list.indices) return
+        val moved = list.removeAt(i)
+        list.add(j, moved)
+        val prevRank = list.getOrNull(j - 1)?.rank?.takeIf { it.isNotEmpty() }
+        val nextRank = list.getOrNull(j + 1)?.rank?.takeIf { it.isNotEmpty() }
+        val newRank = RankFormat.rankBetween(prevRank, nextRank)
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val current = vault.readText(rel) ?: return@withContext
+                val next = KeepFormat.withRank(current, newRank)
+                vault.writeExisting(rel, next, reason = "arrange card", before = current)
+            }
+            refresh()
+        }
+    }
+
+    private fun rescheduleReminders(cards: List<CardRow>) {
+        val app = getApplication<Application>()
+        val prefs = app.getSharedPreferences("satchel_remind", android.content.Context.MODE_PRIVATE)
+        val need = prefs.getBoolean("reschedule_needed", true)
+        if (!need && cards.none { it.remindAt.isNotBlank() }) return
+        for (c in cards) {
+            if (c.remindAt.isBlank()) continue
+            RemindAlarms.schedule(app, c.rel, c.title, c.remindAt, c.remind)
+        }
+        prefs.edit().putBoolean("reschedule_needed", false).apply()
+    }
+
+    fun attachToCard(uri: Uri, mime: String) {
+        val session = cardSession ?: return
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                val bytes = getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: return@withContext false
+                val id = UUID.randomUUID().toString().take(8)
+                val ext = extensionFor(mime, uri)
+                val field = when {
+                    mime.startsWith("image/") -> "image"
+                    mime.startsWith("audio/") -> "audio"
+                    else -> "file"
+                }
+                val attRel = "Keep/_attachments/$id/$field$ext"
+                if (!vault.writeBytes(attRel, bytes)) return@withContext false
+                val current = vault.readText(session.rel) ?: return@withContext false
+                val fields = mutableMapOf(field to CaptureFormat.yamlValue(attRel))
+                if (mime.isNotBlank()) fields["mime"] = CaptureFormat.yamlValue(mime)
+                fields["size"] = CaptureFormat.yamlValue(formatSize(bytes.size.toLong()))
+                val next = Frontmatter.setFields(current, fields)
+                vault.writeExisting(session.rel, next, reason = "attach file", before = current)
+            }
+            if (ok) openCard(session.rel) else message = "Could not attach"
+        }
     }
 
     fun setCardColor(row: CardRow, color: String) {
@@ -782,6 +1070,94 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun pairLive(payload: String) {
+        viewModelScope.launch {
+            val err = withContext(Dispatchers.IO) {
+                runCatching { live.pairFromPayload(payload) }.exceptionOrNull()?.message
+            }
+            message = err ?: "Paired for live editing"
+        }
+    }
+
+    fun openLiveForCard() {
+        val session = cardSession ?: return
+        if (!live.isPaired) {
+            livePairOpen = true
+            message = "Pair for live editing first (Settings)"
+            return
+        }
+        val fileId = UUID.nameUUIDFromBytes(session.rel.toByteArray()).toString()
+        liveSession = LiveSession(
+            rel = session.rel,
+            fileId = fileId,
+            kind = "note",
+            seedText = session.fullText,
+            seedInk = "[]",
+            workspaceId = live.workspaceId,
+            keyB64 = live.keyB64,
+            relayUrl = live.relayUrl,
+            deviceLabel = live.deviceLabel,
+        )
+        liveStatus = "live"
+        livePeer = "laptop"
+    }
+
+    fun openLiveForPdf(rel: String, seedInk: String = "[]") {
+        if (!live.isPaired) {
+            livePairOpen = true
+            message = "Pair for live editing first (Settings)"
+            return
+        }
+        val fileId = "pdf:" + UUID.nameUUIDFromBytes(rel.toByteArray()).toString()
+        liveSession = LiveSession(
+            rel = rel,
+            fileId = fileId,
+            kind = "pdf",
+            seedText = "",
+            seedInk = seedInk,
+            workspaceId = live.workspaceId,
+            keyB64 = live.keyB64,
+            relayUrl = live.relayUrl,
+            deviceLabel = live.deviceLabel,
+        )
+        liveStatus = "live"
+        livePeer = "laptop"
+    }
+
+    fun flushLiveText(text: String) {
+        val session = liveSession ?: return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val before = vault.readText(session.rel)
+                if (before != null) vault.writeExisting(session.rel, text, reason = "live flush", before = before)
+                else vault.createNew(session.rel, text, reason = "live flush")
+            }
+            liveStatus = "synced"
+            message = "Live flush saved"
+            refresh()
+        }
+    }
+
+    fun flushLiveInk(json: String) {
+        val session = liveSession ?: return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val inkRel = session.rel.replace(Regex("\\.pdf$", RegexOption.IGNORE_CASE), "") + ".live-ink.json"
+                val before = vault.readText(inkRel)
+                if (before != null) vault.writeExisting(inkRel, json, reason = "live ink flush", before = before)
+                else vault.createNew(inkRel, json, reason = "live ink flush")
+            }
+            liveStatus = "synced"
+            message = "Ink flush saved"
+        }
+    }
+
+    fun closeLive() {
+        liveSession = null
+        liveStatus = ""
+        livePeer = ""
+    }
+
     fun pairCloud(recoveryOrPayload: String, url: String, token: String) {
         viewModelScope.launch {
             val err = withContext(Dispatchers.IO) {
@@ -805,6 +1181,34 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
     fun backupNow() {
         BackupWorker.runNow(getApplication(), force = true)
         message = "Backup started"
+        viewModelScope.launch {
+            repeat(120) {
+                delay(500)
+                backupProgressTick++
+                if (!backupPrefs.progressRunning && backupPrefs.lastStatus != "Backing up…") return@launch
+            }
+        }
+    }
+
+    fun saveShare(why: String, saveVideo: Boolean = false) {
+        val draft = shareDraft ?: return
+        viewModelScope.launch {
+            val dest = draft.destination
+            val ok = withContext(Dispatchers.IO) {
+                if (dest.equals("Saved", ignoreCase = true)) {
+                    savePageFromLink(draft.text, why)
+                } else {
+                    createCapture(draft.text, why, draft.streamUri, draft.mime, saveVideo = saveVideo)
+                }
+            }
+            shareDraft = null
+            message = when {
+                ok && dest.equals("Saved", ignoreCase = true) -> "Saved for offline reading"
+                ok -> "Kept in Inbox"
+                else -> "Saved offline — will send when the vault is ready"
+            }
+            refresh()
+        }
     }
 
     fun refreshStorage() {
@@ -844,9 +1248,5 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         return Triple(overdue, today, week)
     }
 
-    private fun nextRank(existing: List<String>): String {
-        if (existing.isEmpty()) return "a0"
-        val last = existing.filter { it.isNotEmpty() }.maxOrNull() ?: "a0"
-        return last + "0"
-    }
+    private fun nextRank(existing: List<String>): String = RankFormat.nextAfter(existing)
 }

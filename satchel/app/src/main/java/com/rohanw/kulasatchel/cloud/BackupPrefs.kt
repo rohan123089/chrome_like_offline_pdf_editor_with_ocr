@@ -37,4 +37,25 @@ class BackupPrefs(app: Context) {
     var overQuota: Boolean
         get() = prefs.getBoolean("over_quota", false)
         set(v) { prefs.edit().putBoolean("over_quota", v).apply() }
+
+    /** 0..total during an active run; total 0 means idle / unknown. */
+    var progressDone: Int
+        get() = prefs.getInt("progress_done", 0)
+        set(v) { prefs.edit().putInt("progress_done", v).apply() }
+
+    var progressTotal: Int
+        get() = prefs.getInt("progress_total", 0)
+        set(v) { prefs.edit().putInt("progress_total", v).apply() }
+
+    var progressRunning: Boolean
+        get() = prefs.getBoolean("progress_running", false)
+        set(v) { prefs.edit().putBoolean("progress_running", v).apply() }
+
+    fun clearProgress() {
+        prefs.edit()
+            .putBoolean("progress_running", false)
+            .putInt("progress_done", 0)
+            .putInt("progress_total", 0)
+            .apply()
+    }
 }

@@ -200,6 +200,14 @@ class VaultAccess(private val app: Context) {
         appendText(prepared.dayRel, prepared.jsonLine + "\n")
     }.getOrDefault(false)
 
+    /** Create a binary file under the vault (attachments). No-ops if the path already exists. */
+    fun writeBytes(rel: String, bytes: ByteArray): Boolean = writeBytesCreate(rel, bytes)
+
+    fun readBytes(rel: String): ByteArray? {
+        val uri = uriFor(rel) ?: return null
+        return app.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+    }
+
     private fun writeBytesCreate(rel: String, bytes: ByteArray): Boolean {
         if (uriFor(rel) != null) return true
         val tree = treeUri ?: return false

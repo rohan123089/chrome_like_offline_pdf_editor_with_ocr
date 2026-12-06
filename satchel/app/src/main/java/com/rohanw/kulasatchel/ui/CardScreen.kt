@@ -3,6 +3,7 @@ package com.rohanw.kulasatchel.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,22 +14,30 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,13 +54,16 @@ import androidx.compose.ui.unit.dp
 import com.rohanw.kulasatchel.SatchelViewModel
 import com.rohanw.kulasatchel.ui.theme.Paper
 import com.rohanw.kulasatchel.vault.KeepFormat
+import com.rohanw.kulasatchel.vault.TodoFormat
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CardScreen(vm: SatchelViewModel) {
+fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
     val session = vm.cardSession ?: return
     var title by remember(session.rel) { mutableStateOf(session.title) }
     var bodyText by remember(session.rel) { mutableStateOf(KeepFormat.bodyWithoutTitle(KeepFormat.parseCard(session.fullText))) }
     var menuOpen by remember { mutableStateOf(false) }
+    var remindOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(session.title, session.body) {
         title = session.title
@@ -61,7 +73,9 @@ fun CardScreen(vm: SatchelViewModel) {
     val status = remember(session.fullText) {
         KeepFormat.parseCard(session.fullText).props["status"].orEmpty()
     }
-    val kind = remember(session.fullText) { KeepFormat.parseCard(session.fullText).kind }
+    val kind = session.kind.ifBlank {
+        KeepFormat.parseCard(session.fullText).kind
+    }
     val cardRow = remember(session) {
         SatchelViewModel.CardRow(
             session.rel,
@@ -74,6 +88,12 @@ fun CardScreen(vm: SatchelViewModel) {
             session.checklist,
             session.snapshot,
             session.body,
+            remind = session.remind,
+            attachments = session.attachments,
+            linkedPath = session.linkedPath,
+            image = session.image,
+            url = session.url,
+            site = session.site,
         )
     }
 
@@ -103,6 +123,16 @@ fun CardScreen(vm: SatchelViewModel) {
                 color = Paper.colors.muted,
                 modifier = Modifier.weight(1f),
             )
+            IconButton(onClick = { remindOpen = true }) {
+                Icon(
+                    Icons.Outlined.Alarm,
+                    contentDescription = "Reminder",
+                    tint = if (session.remind.isNotBlank()) Paper.colors.accent else Paper.colors.muted,
+                )
+            }
+            IconButton(onClick = onPickAttachment) {
+                Icon(Icons.Outlined.AttachFile, contentDescription = "Attach", tint = Paper.colors.muted)
+            }
             IconButton(onClick = { vm.setSessionPinned(!session.pinned) }) {
                 Icon(
                     Icons.Outlined.PushPin,
@@ -115,6 +145,13 @@ fun CardScreen(vm: SatchelViewModel) {
                     Icon(Icons.Outlined.MoreVert, contentDescription = "More", tint = Paper.colors.ink)
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text(if (vm.live.isPaired) "Go live" else "Pair for live editing") },
+                        onClick = {
+                            menuOpen = false
+                            vm.openLiveForCard()
+                        },
+                    )
                     DropdownMenuItem(
                         text = { Text("Archive") },
                         onClick = {
@@ -134,6 +171,22 @@ fun CardScreen(vm: SatchelViewModel) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (session.linkedPath.isNotBlank()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.Link, null, tint = Paper.colors.muted, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        KeepFormat.crumbOf(session.linkedPath),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Paper.colors.muted,
+                    )
+                }
+            }
+
+            if (session.image.isNotBlank()) {
+                VaultImage(session.image, vm, height = 160.dp)
+            }
+
             OutlinedTextField(
                 value = title,
                 onValueChange = { title = it },
@@ -202,6 +255,39 @@ fun CardScreen(vm: SatchelViewModel) {
                 )
             }
 
+            if (session.attachments.isNotEmpty()) {
+                Text("Attached", style = MaterialTheme.typography.labelLarge, color = Paper.colors.muted)
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (att in session.attachments) {
+                        Column(
+                            Modifier
+                                .width(88.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Paper.colors.surface)
+                                .border(1.dp, Paper.colors.line, RoundedCornerShape(8.dp))
+                                .padding(8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            when (att.kind) {
+                                "photo" -> VaultImage(att.rel, vm, height = 56.dp)
+                                "voice" -> Icon(Icons.Outlined.Mic, null, tint = Paper.colors.accent)
+                                else -> Icon(Icons.Outlined.AttachFile, null, tint = Paper.colors.accent)
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                att.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Paper.colors.ink,
+                                maxLines = 2,
+                            )
+                        }
+                    }
+                }
+            }
+
             Text("Color", style = MaterialTheme.typography.labelLarge, color = Paper.colors.muted)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (c in KeepFormat.COLORS) {
@@ -217,6 +303,22 @@ fun CardScreen(vm: SatchelViewModel) {
                             )
                             .clickable { vm.setSessionColor(c) },
                     )
+                }
+            }
+
+            if (session.remind.isNotBlank()) {
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Paper.colors.surface)
+                        .border(1.dp, Paper.colors.line, RoundedCornerShape(16.dp))
+                        .clickable { remindOpen = true }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Outlined.Alarm, null, tint = Paper.colors.accent, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(session.remind, style = MaterialTheme.typography.labelLarge, color = Paper.colors.ink)
                 }
             }
 
@@ -240,6 +342,58 @@ fun CardScreen(vm: SatchelViewModel) {
             if (status.isNotBlank()) {
                 Text(status, style = MaterialTheme.typography.bodySmall, color = Paper.colors.muted)
             }
+        }
+    }
+
+    if (remindOpen) {
+        RemindSheet(
+            current = session.remind,
+            onDismiss = { remindOpen = false },
+            onPick = { display, iso ->
+                vm.setCardRemind(display, iso)
+                remindOpen = false
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RemindSheet(
+    current: String,
+    onDismiss: () -> Unit,
+    onPick: (display: String, remindAtIso: String) -> Unit,
+) {
+    val today = TodoFormat.today()
+    val tomorrow = TodoFormat.addDays(today, 1)
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Paper.colors.surface) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Reminder", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Schedules a notification on this phone. The stamp is also saved on the card.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Paper.colors.muted,
+            )
+            if (current.isNotBlank()) {
+                Text("Now: $current", style = MaterialTheme.typography.bodySmall, color = Paper.colors.muted)
+            }
+            TextButton(onClick = {
+                onPick(
+                    com.rohanw.kulasatchel.remind.RemindAlarms.displayFor(today),
+                    com.rohanw.kulasatchel.remind.RemindAlarms.isoForDay(today),
+                )
+            }, modifier = Modifier.fillMaxWidth()) { Text("Today 9:00 AM") }
+            TextButton(onClick = {
+                onPick(
+                    com.rohanw.kulasatchel.remind.RemindAlarms.displayFor(tomorrow),
+                    com.rohanw.kulasatchel.remind.RemindAlarms.isoForDay(tomorrow),
+                )
+            }, modifier = Modifier.fillMaxWidth()) { Text("Tomorrow 9:00 AM") }
+            TextButton(onClick = {
+                onPick(today, com.rohanw.kulasatchel.remind.RemindAlarms.isoForDay(today, 9, 0))
+            }, modifier = Modifier.fillMaxWidth()) { Text("Date only · $today") }
+            TextButton(onClick = { onPick("", "") }, modifier = Modifier.fillMaxWidth()) { Text("Clear reminder") }
+            Spacer(Modifier.height(16.dp))
         }
     }
 }

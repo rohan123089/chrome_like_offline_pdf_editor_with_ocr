@@ -1,6 +1,8 @@
 package com.rohanw.kulasatchel.ui
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -50,6 +52,7 @@ import androidx.compose.material3.windowsizeclass.WindowSizeClass
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,9 +62,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.rohanw.kulasatchel.SatchelTab
 import com.rohanw.kulasatchel.SatchelViewModel
 import com.rohanw.kulasatchel.bubble.CaptureBubbleService
+import com.rohanw.kulasatchel.capture.LiveCapture
 import com.rohanw.kulasatchel.ui.theme.Paper
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -79,8 +84,11 @@ fun SatchelScaffold(vm: SatchelViewModel, windowSize: WindowSizeClass) {
         if (uri != null) vm.onVaultPicked(uri)
     }
 
-    val plusPickUri = remember { androidx.compose.runtime.mutableStateOf<Uri?>(null) }
-    val plusPickMime = remember { androidx.compose.runtime.mutableStateOf("") }
+    val ctx = LocalContext.current
+    val plusPickUri = remember { mutableStateOf<Uri?>(null) }
+    val plusPickMime = remember { mutableStateOf("") }
+    val pendingCameraUri = remember { mutableStateOf<Uri?>(null) }
+
     val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             plusPickUri.value = uri
@@ -99,12 +107,55 @@ fun SatchelScaffold(vm: SatchelViewModel, windowSize: WindowSizeClass) {
             plusPickMime.value = "*/*"
         }
     }
+    val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val uri = pendingCameraUri.value
+        if (ok && uri != null) {
+            plusPickUri.value = uri
+            plusPickMime.value = "image/jpeg"
+            vm.plusKind = "photo"
+        }
+        pendingCameraUri.value = null
+    }
+    val requestCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            val uri = LiveCapture.photoUri(ctx)
+            pendingCameraUri.value = uri
+            takePicture.launch(uri)
+        } else {
+            vm.message = "Camera permission needed"
+        }
+    }
+    val pendingMicAction = remember { mutableStateOf<(() -> Unit)?>(null) }
+    val requestMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val action = pendingMicAction.value
+        pendingMicAction.value = null
+        if (granted) action?.invoke()
+        else vm.message = "Mic permission needed to record"
+    }
+    val pickCardAttach = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            val mime = ctx.contentResolver.getType(uri).orEmpty().ifBlank { "*/*" }
+            vm.attachToCard(uri, mime)
+        }
+    }
+
+    fun launchCamera() {
+        when {
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED -> {
+                val uri = LiveCapture.photoUri(ctx)
+                pendingCameraUri.value = uri
+                takePicture.launch(uri)
+            }
+            else -> requestCamera.launch(Manifest.permission.CAMERA)
+        }
+    }
 
     val compact = windowSize.widthSizeClass == WindowWidthSizeClass.Compact
 
     when {
+        vm.liveSession != null -> LiveHostScreen(vm)
         vm.reader != null -> ReaderScreen(vm)
-        vm.cardSession != null -> CardScreen(vm)
+        vm.cardSession != null -> CardScreen(vm, onPickAttachment = { pickCardAttach.launch("*/*") })
         else -> {
             Scaffold(
                 snackbarHost = { SnackbarHost(snack) },
@@ -154,6 +205,7 @@ fun SatchelScaffold(vm: SatchelViewModel, windowSize: WindowSizeClass) {
         PlusSheet(
             vm = vm,
             onPickPhoto = { pickPhoto.launch("image/*") },
+            onTakePhoto = { launchCamera() },
             onPickVoice = { pickVoice.launch("audio/*") },
             onPickFile = { pickFile.launch("*/*") },
             pickedUri = plusPickUri.value,
@@ -162,12 +214,26 @@ fun SatchelScaffold(vm: SatchelViewModel, windowSize: WindowSizeClass) {
                 plusPickUri.value = null
                 plusPickMime.value = ""
             },
+            onLiveAudio = { uri ->
+                plusPickUri.value = uri
+                plusPickMime.value = "audio/mp4"
+                vm.plusKind = "voice"
+            },
+            onEnsureMic = { then ->
+                if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    then()
+                } else {
+                    pendingMicAction.value = then
+                    requestMic.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            },
         )
     }
     vm.shareDraft?.let { draft -> ShareSheet(vm, draft) }
     if (vm.settingsOpen) SettingsDialog(vm) { vm.settingsOpen = false }
     if (vm.backupOpen) BackupSheet(vm) { vm.backupOpen = false }
     if (vm.storageOpen) StorageSheet(vm) { vm.storageOpen = false }
+    if (vm.livePairOpen) LivePairSheet(vm) { vm.livePairOpen = false }
 }
 
 @Composable
@@ -392,6 +458,12 @@ private fun SettingsDialog(vm: SatchelViewModel, onClose: () -> Unit) {
                     onClose()
                     vm.storageOpen = true
                 }) { Text("On this phone") }
+                TextButton(onClick = {
+                    onClose()
+                    vm.livePairOpen = true
+                }) {
+                    Text(if (vm.live.isPaired) "Live editing (paired)" else "Pair for live editing")
+                }
             }
         },
         confirmButton = {

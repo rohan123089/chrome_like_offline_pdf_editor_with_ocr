@@ -53,6 +53,69 @@ object KeepFormat {
     fun withArchived(text: String, archived: Boolean): String =
         Frontmatter.setFields(text, mapOf("archived" to if (archived) "true" else "false"))
 
+    /** Reminder stamp as stored on the card (`remind:`). Empty clears. */
+    fun withRemind(text: String, remind: String, remindAtIso: String = ""): String {
+        val v = remind.trim()
+        return if (v.isEmpty()) {
+            Frontmatter.setFields(text, mapOf("remind" to "\"\"", "remind_at" to "\"\""))
+        } else {
+            val fields = mutableMapOf("remind" to CaptureFormat.yamlValue(v))
+            if (remindAtIso.isNotBlank()) fields["remind_at"] = CaptureFormat.yamlValue(remindAtIso)
+            Frontmatter.setFields(text, fields)
+        }
+    }
+
+    fun withRank(text: String, rank: String): String =
+        Frontmatter.setFields(text, mapOf("rank" to CaptureFormat.yamlValue(rank)))
+
+    data class Attachment(
+        val rel: String,
+        val label: String,
+        val kind: String, // photo | file | voice | link
+    )
+
+    /** Attachment paths from frontmatter + wiki/embed links in the body. */
+    fun attachmentsOf(text: String): List<Attachment> {
+        val card = parseCard(text)
+        val out = LinkedHashMap<String, Attachment>()
+        fun put(relRaw: String, kindHint: String) {
+            val rel = relRaw.trim().trim('"').removePrefix("./")
+            if (rel.isEmpty()) return
+            val name = rel.substringAfterLast('/')
+            val kind = when {
+                kindHint.isNotBlank() -> kindHint
+                rel.matches(Regex("""(?i).+\.(png|jpe?g|gif|webp|heic)$""")) -> "photo"
+                rel.matches(Regex("""(?i).+\.(m4a|mp3|wav|ogg|aac)$""")) -> "voice"
+                else -> "file"
+            }
+            if (!out.containsKey(rel)) out[rel] = Attachment(rel, name, kind)
+        }
+        card.props["image"]?.let { put(it, "photo") }
+        card.props["file"]?.let { put(it, "file") }
+        card.props["audio"]?.let { put(it, "voice") }
+        val wiki = Regex("""!?\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]""")
+        for (m in wiki.findAll(card.body)) put(m.groupValues[1].trim(), "")
+        return out.values.toList()
+    }
+
+    /** Linked-page crumb when this card mirrors another note (`path:` / `linked: true`). */
+    fun linkedPathOf(card: Card): String {
+        if (card.props["linked"] == "true") {
+            return card.props["path"].orEmpty().trim().trim('"')
+                .ifBlank { card.props["source_path"].orEmpty().trim().trim('"') }
+        }
+        return card.props["path"].orEmpty().trim().trim('"')
+            .ifBlank { card.props["source_path"].orEmpty().trim().trim('"') }
+    }
+
+    fun crumbOf(path: String): String {
+        val parts = path.replace('\\', '/').split('/').filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return ""
+        val leaf = parts.last().removeSuffix(".md")
+        return if (parts.size == 1) leaf
+        else parts.dropLast(1).takeLast(2).joinToString(" › ") + " › " + leaf
+    }
+
     /** Replace markdown body (everything after frontmatter). */
     fun withMarkdownBody(text: String, body: String): String {
         val m = Regex("^---\\r?\\n([\\s\\S]*?)\\r?\\n---[ \\t]*(?:\\r?\\n|$)").find(text)

@@ -18,3 +18,7 @@ Fonts (bundled under `app/src/main/res/font/`, OFL): IBM Plex Sans, Newsreader, 
 **Install on phone (no local SDK):** push to `main` (or run **Build Android apps**), then open
 the GitHub release `satchel-latest` while signed in and install **Kula-Satchel-Android.apk**.
 Tablet workspace stays on `tablet-latest`.
+
+**Pair online copy:** Settings on PC → Online copy → Connect → Copy pairing text → paste in Satchel (Keep this phone safe). Format `kula-cloud-v1`.
+
+**Pair for live editing:** Settings on PC → Live editing → Copy pairing text → Satchel Settings → Pair for live editing (`kula-live-v1`). Separate from backup.

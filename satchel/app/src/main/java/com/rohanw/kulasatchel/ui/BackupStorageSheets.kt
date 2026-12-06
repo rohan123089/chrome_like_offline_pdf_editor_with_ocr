@@ -31,6 +31,54 @@ import com.rohanw.kulasatchel.ui.theme.Paper
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+fun LivePairSheet(vm: SatchelViewModel, onClose: () -> Unit) {
+    val payload = remember { mutableStateOf("") }
+    ModalBottomSheet(onDismissRequest = onClose, containerColor = Paper.colors.surface) {
+        Column(
+            Modifier
+                .padding(20.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("Pair for live editing", style = MaterialTheme.typography.titleLarge, color = Paper.colors.ink)
+            Text(
+                "Paste the kula-live-v1 code from laptop Settings → Live editing. Separate from online-copy backup.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Paper.colors.muted,
+            )
+            Text(
+                if (vm.live.isPaired) "Paired · ${vm.live.deviceLabel}" else "Not paired for Live",
+                style = MaterialTheme.typography.bodySmall,
+                color = Paper.colors.muted,
+            )
+            OutlinedTextField(
+                value = payload.value,
+                onValueChange = { payload.value = it },
+                label = { Text("Paste Live pairing text") },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 3,
+            )
+            Button(
+                onClick = {
+                    vm.pairLive(payload.value)
+                    onClose()
+                },
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+            ) { Text("Pair") }
+            if (vm.live.isPaired) {
+                TextButton(onClick = {
+                    vm.live.clear()
+                    vm.message = "Live pairing cleared"
+                    onClose()
+                }) { Text("Clear Live pair") }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 fun BackupSheet(vm: SatchelViewModel, onClose: () -> Unit) {
     val recovery = remember { mutableStateOf("") }
     val url = remember { mutableStateOf(vm.cloud.connectorUrl) }
@@ -60,41 +108,74 @@ fun BackupSheet(vm: SatchelViewModel, onClose: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall,
                 color = Paper.colors.muted,
             )
+            // Recompose while WorkManager / prefs tick.
+            @Suppress("UNUSED_EXPRESSION")
+            vm.backupProgressTick
+            val running = vm.backupPrefs.progressRunning
+            val done = vm.backupPrefs.progressDone
+            val total = vm.backupPrefs.progressTotal.coerceAtLeast(1)
             if (vm.cloud.isPaired &&
-                vm.backupPrefs.lastStatus.isNotBlank() &&
-                vm.backupPrefs.lastStatus != "Online copy not set up"
+                (running || (vm.backupPrefs.lastStatus.isNotBlank() &&
+                    vm.backupPrefs.lastStatus != "Online copy not set up"))
             ) {
-                LinearProgressIndicator(
-                    progress = { 0.35f },
-                    modifier = Modifier.fillMaxWidth().height(6.dp),
-                    color = Paper.colors.accent,
-                    trackColor = Paper.colors.line,
-                )
+                if (running) {
+                    LinearProgressIndicator(
+                        progress = { done.toFloat() / total.toFloat() },
+                        modifier = Modifier.fillMaxWidth().height(6.dp),
+                        color = Paper.colors.accent,
+                        trackColor = Paper.colors.line,
+                    )
+                    Text(
+                        "$done of $total",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Paper.colors.muted,
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { 1f },
+                        modifier = Modifier.fillMaxWidth().height(6.dp),
+                        color = Paper.colors.accent,
+                        trackColor = Paper.colors.line,
+                    )
+                }
             }
+            val isV1Payload = recovery.value.trimStart().startsWith("kula-cloud-v1", ignoreCase = true)
             OutlinedTextField(
                 value = recovery.value,
                 onValueChange = { recovery.value = it },
-                label = { Text("Recovery key or QR paste") },
+                label = { Text("Paste pairing text or recovery key") },
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 2,
             )
-            OutlinedTextField(
-                value = url.value,
-                onValueChange = { url.value = it },
-                label = { Text("Connector URL") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-            )
-            OutlinedTextField(
-                value = token.value,
-                onValueChange = { token.value = it },
-                label = { Text("Connector passphrase") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-            )
+            if (!isV1Payload) {
+                OutlinedTextField(
+                    value = url.value,
+                    onValueChange = { url.value = it },
+                    label = { Text("Connector URL") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = token.value,
+                    onValueChange = { token.value = it },
+                    label = { Text("Ingest token") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+            } else {
+                Text(
+                    "kula-cloud-v1 paste includes URL and ingest token — extra boxes hidden.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Paper.colors.muted,
+                )
+            }
             Button(
                 onClick = {
-                    vm.pairCloud(recovery.value, url.value, token.value)
+                    vm.pairCloud(
+                        recovery.value,
+                        if (isV1Payload) "" else url.value,
+                        if (isV1Payload) "" else token.value,
+                    )
                 },
                 modifier = Modifier.fillMaxWidth().height(48.dp),
             ) { Text("Pair this phone") }

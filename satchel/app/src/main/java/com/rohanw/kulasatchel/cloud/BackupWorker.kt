@@ -44,32 +44,58 @@ class BackupWorker(app: Context, params: WorkerParameters) : CoroutineWorker(app
             return Result.failure()
         }
         return try {
+            prefs.progressRunning = true
+            prefs.lastStatus = "Backing up…"
             val sealedMan = runCatching { client.getManifestFile() }.getOrNull()
             val manifest = CloudFiles.openManifest(filesKey, sealedMan)
             val entries = manifest.optJSONObject("entries") ?: JSONObject().also { manifest.put("entries", it) }
             var uploaded = 0L
             val vault = VaultAccess(applicationContext)
+            val jobs = mutableListOf<Pair<String, () -> ByteArray?>>()
             if (prefs.includeVault && vault.hasVault()) {
                 for (folder in listOf("Inbox", "Keep", "Todo", "Saved")) {
                     for (f in vault.listMarkdown(folder)) {
-                        val bytes = applicationContext.contentResolver.openInputStream(f.uri)?.use { it.readBytes() }
-                            ?: continue
-                        uploaded += uploadBytes(client, filesKey, entries, f.rel, bytes)
+                        jobs += f.rel to {
+                            applicationContext.contentResolver.openInputStream(f.uri)?.use { it.readBytes() }
+                        }
                     }
                 }
             }
             if (prefs.includeScreenshots) {
-                uploaded += uploadMediaBucket(client, filesKey, entries, "Screenshots", screenshotsQuery())
+                for ((name, uri) in screenshotsQuery()) {
+                    jobs += "Screenshots/$name" to {
+                        applicationContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    }
+                }
             }
             if (prefs.includeCamera) {
-                uploaded += uploadMediaBucket(client, filesKey, entries, "Camera", cameraQuery())
+                for ((name, uri) in cameraQuery()) {
+                    jobs += "Camera/$name" to {
+                        applicationContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    }
+                }
+            }
+            prefs.progressTotal = jobs.size.coerceAtLeast(1)
+            prefs.progressDone = 0
+            setProgress(workDataOf(KEY_DONE to 0, KEY_TOTAL to prefs.progressTotal))
+            for ((i, job) in jobs.withIndex()) {
+                val (rel, loader) = job
+                val bytes = loader()
+                if (bytes != null) {
+                    uploaded += uploadBytes(client, filesKey, entries, rel, bytes)
+                }
+                prefs.progressDone = i + 1
+                prefs.lastStatus = "Backing up ${i + 1} of ${jobs.size}"
+                setProgress(workDataOf(KEY_DONE to (i + 1), KEY_TOTAL to jobs.size))
             }
             client.putManifestFile(CloudFiles.sealManifest(filesKey, manifest))
             prefs.lastBytes = uploaded
             prefs.lastStatus = if (uploaded == 0L) "Up to date" else "Backed up ${uploaded / 1024} KB"
             prefs.overQuota = false
+            prefs.clearProgress()
             Result.success()
         } catch (e: Exception) {
+            prefs.clearProgress()
             val msg = e.message.orEmpty()
             if (msg.contains("413") || msg.contains("quota", ignoreCase = true)) {
                 prefs.overQuota = true
@@ -170,6 +196,8 @@ class BackupWorker(app: Context, params: WorkerParameters) : CoroutineWorker(app
     companion object {
         const val UNIQUE = "satchel-cloud-backup"
         const val KEY_FORCE = "force"
+        const val KEY_DONE = "done"
+        const val KEY_TOTAL = "total"
 
         fun schedule(context: Context) {
             val periodic = PeriodicWorkRequestBuilder<BackupWorker>(12, TimeUnit.HOURS).build()

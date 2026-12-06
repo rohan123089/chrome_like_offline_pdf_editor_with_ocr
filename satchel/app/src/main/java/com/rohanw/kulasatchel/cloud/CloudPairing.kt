@@ -39,11 +39,17 @@ class CloudPairing(app: Context) {
             .apply()
     }
 
-    /** QR / paste payload: lines `kula-cloud-v1`, recovery, base URL, token. */
+    /** QR / paste payload: lines `kula-cloud-v1`, recovery, base URL, ingest token. */
     fun pairFromPayload(payload: String) {
         val lines = payload.lines().map { it.trim() }.filter { it.isNotEmpty() }
         require(lines.isNotEmpty()) { "Empty pairing payload" }
-        val start = if (lines[0].equals("kula-cloud-v1", ignoreCase = true)) 1 else 0
+        val first = lines[0]
+        val start = when {
+            first.equals("kula-cloud-v1", ignoreCase = true) -> 1
+            first.startsWith("kula-cloud-v", ignoreCase = true) ->
+                throw IllegalArgumentException("Unknown pairing version \"$first\". Update Satchel or use a kula-cloud-v1 code.")
+            else -> 0
+        }
         require(lines.size - start >= 1) { "Need a recovery key" }
         pairFromRecovery(lines[start])
         if (lines.size - start >= 2) connectorUrl = lines[start + 1]
