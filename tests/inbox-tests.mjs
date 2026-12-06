@@ -91,12 +91,13 @@ await test("guessKind: link, checklist, note", () => {
   assertEq(guessKind(""), "note");
 });
 
-await test("parseHints reads day words and #labels (Fri 2026-12-04 as today)", () => {
+await test("parseHints wraps parseQuickAdd and keeps Inbox-only extras", () => {
   assertEq(parseHints("email Dr. Sackett fri #research", NOW).day, "2026-12-11");
+  assertEq(parseHints("email Dr. Sackett fri #research", NOW).title, "email Dr. Sackett");
   assertEq(parseHints("poster due dec 12", NOW).day, "2026-12-12");
-  assertEq(parseHints("poster due 12 dec", NOW).day, "2026-12-12");
+  assertEq(parseHints("poster due 12 dec", NOW).day, "2026-12-12"); // Inbox-only: day-month order
   assertEq(parseHints("call mom tomorrow", NOW).day, "2026-12-05");
-  assertEq(parseHints("jan 3 exam", NOW).day, "2027-01-03");
+  assertEq(parseHints("jan 3 exam", NOW).day, "2027-01-03"); // Inbox-only: day not only at the end
   assertEq(parseHints("on 2026-12-20 do it", NOW).day, "2026-12-20");
   assertEq(parseHints("see https://a.com/fri and may", NOW).day, "");
   assertEq(JSON.stringify(parseHints("a #boards b #kula #boards", NOW).labels), '["boards","kula"]');
@@ -296,12 +297,14 @@ await test("Add to a note: Undo refuses when the note changed since", async () =
 await test("todoLinesFor: unticked checklist lines, day words, labels, link back, list id", () => {
   const lines = todoLinesFor(LIST, "Inbox/l.md", { listId: "st", now: NOW });
   assertEq(lines.length, 2);
-  assertEq(lines[0], "- [ ] email Dr. Sackett tomorrow ([[Inbox/l]]) 📅 2026-12-05 #school [list:: st]");
+  assertEq(lines[0], "- [ ] email Dr. Sackett ([[Inbox/l]]) 📅 2026-12-05 #school [list:: st]");
   assert(lines[1].includes("📅 2026-12-12"), "dec 12");
+  assert(lines[1].includes("book room") && !lines[1].includes("dec 12 #boards ([["), "day stripped from title");
   assert(lines[1].includes("#boards") && lines[1].includes("#school"), "tags");
   const single = todoLinesFor(CAP, "Inbox/cap.md", { now: NOW });
   assertEq(single.length, 1);
-  assert(single[0].startsWith("- [ ] Read the gut paper fri #research ([[Inbox/cap]]) 📅 2026-12-11"), single[0]);
+  assert(single[0].startsWith("- [ ] Read the gut paper ([[Inbox/cap]]) 📅 2026-12-11"), single[0]);
+  assert(single[0].includes("#research"), single[0]);
 });
 
 await test("todoLinesFor links to wherever the capture now lives (a Keep card keeps a working link)", () => {

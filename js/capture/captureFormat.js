@@ -3,6 +3,7 @@
  * One `.md` per dump under `Inbox/` at the vault root.
  */
 
+import { parseQuickAdd, parseWhen, today as todoToday } from "../todo/todoModel.js";
 import { readFrontmatter, yamlValue } from "./frontmatter.js";
 
 const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
@@ -68,70 +69,61 @@ export function guessKind(text) {
   return "note";
 }
 
-const DAY_NAMES = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
-const DAY_WORD = { sun: 0, sunday: 0, mon: 1, monday: 1, tue: 2, tues: 2, tuesday: 2, wed: 3, wednesday: 3, thu: 4, thur: 4, thurs: 4, thursday: 4, fri: 5, friday: 5, sat: 6, saturday: 6 };
-const MONTH_WORD = { jan: 0, january: 0, feb: 1, february: 1, mar: 2, march: 2, apr: 3, april: 3, may: 4, jun: 5, june: 5, jul: 6, july: 6, aug: 7, august: 7, sep: 8, sept: 8, september: 8, oct: 9, october: 9, nov: 10, november: 10, dec: 11, december: 11 };
+const DAY_TOKEN =
+  "(today|tomorrow|tmrw|(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)(?:day|sday|nesday|rsday|urday)?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\\.?\\s+\\d{1,2}|\\d{4}-\\d{2}-\\d{2})";
 
-function isoOf(y, m, d) {
-  return `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+/**
+ * Inbox-only: a day that is not only at the end (shared parseQuickAdd requires a trailing day).
+ * Uses the same parseWhen the to-do Add box uses.
+ */
+function inboxDayElsewhere(src, todayStr) {
+  let m = /(?:^|[^\w-])(\d{4}-\d{2}-\d{2})(?![\w-])/.exec(src);
+  if (m) return { day: m[1], dayText: m[1] };
+  m = new RegExp(`(?:^|[^\\w])(?:(?:on|by|due|for)\\s+)?${DAY_TOKEN}(?![\\w])`, "i").exec(src);
+  if (m) {
+    const raw = m[1].replace(/^sept\b/i, "sep").replace(/^tues\b/i, "tue").replace(/^thurs?\b/i, "thu");
+    const day = parseWhen(raw, todayStr);
+    if (day) return { day, dayText: m[1].trim() };
+  }
+  m = /(?:^|[^\w])(\d{1,2})\s+([A-Za-z]{3,9})(?![\w])/i.exec(src);
+  if (m) {
+    const flipped = `${m[2].replace(/^sept\b/i, "sep")} ${m[1]}`;
+    const day = parseWhen(flipped, todayStr);
+    if (day) return { day, dayText: `${m[1]} ${m[2]}` };
+  }
+  return { day: "", dayText: "" };
 }
 
 /**
- * Day words and `#labels` read from what was typed. One shared parser (the to-do box reuses it).
- * A weekday name means the next one after today; "dec 12" means the next December 12.
+ * Day words and `#labels` as you type. Thin Inbox wrapper over the shared to-do Add parser
+ * (`parseQuickAdd` in `js/todo/todoModel.js`). Do not fork day logic here — call the shared one.
+ *
+ * Inbox-only extras: strip URLs; keep every `#label` (not only list ids); accept a day that is
+ * not only at the end when the shared parser finds none.
  * @param {string} text
  * @param {Date} [now]
- * @returns {{ day: string, dayText: string, labels: string[] }}
+ * @param {{ id: string, name: string }[]} [lists] optional to-do lists (same shape as parseQuickAdd)
+ * @returns {{ day: string, dayText: string, labels: string[], title: string, listId: string }}
  */
-export function parseHints(text, now = new Date()) {
-  const src = String(text || "").replace(/https?:\/\/\S+/gi, " ");
+export function parseHints(text, now = new Date(), lists = []) {
+  const noUrl = String(text || "").replace(/https?:\/\/\S+/gi, " ");
   const labels = [];
-  for (const m of src.matchAll(/(?:^|\s)#([A-Za-z][\w-]*)/g)) if (!labels.includes(m[1])) labels.push(m[1]);
-  const base = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  let day = "";
+  for (const m of noUrl.matchAll(/(?:^|\s)#([A-Za-z][\w-]*)/g)) if (!labels.includes(m[1])) labels.push(m[1]);
+  // Strip #tags so a trailing day before a #label still reaches parseQuickAdd (to-do Add does the same for list tags).
+  const withoutTags = noUrl.replace(/(?:^|\s)#[A-Za-z][\w-]*/g, " ").replace(/\s+/g, " ").trim();
+  const todayStr = todoToday(now instanceof Date ? now : new Date(now));
+  const q = parseQuickAdd(withoutTags, todayStr, lists);
+  let day = q.due || "";
   let dayText = "";
-  const set = (iso, word) => {
-    if (!day) {
-      day = iso;
-      dayText = word;
-    }
-  };
-  let m = /(?:^|[^\w-])(\d{4})-(\d{2})-(\d{2})(?![\w-])/.exec(src);
-  if (m) set(`${m[1]}-${m[2]}-${m[3]}`, m[0].trim());
-  m = /(?:^|[^\w])(today|tomorrow|tmrw)(?![\w])/i.exec(src);
-  if (m && !day) {
-    const d = new Date(base);
-    if (/^t[om]/i.test(m[1]) && !/^today$/i.test(m[1])) d.setDate(d.getDate() + 1);
-    set(isoOf(d.getFullYear(), d.getMonth(), d.getDate()), m[1]);
+  if (day) {
+    const m = new RegExp(`(?:^|\\s)(?:(?:on|by|due|for)\\s+)?${DAY_TOKEN}\\s*$`, "i").exec(withoutTags);
+    dayText = m ? m[1].trim() : day;
+  } else {
+    const fb = inboxDayElsewhere(withoutTags, todayStr);
+    day = fb.day;
+    dayText = fb.dayText;
   }
-  m = /(?:^|[^\w])([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?![\w:])/.exec(src);
-  if (m && !day && MONTH_WORD[m[1].toLowerCase()] != null && Number(m[2]) >= 1 && Number(m[2]) <= 31) {
-    const mon = MONTH_WORD[m[1].toLowerCase()];
-    let y = base.getFullYear();
-    if (new Date(y, mon, Number(m[2])) < base) y += 1;
-    set(isoOf(y, mon, Number(m[2])), `${m[1]} ${m[2]}`);
-  }
-  m = /(?:^|[^\w])(\d{1,2})\s+([A-Za-z]{3,9})(?![\w])/.exec(src);
-  if (m && !day && MONTH_WORD[m[2].toLowerCase()] != null && Number(m[1]) >= 1 && Number(m[1]) <= 31) {
-    const mon = MONTH_WORD[m[2].toLowerCase()];
-    let y = base.getFullYear();
-    if (new Date(y, mon, Number(m[1])) < base) y += 1;
-    set(isoOf(y, mon, Number(m[1])), `${m[1]} ${m[2]}`);
-  }
-  if (!day) {
-    const re = /(?:^|[^\w#])([A-Za-z]{3,9})(?![\w])/g;
-    for (const w of src.matchAll(re)) {
-      const idx = DAY_WORD[w[1].toLowerCase()];
-      if (idx == null) continue;
-      const d = new Date(base);
-      let ahead = (idx - d.getDay() + 7) % 7;
-      if (ahead === 0) ahead = 7;
-      d.setDate(d.getDate() + ahead);
-      set(isoOf(d.getFullYear(), d.getMonth(), d.getDate()), DAY_NAMES[idx]);
-      break;
-    }
-  }
-  return { day, dayText, labels };
+  return { day, dayText, labels, title: q.title || withoutTags, listId: q.listId || "" };
 }
 
 /** Which Inbox filter a capture's `source` belongs to: phone, add box, web or voice. */

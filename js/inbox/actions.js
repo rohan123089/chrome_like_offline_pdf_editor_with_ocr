@@ -101,10 +101,12 @@ export function todoLinesFor(text, rel, { listId = "st", now = new Date() } = {}
   const tagList = item.labels;
   return raw.map((t) => {
     const hints = parseHints(t, now);
-    const tags = [...new Set([...hints.labels, ...tagList])].filter((x) => !t.includes(`#${x}`));
+    // Shared parseQuickAdd (via parseHints) strips the day word; keep #tags that were not list ids.
+    const title = (hints.title || t).trim() || t;
+    const tags = [...new Set([...hints.labels, ...tagList])].filter((x) => !title.includes(`#${x}`));
     const day = hints.day ? ` 📅 ${hints.day}` : "";
     const tagText = tags.length ? ` ${tags.map((x) => `#${x}`).join(" ")}` : "";
-    return `- [ ] ${t} (${back})${day}${tagText} [list:: ${listId}]`;
+    return `- [ ] ${title} (${back})${day}${tagText} [list:: ${listId}]`;
   });
 }
 
