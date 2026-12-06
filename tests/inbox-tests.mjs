@@ -13,7 +13,13 @@ import { addToNote, createUndoStack, fileInFolder, keepIt, makeTodos, previewAtt
 import { nextRank, rankAfter } from "../js/inbox/rank.js";
 import { routedEntry, waitingLabel } from "../js/inbox/trail.js";
 
-const { test, finish, assert, assertEq } = createNodeHarness("inbox");
+const { test, finish, assert, assertEq, assertThrows } = createNodeHarness("inbox");
+const NO_LISTS = [];
+const STARTER_LISTS = [
+  { id: "st", name: "Short term" },
+  { id: "lt", name: "Long term" },
+  { id: "id", name: "Ideas" },
+];
 
 /** An in-memory vault with a journal: every write, move and quarantine leaves an entry. */
 function fakeVault(files = {}) {
@@ -91,25 +97,41 @@ await test("guessKind: link, checklist, note", () => {
   assertEq(guessKind(""), "note");
 });
 
-await test("parseHints wraps parseQuickAdd and keeps Inbox-only extras", () => {
-  assertEq(parseHints("email Dr. Sackett fri #research", NOW).day, "2026-12-11");
-  assertEq(parseHints("email Dr. Sackett fri #research", NOW).title, "email Dr. Sackett");
-  assertEq(parseHints("poster due dec 12", NOW).day, "2026-12-12");
-  assertEq(parseHints("poster due 12 dec", NOW).day, "2026-12-12"); // Inbox-only: day-month order
-  assertEq(parseHints("call mom tomorrow", NOW).day, "2026-12-05");
-  assertEq(parseHints("jan 3 exam", NOW).day, "2027-01-03"); // Inbox-only: day not only at the end
-  assertEq(parseHints("on 2026-12-20 do it", NOW).day, "2026-12-20");
-  assertEq(parseHints("see https://a.com/fri and may", NOW).day, "");
-  assertEq(JSON.stringify(parseHints("a #boards b #kula #boards", NOW).labels), '["boards","kula"]');
-  const lists = [
-    { id: "st", name: "Short term" },
-    { id: "lt", name: "Long term" },
-    { id: "id", name: "Ideas" },
-  ];
-  const withList = parseHints("call mom fri #short-term", NOW, lists);
-  assertEq(withList.listId, "st", "Add box passes lists into shared parseQuickAdd");
-  assertEq(withList.day, "2026-12-11");
-  assertEq(withList.title, "call mom");
+await test("parseHints requires lists (pass [] if none)", () => {
+  assertThrows(() => parseHints("call mom fri", NOW), "lists omitted");
+  assertThrows(() => parseHints("call mom fri", NOW, null), "lists null");
+  assertEq(parseHints("call mom tomorrow", NOW, NO_LISTS).day, "2026-12-05");
+});
+
+await test("parseHints: a URL ending in /fri is not a day", () => {
+  assertEq(parseHints("see https://a.com/fri and may", NOW, NO_LISTS).day, "");
+  assertEq(parseHints("read https://docs.example/path/fri", NOW, NO_LISTS).day, "");
+});
+
+await test("parseHints: jan 3 exam and 12 dec resolve via parseWhen", () => {
+  assertEq(parseHints("jan 3 exam", NOW, NO_LISTS).day, "2027-01-03");
+  assertEq(parseHints("poster due 12 dec", NOW, NO_LISTS).day, "2026-12-12");
+  assertEq(parseHints("poster due dec 12", NOW, NO_LISTS).day, "2026-12-12");
+  assertEq(parseHints("on 2026-12-20 do it", NOW, NO_LISTS).day, "2026-12-20");
+  assertEq(parseHints("email Dr. Sackett fri #research", NOW, NO_LISTS).day, "2026-12-11");
+});
+
+await test("parseHints: #short-term → listId only with live lists; other #tags in labels[]; title keeps them", () => {
+  const text = "call mom #research #short-term";
+  const without = parseHints(text, NOW, NO_LISTS);
+  assertEq(without.listId, "", "no lists → no listId");
+  assertEq(JSON.stringify(without.labels), '["research","short-term"]');
+  assertEq(without.title, "call mom #research #short-term", "title unchanged when lists are empty");
+
+  const withList = parseHints(text, NOW, STARTER_LISTS);
+  assertEq(withList.listId, "st");
+  assertEq(JSON.stringify(withList.labels), '["research","short-term"]');
+  assertEq(withList.title, "call mom #research", "list tag removed; other #tags stay in title");
+
+  const withDay = parseHints("email Dr. Sackett fri #research", NOW, STARTER_LISTS);
+  assertEq(withDay.day, "2026-12-11");
+  assertEq(withDay.title, "email Dr. Sackett #research");
+  assertEq(JSON.stringify(withDay.labels), '["research"]');
 });
 
 await test("captureNoteText writes why, labels and preview fields; link why is the body", () => {
@@ -312,8 +334,10 @@ await test("todoLinesFor: unticked checklist lines, day words, labels, link back
   assert(lines[1].includes("#boards") && lines[1].includes("#school"), "tags");
   const single = todoLinesFor(CAP, "Inbox/cap.md", { now: NOW });
   assertEq(single.length, 1);
-  assert(single[0].startsWith("- [ ] Read the gut paper ([[Inbox/cap]]) 📅 2026-12-11"), single[0]);
+  assert(single[0].startsWith("- [ ] Read the gut paper"), single[0]);
+  assert(single[0].includes("([[Inbox/cap]]) 📅 2026-12-11"), single[0]);
   assert(single[0].includes("#research"), single[0]);
+  assert(!single[0].includes(" fri "), "day word stripped from title");
 });
 
 await test("todoLinesFor links to wherever the capture now lives (a Keep card keeps a working link)", () => {

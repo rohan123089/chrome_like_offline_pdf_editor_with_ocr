@@ -89,7 +89,7 @@ export function captureBlock(text, rel) {
 }
 
 /** One `- [ ]` line per to-do in a capture: its unticked checklist lines, else its title. */
-export function todoLinesFor(text, rel, { listId = "st", now = new Date() } = {}) {
+export function todoLinesFor(text, rel, { listId = "st", now = new Date(), lists = [] } = {}) {
   const item = parseCaptureItem(text, rel);
   const back = `[[${rel.replace(/\.md$/i, "")}]]`; // wherever the capture is now: Inbox/, or Keep/ after "Keep it"
   const raw = [];
@@ -100,7 +100,7 @@ export function todoLinesFor(text, rel, { listId = "st", now = new Date() } = {}
   if (!raw.length) raw.push(item.title);
   const tagList = item.labels;
   return raw.map((t) => {
-    const hints = parseHints(t, now);
+    const hints = parseHints(t, now, lists);
     // Shared parseQuickAdd (via parseHints) strips the day word; keep #tags that were not list ids.
     const title = (hints.title || t).trim() || t;
     const tags = [...new Set([...hints.labels, ...tagList])].filter((x) => !title.includes(`#${x}`));

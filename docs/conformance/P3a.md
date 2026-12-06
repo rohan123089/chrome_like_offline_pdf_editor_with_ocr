@@ -14,7 +14,8 @@ Date: 2026-12-05 (audit). Fixes applied 2026-12-06 (commits below). Sources: [[K
 | 2 | Keep it moves `Inbox/_attachments/…` → `Keep/_attachments/…` and rewrites paths | **`4d42b9e`** |
 | 3 | Keep cards drop `tags: [type/capture]`; `rank` quoted | **`9aecee1`** |
 | 4 | `parseHints` wraps shared `parseQuickAdd` (Inbox-only extras as thin wrapper; `js/todo/` untouched) | **`00172c3`** |
-| 5 | Capture contract documents `add-panel`; test in `capture-format-tests.mjs` | this commit + vault [[Capture]] / Implementation Plan |
+| 5 | Capture contract documents `add-panel`; test in `capture-format-tests.mjs` | earlier + vault [[Capture]] / Implementation Plan |
+| 6 | `parseHints`: `lists` required; URL `/fri` not a day; mid-string `jan 3` / `12 dec` via `parseWhen`; `#list` → `listId` only with live lists; other `#tags` in `labels[]` and kept in title | **this commit** |
 
 ---
 
@@ -23,7 +24,7 @@ Date: 2026-12-05 (audit). Fixes applied 2026-12-06 (commits below). Sources: [[K
 | # | Item | Status | Evidence |
 |---|---|---|---|
 | B1 | **Add box:** kind guessed (URL → link, `- [ ]` → list, else note) | Done | `js/capture/captureFormat.js` `guessKind`; shown in `quickCapture.js` `renderGuess` |
-| B1b | Day words and `#labels` read as you type | Done | `parseHints` wraps `todoModel.parseQuickAdd`; UI in `quickCapture.js` |
+| B1b | Day words and `#labels` read as you type | Done | `parseHints` wraps `parseQuickAdd`/`parseWhen`; `lists` required; UI in `quickCapture.js` |
 | B1c | Optional "why keep this" line | Done | `quickCapture.js` `whyInput` |
 | B1d | Labels field | Done | `quickCapture.js` `labelsInput` + `labelsFrom` |
 | B1e | Writes `Inbox/YYYY-MM-DD-HHmm-slug.md` with Capture frontmatter, journaled create | Done | `source: add-panel` now on [[Capture]] contract; `writeNewRootFile` journaled |
@@ -59,7 +60,7 @@ Date: 2026-12-05 (audit). Fixes applied 2026-12-06 (commits below). Sources: [[K
 |---|---|
 | Journal actor + reason | **Done for triage edits.** `vaultOps.writeText` passes `reason` / `client: "inbox"`; `writeTextFile` journals them. Test: `vault-write-tests` "Inbox triage edit…". Moves already had reason. |
 | Tokens / motion | Unchanged; P3e owns sketchPad/`sw.js` gate failures — not touched. |
-| Shared parser | **Done.** Inbox `parseHints` wraps `parseQuickAdd`; `js/todo/` not edited. |
+| Shared parser | **Done.** Inbox `parseHints` wraps `parseQuickAdd`/`parseWhen`; `lists` is required (`[]` ok); no day-logic fork. `js/todo/` not edited in this pass. |
 | Dead `inboxPanel.js` | Still orphaned (Recycle Bin). Not in this fix list. |
 | Palette "delete" wording | Still stale. Not in this fix list. |
 
@@ -88,11 +89,24 @@ Unchanged from audit: desktop Add lacks segmented To-do/Note/Link control; Inbox
 
 | Suite | Result |
 |---|---|
-| `node tests/inbox-tests.mjs` | **29 passed, 0 failed** |
+| `node tests/inbox-tests.mjs` | **32 passed, 0 failed** (URL `/fri`; `jan 3` / `12 dec`; required `lists`; `#short-term` + `labels[]` + title) |
 | `node tests/inbox-move-tests.mjs` | **3 passed, 0 failed** |
 | `node tests/vault-write-tests.mjs` | **11 passed** (includes triage reason) |
 | `node tests/capture-format-tests.mjs` | asserts include **add-panel** source |
 | `npm test` sketchPad / sw.js | **not re-run / not fixed** (P3e owns) |
+
+### `parseHints` call sites (every one)
+
+| File | Site | `lists` passed? |
+|---|---|---|
+| `js/capture/captureFormat.js` | definition | required arg |
+| `js/capture/quickCapture.js` | `suggestDest` | `todoLists.lists` |
+| `js/capture/quickCapture.js` | hint chip render | `todoLists.lists` |
+| `js/capture/quickCapture.js` | `labelsFrom` | `todoLists.lists` |
+| `js/inbox/actions.js` | `todoLinesFor` | `lists` option (default `[]`) |
+| `tests/inbox-tests.mjs` | unit tests | `NO_LISTS` / `STARTER_LISTS` |
+
+No other production call sites.
 
 ---
 

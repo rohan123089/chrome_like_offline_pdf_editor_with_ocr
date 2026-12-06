@@ -94,18 +94,25 @@ function inboxDayElsewhere(src, todayStr) {
   return { day: "", dayText: "" };
 }
 
+function escapeRe(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 /**
  * Day words and `#labels` as you type. Thin Inbox wrapper over the shared to-do Add parser
- * (`parseQuickAdd` in `js/todo/todoModel.js`). Do not fork day logic here — call the shared one.
+ * (`parseQuickAdd` / `parseWhen` in `js/todo/todoModel.js`). Do not fork day logic here — call the shared one.
  *
- * Inbox-only extras: strip URLs; keep every `#label` (not only list ids); accept a day that is
- * not only at the end when the shared parser finds none.
+ * Inbox-only extras: strip URLs; keep every `#label` in `labels[]` (and in `title` when it is not a
+ * list id); accept a day that is not only at the end / `12 dec` when the shared trailing parser finds none.
  * @param {string} text
  * @param {Date} [now]
- * @param {{ id: string, name: string }[]} [lists] optional to-do lists (same shape as parseQuickAdd)
+ * @param {{ id: string, name: string }[]} lists required — same shape as parseQuickAdd; pass `[]` if none
  * @returns {{ day: string, dayText: string, labels: string[], title: string, listId: string }}
  */
-export function parseHints(text, now = new Date(), lists = []) {
+export function parseHints(text, now = new Date(), lists) {
+  if (!Array.isArray(lists)) {
+    throw new TypeError("parseHints(text, now, lists): lists must be an array (pass [] if none)");
+  }
   const noUrl = String(text || "").replace(/https?:\/\/\S+/gi, " ").replace(/\s+/g, " ").trim();
   const labels = [];
   for (const m of noUrl.matchAll(/(?:^|\s)#([A-Za-z][\w-]*)/g)) if (!labels.includes(m[1])) labels.push(m[1]);
@@ -133,7 +140,16 @@ export function parseHints(text, now = new Date(), lists = []) {
     day = fb.day;
     dayText = fb.dayText;
   }
-  return { day, dayText, labels, title: q.title || forQuick, listId: q.listId || "" };
+  // Title keeps non-list #tags; only list tags and the resolved day phrase are removed.
+  let title = noUrl.replace(/(?:^|\s)#([A-Za-z][\w-]*)/g, (all, name) => (isListTag(name) ? " " : all));
+  if (dayText) {
+    title = title.replace(
+      new RegExp(`(?:^|\\s)(?:(?:on|by|due|for)\\s+)?${escapeRe(dayText)}(?![\\w-])`, "i"),
+      " ",
+    );
+  }
+  title = title.replace(/\s+/g, " ").trim();
+  return { day, dayText, labels, title, listId: q.listId || "" };
 }
 
 /** Which Inbox filter a capture's `source` belongs to: phone, add box, web or voice. */
