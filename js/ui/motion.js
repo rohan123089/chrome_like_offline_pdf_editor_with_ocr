@@ -1,9 +1,9 @@
 /**
  * Shared motion helpers for Kula (Kula-Implementation-Plan, "The look": motion signature).
  *
- *   flip(items, change)     neighbours slide to their new places instead of jumping (FLIP)
- *   lift(el, options)       pick up: rise 2 px and grow 2%
- *   settle(el)              put down: ease back into the slot
+ *   flip(items, change)     neighbours slide to their new places instead of jumping (FLIP);
+ *                           also used to drop a dragged card into its slot
+ *   lift(el, options)       pick up: rise 2 px and grow 2% (clear transform / dataset.lifted on drop)
  *
  * Rules: only transform and opacity animate. Durations and easing come from the CSS variables in
  * tokens.css (--dur-flip, --ease-flip, ...), never from numbers here. With reduced motion every
@@ -100,7 +100,8 @@ export function flip(items, change, win = globalThis) {
 }
 
 /**
- * Pick a card up to drag it: rises by --lift-y and grows by --grow, and stays there until settle().
+ * Pick a card up to drag it: rises by --lift-y and grows by --grow.
+ * Callers clear `style.transform` and `dataset.lifted` on drop (Keep uses flip into the slot).
  * Returns the animation, or null when it could not run.
  */
 export function lift(el, { grow = true } = {}) {
@@ -116,14 +117,4 @@ export function lift(el, { grow = true } = {}) {
   el.dataset.lifted = "1";
   el.style.transform = to;
   return el.animate([{ transform: "none" }, { transform: to }], { duration: readDuration(el, "--dur-lift"), easing: readEasing(el, "--ease-lift") });
-}
-
-/** Put a lifted card down: eases from the lifted pose back to rest. */
-export function settle(el) {
-  if (!el?.animate) return null;
-  const was = el.style.transform || "none";
-  delete el.dataset.lifted;
-  el.style.transform = "";
-  if (prefersReducedMotion(el.ownerDocument?.defaultView || globalThis)) return fade(el);
-  return el.animate([{ transform: was }, { transform: "none" }], { duration: readDuration(el, "--dur-settle"), easing: readEasing(el, "--ease-settle") });
 }

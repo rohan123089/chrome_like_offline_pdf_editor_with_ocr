@@ -10,7 +10,7 @@ import { createNodeHarness } from "./node-harness.mjs";
 import {
   DEFAULT_APPEARANCE, normalizeAppearance, resolveDark, paintAppearance, createAppearance, loadAppearance, STORAGE_KEY,
 } from "../js/ui/appearance.js";
-import { parseTime, flipDelta, flip, lift, settle, prefersReducedMotion } from "../js/ui/motion.js";
+import { parseTime, flipDelta, flip, lift, prefersReducedMotion } from "../js/ui/motion.js";
 
 const require = createRequire(import.meta.url);
 const contrast = require("../scripts/check-contrast.cjs");
@@ -145,15 +145,19 @@ await test("reduced motion turns flip into a fade", () => {
   }
 });
 
-await test("lift raises by --lift-y and grows by --grow; settle puts it back", () => {
+await test("lift raises by --lift-y and grows by --grow", () => {
   const el = fakeEl([{ left: 0, top: 0, width: 1, height: 1 }]);
   lift(el);
   assertEq(el.style.transform, "translateY(-2px) scale(1.02)");
   assertEq(el.dataset.lifted, "1");
-  settle(el);
-  assertEq(el.style.transform, "");
-  assert(!el.dataset.lifted);
-  assertEq(el.calls[1].opts.duration, 200);
+  assertEq(el.calls[0].opts.duration, 120);
+});
+
+await test("motion.js exports flip and lift only (no settle)", async () => {
+  const mod = await import("../js/ui/motion.js");
+  assert(typeof mod.flip === "function");
+  assert(typeof mod.lift === "function");
+  assertEq(typeof mod.settle, "undefined");
 });
 
 // ── scripts ────────────────────────────────────────────────────
