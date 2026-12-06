@@ -15,6 +15,8 @@ let wall = null;
 let store = null;
 let storeRoot = "";
 let offWatch = null;
+/** Bumps when openKeep starts or closeKeep runs, so a slow load can't mount after the user left. */
+let openGen = 0;
 
 const bridge = () => globalThis.electronAPI?.keep;
 
@@ -30,9 +32,27 @@ async function ensureStore(root) {
   return store;
 }
 
+function wireWatch(root, s) {
+  offWatch?.();
+  offWatch = null;
+  const api = globalThis.electronAPI;
+  api?.watchFolder?.(root);
+  let timer = 0;
+  offWatch =
+    api?.onFolderChanged?.((changedRoot, detail) => {
+      if (String(changedRoot).toLowerCase() !== root.toLowerCase()) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => s.load().catch(() => {}), 200);
+      void detail;
+    }) || null;
+}
+
 export async function openKeep({ status, onOpenTodo, onOpenNote, page = false } = {}) {
   if (wall) {
-    if (page && !wall.layer.classList.contains("isPage")) placePage(wall.layer);
+    // Re-show an existing wall (load can finish after a second click; keep page mode in sync).
+    if (page) placePage(wall.layer);
+    toolOpened("keep");
+    wall.focusSearch?.();
     return wall;
   }
   const b = bridge();
@@ -41,13 +61,11 @@ export async function openKeep({ status, onOpenTodo, onOpenNote, page = false } 
     status?.("Keep needs a pinned folder. Pin your vault on Home first.");
     return null;
   }
+  const gen = ++openGen;
   const s = await ensureStore(root);
-  try {
-    await s.load();
-  } catch (e) {
-    status?.(String(e?.message || e));
-    return null;
-  }
+  if (gen !== openGen) return null;
+
+  // Paint the empty wall now; store.subscribe refreshes cards when scan returns.
   wall = createWall({
     store: s,
     bridge: b,
@@ -65,22 +83,20 @@ export async function openKeep({ status, onOpenTodo, onOpenNote, page = false } 
   }).mount();
   if (page) placePage(wall.layer);
   toolOpened("keep");
-  // Claude, Obsidian or another device changed a card: take it in (only changed files are read again)
-  const api = globalThis.electronAPI;
-  api?.watchFolder?.(root);
-  let timer = 0;
-  offWatch =
-    api?.onFolderChanged?.((changedRoot, detail) => {
-      if (String(changedRoot).toLowerCase() !== root.toLowerCase()) return;
-      clearTimeout(timer);
-      timer = setTimeout(() => s.load().catch(() => {}), 200);
-      void detail;
-    }) || null;
   wall.focusSearch?.();
+  wireWatch(root, s);
+
+  try {
+    await s.load();
+  } catch (e) {
+    status?.(String(e?.message || e));
+  }
+  if (gen !== openGen) return null;
   return wall;
 }
 
 export function closeKeep() {
+  openGen += 1;
   wall?.close();
 }
 

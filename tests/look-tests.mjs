@@ -206,6 +206,15 @@ await test("tokens: js/ui is clean", () => {
   }
 });
 
+await test("tool pages do not use inset:auto which parks Inbox/Keep/To-do off-screen", () => {
+  const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1").replace(/%20/g, " ")), "..");
+  const src = fs.readFileSync(path.join(root, "js/ui/tools.js"), "utf8");
+  const rule = src.match(/\.isPage\{[^}]+\}/)?.[0] || "";
+  assert(rule.includes("right:auto!important") && rule.includes("bottom:auto!important"), "isPage clears only right/bottom so placePage can set top/left/width/height");
+  assert(!/inset\s*:\s*auto/.test(rule), "isPage must not set inset:auto (overrides placePage top/left)");
+  assert(/z-index:\s*10040\s*!important/.test(rule), "isPage z-index must sit above Home chrome");
+});
+
 await test("look-shots covers desktop, phone (390x844) and one tablet size", () => {
   const { VIEWPORTS } = require("../scripts/look-viewports.cjs");
   assertEq(VIEWPORTS.length, 3);

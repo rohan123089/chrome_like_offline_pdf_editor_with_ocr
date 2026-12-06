@@ -2274,7 +2274,9 @@ export function initHome(hooks) {
       hooks.status("Pin your Organized vault folder on Home first — captures land in Inbox/ there.");
       return;
     }
-    await ensureTree(root); // reuses the folder scan Home already has; no second full scan just to open this page
+    // Paint now from Home's last scan. Only wait when this vault has never been listed —
+    // awaiting ensureTree on a stale tree used to block the click on a full rescan.
+    if (!trees.get(root.id)?.tree) await ensureTree(root);
     markInboxLooked();
     openInboxScreen({
       page,

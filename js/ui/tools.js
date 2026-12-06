@@ -12,7 +12,10 @@ const subs = new Set();
 let active = "";
 
 const CSS = `
-.isPage{position:fixed!important;inset:auto!important;z-index:900!important;padding:0!important;background:var(--bg)!important;opacity:1!important;transition:none!important}
+/* Do not set inset/top/left with !important — placePage writes top/left/width/height as
+   plain inline styles. inset:auto!important was winning over those and parked the page
+   under the fold (clicks looked like a no-op). right/bottom stay auto so width/height win. */
+.isPage{position:fixed!important;right:auto!important;bottom:auto!important;z-index:10040!important;padding:0!important;background:var(--bg)!important;opacity:1!important;transition:none!important}
 .isPage[hidden]{display:none!important}
 .isPage:not(.kpLayer){display:flex}
 .isPage .tdShade{width:100%;max-width:none;max-height:none;height:100%;border:0;border-radius:0;box-shadow:none;transform:none!important;opacity:1}
@@ -44,10 +47,21 @@ export function onToolChange(fn) {
 
 export function openTool(name) {
   const tool = tools.get(name);
-  if (!tool) return;
+  if (!tool) {
+    console.warn(`[tools] openTool(${name}): not registered`);
+    return;
+  }
   const prev = active;
   if (prev && prev !== name) tools.get(prev)?.close?.();
-  tool.open({ page: true });
+  try {
+    const opened = tool.open({ page: true });
+    // Keep / Inbox open are async — surface a failure instead of a silent no-op.
+    if (opened && typeof opened.then === "function") {
+      opened.catch((err) => console.error(`[tools] openTool(${name}) failed`, err));
+    }
+  } catch (err) {
+    console.error(`[tools] openTool(${name}) failed`, err);
+  }
 }
 
 export function closeActiveTool() {
