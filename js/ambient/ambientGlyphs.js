@@ -14,7 +14,7 @@ const ANATOMY = [
   () => SV(`<path ${ST} d="M2 26H14L18 26 22 10 27 40 31 22 35 26H46"/>`),
   () => SV(`<g ${ST}><polygon points="24,6 40,15 40,33 24,42 8,33 8,15"/><path d="M24 12 34 18M34 30 24 36M14 30 14 18" opacity=".7"/></g>`),
 ];
-const ANATOMY_COLORS = ["#8fd3c8", "#e9dfc7", "#e89a86", "#a9b4f5"];
+const ANATOMY_COLORS = ["var(--color-teal-600)", "var(--note)", "var(--color-accent-400)", "var(--color-blue-500)"];
 
 const PHARMACOLOGY = [
   () => SV(`<g ${ST}><circle cx="24" cy="24" r="15"/><path d="M10 24h28"/></g>`),
@@ -23,7 +23,7 @@ const PHARMACOLOGY = [
   () => SV(`<g ${ST}><path d="M24 6C24 6 12 20 12 29a12 12 0 0 0 24 0C36 20 24 6 24 6z"/><path d="M18 30a6 6 0 0 0 5 5" opacity=".6"/></g>`),
   () => SV(`<g ${ST} transform="rotate(-35 24 24)"><rect x="6" y="16" width="36" height="16" rx="8"/><path d="M24 16v16"/></g>`),
 ];
-const PHARMACOLOGY_COLORS = ["#e89a86", "#8fd3c8", "#d9a441", "#a9b4f5"];
+const PHARMACOLOGY_COLORS = ["var(--color-accent-400)", "var(--color-teal-600)", "var(--warn)", "var(--color-blue-500)"];
 
 const MICROBIOLOGY = [
   () => SV(`<g ${ST}><rect x="6" y="18" width="26" height="12" rx="6"/><path d="M32 24c4-5 6 5 10 0"/></g>`),
@@ -32,7 +32,7 @@ const MICROBIOLOGY = [
   () => SV(`<g ${ST}><ellipse cx="24" cy="24" rx="17" ry="14"/><ellipse cx="24" cy="24" rx="11" ry="8" opacity=".6"/><circle cx="20" cy="22" r="1.5"/><circle cx="28" cy="26" r="1.5"/></g>`),
   () => SV(`<path ${ST} d="M4 24c5-12 8-12 10 0s5 12 10 0 5-12 10 0 5 12 10 0"/>`),
 ];
-const MICROBIOLOGY_COLORS = ["#8fd3c8", "#e0623a", "#a9b4f5", "#e9dfc7"];
+const MICROBIOLOGY_COLORS = ["var(--color-teal-600)", "var(--accent)", "var(--color-blue-500)", "var(--note)"];
 
 const blocks = (cells) => {
   const w = Math.max(...cells.map((c) => c[0])) + 1;
@@ -57,7 +57,7 @@ const SHAPES = [
   () => blocks([[0, 0], [1, 0], [0, 1], [1, 1]]),
   () => blocks([[0, 0], [1, 0], [2, 0], [3, 0]]),
 ];
-const SHAPE_COLORS = ["#e0623a", "#4fb3a5", "#d9a441", "#8b95f2", "#e9e2d0"];
+const SHAPE_COLORS = ["var(--accent)", "var(--color-teal-600)", "var(--warn)", "var(--color-violet-500)", "var(--color-neutral-200)"];
 
 const pick = (a) => a[Math.floor(Math.random() * a.length)];
 

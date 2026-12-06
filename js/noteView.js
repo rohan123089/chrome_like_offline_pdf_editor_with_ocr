@@ -602,6 +602,13 @@ export function createNoteView(opts) {
     }
   }
 
+  /** Resolved ink / highlighter colour from the live look tokens (no raw hex). */
+  function noteInkColor(highlighter = false) {
+    const cs = getComputedStyle(document.documentElement);
+    if (highlighter) return cs.getPropertyValue("--hl-yellow").trim() || cs.getPropertyValue("--color-find-hit").trim();
+    return cs.getPropertyValue("--ink").trim() || cs.getPropertyValue("--color-text").trim();
+  }
+
   function paintInk(extra = null) {
     const list = extra ? inkItems.concat([extra]) : inkItems;
     while (inkSvg.firstChild) inkSvg.removeChild(inkSvg.firstChild);
@@ -613,7 +620,7 @@ export function createNoteView(opts) {
       const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
       path.setAttribute("d", d);
       path.setAttribute("fill", "none");
-      path.setAttribute("stroke", ann.color || "#111827");
+      path.setAttribute("stroke", ann.color || noteInkColor(false));
       path.setAttribute("stroke-width", String(stroke));
       path.setAttribute("stroke-linecap", "round");
       path.setAttribute("stroke-linejoin", "round");
@@ -641,7 +648,7 @@ export function createNoteView(opts) {
           paintInk({
             type: "drawing",
             points: inkStroke,
-            color: inkHl ? "#fff200" : "#111827",
+            color: noteInkColor(inkHl),
             stroke: inkHl ? 8 : 2,
             highlighter: inkHl,
             opacity: inkHl ? 0.38 : 1,
@@ -733,7 +740,7 @@ export function createNoteView(opts) {
     inkPointerId = event.pointerId;
     inkHl = event.shiftKey || event.button === 2;
     inkStroke = [articlePoint(event)];
-    paintInk({ type: "drawing", points: inkStroke, color: inkHl ? "#fff200" : "#111827", stroke: inkHl ? 8 : 2, highlighter: inkHl, opacity: inkHl ? 0.38 : 1 });
+    paintInk({ type: "drawing", points: inkStroke, color: noteInkColor(inkHl), stroke: inkHl ? 8 : 2, highlighter: inkHl, opacity: inkHl ? 0.38 : 1 });
   }
 
   function onInkPointerMove(event) {
@@ -742,7 +749,7 @@ export function createNoteView(opts) {
     if (event.pointerType === "pen") notePenActivity();
     event.preventDefault();
     inkStroke.push(articlePoint(event));
-    paintInk({ type: "drawing", points: inkStroke, color: inkHl ? "#fff200" : "#111827", stroke: inkHl ? 8 : 2, highlighter: inkHl, opacity: inkHl ? 0.38 : 1 });
+    paintInk({ type: "drawing", points: inkStroke, color: noteInkColor(inkHl), stroke: inkHl ? 8 : 2, highlighter: inkHl, opacity: inkHl ? 0.38 : 1 });
   }
 
   function onInkPointerUp(event) {
@@ -766,7 +773,7 @@ export function createNoteView(opts) {
           y: b.y,
           w: b.w,
           h: b.h,
-          color: inkHl ? "#fff200" : "#111827",
+          color: noteInkColor(inkHl),
           stroke,
           highlighter: inkHl || undefined,
           opacity: inkHl ? 0.38 : undefined,

@@ -115,13 +115,13 @@ export function createAmbientControl(deps) {
     box.id = "ambientAddQ";
     box.setAttribute("role", "dialog");
     box.setAttribute("aria-label", "Add a question");
-    box.style.cssText = "position:fixed;left:50%;top:18%;transform:translateX(-50%);width:min(420px,92vw);z-index:230;padding:16px 18px;border-radius:14px;background:var(--color-neutral-100,#fff);color:var(--color-text,#222);border:1px solid var(--color-divider,#ccc);box-shadow:var(--shadow-lg,0 18px 50px rgba(0,0,0,.4));font:14px/1.4 var(--font-ui,system-ui,sans-serif)";
+    box.style.cssText = "position:fixed;left:50%;top:18%;transform:translateX(-50%);width:min(420px,92vw);z-index:230;padding:16px 18px;border-radius:14px;background:var(--color-neutral-100);color:var(--color-text);border:1px solid var(--color-divider);box-shadow:var(--shadow-lg);font:14px/1.4 var(--font-ui,system-ui,sans-serif)";
     box.innerHTML =
       '<div style="font-weight:600;margin-bottom:10px">Add a question</div>' +
       '<label style="display:block;font-size:12px;opacity:.7;margin-bottom:4px">Question</label>' +
-      '<textarea id="ambientAddQText" rows="3" maxlength="600" style="width:100%;box-sizing:border-box;margin-bottom:10px;font:inherit;padding:6px 8px;border-radius:8px;border:1px solid var(--color-divider,#ccc);background:transparent;color:inherit"></textarea>' +
+      '<textarea id="ambientAddQText" rows="3" maxlength="600" style="width:100%;box-sizing:border-box;margin-bottom:10px;font:inherit;padding:6px 8px;border-radius:8px;border:1px solid var(--color-divider);background:transparent;color:inherit"></textarea>' +
       '<label style="display:block;font-size:12px;opacity:.7;margin-bottom:4px">Answer</label>' +
-      '<textarea id="ambientAddAText" rows="2" maxlength="600" style="width:100%;box-sizing:border-box;margin-bottom:12px;font:inherit;padding:6px 8px;border-radius:8px;border:1px solid var(--color-divider,#ccc);background:transparent;color:inherit"></textarea>' +
+      '<textarea id="ambientAddAText" rows="2" maxlength="600" style="width:100%;box-sizing:border-box;margin-bottom:12px;font:inherit;padding:6px 8px;border-radius:8px;border:1px solid var(--color-divider);background:transparent;color:inherit"></textarea>' +
       '<div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" id="ambientAddCancel">Cancel</button><button type="button" id="ambientAddSave" class="primary">Save</button></div>';
     document.body.appendChild(box);
     const qEl = box.querySelector("#ambientAddQText");
@@ -181,7 +181,7 @@ export function createAmbientControl(deps) {
     box.id = "ambientOffer";
     box.setAttribute("role", "dialog");
     box.setAttribute("aria-label", "Background motion");
-    box.style.cssText = "position:fixed;left:18px;bottom:18px;width:320px;max-width:calc(100vw - 36px);z-index:210;padding:14px 16px;border-radius:14px;background:var(--color-neutral-100,#fff);color:var(--color-text,#222);border:1px solid var(--color-divider,#ccc);box-shadow:var(--shadow-lg,0 18px 50px rgba(0,0,0,.4));font:14px/1.45 var(--font-ui,system-ui,sans-serif)";
+    box.style.cssText = "position:fixed;left:18px;bottom:18px;width:320px;max-width:calc(100vw - 36px);z-index:210;padding:14px 16px;border-radius:14px;background:var(--color-neutral-100);color:var(--color-text);border:1px solid var(--color-divider);box-shadow:var(--shadow-lg);font:14px/1.45 var(--font-ui,system-ui,sans-serif)";
     const text = document.createElement("div");
     text.textContent = "Want calm shapes drifting in the background while you study? Seeing a little movement can help you refocus. You can turn it off any time from the View menu.";
     const row = document.createElement("div");

@@ -526,7 +526,7 @@ body.boardMode #pages,body.boardMode #empty{display:none!important}
   position:sticky;top:12px;z-index:40;display:block;width:max-content;margin:12px auto 0;
   padding:6px 12px;border-radius:999px;font-size:12px;font-weight:600;letter-spacing:.01em;
   color:var(--color-text);background:color-mix(in srgb,var(--color-bg) 88%,transparent);
-  border:1px solid var(--color-divider);box-shadow:var(--shadow-md,0 4px 16px rgba(0,0,0,.08));
+  border:1px solid var(--color-divider);box-shadow:var(--shadow-md);
   pointer-events:none
 }
 .pageHomePreview{position:absolute;inset:0;z-index:1;width:100%;height:100%;object-fit:fill;pointer-events:none}
@@ -655,7 +655,7 @@ body.libraryHome #viewer{padding:0;overflow:hidden}
 .driveSideMeta{font-size:11px;color:var(--muted);margin-top:2px}
 #driveSidebarEmpty{padding:12px;color:var(--muted);font-size:12.5px;line-height:1.45}
 .hidden{display:none!important}
-#sigModal{position:fixed;inset:0;z-index:60;display:none;align-items:center;justify-content:center;background:rgba(32,30,29,.45);padding:18px;backdrop-filter:blur(2px)}
+#sigModal{position:fixed;inset:0;z-index:60;display:none;align-items:center;justify-content:center;background:color-mix(in srgb,var(--ink) 45%,transparent);padding:18px;backdrop-filter:blur(2px)}
 #sigCard{width:min(760px,96vw);background:var(--color-neutral-100);color:var(--color-text);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);padding:16px}
 #sigPad{display:block;width:100%;height:220px;background:var(--color-white);border:1px solid var(--color-divider);border-radius:14px;touch-action:none}
 #sigControls{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
@@ -695,7 +695,7 @@ body.focusMode :is(#noteDoc,#sidePane,#splitPane) > .noteDocBar{display:none}
 .textLayer.highlightMode span{cursor:text}
 .textLayer.changetextMode ::selection{background:color-mix(in srgb,var(--color-accent) 40%,transparent)}
 #watermarkModal .panelCard{width:min(480px,96vw)}
-.panelModal{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(32,30,29,.45);z-index:70;padding:18px;backdrop-filter:blur(2px)}
+.panelModal{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:color-mix(in srgb,var(--ink) 45%,transparent);z-index:70;padding:18px;backdrop-filter:blur(2px)}
 .panelCard{width:min(860px,96vw);max-height:86vh;overflow:auto;background:var(--color-neutral-100);color:var(--color-text);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);padding:16px}
 .panelGrid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 /* Recorder (js/recorderPanel.js): a floating card so the PDF stays usable while it listens. */
@@ -998,7 +998,7 @@ select.aiComposerChip{appearance:auto;cursor:pointer}
 /* Sidebar toggle + drawer shell */
 #sidebarToggle{display:inline-flex}
 #sidebarBackdrop{
-  display:none;position:fixed;inset:0;z-index:45;background:rgba(32,30,29,.4);border:0;padding:0;cursor:pointer;
+  display:none;position:fixed;inset:0;z-index:45;background:color-mix(in srgb,var(--ink) 40%,transparent);border:0;padding:0;cursor:pointer;
   opacity:0;transition:opacity .2s ease;
 }
 body.sidebar-open #sidebarBackdrop{display:block;opacity:1}
@@ -1903,7 +1903,7 @@ body.dark .quizResult.wrong{color:var(--color-red-peach)}
 .quizRefsBody .obsEmbedNote{border-left:2px solid var(--color-divider);padding-left:10px}
 .quizRefsBody a,.quizExplain a,.quizPrompt a,.quizAnswerBox a{color:var(--color-accent-600);text-underline-offset:2px}
 body.dark .quizRefsBody a,body.dark .quizExplain a,body.dark .quizPrompt a,body.dark .quizAnswerBox a{color:var(--color-accent-400)}
-.quizPickerOverlay{position:fixed;inset:0;z-index:300;background:rgba(0,0,0,.42);display:flex;align-items:center;justify-content:center;padding:16px}
+.quizPickerOverlay{position:fixed;inset:0;z-index:300;background:color-mix(in srgb,var(--ink) 42%,transparent);display:flex;align-items:center;justify-content:center;padding:16px}
 .quizPickerOverlay[hidden]{display:none}
 .quizPicker{width:min(680px,100%);max-height:min(86vh,720px);display:flex;flex-direction:column;background:var(--color-neutral-100);color:var(--color-text,inherit);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);overflow:hidden}
 .quizPickerHead{display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--color-divider)}
@@ -1944,7 +1944,7 @@ body.file-viewer-open :is(#editBar,#editBarPalette,.docDivider,#zoomMenuBtn,#sav
 .fileViewerTitle{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
 .fileViewerBody{flex:1;min-height:0;overflow:auto;position:relative;background:var(--color-neutral-200)}
 .fvMediaWrap,.fvImageWrap{display:flex;align-items:center;justify-content:center;min-height:100%;padding:16px;box-sizing:border-box}
-.fvMediaVideo{max-width:100%;max-height:calc(100vh - 120px);background:#000;border-radius:8px}
+.fvMediaVideo{max-width:100%;max-height:calc(100vh - 120px);background:var(--color-black);border-radius:8px}
 .fvMediaAudio{width:min(560px,100%)}
 .fvImage{max-width:100%;max-height:calc(100vh - 120px);object-fit:contain;border-radius:6px;box-shadow:var(--shadow-md)}
 .fvSheetWrap{display:flex;flex-direction:column;height:100%;min-height:0}
@@ -2003,8 +2003,8 @@ body.dark .noteDocSaveState[data-state="dirty"],body.dark .noteDocSaveState[data
 .findBar .icon-btn{width:28px;height:28px}
 .findBar .icon-btn:disabled{opacity:.4;cursor:default}
 .findLayer{position:absolute;inset:0;z-index:2;pointer-events:none}
-.findHit{position:absolute;background:rgba(255,213,0,.42);border-radius:2px;mix-blend-mode:multiply}
-.findHit.current{background:rgba(255,140,0,.6);box-shadow:0 0 0 1.5px rgba(214,90,0,.85)}
+.findHit{position:absolute;background:color-mix(in srgb,var(--hl-yellow) 70%,transparent);border-radius:2px;mix-blend-mode:multiply}
+.findHit.current{background:color-mix(in srgb,var(--warn) 70%,transparent);box-shadow:0 0 0 1.5px color-mix(in srgb,var(--warn) 85%,transparent)}
 ::highlight(find-hit){background-color:var(--color-find-hit);color:inherit}
 ::highlight(find-current){background-color:var(--color-amber-orange);color:var(--color-text)}
 /* Panes next to the PDF: a note (#sidePane) or a second document (#splitPane) */
@@ -2026,7 +2026,7 @@ body.narrow-ui .sidePaneResizer,body.tablet-ui .sidePaneResizer{display:none}
 .splitSync{display:inline-flex;align-items:center;gap:4px;font-size:12.5px;color:var(--muted);white-space:nowrap;cursor:pointer}
 .splitBody{position:relative;flex:1;min-height:0;overflow:auto;padding:12px;display:flex;flex-direction:column;align-items:center;gap:12px;background:var(--color-bg)}
 .splitBody[hidden]{display:none}
-.splitPage{position:relative;flex:0 0 auto;background:var(--color-white);box-shadow:var(--shadow-sm,0 1px 3px rgba(0,0,0,.15));border-radius:2px}
+.splitPage{position:relative;flex:0 0 auto;background:var(--color-white);box-shadow:var(--shadow-sm);border-radius:2px}
 .splitPage canvas{display:block;width:100%;height:100%}
 .splitPage .splitPageNo{position:absolute;right:6px;bottom:4px;font-size:10.5px;color:var(--color-gray-666);background:rgba(255,255,255,.8);padding:0 4px;border-radius:3px}
 .splitEmpty{margin:auto;color:var(--muted);font-size:13px;text-align:center;max-width:280px}
@@ -2034,7 +2034,7 @@ body.narrow-ui .sidePaneResizer,body.tablet-ui .sidePaneResizer{display:none}
 .splitDiff[hidden]{display:none}
 .splitDiffHead{display:flex;align-items:center;gap:10px;font-size:13px}
 .splitDiffHead b{flex:1;min-width:0;font-weight:600}
-.splitDiff canvas{max-width:100%;height:auto;background:var(--color-white);box-shadow:var(--shadow-sm,0 1px 3px rgba(0,0,0,.15))}
+.splitDiff canvas{max-width:100%;height:auto;background:var(--color-white);box-shadow:var(--shadow-sm)}
 /* Pens: settings line, saved pens, palettes, color picker */
 .toolOptions{display:flex;align-items:center;gap:4px;min-width:0;flex:0 1 auto;overflow-x:auto;scrollbar-width:thin;padding:1px 2px}
 .toolOptions[hidden],body.libraryHome .toolOptions,body.presentation .toolOptions,body.note-doc-open .toolOptions,body:not(.has-doc) .toolOptions{display:none!important}
@@ -2218,7 +2218,7 @@ body.prefers-reduced-motion #homeContent.homeSlideIn,body.prefers-reduced-motion
 .comfortGrid select,.comfortGrid input[type="range"],.comfortGrid input[type="color"]{width:100%}
 .comfortGrid .comfortSpan{grid-column:1/-1}
 #comfortPreview{margin-top:10px;padding:14px 16px;border-radius:var(--r-lg);border:1px solid var(--color-divider);min-height:72px}
-.cmdPalette{position:fixed;inset:0;z-index:90;display:flex;align-items:flex-start;justify-content:center;padding:12vh 16px 16px;background:rgba(32,30,29,.35);backdrop-filter:blur(2px)}
+.cmdPalette{position:fixed;inset:0;z-index:90;display:flex;align-items:flex-start;justify-content:center;padding:12vh 16px 16px;background:color-mix(in srgb,var(--ink) 35%,transparent);backdrop-filter:blur(2px)}
 .cmdPalette.hidden{display:none}
 .cmdPalettePanel{width:min(440px,96vw);background:var(--color-neutral-100);color:var(--color-text);border-radius:var(--radius-md);box-shadow:var(--shadow-lg);overflow:hidden;border:1px solid var(--color-divider)}
 .cmdPaletteInput{width:100%;border:0;border-bottom:1px solid var(--color-divider);padding:12px 14px;font:15px var(--font-body);background:transparent;color:inherit;outline:none}
@@ -2234,7 +2234,7 @@ body.prefers-reduced-motion #homeContent.homeSlideIn,body.prefers-reduced-motion
   display:flex;align-items:center;gap:2px;padding:5px 8px;border-radius:999px;
   background:color-mix(in srgb,var(--color-neutral-100) 88%,transparent);
   border:1px solid color-mix(in srgb,var(--color-divider) 85%,transparent);
-  box-shadow:0 4px 16px rgba(32,30,29,.12);backdrop-filter:blur(6px);
+  box-shadow:0 4px 16px color-mix(in srgb,var(--ink) 12%,transparent);backdrop-filter:blur(6px);
   opacity:.62;transition:opacity .18s ease;
   pointer-events:auto;
 }
@@ -2263,7 +2263,7 @@ body.note-doc-open .docFolderNavPage,body.note-doc-open .docFolderNavLabel{displ
   position:fixed;right:18px;bottom:22px;z-index:56;
   width:40px;height:40px;border-radius:999px;border:1px solid var(--color-divider);
   background:color-mix(in srgb,var(--color-neutral-100) 92%,transparent);
-  box-shadow:0 4px 16px rgba(32,30,29,.14);backdrop-filter:blur(6px);
+  box-shadow:0 4px 16px color-mix(in srgb,var(--ink) 14%,transparent);backdrop-filter:blur(6px);
   color:var(--color-text);cursor:pointer;opacity:.72;transition:opacity .18s ease,transform .18s ease;
   display:inline-flex;align-items:center;justify-content:center;padding:0;
 }
@@ -2618,7 +2618,7 @@ body.study-open #studySources{padding-right:84px}
 /* Home: a floating round button at the top right of the viewer, matching the bottom-right one. */
 .floatHomeBtn{
   position:fixed;right:34px;top:72px;z-index:56;width:40px;height:40px;border-radius:999px;border:1px solid var(--color-divider);
-  background:color-mix(in srgb,var(--color-neutral-100) 92%,transparent);box-shadow:0 4px 16px rgba(32,30,29,.14);backdrop-filter:blur(6px);
+  background:color-mix(in srgb,var(--color-neutral-100) 92%,transparent);box-shadow:0 4px 16px color-mix(in srgb,var(--ink) 14%,transparent);backdrop-filter:blur(6px);
   color:var(--color-text);cursor:pointer;opacity:.72;transition:opacity .18s ease,transform .18s ease;display:inline-flex;align-items:center;justify-content:center;padding:0;
 }
 .floatHomeBtn:hover,.floatHomeBtn:focus-visible{opacity:1}

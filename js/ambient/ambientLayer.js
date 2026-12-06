@@ -25,35 +25,35 @@ body.presentation #ambientLayer,body.presentation #ambientChips{display:none}
 #ambientLayer .amItem{position:absolute;top:0;left:0;opacity:0;transition:opacity 1.8s ease;line-height:1;will-change:transform}
 #ambientLayer .amItem.in{opacity:var(--o,.8)}
 #ambientLayer .amItem span{display:block;text-align:center;line-height:1}
-#ambientLayer .amRipple{position:absolute;border:1.5px solid #8fd3c8;border-radius:50%;opacity:0;animation:amRip 2.8s ease-out forwards}
+#ambientLayer .amRipple{position:absolute;border:1.5px solid var(--color-teal-600);border-radius:50%;opacity:0;animation:amRip 2.8s ease-out forwards}
 @keyframes amRip{0%{transform:scale(.2);opacity:.6}100%{transform:scale(1);opacity:0}}
 #ambientChips .amChip{position:absolute;top:0;left:0;width:max-content;max-width:230px;white-space:nowrap;padding:7px 12px;border-radius:999px;
-  background:var(--color-neutral-100,#fff);border:1px solid var(--color-divider,#ccc);color:var(--color-text,#222);
+  background:var(--color-neutral-100);border:1px solid var(--color-divider);color:var(--color-text);
   font:12px/1.2 var(--font-ui,system-ui,sans-serif);display:flex;gap:8px;align-items:center;pointer-events:auto;cursor:pointer;
-  opacity:0;transition:opacity 1.6s ease;will-change:transform;user-select:none;box-shadow:var(--shadow-sm,0 2px 8px rgba(0,0,0,.12))}
+  opacity:0;transition:opacity 1.6s ease;will-change:transform;user-select:none;box-shadow:var(--shadow-sm)}
 #ambientChips .amChip.in{opacity:.82}
 #ambientChips .amChip:hover{opacity:1}
 #ambientChips .amChip em{font-style:normal;font-size:10px;letter-spacing:.08em;text-transform:uppercase;opacity:.6}
 #ambientChips .amChip.gone{opacity:0!important}
-#ambientChips .amChip.q{border-color:#d9a441}
-#ambientChips .amChip.streak{background:#161c25;border-color:#3d8f84;color:#f1ead9;box-shadow:0 8px 26px rgba(0,0,0,.45);opacity:1;max-width:270px}
+#ambientChips .amChip.q{border-color:var(--warn)}
+#ambientChips .amChip.streak{background:var(--color-neutral-900);border-color:var(--color-teal-600);color:var(--color-neutral-50);box-shadow:var(--shadow-lg);opacity:1;max-width:270px}
 #ambientChips .amChip.streak i{font-style:normal;font-size:17px;line-height:1}
 #ambientChips .amChip.streak span{overflow:hidden;text-overflow:ellipsis}
 #ambientChips .amChip.docked{animation:amBob 4s ease-in-out infinite}
 @keyframes amBob{0%,100%{translate:0 0}50%{translate:0 -5px}}
 #ambientCard{position:fixed;left:18px;bottom:18px;width:332px;max-width:calc(100vw - 36px);z-index:${Z_CARD};padding:16px 18px 14px;border-radius:14px;
-  background:var(--color-neutral-100,#fff);color:var(--color-text,#222);border:1px solid var(--color-divider,#ccc);box-shadow:var(--shadow-lg,0 18px 50px rgba(0,0,0,.4));
+  background:var(--color-neutral-100);color:var(--color-text);border:1px solid var(--color-divider);box-shadow:var(--shadow-lg);
   font:14px/1.5 var(--font-ui,system-ui,sans-serif);opacity:0;transform:translateY(10px);transition:opacity .2s ease,transform .2s ease}
 #ambientCard.show{opacity:1;transform:none}
 #ambientCard[hidden]{display:none}
 #ambientCard .amSrc{font-size:10px;letter-spacing:.12em;text-transform:uppercase;opacity:.65;margin:0 24px 8px 0}
 #ambientCard .amTxt{font-size:16px;line-height:1.4;margin-bottom:12px}
 #ambientCard .amBody{white-space:pre-line;font-size:13px;opacity:.85;margin:-4px 0 10px}
-#ambientCard .amAns{font-size:14px;margin:0 0 12px;padding:8px 10px;border-radius:8px;background:color-mix(in srgb,var(--color-accent,#2a6) 12%,transparent)}
+#ambientCard .amAns{font-size:14px;margin:0 0 12px;padding:8px 10px;border-radius:8px;background:color-mix(in srgb,var(--color-accent) 12%,transparent)}
 #ambientCard .amNote{font-size:11px;opacity:.65;margin-top:8px}
 #ambientCard .amActs{display:flex;gap:6px;flex-wrap:wrap}
-#ambientCard button{font:inherit;font-size:12px;padding:7px 11px;border-radius:8px;border:1px solid var(--color-divider,#ccc);background:transparent;color:inherit;cursor:pointer}
-#ambientCard button.pri{background:var(--color-accent,#2a6);color:var(--color-on-accent,#fff);border-color:transparent}
+#ambientCard button{font:inherit;font-size:12px;padding:7px 11px;border-radius:8px;border:1px solid var(--color-divider);background:transparent;color:inherit;cursor:pointer}
+#ambientCard button.pri{background:var(--color-accent);color:var(--accent-ink);border-color:transparent}
 #ambientCard .amX{position:absolute;top:8px;right:8px;border:0;padding:2px 7px;font-size:18px;line-height:1}
 @media (prefers-reduced-motion:reduce){#ambientLayer .amItem,#ambientChips .amChip{transition:none}}
 `;

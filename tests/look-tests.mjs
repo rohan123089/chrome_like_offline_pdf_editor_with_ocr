@@ -216,4 +216,21 @@ await test("look-shots covers desktop, phone (390x844) and one tablet size", () 
   assert(shots.includes("phone") || shots.includes("VIEWPORTS"), "look-shots must iterate phone size");
 });
 
+await test("Paper-dark chrome files no longer carry the worst raw hex fallbacks", () => {
+  const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1").replace(/%20/g, " ")), "..");
+  const inbox = fs.readFileSync(path.join(root, "js/capture/inboxPanel.js"), "utf8");
+  assert(!/#b3261e\b/.test(inbox), "inboxPanel still has Material danger hex");
+  assert(!/var\(--color-surface,\s*#fff\)/.test(inbox), "inboxPanel still falls back to #fff");
+  assert(!/\bcolor:#fff\b/.test(inbox), "inboxPanel primary still uses #fff");
+  const note = fs.readFileSync(path.join(root, "js/noteView.js"), "utf8");
+  assert(!/#111827\b/.test(note), "noteView still hard-codes ink #111827");
+  assert(!/#fff200\b/.test(note), "noteView still hard-codes highlighter #fff200");
+  const ambient = fs.readFileSync(path.join(root, "js/ambient/ambientLayer.js"), "utf8")
+    + fs.readFileSync(path.join(root, "js/ambient/ambientControl.js"), "utf8")
+    + fs.readFileSync(path.join(root, "js/ambient/ambientGlyphs.js"), "utf8");
+  assert(!/#[0-9a-fA-F]{6}\b/.test(ambient), "ambient chrome still has raw hex");
+  const shell = fs.readFileSync(path.join(root, "chrome_like_offline_pdf_editor.html"), "utf8");
+  assert(!/background:rgba\(32,30,29,/.test(shell), "shell scrims still use Classic cream-ink rgba");
+});
+
 finish();
