@@ -16,7 +16,9 @@ import {
   addNoteParts,
   parseCaptureItem,
   inboxItemsFrom,
+  sourceGroup,
 } from "../js/capture/captureFormat.js";
+import { readFrontmatter } from "../js/capture/frontmatter.js";
 
 const { test, finish, assert, assertEq } = createNodeHarness("capture-format");
 
@@ -42,6 +44,13 @@ test("captureNoteText has capture frontmatter and body", () => {
   assert(text.includes("kind: thought"), "kind");
   assert(text.includes("\nHello world\n"), "body");
   assert(text.startsWith("---\n"), "fm start");
+});
+
+test("add-panel is a Capture contract source the Add box writes", () => {
+  const text = captureNoteText("from the Add box", { source: "add-panel", kind: "note" });
+  assertEq(readFrontmatter(text).fm.source, "add-panel");
+  assertEq(sourceGroup("add-panel"), "box");
+  assertEq(sourceGroup("quick-panel"), "box", "older synonym still filters as Add box");
 });
 
 test("extractUrl / classifyAdd: only a lone http(s) link is a link", () => {
