@@ -220,12 +220,15 @@ await test("look-shots covers desktop, phone (390x844) and one tablet size", () 
   assert(shots.includes("phone") || shots.includes("VIEWPORTS"), "look-shots must iterate phone size");
 });
 
+await test("legacy inboxPanel.js is gone", () => {
+  const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1").replace(/%20/g, " ")), "..");
+  assert(!fs.existsSync(path.join(root, "js/capture/inboxPanel.js")), "dead inboxPanel.js still on disk");
+  const sw = fs.readFileSync(path.join(root, "sw.js"), "utf8");
+  assert(!sw.includes("inboxPanel.js"), "sw.js still precaches inboxPanel.js");
+});
+
 await test("Paper-dark chrome files no longer carry the worst raw hex fallbacks", () => {
   const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1").replace(/%20/g, " ")), "..");
-  const inbox = fs.readFileSync(path.join(root, "js/capture/inboxPanel.js"), "utf8");
-  assert(!/#b3261e\b/.test(inbox), "inboxPanel still has Material danger hex");
-  assert(!/var\(--color-surface,\s*#fff\)/.test(inbox), "inboxPanel still falls back to #fff");
-  assert(!/\bcolor:#fff\b/.test(inbox), "inboxPanel primary still uses #fff");
   const note = fs.readFileSync(path.join(root, "js/noteView.js"), "utf8");
   assert(!/#111827\b/.test(note), "noteView still hard-codes ink #111827");
   assert(!/#fff200\b/.test(note), "noteView still hard-codes highlighter #fff200");
