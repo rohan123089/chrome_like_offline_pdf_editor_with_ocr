@@ -830,10 +830,11 @@ function registerTools(server, ctx) {
     "get_open_todos",
     {
       title: "Open tasks",
-      description: "Unchecked task lines (- [ ] / * [ ]) in reachable notes, with path, line number and text.",
+      description:
+        "Open to-dos as the Kula to-do shade shows them: top-level unchecked lines (- [ ] / * [ ]) in reachable notes, with path, line, text, optional [list::] id, and indented checkbox children nested as steps (done or not). Default limit 500 (same as the UI); set limit lower if you need a shorter list. Steps are not returned as separate top-level items.",
       permission: "read",
       readOnly: true,
-      input: { folder: folderArg, limit: z.number().int().min(1).max(500).optional() },
+      input: { folder: folderArg, limit: z.number().int().min(1).max(500).optional().describe("Max top-level to-dos to return. Default 500.") },
     },
     async ({ folder, limit }, c) => text(await ctx.files.getOpenTodos(c, { folder, limit })),
   );

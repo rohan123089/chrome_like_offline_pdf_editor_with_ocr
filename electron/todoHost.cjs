@@ -73,25 +73,9 @@ function registerTodo({ ipcMain, getFiles }) {
 
   ipcMain.handle("todo-scan", async () => {
     try {
+      // Same shape as MCP get_open_todos: top-level open lines with steps nested (not listed twice).
       const r = await need().getOpenTodos(user, { limit: 500 });
-      const byNote = new Map();
-      for (const t of r.todos) byNote.set(t.path, null);
-      await Promise.all(
-        [...byNote.keys()].map(async (p) => {
-          try {
-            byNote.set(p, structureOf(await fs.promises.readFile(p, "utf8")));
-          } catch {
-            byNote.set(p, []);
-          }
-        }),
-      );
-      const todos = r.todos.map((t) => {
-        const rows = byNote.get(t.path) || [];
-        const me = rows.find((x) => x.line === t.line);
-        const steps = rows.filter((x) => x.parentLine === t.line).map((x) => ({ line: x.line, done: x.done, text: x.text }));
-        return { path: t.path, line: t.line, text: t.text, steps, parentLine: me?.parentLine || null };
-      });
-      return { ok: true, truncated: Boolean(r.truncated), todos };
+      return { ok: true, truncated: Boolean(r.truncated), todos: r.todos || [] };
     } catch (e) {
       return { ok: false, error: String(e?.message || e) };
     }

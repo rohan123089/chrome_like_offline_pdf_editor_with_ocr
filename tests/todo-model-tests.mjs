@@ -206,6 +206,18 @@ test("steps: indented checkboxes under a to-do show as 1 of 3, and only one leve
   assertEq(stepsLabel(tasks[1]), "");
 });
 
+test("get_open_todos / todo-scan nest steps and fold them out of the top list", async () => {
+  const { vault, handlers, read } = await makeVault();
+  fs.writeFileSync(path.join(vault, "Projects", "Nest.md"), "- [ ] Parent [list:: st]\n  - [x] Done step\n  - [ ] Open step\n- [ ] Sibling\n  - [ ] Child of sibling\n");
+  const scan = await handlers["todo-scan"]();
+  assert(scan.ok, scan.error);
+  assertEq(scan.todos.map((t) => t.text), ["Parent [list:: st]", "Sibling"], "open steps are not top-level");
+  assertEq(scan.todos[0].steps, [{ line: 2, done: true, text: "Done step" }, { line: 3, done: false, text: "Open step" }]);
+  assertEq(scan.todos[0].list, "st");
+  assertEq(scan.todos[1].steps.map((s) => s.text), ["Child of sibling"]);
+  void read;
+});
+
 test("where it lives: by folder, note and tag; the view filters the list", () => {
   const raw = [
     { path: "/v/Projects/Kula/Plan.md", line: 1, text: "a #boards" },

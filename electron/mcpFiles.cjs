@@ -1284,8 +1284,13 @@ function createMcpFiles(deps) {
     return { path: abs, mime, bytes: st.size, data };
   }
 
-  async function getOpenTodos(conn, { folder = "", limit = 200 } = {}) {
-    const max = Math.max(1, Math.min(TODO_MAX, Number(limit) || 200));
+  /**
+   * Open to-dos as the UI shows them: top-level unchecked lines only, with indented checkbox
+   * children nested as `steps` (done or not). Default limit 500 (same as the to-do shade).
+   */
+  async function getOpenTodos(conn, { folder = "", limit = 500 } = {}) {
+    const { structureOf } = require("./todoHost.cjs");
+    const max = Math.max(1, Math.min(TODO_MAX, Number(limit) || 500));
     const roots = await searchRoots(folder, conn);
     const todos = [];
     let truncated = false;
@@ -1295,14 +1300,16 @@ function createMcpFiles(deps) {
         const st = await fs.promises.stat(abs).catch(() => null);
         if (!st || st.size > NOTE_MAX_BYTES) return true;
         const text = await cachedText(abs, st);
-        const lines = text.split("\n");
-        let fence = false;
-        for (let i = 0; i < lines.length; i += 1) {
-          if (/^(```|~~~)/.test(lines[i])) fence = !fence;
-          if (fence) continue;
-          const m = /^\s*(?:>\s*)*(?:[*\-+]|\d+\.)\s+\[\s\]\s+(.+)$/.exec(lines[i]);
-          if (!m) continue;
-          todos.push({ path: abs, line: i + 1, text: m[1].trim().slice(0, 300) });
+        const rows = structureOf(text);
+        const byLine = new Map(rows.map((r) => [r.line, r]));
+        for (const r of rows) {
+          if (r.done) continue;
+          if (r.parentLine && byLine.has(r.parentLine)) continue; // a step of another checkbox — folded under it
+          const steps = rows
+            .filter((x) => x.parentLine === r.line)
+            .map((x) => ({ line: x.line, done: x.done, text: x.text }));
+          const list = (/\[list::\s*([^\]]*?)\s*\]/.exec(r.text) || [])[1] || "";
+          todos.push({ path: abs, line: r.line, text: r.text, steps, list, parentLine: null });
           if (todos.length >= max) {
             truncated = true;
             return false;
@@ -1312,7 +1319,7 @@ function createMcpFiles(deps) {
       },
       { excluded: excludedFor(conn) },
     );
-    return { todos, truncated: truncated || walk.truncated };
+    return { todos, truncated: truncated || walk.truncated, limit: max };
   }
 
   async function dailyNoteConfig(vaultRoot) {
