@@ -182,6 +182,8 @@ await test("Keep it: moves to Keep/, sets the card fields, keeps labels, journal
   assertEq(fm.archived, false);
   assertEq(fm.kind, "note");
   assertEq(fm.rank, "a4");
+  assert(/^rank: "a4"\s*$/m.test(v.fsMap.get("Keep/cap.md")), "rank quoted per Keep contract");
+  assert(!/^tags:/m.test(v.fsMap.get("Keep/cap.md")), "capture tags dropped");
   assertEq(fm.labels[0], "research");
   assertEq(fm.status, "routed");
   assertEq(fm.routed[0].to, "Keep");

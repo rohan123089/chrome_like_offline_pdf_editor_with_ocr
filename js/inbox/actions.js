@@ -54,6 +54,7 @@ export function rewriteInboxAttachmentsToKeep(text) {
 /** The Keep card text for a capture: contract fields set, trail appended, body untouched. */
 export function keepCardText(text, { ranks = [], now = new Date(), by = "human" } = {}) {
   const item = parseCaptureItem(text);
+  const rank = nextRank(ranks);
   let out = setFields(text, {
     type: "keep-card",
     keep: true,
@@ -62,8 +63,11 @@ export function keepCardText(text, { ranks = [], now = new Date(), by = "human" 
     pinned: false,
     archived: false,
     labels: item.labels,
-    rank: nextRank(ranks),
+    rank,
+    tags: null, // drop capture-only `tags: [type/capture]`; Keep cards do not use it
   });
+  // Contracts spell rank as a quoted fractional-index string (`rank: "a0"`).
+  out = out.replace(/^rank:\s*.*$/m, `rank: ${JSON.stringify(rank)}`);
   out = appendRouted(out, routedEntry({ to: "Keep", as: "keep", by, now }));
   return out;
 }
