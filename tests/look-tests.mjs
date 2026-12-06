@@ -202,4 +202,18 @@ await test("tokens: js/ui is clean", () => {
   }
 });
 
+await test("look-shots covers desktop, phone (390x844) and one tablet size", () => {
+  const { VIEWPORTS } = require("../scripts/look-viewports.cjs");
+  assertEq(VIEWPORTS.length, 3);
+  const byId = Object.fromEntries(VIEWPORTS.map((v) => [v.id, v]));
+  assertEq(byId.desktop.width, 1280);
+  assertEq(byId.desktop.height, 800);
+  assertEq(byId.phone.width, 390);
+  assertEq(byId.phone.height, 844);
+  assert(byId.tablet.width >= 768 && byId.tablet.height >= 1024, "tablet size missing or too small");
+  const shots = fs.readFileSync(new URL("../scripts/look-shots.cjs", import.meta.url), "utf8");
+  assert(shots.includes('require("./look-viewports.cjs")') || shots.includes("look-viewports"), "look-shots must use shared viewports");
+  assert(shots.includes("phone") || shots.includes("VIEWPORTS"), "look-shots must iterate phone size");
+});
+
 finish();
