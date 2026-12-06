@@ -106,24 +106,34 @@ function inboxDayElsewhere(src, todayStr) {
  * @returns {{ day: string, dayText: string, labels: string[], title: string, listId: string }}
  */
 export function parseHints(text, now = new Date(), lists = []) {
-  const noUrl = String(text || "").replace(/https?:\/\/\S+/gi, " ");
+  const noUrl = String(text || "").replace(/https?:\/\/\S+/gi, " ").replace(/\s+/g, " ").trim();
   const labels = [];
   for (const m of noUrl.matchAll(/(?:^|\s)#([A-Za-z][\w-]*)/g)) if (!labels.includes(m[1])) labels.push(m[1]);
-  // Strip #tags so a trailing day before a #label still reaches parseQuickAdd (to-do Add does the same for list tags).
-  const withoutTags = noUrl.replace(/(?:^|\s)#[A-Za-z][\w-]*/g, " ").replace(/\s+/g, " ").trim();
   const todayStr = todoToday(now instanceof Date ? now : new Date(now));
-  const q = parseQuickAdd(withoutTags, todayStr, lists);
+  const isListTag = (name) =>
+    lists.some(
+      (x) =>
+        x.id === name ||
+        x.name.toLowerCase().replace(/\s+/g, "-") === name.toLowerCase() ||
+        x.name.toLowerCase().replace(/\s+/g, "") === name.toLowerCase(),
+    );
+  // Drop ordinary #labels so a trailing day still reaches parseQuickAdd; keep #list tags for listId.
+  const forQuick = noUrl
+    .replace(/(?:^|\s)#([A-Za-z][\w-]*)/g, (all, name) => (isListTag(name) ? all : " "))
+    .replace(/\s+/g, " ")
+    .trim();
+  const q = parseQuickAdd(forQuick, todayStr, lists);
   let day = q.due || "";
   let dayText = "";
   if (day) {
-    const m = new RegExp(`(?:^|\\s)(?:(?:on|by|due|for)\\s+)?${DAY_TOKEN}\\s*$`, "i").exec(withoutTags);
-    dayText = m ? m[1].trim() : day;
+    const fromOrig = new RegExp(`(?:^|\\s)(?:(?:on|by|due|for)\\s+)?${DAY_TOKEN}(?=\\s*(?:#\\S+)?\\s*$)`, "i").exec(forQuick);
+    dayText = (fromOrig && fromOrig[1].trim()) || day;
   } else {
-    const fb = inboxDayElsewhere(withoutTags, todayStr);
+    const fb = inboxDayElsewhere(noUrl.replace(/(?:^|\s)#[A-Za-z][\w-]*/g, " ").replace(/\s+/g, " ").trim(), todayStr);
     day = fb.day;
     dayText = fb.dayText;
   }
-  return { day, dayText, labels, title: q.title || withoutTags, listId: q.listId || "" };
+  return { day, dayText, labels, title: q.title || forQuick, listId: q.listId || "" };
 }
 
 /** Which Inbox filter a capture's `source` belongs to: phone, add box, web or voice. */

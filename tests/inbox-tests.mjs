@@ -101,6 +101,15 @@ await test("parseHints wraps parseQuickAdd and keeps Inbox-only extras", () => {
   assertEq(parseHints("on 2026-12-20 do it", NOW).day, "2026-12-20");
   assertEq(parseHints("see https://a.com/fri and may", NOW).day, "");
   assertEq(JSON.stringify(parseHints("a #boards b #kula #boards", NOW).labels), '["boards","kula"]');
+  const lists = [
+    { id: "st", name: "Short term" },
+    { id: "lt", name: "Long term" },
+    { id: "id", name: "Ideas" },
+  ];
+  const withList = parseHints("call mom fri #short-term", NOW, lists);
+  assertEq(withList.listId, "st", "Add box passes lists into shared parseQuickAdd");
+  assertEq(withList.day, "2026-12-11");
+  assertEq(withList.title, "call mom");
 });
 
 await test("captureNoteText writes why, labels and preview fields; link why is the body", () => {

@@ -366,11 +366,11 @@ async function loadTodoLists() {
   paintRoute();
 }
 
-/** Until the person picks a place, suggest one: where the same #label went last time, else a checklist or a day word means a to-do. */
+/** Until the person picks a place, suggest one: where the same #label went last time, else a checklist, a day word, or a #list (via shared parseQuickAdd) means a to-do. */
 function suggestDest() {
   if (destTouched || !textarea) return;
   const text = textarea.value;
-  const hints = parseHints(text);
+  const hints = parseHints(text, new Date(), todoLists.lists);
   const seen = readRoutes();
   const known = hints.labels.map((l) => seen[l.toLowerCase()]).find(Boolean);
   if (known) {
@@ -379,7 +379,8 @@ function suggestDest() {
     if (known.note) noteTarget = known.note;
     suggested = true;
   } else {
-    const wants = guessKind(text) === "list" || Boolean(hints.day);
+    if (hints.listId && todoLists.lists.some((l) => l.id === hints.listId)) todoListId = hints.listId;
+    const wants = guessKind(text) === "list" || Boolean(hints.day) || Boolean(hints.listId);
     const had = dests.has("todo");
     if (wants && !had) dests.add("todo");
     else if (!wants && had && suggested) dests.delete("todo");
@@ -464,16 +465,20 @@ let keepCache = [];
 
 const KIND_NAME = { link: "Link", list: "List", note: "Note" };
 
-/** Shows what the box has understood so far: kind, a day word, #labels. A hint only. */
+/** Shows what the box has understood so far: kind, a day word, #labels / list (shared parseQuickAdd). A hint only. */
 function renderGuess() {
   if (!guessEl || !textarea) return;
   guessEl.replaceChildren();
   const text = textarea.value;
   if (!text.trim()) return;
   const kind = guessKind(text);
-  const hints = parseHints(text);
+  const hints = parseHints(text, new Date(), todoLists.lists);
   guessEl.append(h("span", { class: "qcTag", text: KIND_NAME[kind] }));
   if (hints.day) guessEl.append(h("span", { class: "qcTag", text: `${hints.dayText} → ${hints.day}` }));
+  if (hints.listId) {
+    const name = todoLists.lists.find((l) => l.id === hints.listId)?.name || hints.listId;
+    guessEl.append(h("span", { class: "qcTag", text: `list → ${name}` }));
+  }
   for (const l of hints.labels) guessEl.append(h("span", { class: "qcTag", text: `#${l}` }));
 }
 
@@ -484,7 +489,7 @@ function labelsFrom(text, raw) {
     const l = part.replace(/^#/, "").trim();
     if (l && !out.includes(l)) out.push(l);
   }
-  for (const l of parseHints(text).labels) if (!out.includes(l)) out.push(l);
+  for (const l of parseHints(text, new Date(), todoLists.lists).labels) if (!out.includes(l)) out.push(l);
   return out;
 }
 
