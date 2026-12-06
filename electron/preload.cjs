@@ -89,8 +89,15 @@ contextBridge.exposeInMainWorld("electronAPI", {
   readTextFile(filePath, maxBytes) {
     return ipcRenderer.invoke("read-text-file", { filePath, maxBytes });
   },
-  writeTextFile(filePath, text, expectMtime) {
-    return ipcRenderer.invoke("write-text-file", { filePath, text, expectMtime });
+  writeTextFile(filePath, text, expectMtime, opts = {}) {
+    return ipcRenderer.invoke("write-text-file", {
+      filePath,
+      text,
+      expectMtime,
+      reason: opts?.reason,
+      client: opts?.client,
+      tool: opts?.tool,
+    });
   },
   /** Register a folder for kulafolder:// HTML apps; returns { token, baseUrl, root }. */
   registerFolderApp(folderPath) {

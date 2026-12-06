@@ -151,6 +151,26 @@ await test("note editor (writeTextFile) journals into the vault", async () => {
   assert(/\d{4}-\d{2}-\d{2}\.jsonl$/i.test(path.basename(file)), path.basename(file));
 });
 
+await test("Inbox triage edit (writeTextFile) journals human actor and reason", async () => {
+  const note = path.join(course, "InboxCap.md");
+  write(note, "---\ntype: capture\nstatus: new\n---\n\nbody\n");
+  const opened = await tf.readTextFile(note);
+  const saved = await tf.writeTextFile(note, "---\ntype: keep-card\nstatus: routed\n---\n\nbody\n", opened.mtimeMs, {
+    reason: "inbox triage: keep it",
+    client: "inbox",
+    tool: "inbox",
+  });
+  assertEq(saved.conflict, false);
+  const forNote = journalLines(vault).filter((l) => l.path === "Medical School/InboxCap.md");
+  assertEq(forNote.length, 1);
+  const l = forNote[0];
+  assertEq(l.actor?.kind, "human");
+  assertEq(l.actor?.client, "inbox");
+  assertEq(l.tool, "inbox");
+  assertEq(l.reason, "inbox triage: keep it");
+  assertEq(l.op, "edit");
+});
+
 await test("Study writeStudyNote journals create + edit", async () => {
   const pdf = path.join(course, "L01.pdf");
   write(pdf, "%PDF-1.4");

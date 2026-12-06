@@ -25,7 +25,7 @@ fs.writeFileSync(path.join(vault, "Inbox", "b.md"), "bye");
 ops.registerHomeRoot(vault);
 
 await test("Keep-style move: file lands in a new folder, journaled with actor, op and reason", async () => {
-  const res = await ops.inboxMoveEntries({ rootPath: vault, items: [{ rel: "Inbox/a.md", companions: ["Inbox/a.pdf"] }], destDirRel: "Keep", reason: "Inbox: Keep it" });
+  const res = await ops.inboxMoveEntries({ rootPath: vault, items: [{ rel: "Inbox/a.md", companions: ["Inbox/a.pdf"] }], destDirRel: "Keep", reason: "inbox triage: keep it" });
   assertEq(res.results[0].ok, true);
   assert(fs.existsSync(path.join(vault, "Keep", "a.md")) && fs.existsSync(path.join(vault, "Keep", "a.pdf")), "moved with companion");
   assert(res.batchId, "batch id");
@@ -33,7 +33,7 @@ await test("Keep-style move: file lands in a new folder, journaled with actor, o
   const mine = entries.filter((e) => e.batch_id === res.batchId);
   assertEq(mine.length, 2);
   assertEq(mine[0].op, "move");
-  assertEq(mine[0].reason, "Inbox: Keep it");
+  assertEq(mine[0].reason, "inbox triage: keep it");
   assertEq(mine[0].actor.kind, "human");
   assertEq(mine[0].path_to, "Keep/a.md");
   const undo = await undoBatch(vault, res.batchId);
@@ -42,7 +42,7 @@ await test("Keep-style move: file lands in a new folder, journaled with actor, o
 });
 
 await test("Quarantine: lands under _Quarantine/Inbox, op quarantine, never deleted", async () => {
-  const res = await ops.inboxMoveEntries({ rootPath: vault, items: [{ rel: "Inbox/b.md" }], destDirRel: "_Quarantine/Inbox", quarantine: true, reason: "Inbox: Throw away" });
+  const res = await ops.inboxMoveEntries({ rootPath: vault, items: [{ rel: "Inbox/b.md" }], destDirRel: "_Quarantine/Inbox", quarantine: true, reason: "inbox triage: throw away" });
   assert(fs.existsSync(path.join(vault, "_Quarantine", "Inbox", "b.md")), "in quarantine");
   const { entries } = await readMerged(vault, { limit: 50, order: "asc" });
   assertEq(entries.find((e) => e.batch_id === res.batchId).op, "quarantine");

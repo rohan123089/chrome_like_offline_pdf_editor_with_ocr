@@ -2,7 +2,7 @@
  * The real vault-ops adapter for the Inbox (see actions.js for the contract), desktop only.
  *
  * Everything goes through the journal:
- *   - edits to an existing note (`write-text-file`)   -> op edit
+ *   - edits to an existing note (`write-text-file`)   -> op edit, actor human/inbox, with the reason
  *   - new notes (`write-new-file-in-folder`)           -> op create
  *   - moves and quarantine (`inbox-move-entries`)      -> op move / quarantine, actor human/inbox, with the reason
  *     (older builds without that IPC fall back to Home's unjournaled move)
@@ -69,9 +69,13 @@ export function createVaultOps(root, { getFiles = () => [] } = {}) {
       return read.text;
     },
 
-    async writeText(rel, text) {
+    async writeText(rel, text, { reason = "" } = {}) {
       if (!mtimes.has(rel)) await this.readText(rel);
-      const res = await api().writeTextFile(absPathFor(root, rel), text, mtimes.get(rel));
+      const res = await api().writeTextFile(absPathFor(root, rel), text, mtimes.get(rel), {
+        reason: String(reason || ""),
+        client: "inbox",
+        tool: "inbox",
+      });
       if (res?.conflict) {
         mtimes.delete(rel);
         throw new Error(`“${rel}” changed on disk while you were working. Open the Inbox again.`);

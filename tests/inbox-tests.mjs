@@ -185,8 +185,8 @@ await test("Keep it: moves to Keep/, sets the card fields, keeps labels, journal
   assertEq(fm.labels[0], "research");
   assertEq(fm.status, "routed");
   assertEq(fm.routed[0].to, "Keep");
-  assert(v.journal.some((e) => e.op === "move" && e.rel === "Inbox/cap.md" && e.to === "Keep/cap.md" && e.reason === "Inbox: Keep it"), "move journaled");
-  assert(v.journal.some((e) => e.op === "edit" && e.rel === "Inbox/cap.md"), "edit journaled");
+  assert(v.journal.some((e) => e.op === "move" && e.rel === "Inbox/cap.md" && e.to === "Keep/cap.md" && e.reason === "inbox triage: keep it"), "move journaled");
+  assert(v.journal.some((e) => e.op === "edit" && e.rel === "Inbox/cap.md" && e.reason === "inbox triage: keep it"), "edit journaled with reason");
   const undo = await res.undo();
   assertEq(undo.ok, true);
   assertEq(v.fsMap.get("Inbox/cap.md"), CAP);

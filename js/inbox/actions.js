@@ -117,7 +117,7 @@ function result(label, undo, extra = {}) {
 
 /** Keep it: edit the capture into a Keep card, then move it (and its companion files) into Keep/. */
 export async function keepIt(ops, rel, { now = new Date(), by = "human" } = {}) {
-  const reason = "Inbox: Keep it";
+  const reason = "inbox triage: keep it";
   const ranks = await ops.keepRanks();
   const { original } = await editCapture(ops, rel, (t) => keepCardText(t, { ranks, now, by }), reason);
   let moved;
@@ -132,7 +132,7 @@ export async function keepIt(ops, rel, { now = new Date(), by = "human" } = {}) 
 
 /** File in a folder: record the trail, then move the capture there. */
 export async function fileInFolder(ops, rel, destDirRel, { now = new Date(), by = "human" } = {}) {
-  const reason = `Inbox: File in ${destDirRel || "the vault root"}`;
+  const reason = `inbox triage: file in ${destDirRel || "the vault root"}`;
   const { original } = await editCapture(ops, rel, (t) => appendRouted(t, routedEntry({ to: destDirRel || "/", as: "file", by, now })), reason);
   let moved;
   try {
@@ -146,7 +146,7 @@ export async function fileInFolder(ops, rel, destDirRel, { now = new Date(), by 
 
 /** Throw away: record the trail (status archived), then move it to quarantine. Nothing is deleted. */
 export async function throwAway(ops, rel, { now = new Date(), by = "human" } = {}) {
-  const reason = "Inbox: Throw away";
+  const reason = "inbox triage: throw away";
   const { original } = await editCapture(
     ops,
     rel,
@@ -165,7 +165,7 @@ export async function throwAway(ops, rel, { now = new Date(), by = "human" } = {
 
 /** Add to a note: append the capture as a section (with a link back), then record the trail. */
 export async function addToNote(ops, rel, noteRel, { now = new Date(), by = "human" } = {}) {
-  const reason = `Inbox: Add to ${noteRel}`;
+  const reason = `inbox triage: add to ${noteRel}`;
   const capture = await ops.readText(rel);
   const noteBefore = await ops.readText(noteRel);
   const noteAfter = appendToNote(noteBefore, captureBlock(capture, rel));
@@ -191,7 +191,7 @@ export async function addToNote(ops, rel, noteRel, { now = new Date(), by = "hum
  * @param {{ noteRel: string, listId?: string, listName?: string }} dest
  */
 export async function makeTodos(ops, rel, dest, { now = new Date(), by = "human" } = {}) {
-  const reason = `Inbox: Make to-dos in ${dest.noteRel}`;
+  const reason = `inbox triage: make to-dos in ${dest.noteRel}`;
   const capture = await ops.readText(rel);
   const lines = todoLinesFor(capture, rel, { listId: dest.listId || "st", now });
   const existed = await ops.exists(dest.noteRel);

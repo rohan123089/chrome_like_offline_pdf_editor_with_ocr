@@ -117,6 +117,30 @@ await test("each bundled face file and OFL license exist on disk", () => {
   assert(css.includes("OpenDyslexic"));
 });
 
+await test("Classic Caprasimo and Figtree are bundled offline (no Google Fonts CDN)", () => {
+  const css = fs.readFileSync(path.join(ROOT, "fonts.css"), "utf8");
+  assert(css.includes("font-family: 'Caprasimo'"), "fonts.css must declare Caprasimo");
+  assert(css.includes("font-family: 'Figtree'"), "fonts.css must declare Figtree");
+  assert(css.includes("./fonts/caprasimo/caprasimo-400.woff2"));
+  assert(css.includes("./fonts/figtree/figtree-400.woff2"));
+  assert(css.includes("./fonts/figtree/figtree-600.woff2"));
+  assert(css.includes("./fonts/figtree/figtree-700.woff2"));
+  for (const rel of [
+    "fonts/caprasimo/caprasimo-400.woff2",
+    "fonts/figtree/figtree-400.woff2",
+    "fonts/figtree/figtree-600.woff2",
+    "fonts/figtree/figtree-700.woff2",
+  ]) {
+    const file = path.join(ROOT, rel);
+    assert(fs.existsSync(file), `missing ${rel}`);
+    assert(fs.statSync(file).size > 4000, `${rel} looks too small`);
+  }
+  for (const page of ["chrome_like_offline_pdf_editor.html", "note.html"]) {
+    const html = fs.readFileSync(path.join(ROOT, page), "utf8");
+    assert(!/fonts\.googleapis\.com/i.test(html), `${page} still loads Google Fonts`);
+  }
+});
+
 await test("file-name helpers recognize fonts and build ids", () => {
   assert(isFontFileName("Notes.woff2"));
   assert(isFontFileName("a.TTF"));

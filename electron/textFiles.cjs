@@ -41,8 +41,11 @@ async function readTextFile(filePath, maxBytes) {
   }
 }
 
-/** `expectMtime`: mtime from our last read/write; null skips the check (the user chose to overwrite). */
-async function writeTextFile(filePath, text, expectMtime) {
+/**
+ * `expectMtime`: mtime from our last read/write; null skips the check (the user chose to overwrite).
+ * Optional `opts.reason` / `opts.client` / `opts.tool` go on the journal line (Inbox triage passes them).
+ */
+async function writeTextFile(filePath, text, expectMtime, opts = {}) {
   if (!isTextDocPath(filePath)) throw new Error("Only Markdown or text files can be saved here.");
   if (typeof text !== "string") throw new Error("Missing file text.");
   const file = path.resolve(filePath);
@@ -67,14 +70,18 @@ async function writeTextFile(filePath, text, expectMtime) {
   markSelfWrite(file);
   const st = await fs.promises.stat(file);
   if (before !== text) {
+    const client = String(opts.client || "app-ui");
+    const tool = String(opts.tool || (client === "inbox" ? "inbox" : "note_editor"));
+    const reason = String(opts.reason || "").slice(0, 300);
     await journalVaultWrite({
       absPath: file,
       before,
       after: text,
       created: before == null,
-      client: "app-ui",
-      tool: "note_editor",
+      client,
+      tool,
       op: before == null ? "create" : "edit",
+      ...(reason ? { reason } : {}),
     });
   }
   return { conflict: false, mtimeMs: st.mtimeMs };
@@ -87,7 +94,8 @@ function isWritableText(filePath) {
 
 function registerTextFiles() {
   ipcMain.handle("read-text-file", (_event, { filePath, maxBytes } = {}) => readTextFile(filePath, maxBytes));
-  ipcMain.handle("write-text-file", (_event, { filePath, text, expectMtime } = {}) => writeTextFile(filePath, text, expectMtime));
+  ipcMain.handle("write-text-file", (_event, { filePath, text, expectMtime, reason, client, tool } = {}) =>
+    writeTextFile(filePath, text, expectMtime, { reason, client, tool }));
 }
 
 module.exports = { registerTextFiles, readTextFile, writeTextFile, isTextDocPath, isWritableText, TEXT_READ_MAX_BYTES };
