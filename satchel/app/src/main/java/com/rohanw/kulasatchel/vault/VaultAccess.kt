@@ -1,0 +1,346 @@
+package com.rohanw.kulasatchel.vault
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.DocumentsContract
+/**
+ * Vault folder via SAF (tablet Library pattern). Read Keep/ and Todo/ first; create Inbox files;
+ * never runs Syncthing itself.
+ */
+class VaultAccess(private val app: Context) {
+    private val prefs = app.getSharedPreferences("satchel_vault", Context.MODE_PRIVATE)
+
+    var treeUri: Uri?
+        get() = prefs.getString(KEY, null)?.let(Uri::parse)
+        set(value) {
+            prefs.edit().putString(KEY, value?.toString()).apply()
+        }
+
+    var deviceTag: String
+        get() = CaptureFormat.sanitizeDeviceTag(prefs.getString(DEVICE, "phone") ?: "phone")
+        set(value) {
+            prefs.edit().putString(DEVICE, CaptureFormat.sanitizeDeviceTag(value)).apply()
+        }
+
+    fun rememberTree(uri: Uri) {
+        runCatching {
+            app.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }
+        treeUri = uri
+    }
+
+    fun clearTree() {
+        treeUri?.let { uri ->
+            runCatching {
+                app.contentResolver.releasePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+        }
+        treeUri = null
+    }
+
+    fun hasVault(): Boolean = treeUri != null
+
+    fun listMarkdown(relDir: String): List<VaultFile> {
+        val tree = treeUri ?: return emptyList()
+        val dir = findChild(tree, relDir) ?: return emptyList()
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(dir))
+        val out = mutableListOf<VaultFile>()
+        app.contentResolver.query(
+            children,
+            arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+            ),
+            null, null, null,
+        )?.use { c ->
+            val idI = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameI = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val modI = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+            val mimeI = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            while (c.moveToNext()) {
+                val name = c.getString(nameI) ?: continue
+                if (name.startsWith(".") || name == ".stfolder" || name == ".stversions") continue
+                if (name.contains(".sync-conflict-")) continue
+                val mime = c.getString(mimeI).orEmpty()
+                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
+                if (!name.endsWith(".md", ignoreCase = true)) continue
+                val docUri = DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(idI))
+                out += VaultFile("$relDir/$name", name, c.getLong(modI), docUri)
+            }
+        }
+        return out.sortedByDescending { it.mtime }
+    }
+
+    fun readText(rel: String): String? {
+        val uri = uriFor(rel) ?: return null
+        return app.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+    }
+
+    fun fingerprint(rel: String): SafeEdit.Snapshot? {
+        val text = readText(rel) ?: return null
+        return SafeEdit.Snapshot(text)
+    }
+
+    /** Create only — refuses if the file already exists. Journals when [reason] is non-null. */
+    fun createNew(rel: String, text: String, reason: String? = "create"): Boolean {
+        if (uriFor(rel) != null) return false
+        val tree = treeUri ?: return false
+        val parts = rel.split('/').filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return false
+        val fileName = parts.last()
+        val parentRel = parts.dropLast(1).joinToString("/")
+        val parent = ensureDir(tree, parentRel) ?: return false
+        val created = DocumentsContract.createDocument(
+            app.contentResolver,
+            parent,
+            "text/markdown",
+            fileName,
+        ) ?: return false
+        app.contentResolver.openOutputStream(created, "w")?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+            ?: return false
+        if (reason != null) {
+            recordJournal(
+                Journal.Entry(
+                    path = rel,
+                    op = "create",
+                    reason = reason,
+                    before = null,
+                    after = text,
+                    created = true,
+                    device = deviceTag,
+                ),
+            )
+        }
+        return true
+    }
+
+    fun writeExisting(rel: String, text: String, reason: String? = "edit", before: String? = null): Boolean {
+        val prev = before ?: readText(rel)
+        val uri = uriFor(rel) ?: return false
+        app.contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+            ?: return false
+        if (reason != null) {
+            recordJournal(
+                Journal.Entry(
+                    path = rel,
+                    op = "edit",
+                    reason = reason,
+                    before = prev,
+                    after = text,
+                    created = false,
+                    device = deviceTag,
+                ),
+            )
+        }
+        return true
+    }
+
+    fun moveTo(rel: String, destDir: String, reason: String = "move"): String? {
+        val text = readText(rel) ?: return null
+        val name = rel.substringAfterLast('/')
+        val dest = "$destDir/$name"
+        val wrote = if (createNew(dest, text, reason = null)) {
+            dest
+        } else {
+            val stem = name.removeSuffix(".md")
+            val alt = "$destDir/$stem-from-inbox.md"
+            if (!createNew(alt, text, reason = null)) return null
+            alt
+        }
+        delete(rel, reason = null)
+        recordJournal(
+            Journal.Entry(
+                path = wrote,
+                op = "create",
+                reason = reason,
+                before = null,
+                after = text,
+                created = true,
+                device = deviceTag,
+            ),
+        )
+        recordJournal(
+            Journal.Entry(
+                path = rel,
+                op = "edit",
+                reason = reason,
+                before = text,
+                after = "",
+                removed = true,
+                device = deviceTag,
+            ),
+        )
+        return wrote
+    }
+
+    fun quarantine(rel: String): String? {
+        val destDir = "_Quarantine/Inbox"
+        return moveTo(rel, destDir, reason = "throw away")
+    }
+
+    /** Saved archive — create-only destination (same pattern as Inbox quarantine). */
+    fun archiveSaved(rel: String): String? = moveTo(rel, "Saved/_archive", reason = "archive saved page")
+
+    /** Append one journal line + blobs. Never throws; history must not block the save. */
+    fun recordJournal(entry: Journal.Entry): Boolean = runCatching {
+        val prepared = Journal.prepare(entry)
+        for ((blobRel, bytes) in prepared.blobRels) {
+            if (uriFor(blobRel) != null) continue
+            writeBytesCreate(blobRel, bytes) || return@runCatching false
+        }
+        appendText(prepared.dayRel, prepared.jsonLine + "\n")
+    }.getOrDefault(false)
+
+    private fun writeBytesCreate(rel: String, bytes: ByteArray): Boolean {
+        if (uriFor(rel) != null) return true
+        val tree = treeUri ?: return false
+        val parts = rel.split('/').filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return false
+        val fileName = parts.last()
+        val parentRel = parts.dropLast(1).joinToString("/")
+        val parent = ensureDir(tree, parentRel) ?: return false
+        val created = DocumentsContract.createDocument(
+            app.contentResolver,
+            parent,
+            "application/octet-stream",
+            fileName,
+        ) ?: return false
+        app.contentResolver.openOutputStream(created, "w")?.use { it.write(bytes) } ?: return false
+        return true
+    }
+
+    private fun appendText(rel: String, chunk: String): Boolean {
+        val existing = uriFor(rel)
+        if (existing != null) {
+            val prev = app.contentResolver.openInputStream(existing)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            app.contentResolver.openOutputStream(existing, "wt")?.use {
+                it.write((prev + chunk).toByteArray(Charsets.UTF_8))
+            } ?: return false
+            return true
+        }
+        return writeBytesCreate(rel, chunk.toByteArray(Charsets.UTF_8))
+    }
+
+    fun walkSizes(relDir: String): Long {
+        val tree = treeUri ?: return 0L
+        val dir = findChild(tree, relDir) ?: return 0L
+        return walkDirBytes(tree, dir)
+    }
+
+    private fun walkDirBytes(tree: Uri, dir: Uri): Long {
+        var sum = 0L
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(dir))
+        app.contentResolver.query(
+            children,
+            arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE,
+            ),
+            null, null, null,
+        )?.use { c ->
+            val idI = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameI = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val mimeI = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            val sizeI = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+            while (c.moveToNext()) {
+                val name = c.getString(nameI) ?: continue
+                if (name.startsWith(".") || name == ".stfolder" || name == ".stversions") continue
+                val mime = c.getString(mimeI).orEmpty()
+                val child = DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(idI))
+                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                    sum += walkDirBytes(tree, child)
+                } else {
+                    sum += if (sizeI >= 0) c.getLong(sizeI) else 0L
+                }
+            }
+        }
+        return sum
+    }
+
+    fun delete(rel: String, reason: String? = "delete"): Boolean {
+        val prev = if (reason != null) readText(rel) else null
+        val uri = uriFor(rel) ?: return false
+        val ok = DocumentsContract.deleteDocument(app.contentResolver, uri)
+        if (ok && reason != null && prev != null) {
+            recordJournal(
+                Journal.Entry(
+                    path = rel,
+                    op = "edit",
+                    reason = reason,
+                    before = prev,
+                    after = "",
+                    removed = true,
+                    device = deviceTag,
+                ),
+            )
+        }
+        return ok
+    }
+
+    fun uriFor(rel: String): Uri? {
+        val tree = treeUri ?: return null
+        return findChild(tree, rel)
+    }
+
+    private fun ensureDir(tree: Uri, rel: String): Uri? {
+        if (rel.isEmpty()) {
+            return DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        }
+        var parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        for (part in rel.split('/').filter { it.isNotEmpty() }) {
+            val existing = childNamed(tree, parent, part)
+            parent = if (existing != null) existing
+            else DocumentsContract.createDocument(
+                app.contentResolver,
+                parent,
+                DocumentsContract.Document.MIME_TYPE_DIR,
+                part,
+            ) ?: return null
+        }
+        return parent
+    }
+
+    private fun findChild(tree: Uri, rel: String): Uri? {
+        var parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        for (part in rel.split('/').filter { it.isNotEmpty() }) {
+            parent = childNamed(tree, parent, part) ?: return null
+        }
+        return parent
+    }
+
+    private fun childNamed(tree: Uri, parent: Uri, name: String): Uri? {
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(parent))
+        app.contentResolver.query(
+            children,
+            arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+            null, null, null,
+        )?.use { c ->
+            val idI = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameI = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            while (c.moveToNext()) {
+                if (c.getString(nameI) == name) {
+                    return DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(idI))
+                }
+            }
+        }
+        return null
+    }
+
+    data class VaultFile(val rel: String, val name: String, val mtime: Long, val uri: Uri)
+
+    companion object {
+        private const val KEY = "tree_uri"
+        private const val DEVICE = "device_tag"
+    }
+}
