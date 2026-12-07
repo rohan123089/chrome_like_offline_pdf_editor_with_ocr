@@ -5,11 +5,12 @@
 
 import { LOOKS, MODES, LOOK_LABELS, MODE_LABELS } from "./ui/appearance.js";
 import { getVoiceLimitSec, setVoiceLimitSec } from "./capture/voiceCapture.js";
+import { combinePhonePairing, splitPhonePairing, syncPairingText } from "./phonePairing.js";
 
 const COUNT_KEY = "chromeLikePdf.brokenLinks.count.v1";
 
 const CONNECTION_HINTS = {
-  "device-sync": "Pair a tablet or another of your computers (Syncthing). Not for classmates.",
+  "device-sync": "Files for a phone, tablet or another computer (Syncthing). Not for classmates.",
   "ai-access": "Let Claude, Cursor or ChatGPT read and edit your notes and PDFs, and choose which folders they see.",
   nook: "Send notes or EPUBs to your Nook over USB (pick files once — no vault hunting). Sleep face is TRMNL on the device.",
 };
@@ -39,12 +40,16 @@ export function saveBrokenLinksCount(res) {
   return value;
 }
 
-/** Modal: QR + copy for `kula-cloud-v1` or `kula-live-v1` pairing text. */
+/** Modal: QR + copy for `kula-phone-v1` (one scan: online copy + Live), `kula-cloud-v1` or `kula-live-v1` pairing text. */
 function showCloudPairingModal(payload, copyFn) {
   const existing = document.getElementById("kula-cloud-pair-modal");
   if (existing) existing.remove();
   const ver = String(payload || "").split(/\r?\n/).map((l) => l.trim()).find(Boolean) || "";
+  const isPhone = /^kula-phone-v[12]$/i.test(ver);
   const isLive = /^kula-live-v1$/i.test(ver);
+  const phoneParts = isPhone ? splitPhonePairing(payload) : null;
+  // Longer text needs a bigger drawing so a phone camera can still read the small squares.
+  const qrSize = String(payload || "").length > 230 ? 400 : 180;
   const backdrop = h("div", {
     id: "kula-cloud-pair-modal",
     style: "position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:1.5rem",
@@ -52,12 +57,12 @@ function showCloudPairingModal(payload, copyFn) {
   });
   const qrHost = h("div", {
     class: "syncQr",
-    "aria-label": isLive ? "QR code of Live pairing text" : "QR code of online-copy pairing text",
+    "aria-label": isPhone ? "QR code to pair your phone" : isLive ? "QR code of Live pairing text" : "QR code of online-copy pairing text",
     style: "display:flex;justify-content:center;margin:0.75rem 0",
   });
   if (typeof QRCode !== "undefined") {
     try {
-      new QRCode(qrHost, { text: payload, width: 180, height: 180, correctLevel: QRCode.CorrectLevel.M });
+      new QRCode(qrHost, { text: payload, width: qrSize, height: qrSize, correctLevel: isPhone ? QRCode.CorrectLevel.L : QRCode.CorrectLevel.M });
     } catch {
       qrHost.appendChild(h("div", { class: "stSub", text: "QR too long for this library — use Copy pairing text." }));
     }
@@ -68,19 +73,21 @@ function showCloudPairingModal(payload, copyFn) {
     "div",
     {
       class: "stCard",
-      style: "max-width:22rem;width:100%;background:var(--color-surface,#fff);padding:1.25rem;border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.25)",
+      style: `max-width:${isPhone ? "30rem" : "22rem"};width:100%;background:var(--color-surface,#fff);padding:1.25rem;border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.25)`,
       onclick: (e) => e.stopPropagation(),
     },
     h("div", {
       class: "stTitle",
-      text: isLive ? "Pair for live editing" : "Pair phone or another computer",
+      text: isPhone ? "Pair your phone" : isLive ? "Pair for live editing" : "Pair phone or another computer",
     }),
     h("div", {
       class: "stSub",
       style: "color:var(--color-amber-700,#b45309);margin:0.5rem 0",
-      text: isLive
-        ? "Only between your devices. Unlocks simultaneous editing (not the online-copy backup)."
-        : "Only scan or paste between your devices. This unlocks your online copy — treat it like a password.",
+      text: isPhone
+        ? `In Satchel, scan this code. It sets up ${[phoneParts.sync && "file sync", phoneParts.cloud && "the online copy", phoneParts.live && "live editing"].filter(Boolean).join(", ")}.${phoneParts.sync ? " Then accept the phone under Files when it asks." : ""} Treat it like a password and close this when you are done.`
+        : isLive
+          ? "Only between your devices. Unlocks simultaneous editing (not the online-copy backup)."
+          : "Only scan or paste between your devices. This unlocks your online copy — treat it like a password.",
     }),
     qrHost,
     h("div", { class: "stControls", style: "flex-wrap:wrap;gap:0.5rem;margin-top:0.5rem" },
@@ -100,6 +107,30 @@ function showCloudPairingModal(payload, copyFn) {
   );
   backdrop.appendChild(panel);
   document.body.appendChild(backdrop);
+}
+
+/** File sync + online copy + Live in one phone code. Any part may be missing; all missing is an error. */
+async function buildPhonePairing(cv, api, deviceName) {
+  const out = { cloud: null, live: null, sync: null };
+  const why = [];
+  try {
+    out.cloud = await cv?.pairingPayload?.();
+  } catch {
+    why.push("online copy");
+  }
+  try {
+    out.live = await api?.syncKitLivePairingPayload?.();
+  } catch {
+    why.push("live editing");
+  }
+  try {
+    const st = await api?.syncEngineStatus?.();
+    if (st?.running && st.myID) out.sync = syncPairingText({ deviceId: st.myID, name: deviceName });
+    else why.push("file sync");
+  } catch {
+    why.push("file sync");
+  }
+  return { payload: combinePhonePairing(out), left: why };
 }
 
 function h(tag, attrs = {}, ...children) {
@@ -150,6 +181,7 @@ export function createSettingsPage(deps) {
   let layer = null;
   let checking = null;
   let lastGroup = "";
+  let lastSyncTab = "";
 
   function close() {
     layer?.remove();
@@ -392,9 +424,11 @@ export function createSettingsPage(deps) {
     };
   }
 
-  /** Sharing & sync: same flat rows as the rest of Settings. */
+  /** Sync & devices: rows grouped as { live, advanced, files } for the sub-tabs. */
   function sharingAndSyncRows() {
     const rows = [];
+    const advancedRows = [];
+    const fileRows = [];
     const hasSyncKit = Boolean(api?.syncKitSettingsGet);
     const mac = isMacDesktop();
 
@@ -437,32 +471,15 @@ export function createSettingsPage(deps) {
           ),
         ),
         row("Name on shared docs", "Author on live notes and ink.", nameInput, button("Save", () => void saveName())),
-        row(
-          "Live editing (your devices)",
-          "Separate from online-copy backup. Shows a kula-live-v1 code for Satchel or another PC — not the cloud QR.",
-          button("Show Live pairing…", async () => {
-            try {
-              const payload = await api.syncKitLivePairingPayload();
-              const copyFn = (text) =>
-                navigator.clipboard.writeText(text).then(
-                  () => deps.status("Copied."),
-                  () => deps.status("Couldn't copy. Select it and press Ctrl+C."),
-                );
-              showCloudPairingModal(payload, copyFn);
-            } catch (e) {
-              deps.status(String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
-            }
-          }),
-        ),
-        advanced.root,
       );
+      advancedRows.push(advanced.root);
     }
 
     const deviceSync = connectionById("device-sync");
     if (mac) {
-      rows.push(row("Your devices", "Tablet / second-PC sync is on Windows and Android. On Mac, share workspaces or open the same folders from disk."));
+      fileRows.push(row("Files", "File sync is on Windows and Android. On Mac, share workspaces or open the same folders from disk."));
     } else if (deviceSync) {
-      rows.push(row("Your devices", CONNECTION_HINTS["device-sync"], button("Open…", go(deviceSync.onClick), true)));
+      fileRows.push(row("Files (Syncthing)", "Phone, tablet or second PC. Accept new devices here.", button("Open…", go(deviceSync.onClick), true)));
     }
 
     if (deps.openAccount) {
@@ -470,11 +487,11 @@ export function createSettingsPage(deps) {
       const driveSub = drive.connected && drive.email
         ? `Connected as ${drive.email}. Optional — live share uses Share with people above.`
         : "Optional backup. Live share uses Share with people above.";
-      rows.push(row("Google Drive", driveSub, button(drive.connected ? "Manage…" : "Connect…", go(deps.openAccount), true)));
+      advancedRows.push(row("Google Drive", driveSub, button(drive.connected ? "Manage…" : "Connect…", go(deps.openAccount), true)));
     }
 
     if (deps.canImportBundles?.() && deps.importBundle) {
-      rows.push(
+      advancedRows.push(
         row(
           "Note bundles",
           "Import notes someone exported with linked files.",
@@ -484,7 +501,7 @@ export function createSettingsPage(deps) {
       );
     }
 
-    return rows;
+    return { live: rows, advanced: advancedRows, files: fileRows };
   }
 
   /** Online copy: private encrypted backup of chosen folders + optional reading access for Claude. */
@@ -495,6 +512,11 @@ export function createSettingsPage(deps) {
     const bytes = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(0, Math.round(n / 1e3))} KB`);
     let unsubP = null, unsubS = null, setupMsg = "", recovery = null, genPass = null, busyLine = "", tab = "overview", cache = { st: null, sug: null, fl: null }, folderQ = "", folderSort = "size";
     const note = (t, tone) => h("div", { class: "stSub", style: tone === "warn" ? "color:var(--color-amber-700,#b45309)" : tone === "bad" ? "color:var(--color-red-700,#b91c1c)" : "", text: t });
+    const copyText = (text) =>
+      navigator.clipboard.writeText(text).then(
+        () => deps.status("Copied."),
+        () => deps.status("Couldn't copy. Select it and press Ctrl+C."),
+      );
     const copy = (text, label) => button(label, async () => { try { await navigator.clipboard.writeText(text); deps.status("Copied."); } catch { deps.status("Couldn't copy. Select it and press Ctrl+C."); } });
     const bar = (used, total) => {
       const pct = Math.min(100, (used / total) * 100);
@@ -522,7 +544,19 @@ export function createSettingsPage(deps) {
         goBtn.disabled = true; setupMsg = ""; msg.style.color = "";
         unsubS?.(); unsubS = cv.onSetupProgress?.((l) => { msg.textContent = String(l || "").slice(0, 140); });
         try {
-          const r = await cv.setup({ apiToken: tok.value.trim(), accountId: acctIn.value.trim(), passphrase: pass.value });
+          const token = tok.value.trim();
+          const r = await cv.setup({ apiToken: token, accountId: acctIn.value.trim(), passphrase: pass.value });
+          // Same token also sets up live editing, unless a relay is already chosen. A failure here never undoes the online copy.
+          try {
+            const sk = await api.syncKitSettingsGet?.();
+            if (!sk?.relayUrl && (await api.syncKitCanDeployCloudflare?.())) {
+              msg.textContent = "Setting up live editing with the same token…";
+              await api.syncKitDeployCloudflare({ apiToken: token });
+              deps.status("Online copy and live editing are set up.");
+            }
+          } catch (e) {
+            deps.status("Online copy is ready. Live editing didn't set up: " + String(e?.message || e).slice(0, 120) + " (Advanced has Deploy cloud.)");
+          }
           tok.value = ""; pass.value = "";
           recovery = r.recoveryKey || null; genPass = r.passphrase || null;
           if (!recovery && !genPass) deps.status("Online copy reconnected.");
@@ -707,24 +741,64 @@ export function createSettingsPage(deps) {
           note("In Claude, open Settings, Connectors, Add custom connector, and paste this address. When it asks you to sign in, type the passphrase you chose."),
           h("code", { style: "user-select:all;word-break:break-all", text: addr }), h("div", { class: "stControls" }, copy(addr, "Copy address"))));
         kids.push(row("Recovery key", "Needed to open your online copy on a new computer or phone.", button("Show…", async () => { try { recovery = await cv.recovery(); render(); } catch (e) { deps.status(String(e?.message || e)); } })));
-        kids.push(row(
-          "Pair phone or another computer",
-          "One scan or paste sets up the online copy on Satchel or a new PC. Only between your devices — treats like a password.",
-          button("Show pairing…", async () => {
-            try {
-              const payload = await cv.pairingPayload();
-              showCloudPairingModal(payload, copy);
-            } catch (e) {
-              deps.status(String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
-            }
-          }),
-        ));
       }
       box.replaceChildren(...kids);
     }
 
     render();
     return [h("div", {}, box)];
+  }
+
+  /** Phone & devices: the one pairing button, what is set up, and the Syncthing entry. */
+  function phoneRows(fileRows) {
+    const dot = (state) => h("span", { style: `display:inline-block;width:.6rem;height:.6rem;border-radius:50%;margin-right:.4rem;background:${state === "ok" ? "var(--color-green-600,#16a34a)" : state === "warn" ? "var(--color-amber-600,#d97706)" : "var(--color-slate-300,#cbd5e1)"}` });
+    const line = (label) => {
+      const text = h("span", { class: "stSub", text: "Checking…" });
+      const el = h("div", { class: "stSub", style: "display:flex;align-items:center" }, dot("off"), h("strong", { text: `${label}: ` }), text);
+      return { el, set(state, t) { el.firstChild.replaceWith(dot(state)); text.textContent = t; } };
+    };
+    const files = line("Files");
+    const online = line("Online copy");
+    const live = line("Live editing");
+    const cv = api?.cloudVault;
+    void (async () => {
+      try {
+        const st = await api?.syncEngineStatus?.();
+        if (st?.running) files.set("ok", "Syncthing is running");
+        else files.set("warn", "Off. Open Files below to turn it on");
+      } catch { files.set("off", "Not available here"); }
+      try {
+        const st = await cv?.status?.();
+        if (st?.configured) online.set(st.enabled ? "ok" : "warn", st.enabled ? "On" : "Paused");
+        else online.set("off", "Not set up (Online copy tab)");
+      } catch { online.set("off", "Not available here"); }
+      try {
+        const sk = await api?.syncKitSettingsGet?.();
+        if (sk?.relayUrl || sk?.defaultRelayUrl) live.set("ok", "Ready");
+        else live.set("off", "Needs Cloudflare (Online copy tab sets it up)");
+      } catch { live.set("off", "Not available here"); }
+    })();
+    const left = h("div", { class: "stSub", text: "" });
+    const pair = row(
+      "Pair a device",
+      "One code sets up whatever is ready: files, online copy, live editing. Only between your devices.",
+      button("Show QR code…", async () => {
+        left.textContent = "";
+        try {
+          const name = String((await api?.syncKitSettingsGet?.())?.displayName || "").trim() || "Laptop";
+          const { payload, left: skipped } = await buildPhonePairing(cv, api, name);
+          if (skipped.length) left.textContent = `Not in this code yet: ${skipped.join(", ")}.`;
+          showCloudPairingModal(payload, (text) =>
+            navigator.clipboard.writeText(text).then(
+              () => deps.status("Copied."),
+              () => deps.status("Couldn't copy. Select it and press Ctrl+C."),
+            ));
+        } catch (e) {
+          deps.status(String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
+        }
+      }, true),
+    );
+    return [pair, h("div", { class: "stRow", style: "flex-direction:column;align-items:flex-start;gap:.25rem" }, files.el, online.el, live.el, left), ...fileRows];
   }
 
   function open() {
@@ -746,7 +820,8 @@ export function createSettingsPage(deps) {
     const aiAccess = connectionById("ai-access");
     const otherConnections = (deps.connections?.() || []).filter((c) => c.id !== "device-sync" && c.id !== "ai-access");
 
-    const sharingRows = sharingAndSyncRows();
+    const sharing = sharingAndSyncRows();
+    const hasPhone = Boolean(api?.syncEngineStatus || api?.cloudVault || api?.syncKitSettingsGet);
     const cloudSection = cloudRows();
     const sections = [
       ["Links", [
@@ -797,10 +872,10 @@ export function createSettingsPage(deps) {
             ? row("AI Access", CONNECTION_HINTS["ai-access"], button("Open…", go(deps.openAiAccess)))
             : null,
       ].filter(Boolean)],
-      sharingRows.length
-        ? ["Sharing & sync", sharingRows]
-        : null,
+      hasPhone ? ["Phone & devices", phoneRows(sharing.files)] : null,
       cloudSection.length ? ["Online copy", cloudSection] : null,
+      sharing.live.length ? ["Live & sharing", sharing.live] : null,
+      sharing.advanced.length ? ["Advanced sync", sharing.advanced] : null,
       otherConnections.length
         ? ["More connections", otherConnections.map((c) => row(c.label.replace(/…$/, ""), CONNECTION_HINTS[c.id] || "", button("Open…", go(c.onClick))))]
         : null,
@@ -824,8 +899,7 @@ export function createSettingsPage(deps) {
     const GROUPS = [
       ["General", ["Links", "Writing", "Keyboard", "Capture", "Study", "Appearance"]],
       ["AI", ["AI"]],
-      ["Sharing & sync", ["Sharing & sync"]],
-      ["Online copy", ["Online copy"]],
+      ["Sync & devices", ["Phone & devices", "Online copy", "Live & sharing", "Advanced sync"]],
       ["Other", ["Notes", "More connections", "System"]],
     ];
     const byTitle = new Map(sections);
@@ -847,6 +921,13 @@ export function createSettingsPage(deps) {
         return;
       }
       const [, titles] = groups.find(([n]) => n === lastGroup);
+      if (lastGroup === "Sync & devices") {
+        if (!titles.includes(lastSyncTab)) lastSyncTab = titles[0];
+        const tabs = h("div", { class: "stTabs", role: "tablist" }, ...titles.map((t) =>
+          h("button", { type: "button", role: "tab", class: `stTab${t === lastSyncTab ? " on" : ""}`, "aria-selected": t === lastSyncTab ? "true" : "false", text: t, onclick: () => { lastSyncTab = t; paint(); } })));
+        content.replaceChildren(tabs, ...byTitle.get(lastSyncTab));
+        return;
+      }
       content.replaceChildren(...titles.flatMap((t) => [titles.length > 1 ? h("div", { class: "hkSection", text: t }) : null, ...byTitle.get(t)].filter(Boolean)));
     }
     paint();

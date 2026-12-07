@@ -49,7 +49,7 @@ class LivePairing(app: Context) {
             if (first.startsWith("kula-live-v", ignoreCase = true)) {
                 "Unknown Live pairing version \"$first\". Update Satchel or use kula-live-v1."
             } else if (first.startsWith("kula-cloud-v", ignoreCase = true)) {
-                "That is an online-copy code (kula-cloud). Use Settings → Live editing for live pair."
+                "That is an online-copy code (kula-cloud). Scan the one code from Settings → Sync & devices instead."
             } else {
                 "Need a kula-live-v1 pairing code."
             }

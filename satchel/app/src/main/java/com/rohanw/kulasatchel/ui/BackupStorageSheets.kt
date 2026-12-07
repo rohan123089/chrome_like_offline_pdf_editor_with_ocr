@@ -42,7 +42,7 @@ fun LivePairSheet(vm: SatchelViewModel, onClose: () -> Unit) {
         ) {
             Text("Pair for live editing", style = MaterialTheme.typography.titleLarge, color = Paper.colors.ink)
             Text(
-                "Paste the kula-live-v1 code from laptop Settings → Live editing. Separate from online-copy backup.",
+                "Paste the kula-live-v1 code from laptop Settings → Sync & devices. Separate from online-copy backup.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = Paper.colors.muted,
             )

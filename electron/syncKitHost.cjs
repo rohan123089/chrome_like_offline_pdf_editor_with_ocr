@@ -568,6 +568,8 @@ function createSyncKitHost({
     let key = loadWorkspaceKey(meta.id);
     if (!key) key = await keyForPersonalVault(meta.id, vaultRoot);
     const relay = await resolveRelay({ startLocal: false });
+    // An empty relay line would be dropped by the phone's parser and shift the token and label up a line.
+    if (!relay?.relayUrl) throw new Error("Live editing needs the online relay. Set up Cloudflare first (Settings, Sync & devices, Online copy).");
     return vaultPersonal.livePairingPayload({
       collabId: meta.id,
       keyB64: keyToB64url(key),

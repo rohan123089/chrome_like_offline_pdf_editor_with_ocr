@@ -169,6 +169,8 @@ jobs:
           2. Tap **$APK_NAME** under Assets.
           3. Allow installs from this source if Android asks, then tap Install.
 
+          Install over the app you already have. Do not uninstall first: that erases the pairing and settings stored on the phone. Your vault files are not affected either way.
+
           Full PDF workspace: see the **tablet-latest** release.
           EOF
           if ! gh release view satchel-latest > /dev/null 2>&1; then

@@ -44,12 +44,16 @@ import java.util.UUID
 
 enum class SatchelTab { Keep, Todo, Inbox, Read }
 
+/** Counts shown on the setup screen after the vault folder is picked. */
+data class VaultCheck(val keep: Int, val todo: Int, val inbox: Int, val saved: Int)
+
 class SatchelViewModel(app: Application) : AndroidViewModel(app) {
     val vault = VaultAccess(app)
     val cloud = CloudPairing(app)
     val live = LivePairing(app)
     val backupPrefs = BackupPrefs(app)
     val bubblePrefs = BubblePrefs(app)
+    val setup = com.rohanw.kulasatchel.vault.SetupPrefs(app)
     val todoStars = TodoStarsPrefs(app)
     val clipboardStore = com.rohanw.kulasatchel.clipboard.ClipboardHistoryStore(app)
     private val queue = OfflineQueue(File(app.filesDir, "outbox"))
@@ -76,6 +80,14 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
     var plusKind by mutableStateOf("note")
     var linkPreview by mutableStateOf<LinkPreview.Preview?>(null)
     var settingsOpen by mutableStateOf(false)
+    /** First run (no vault and setup never finished) opens the setup screen. Existing installs skip it. */
+    var setupOpen by mutableStateOf(!setup.done && !vault.hasVault())
+    var vaultCheck by mutableStateOf<VaultCheck?>(null)
+    /** Bumps when the vault folder changes so screens that read vault.hasVault() recompose. */
+    var vaultTick by mutableStateOf(0)
+    /** Bumps after a pairing so screens that read cloud.isPaired / live.isPaired recompose. */
+    var pairTick by mutableStateOf(0)
+    var pairPasteOpen by mutableStateOf(false)
     var backupOpen by mutableStateOf(false)
     var storageOpen by mutableStateOf(false)
     var reader by mutableStateOf<ReaderSession?>(null)
@@ -382,7 +394,37 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onVaultPicked(uri: Uri) {
         vault.rememberTree(uri)
+        vaultTick++
+        vaultCheck = null
         refresh()
+        if (setupOpen) checkVault()
+    }
+
+    /** Counts what is in the picked folder so setup can say "found 42 cards" (or "nothing yet"). */
+    fun checkVault() {
+        if (!vault.hasVault()) return
+        viewModelScope.launch {
+            vaultCheck = withContext(Dispatchers.IO) {
+                VaultCheck(
+                    keep = vault.listMarkdown("Keep").size,
+                    todo = vault.listMarkdown("Todo").size,
+                    inbox = vault.listMarkdown("Inbox").size,
+                    saved = vault.listMarkdown("Saved").size,
+                )
+            }
+        }
+    }
+
+    fun finishSetup() {
+        setup.done = true
+        setupOpen = false
+        refresh()
+    }
+
+    fun openSetup() {
+        vaultCheck = null
+        settingsOpen = false
+        setupOpen = true
     }
 
     fun openShare(payload: SharePayload) {
@@ -1185,6 +1227,67 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.IO) { vault.quarantine(row.rel) }
             refresh()
         }
+    }
+
+    /**
+     * One scan (or paste) from the laptop: online copy and/or live editing, whichever the code carries.
+     * Parsing lives in the format module (PairingScan, tested on the JVM); this only applies the parts.
+     */
+    fun pairFromScan(raw: String) {
+        when (val r = com.rohanw.kulasatchel.cloud.PairingScan.parse(raw)) {
+            is com.rohanw.kulasatchel.cloud.PairingScan.Result.Bad -> message = r.reason
+            is com.rohanw.kulasatchel.cloud.PairingScan.Result.Ok -> viewModelScope.launch {
+                val done = mutableListOf<String>()
+                val failed = mutableListOf<String>()
+                withContext(Dispatchers.IO) {
+                    for (part in r.parts) {
+                        val label = when (part.kind) {
+                            com.rohanw.kulasatchel.cloud.PairingScan.Kind.Cloud -> "online copy"
+                            com.rohanw.kulasatchel.cloud.PairingScan.Kind.Live -> "live editing"
+                            com.rohanw.kulasatchel.cloud.PairingScan.Kind.Sync -> "file sync"
+                        }
+                        runCatching {
+                            if (part.kind == com.rohanw.kulasatchel.cloud.PairingScan.Kind.Sync) {
+                                applySyncHint(part.text)
+                            } else if (part.kind == com.rohanw.kulasatchel.cloud.PairingScan.Kind.Cloud) {
+                                cloud.pairFromPayload(part.text)
+                                backupPrefs.lastStatus =
+                                    if (cloud.isPaired) "Paired — waiting for Wi‑Fi and charging" else "Online copy not set up"
+                                BackupWorker.schedule(getApplication())
+                            } else {
+                                live.pairFromPayload(part.text)
+                            }
+                        }.onSuccess { done += label }
+                            .onFailure { failed += "$label: ${it.message ?: "couldn't pair"}" }
+                    }
+                }
+                pairTick++
+                val syncNote = if ("file sync" in done) " In Syncthing: Add device, paste the copied ID, then accept the “organized” folder." else ""
+                message = when {
+                    failed.isEmpty() -> "Paired: " + done.joinToString(" and ") + "." + syncNote
+                    done.isEmpty() -> failed.first()
+                    else -> "Paired " + done.joinToString(" and ") + ". " + failed.first()
+                }
+            }
+        }
+    }
+
+    /**
+     * File sync stays in the separate Syncthing app. The code only carries the laptop's device id, so we
+     * copy it and open Syncthing: the user taps "Add device" and pastes. Then accepts the "organized" folder.
+     */
+    private fun applySyncHint(text: String) {
+        val hint = com.rohanw.kulasatchel.cloud.PairingScan.syncHint(text)
+            ?: throw IllegalArgumentException("That file-sync part has no valid Syncthing ID.")
+        val app = getApplication<Application>()
+        app.getSharedPreferences("satchel_sync_hint", android.content.Context.MODE_PRIVATE).edit()
+            .putString("device_id", hint.deviceId).putString("folder_id", hint.folderId).putString("name", hint.name).apply()
+        val cm = app.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("Syncthing device ID", hint.deviceId))
+        val pm = app.packageManager
+        val launch = listOf("com.github.catfriend1.syncthingandroid", "com.nutomic.syncthingandroid")
+            .firstNotNullOfOrNull { pm.getLaunchIntentForPackage(it) }
+        launch?.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)?.let { app.startActivity(it) }
     }
 
     fun pairLive(payload: String) {
