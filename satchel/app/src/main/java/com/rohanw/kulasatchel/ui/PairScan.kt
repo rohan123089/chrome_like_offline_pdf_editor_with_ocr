@@ -1,8 +1,8 @@
 package com.rohanw.kulasatchel.ui
 
 import android.content.Context
-import com.google.android.gms.code_scanner.GmsBarcodeScannerOptions
-import com.google.android.gms.code_scanner.GmsBarcodeScanning
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 
 /**
