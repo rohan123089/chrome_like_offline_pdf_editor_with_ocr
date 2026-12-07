@@ -415,9 +415,9 @@ private fun SettingsDialog(vm: SatchelViewModel, onClose: () -> Unit) {
                 HorizontalDivider(color = Paper.colors.line)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Capture bubble", style = MaterialTheme.typography.labelLarge)
+                        Text("Clipboard bubble", style = MaterialTheme.typography.labelLarge)
                         Text(
-                            "Floating + over other apps. Needs draw-over-apps and a quiet notification. Off by default.",
+                            "Floating orb over other apps — tap for recent clips. Needs draw-over-apps. Off by default.",
                             style = MaterialTheme.typography.bodySmall,
                             color = Paper.colors.muted,
                         )
@@ -449,6 +449,14 @@ private fun SettingsDialog(vm: SatchelViewModel, onClose: () -> Unit) {
                         },
                     )
                 }
+                HorizontalDivider(color = Paper.colors.line)
+                TextButton(onClick = {
+                    runCatching {
+                        ctx.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+                    }
+                    vm.message =
+                        "Turn on Satchel clipboard keyboard and set it as default — needed so copies from Chrome and Photos are saved."
+                }) { Text("Clipboard keyboard (system settings)") }
                 HorizontalDivider(color = Paper.colors.line)
                 TextButton(onClick = {
                     onClose()

@@ -68,6 +68,19 @@
                 android:value="Capture bubble overlay for quick Inbox captures" />
         </service>
 
+        <service
+            android:name=".ime.SatchelClipboardImeService"
+            android:label="@string/clipboard_ime_label"
+            android:permission="android.permission.BIND_INPUT_METHOD"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/clipboard_ime_method" />
+        </service>
+
         <receiver
             android:name=".bubble.BubbleBootReceiver"
             android:exported="true">

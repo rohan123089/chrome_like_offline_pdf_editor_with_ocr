@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -20,26 +21,40 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.rohanw.kulasatchel.MainActivity
 import com.rohanw.kulasatchel.R
-import com.rohanw.kulasatchel.vault.CaptureFormat
+import com.rohanw.kulasatchel.clipboard.ClipItem
+import com.rohanw.kulasatchel.clipboard.ClipboardHistoryStore
+import com.rohanw.kulasatchel.clipboard.ClipboardRing
+import com.rohanw.kulasatchel.clipboard.MockClips
+import com.rohanw.kulasatchel.ime.SatchelClipboardImeService
 
 /**
- * Floating + overlay (board 9). Foreground service + SYSTEM_ALERT_WINDOW.
- * Off unless Settings enables it; does not auto-start on boot unless enabled.
+ * Floating orb + cute clipboard sheet (board 9).
+ * Overlay is FLAG_NOT_FOCUSABLE so the page underneath keeps focus.
+ * Mock clips until Live history + IME insert are wired.
  */
 class CaptureBubbleService : Service() {
     private var wm: WindowManager? = null
     private var bubble: View? = null
     private var expanded: View? = null
+    private var clipboardSheet: View? = null
+    private var wheel: ClipboardRing.WheelView? = null
+    private var scrim: View? = null
     private var params: WindowManager.LayoutParams? = null
-    private var clipboardBanner: View? = null
+    private lateinit var history: ClipboardHistoryStore
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        history = ClipboardHistoryStore(applicationContext)
+        // Seed mock once so the sheet isn’t empty before the first real copy.
+        if (history.list().isEmpty()) {
+            history.replaceAll(MockClips.week())
+        }
         ensureChannel()
         startForeground(NOTIF_ID, buildNotification())
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
@@ -52,8 +67,8 @@ class CaptureBubbleService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
-            ACTION_CHECK_CLIP -> checkClipboard()
-            ACTION_EXPAND -> showExpanded()
+            ACTION_EXPAND -> showClipboardSheet()
+            ACTION_CAPTURE_MENU -> showCaptureMenu()
         }
         return START_STICKY
     }
@@ -64,6 +79,7 @@ class CaptureBubbleService : Service() {
     }
 
     private fun showCollapsed() {
+        hideClipboardSheet()
         removeOverlay(expanded)
         expanded = null
         if (bubble != null) return
@@ -73,15 +89,15 @@ class CaptureBubbleService : Service() {
             setColor(0xFFC8441B.toInt())
         }
         val label = TextView(this).apply {
-            text = "+"
-            textSize = 24f
+            text = "⎘"
+            textSize = 22f
             setTextColor(0xFFFFF4E6.toInt())
             gravity = Gravity.CENTER
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         val btn = FrameLayout(this).apply {
             background = circle
-            contentDescription = "Capture"
+            contentDescription = "Clipboard"
             addView(
                 label,
                 FrameLayout.LayoutParams(
@@ -90,7 +106,11 @@ class CaptureBubbleService : Service() {
                     Gravity.CENTER,
                 ),
             )
-            setOnClickListener { showExpanded() }
+            setOnClickListener { showClipboardSheet() }
+            setOnLongClickListener {
+                showCaptureMenu()
+                true
+            }
             setOnTouchListener(dragToHide())
         }
         val lp = baseParams().apply {
@@ -105,19 +125,138 @@ class CaptureBubbleService : Service() {
         runCatching { wm?.addView(btn, lp) }
     }
 
-    private fun showExpanded() {
+    private fun showClipboardSheet() {
+        if (clipboardSheet != null) return
+        removeOverlay(expanded)
+        expanded = null
+
+        // Transparent dismiss layer — no dim; page stays fully visible.
+        val scrimView = View(this).apply {
+            setBackgroundColor(0x00000000)
+            setOnClickListener { hideClipboardSheet() }
+        }
+        val scrimLp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            else
+                @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        )
+        scrim = scrimView
+        runCatching { wm?.addView(scrimView, scrimLp) }
+
+        // Full-screen wheel; hub = orb center. Page underneath stays readable (no dim).
+        val dm = resources.displayMetrics
+        val screenW = dm.widthPixels
+        val screenH = dm.heightPixels
+        val hub = orbCenterOnScreen()
+        val ring = ClipboardRing.build(
+            this,
+            history.list(),
+            screenW,
+            screenH,
+            hub.first,
+            hub.second,
+            ClipboardRing.Actions(
+                onPasteOrCopy = { clip -> pasteOrCopy(clip); hideClipboardSheet() },
+                onCopyOnly = { clip -> copyToSystem(clip); toast("Copied") },
+                onKeepCapture = { clip ->
+                    if (clip.kind == "text" && clip.text.startsWith("http")) {
+                        openCapture(ACTION_LINK, clip.text)
+                    } else if (clip.kind == "text" && clip.text.isNotBlank()) {
+                        openCapture(ACTION_NOTE, clip.text)
+                    } else {
+                        openCapture(ACTION_NOTE, clip.text)
+                    }
+                    toast("Opening Capture…")
+                    hideClipboardSheet()
+                },
+                onDelete = { clip ->
+                    history.remove(clip.id)
+                    wheel?.replaceClips(history.list())
+                        ?: run {
+                            hideClipboardSheet()
+                            showClipboardSheet()
+                        }
+                },
+            ),
+        )
+        wheel = ring
+
+        val ringLp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            else
+                @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 0
+            y = 0
+        }
+        clipboardSheet = ring
+        runCatching { wm?.addView(ring, ringLp) }
+        // Keep the orb above the full-screen wheel so it stays the visible hub + drag target.
+        bringBubbleToFront()
+    }
+
+    private fun bringBubbleToFront() {
+        val b = bubble ?: return
+        val lp = params ?: return
+        runCatching { wm?.removeView(b) }
+        runCatching { wm?.addView(b, lp) }
+    }
+
+    private fun hideClipboardSheet() {
+        removeOverlay(clipboardSheet)
+        removeOverlay(scrim)
+        clipboardSheet = null
+        wheel = null
+        scrim = null
+    }
+
+    /** Orb center in screen / full-overlay coordinates (TOP|END WindowManager params). */
+    private fun orbCenterOnScreen(): Pair<Float, Float> {
+        val lp = params
+        val orbSize = dp(56).toFloat()
+        val dm = resources.displayMetrics
+        val xFromEnd = (lp?.x ?: dp(12)).toFloat()
+        val yFromTop = (lp?.y ?: dp(120)).toFloat()
+        val cx = dm.widthPixels - xFromEnd - orbSize / 2f
+        val cy = yFromTop + orbSize / 2f
+        return cx to cy
+    }
+
+    private fun syncWheelHub() {
+        val w = wheel ?: return
+        val (cx, cy) = orbCenterOnScreen()
+        w.setHub(cx, cy)
+    }
+
+    private fun showCaptureMenu() {
+        hideClipboardSheet()
         removeOverlay(bubble)
         bubble = null
         if (expanded != null) return
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(12), dp(12), dp(12))
-            setBackgroundColor(0xFFF7F3EB.toInt())
+            background = GradientDrawable().apply {
+                setColor(0xFFF7F3EB.toInt())
+                cornerRadius = dp(20).toFloat()
+            }
         }
         col.addView(TextView(this).apply {
             text = "Capture"
             textSize = 16f
             setTextColor(0xFF1A1714.toInt())
+            setPadding(0, 0, 0, dp(8))
         })
         for ((action, label) in listOf(
             ACTION_NOTE to "Note",
@@ -135,13 +274,11 @@ class CaptureBubbleService : Service() {
             })
         }
         col.addView(Button(this).apply {
-            text = "Check clipboard"
-            setOnClickListener { checkClipboard() }
-        })
-        col.addView(TextView(this).apply {
-            text = "Drag here to hide"
-            setTextColor(0xFF6B645C.toInt())
-            setPadding(0, dp(8), 0, 0)
+            text = "Clipboard"
+            setOnClickListener {
+                showCollapsed()
+                showClipboardSheet()
+            }
         })
         col.addView(Button(this).apply {
             text = "Collapse"
@@ -156,58 +293,31 @@ class CaptureBubbleService : Service() {
         }
         expanded = col
         runCatching { wm?.addView(col, lp) }
-        checkClipboard()
     }
 
-    private fun checkClipboard() {
-        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-        val text = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
-        val url = CaptureFormat.extractUrl(text)
-        if (url.isEmpty()) {
-            removeOverlay(clipboardBanner)
-            clipboardBanner = null
+    private fun pasteOrCopy(clip: ClipItem) {
+        if (clip.kind == "text" && clip.text.isNotBlank()) {
+            SatchelClipboardImeService.requestInsert(this, text = clip.text)
+            copyToSystem(clip)
+            toast("Pasted")
             return
         }
-        if (clipboardBanner != null) return
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            setBackgroundColor(0xFFFFF8F0.toInt())
+        copyToSystem(clip)
+        toast("Copied — long-press to paste")
+    }
+
+    private fun copyToSystem(clip: ClipItem) {
+        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        if (clip.kind == "text" && clip.text.isNotBlank()) {
+            cm.setPrimaryClip(ClipData.newPlainText("kula-clipboard", clip.text))
+        } else {
+            // Image bytes not in mock yet — still acknowledge.
+            cm.setPrimaryClip(ClipData.newPlainText("kula-clipboard", "[photo clip ${clip.id}]"))
         }
-        row.addView(TextView(this).apply {
-            this.text = "Link on your clipboard"
-            setTextColor(0xFF1A1714.toInt())
-        })
-        row.addView(TextView(this).apply {
-            this.text = url.take(80)
-            setTextColor(0xFF6B645C.toInt())
-            textSize = 12f
-        })
-        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        actions.addView(Button(this).apply {
-            setText("Keep it")
-            setOnClickListener {
-                openCapture(ACTION_LINK, url)
-                removeOverlay(clipboardBanner)
-                clipboardBanner = null
-            }
-        })
-        actions.addView(Button(this).apply {
-            setText("Not this")
-            setOnClickListener {
-                removeOverlay(clipboardBanner)
-                clipboardBanner = null
-            }
-        })
-        row.addView(actions)
-        val lp = baseParams().apply {
-            width = dp(280)
-            height = WindowManager.LayoutParams.WRAP_CONTENT
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = dp(48)
-        }
-        clipboardBanner = row
-        runCatching { wm?.addView(row, lp) }
+    }
+
+    private fun toast(msg: String) {
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
 
     private fun openCapture(action: String, text: String = "") {
@@ -224,6 +334,7 @@ class CaptureBubbleService : Service() {
         var downY = 0f
         var startX = 0
         var startY = 0
+        var moved = false
         return View.OnTouchListener { v, e ->
             val lp = params ?: return@OnTouchListener false
             when (e.action) {
@@ -232,19 +343,25 @@ class CaptureBubbleService : Service() {
                     downY = e.rawY
                     startX = lp.x
                     startY = lp.y
+                    moved = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    lp.x = startX - (e.rawX - downX).toInt()
-                    lp.y = startY + (e.rawY - downY).toInt()
+                    val dx = e.rawX - downX
+                    val dy = e.rawY - downY
+                    if (kotlin.math.abs(dx) > 8 || kotlin.math.abs(dy) > 8) moved = true
+                    lp.x = startX - dx.toInt()
+                    lp.y = startY + dy.toInt()
                     wm?.updateViewLayout(v, lp)
+                    // Wheel stays centered on the movable orb
+                    syncWheelHub()
                     true
                 }
                 MotionEvent.ACTION_UP -> {
                     if (lp.y > resources.displayMetrics.heightPixels * 0.75) {
                         BubblePrefs(this).enabled = false
                         stopSelf()
-                    } else if (kotlin.math.abs(e.rawX - downX) < 8 && kotlin.math.abs(e.rawY - downY) < 8) {
+                    } else if (!moved) {
                         v.performClick()
                     }
                     true
@@ -266,12 +383,11 @@ class CaptureBubbleService : Service() {
     )
 
     private fun removeAll() {
+        hideClipboardSheet()
         removeOverlay(bubble)
         removeOverlay(expanded)
-        removeOverlay(clipboardBanner)
         bubble = null
         expanded = null
-        clipboardBanner = null
     }
 
     private fun removeOverlay(v: View?) {
@@ -296,12 +412,12 @@ class CaptureBubbleService : Service() {
         )
         val clip = PendingIntent.getService(
             this, 1,
-            Intent(this, CaptureBubbleService::class.java).setAction(ACTION_CHECK_CLIP),
+            Intent(this, CaptureBubbleService::class.java).setAction(ACTION_EXPAND),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return NotificationCompat.Builder(this, CHANNEL)
-            .setContentTitle("Satchel capture is on")
-            .setContentText("Tap to open · clipboard check available")
+            .setContentTitle("Satchel clipboard is on")
+            .setContentText("Tap the bubble for recent clips")
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentIntent(open)
             .addAction(0, "Clipboard", clip)
@@ -313,8 +429,8 @@ class CaptureBubbleService : Service() {
         const val CHANNEL = "satchel_capture"
         const val NOTIF_ID = 42
         const val ACTION_STOP = "com.rohanw.kulasatchel.bubble.STOP"
-        const val ACTION_CHECK_CLIP = "com.rohanw.kulasatchel.bubble.CLIP"
         const val ACTION_EXPAND = "com.rohanw.kulasatchel.bubble.EXPAND"
+        const val ACTION_CAPTURE_MENU = "com.rohanw.kulasatchel.bubble.CAPTURE"
         const val ACTION_NOTE = "note"
         const val ACTION_VOICE = "voice"
         const val ACTION_PHOTO = "photo"

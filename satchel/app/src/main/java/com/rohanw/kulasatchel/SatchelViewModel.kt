@@ -51,7 +51,14 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
     val backupPrefs = BackupPrefs(app)
     val bubblePrefs = BubblePrefs(app)
     val todoStars = TodoStarsPrefs(app)
+    val clipboardStore = com.rohanw.kulasatchel.clipboard.ClipboardHistoryStore(app)
     private val queue = OfflineQueue(File(app.filesDir, "outbox"))
+
+    fun syncClipboardToVault() {
+        viewModelScope.launch(Dispatchers.IO) {
+            com.rohanw.kulasatchel.clipboard.ClipboardVaultSync.push(vault, clipboardStore)
+        }
+    }
 
     var tab by mutableStateOf(SatchelTab.Keep)
     var message by mutableStateOf<String?>(null)
