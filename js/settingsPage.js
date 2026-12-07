@@ -5,6 +5,7 @@
 
 import { LOOKS, MODES, LOOK_LABELS, MODE_LABELS } from "./ui/appearance.js";
 import { getVoiceLimitSec, setVoiceLimitSec } from "./capture/voiceCapture.js";
+import { combinePhonePairing, splitPhonePairing } from "./phonePairing.js";
 
 const COUNT_KEY = "chromeLikePdf.brokenLinks.count.v1";
 
@@ -39,12 +40,16 @@ export function saveBrokenLinksCount(res) {
   return value;
 }
 
-/** Modal: QR + copy for `kula-cloud-v1` or `kula-live-v1` pairing text. */
+/** Modal: QR + copy for `kula-phone-v1` (one scan: online copy + Live), `kula-cloud-v1` or `kula-live-v1` pairing text. */
 function showCloudPairingModal(payload, copyFn) {
   const existing = document.getElementById("kula-cloud-pair-modal");
   if (existing) existing.remove();
   const ver = String(payload || "").split(/\r?\n/).map((l) => l.trim()).find(Boolean) || "";
+  const isPhone = /^kula-phone-v1$/i.test(ver);
   const isLive = /^kula-live-v1$/i.test(ver);
+  const phoneParts = isPhone ? splitPhonePairing(payload) : null;
+  // Longer text needs a bigger drawing so a phone camera can still read the small squares.
+  const qrSize = String(payload || "").length > 230 ? 320 : 180;
   const backdrop = h("div", {
     id: "kula-cloud-pair-modal",
     style: "position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:1.5rem",
@@ -52,12 +57,12 @@ function showCloudPairingModal(payload, copyFn) {
   });
   const qrHost = h("div", {
     class: "syncQr",
-    "aria-label": isLive ? "QR code of Live pairing text" : "QR code of online-copy pairing text",
+    "aria-label": isPhone ? "QR code to pair your phone" : isLive ? "QR code of Live pairing text" : "QR code of online-copy pairing text",
     style: "display:flex;justify-content:center;margin:0.75rem 0",
   });
   if (typeof QRCode !== "undefined") {
     try {
-      new QRCode(qrHost, { text: payload, width: 180, height: 180, correctLevel: QRCode.CorrectLevel.M });
+      new QRCode(qrHost, { text: payload, width: qrSize, height: qrSize, correctLevel: QRCode.CorrectLevel.M });
     } catch {
       qrHost.appendChild(h("div", { class: "stSub", text: "QR too long for this library — use Copy pairing text." }));
     }
@@ -68,19 +73,21 @@ function showCloudPairingModal(payload, copyFn) {
     "div",
     {
       class: "stCard",
-      style: "max-width:22rem;width:100%;background:var(--color-surface,#fff);padding:1.25rem;border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.25)",
+      style: `max-width:${isPhone ? "26rem" : "22rem"};width:100%;background:var(--color-surface,#fff);padding:1.25rem;border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.25)`,
       onclick: (e) => e.stopPropagation(),
     },
     h("div", {
       class: "stTitle",
-      text: isLive ? "Pair for live editing" : "Pair phone or another computer",
+      text: isPhone ? "Pair your phone" : isLive ? "Pair for live editing" : "Pair phone or another computer",
     }),
     h("div", {
       class: "stSub",
       style: "color:var(--color-amber-700,#b45309);margin:0.5rem 0",
-      text: isLive
-        ? "Only between your devices. Unlocks simultaneous editing (not the online-copy backup)."
-        : "Only scan or paste between your devices. This unlocks your online copy — treat it like a password.",
+      text: isPhone
+        ? `In Satchel, scan this code. It sets up ${[phoneParts.cloud && "the online copy", phoneParts.live && "live editing"].filter(Boolean).join(" and ")} in one go. Only between your devices; it unlocks your files, so treat it like a password and close this when you are done.`
+        : isLive
+          ? "Only between your devices. Unlocks simultaneous editing (not the online-copy backup)."
+          : "Only scan or paste between your devices. This unlocks your online copy — treat it like a password.",
     }),
     qrHost,
     h("div", { class: "stControls", style: "flex-wrap:wrap;gap:0.5rem;margin-top:0.5rem" },
@@ -100,6 +107,23 @@ function showCloudPairingModal(payload, copyFn) {
   );
   backdrop.appendChild(panel);
   document.body.appendChild(backdrop);
+}
+
+/** Online copy + Live in one `kula-phone-v1` text. Either half may be missing; both missing is an error. */
+async function buildPhonePairing(cv, api) {
+  let cloud = null;
+  let live = null;
+  try {
+    cloud = await cv?.pairingPayload?.();
+  } catch {
+    /* online copy not set up: the phone code can still carry Live */
+  }
+  try {
+    live = await api?.syncKitLivePairingPayload?.();
+  } catch {
+    /* Live not ready: the phone code can still carry the online copy */
+  }
+  return combinePhonePairing({ cloud, live });
 }
 
 function h(tag, attrs = {}, ...children) {
@@ -495,6 +519,11 @@ export function createSettingsPage(deps) {
     const bytes = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(0, Math.round(n / 1e3))} KB`);
     let unsubP = null, unsubS = null, setupMsg = "", recovery = null, genPass = null, busyLine = "", tab = "overview", cache = { st: null, sug: null, fl: null }, folderQ = "", folderSort = "size";
     const note = (t, tone) => h("div", { class: "stSub", style: tone === "warn" ? "color:var(--color-amber-700,#b45309)" : tone === "bad" ? "color:var(--color-red-700,#b91c1c)" : "", text: t });
+    const copyText = (text) =>
+      navigator.clipboard.writeText(text).then(
+        () => deps.status("Copied."),
+        () => deps.status("Couldn't copy. Select it and press Ctrl+C."),
+      );
     const copy = (text, label) => button(label, async () => { try { await navigator.clipboard.writeText(text); deps.status("Copied."); } catch { deps.status("Couldn't copy. Select it and press Ctrl+C."); } });
     const bar = (used, total) => {
       const pct = Math.min(100, (used / total) * 100);
@@ -708,12 +737,12 @@ export function createSettingsPage(deps) {
           h("code", { style: "user-select:all;word-break:break-all", text: addr }), h("div", { class: "stControls" }, copy(addr, "Copy address"))));
         kids.push(row("Recovery key", "Needed to open your online copy on a new computer or phone.", button("Show…", async () => { try { recovery = await cv.recovery(); render(); } catch (e) { deps.status(String(e?.message || e)); } })));
         kids.push(row(
-          "Pair phone or another computer",
-          "One scan or paste sets up the online copy on Satchel or a new PC. Only between your devices — treats like a password.",
-          button("Show pairing…", async () => {
+          "Pair phone (one scan)",
+          "Satchel scans one code and sets up the online copy and live editing together. Only between your devices — treat it like a password.",
+          button("Show QR code…", async () => {
             try {
-              const payload = await cv.pairingPayload();
-              showCloudPairingModal(payload, copy);
+              const payload = await buildPhonePairing(cv, api);
+              showCloudPairingModal(payload, copyText);
             } catch (e) {
               deps.status(String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
             }

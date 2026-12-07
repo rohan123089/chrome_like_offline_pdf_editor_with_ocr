@@ -27,6 +27,7 @@ const NODE_SUITES = [
   { name: "zoom-tile-regression", file: "tests/zoom-tile-regression-tests.mjs" },
   { name: "virtualizer", file: "tests/virtualizer-tests.mjs" },
   { name: "home-model", file: "tests/home-model-tests.mjs" },
+  { name: "phone-pairing", file: "tests/phone-pairing-tests.mjs" },
   { name: "todo", file: "tests/todo-model-tests.mjs" },
   { name: "keep-model", file: "tests/keep-model-tests.mjs" },
   { name: "keep-host", file: "tests/keep-host-tests.mjs" },

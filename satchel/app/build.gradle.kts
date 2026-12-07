@@ -22,7 +22,10 @@ android {
         applicationId = "com.rohanw.kulasatchel"
         minSdk = 29
         targetSdk = 36
-        versionCode = commitCount
+        // versionCode only has to go up, from any branch or machine, or Android refuses the update and
+        // the phone needs a reinstall. Minutes since 1970 always goes up; a commit count does not if the
+        // history is squashed or a build comes from another branch. versionName stays the readable one.
+        versionCode = (System.currentTimeMillis() / 60_000L).toInt()
         versionName = "0.1.$commitCount"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -73,5 +76,6 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.work.runtime)
     implementation(libs.androidx.security.crypto)
+    implementation(libs.play.code.scanner)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

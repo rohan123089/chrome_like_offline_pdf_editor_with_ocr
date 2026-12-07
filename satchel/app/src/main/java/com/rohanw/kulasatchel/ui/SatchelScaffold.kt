@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -68,6 +70,10 @@ import com.rohanw.kulasatchel.SatchelViewModel
 import com.rohanw.kulasatchel.bubble.CaptureBubbleService
 import com.rohanw.kulasatchel.capture.LiveCapture
 import com.rohanw.kulasatchel.ui.theme.Paper
+
+/** Where CI publishes the signed APK (same page the first install came from). */
+private const val RELEASE_PAGE =
+    "https://github.com/rohan123089/chrome_like_offline_pdf_editor_with_ocr/releases/tag/satchel-latest"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -153,6 +159,7 @@ fun SatchelScaffold(vm: SatchelViewModel, windowSize: WindowSizeClass) {
     val compact = windowSize.widthSizeClass == WindowWidthSizeClass.Compact
 
     when {
+        vm.setupOpen -> SetupScreen(vm, snack, onPickVault = { pickVault.launch(null) })
         vm.liveSession != null -> LiveHostScreen(vm)
         vm.reader != null -> ReaderScreen(vm)
         vm.cardSession != null -> CardScreen(vm, onPickAttachment = { pickCardAttach.launch("*/*") })
@@ -234,6 +241,7 @@ fun SatchelScaffold(vm: SatchelViewModel, windowSize: WindowSizeClass) {
     if (vm.backupOpen) BackupSheet(vm) { vm.backupOpen = false }
     if (vm.storageOpen) StorageSheet(vm) { vm.storageOpen = false }
     if (vm.livePairOpen) LivePairSheet(vm) { vm.livePairOpen = false }
+    if (vm.pairPasteOpen) PairPasteSheet(vm) { vm.pairPasteOpen = false }
 }
 
 @Composable
@@ -404,7 +412,10 @@ private fun SettingsDialog(vm: SatchelViewModel, onClose: () -> Unit) {
         onDismissRequest = onClose,
         title = { Text("Settings") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text("This phone’s short name", style = MaterialTheme.typography.labelLarge)
                 Text(
                     "Put in each Inbox filename so two phones never overwrite each other. Example: phone, pixel, tablet.",
@@ -458,6 +469,27 @@ private fun SettingsDialog(vm: SatchelViewModel, onClose: () -> Unit) {
                         "Turn on Satchel clipboard keyboard and set it as default — needed so copies from Chrome and Photos are saved."
                 }) { Text("Clipboard keyboard (system settings)") }
                 HorizontalDivider(color = Paper.colors.line)
+                TextButton(onClick = {
+                    PairScan.start(ctx, onRaw = { vm.pairFromScan(it) }, onFail = { vm.message = it; vm.pairPasteOpen = true })
+                }) { Text("Scan QR from laptop") }
+                TextButton(onClick = { vm.openSetup() }) { Text("Run setup again") }
+                HorizontalDivider(color = Paper.colors.line)
+                val version = remember {
+                    runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull().orEmpty()
+                }
+                Text("Version $version", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    "Updating keeps everything: install the new file over this app, never uninstall first.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Paper.colors.muted,
+                )
+                TextButton(onClick = {
+                    runCatching {
+                        ctx.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(RELEASE_PAGE)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }
+                }) { Text("Get the latest version") }
                 TextButton(onClick = {
                     onClose()
                     vm.backupOpen = true
