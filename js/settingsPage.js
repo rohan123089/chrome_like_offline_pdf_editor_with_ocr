@@ -52,7 +52,7 @@ function showCloudPairingModal(payload, copyFn) {
   const qrSize = String(payload || "").length > 230 ? 400 : 180;
   const backdrop = h("div", {
     id: "kula-cloud-pair-modal",
-    style: "position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:1.5rem",
+    style: "position:fixed;inset:0;z-index:10110;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:1.5rem",
     onclick: (e) => { if (e.target === backdrop) backdrop.remove(); },
   });
   const qrHost = h("div", {

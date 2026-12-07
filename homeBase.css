@@ -176,7 +176,7 @@ body.dark .homeArrangeView.on{box-shadow:none}
 .homeSearchWrap .homeAskToggle[aria-pressed="true"]{background:color-mix(in srgb,var(--color-accent) 16%,transparent);border-color:color-mix(in srgb,var(--color-accent) 40%,transparent)}
 #homeSearch{padding-right:64px}
 /* ---------- Hotkeys: recorder dialog and Keyboard shortcuts page (js/hotkeys.js) ---------- */
-.hkLayer{position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;padding:16px;background:color-mix(in srgb,var(--color-text) 35%,transparent)}
+.hkLayer{position:fixed;inset:0;z-index:10100;display:flex;align-items:center;justify-content:center;padding:16px;background:color-mix(in srgb,var(--color-text) 35%,transparent)}
 .hkDialog{width:min(420px,100%);max-height:min(640px,90vh);display:flex;flex-direction:column;gap:10px;padding:18px;border-radius:14px;background:var(--color-neutral-50);color:var(--color-text);border:1px solid var(--color-divider);box-shadow:var(--shadow-lg);outline:none}
 .hkSettings{width:min(640px,100%)}
 .hkHead{display:flex;align-items:center;justify-content:space-between;gap:12px}
