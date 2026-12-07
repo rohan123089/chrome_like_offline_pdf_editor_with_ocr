@@ -1,17 +1,20 @@
-# Builds the Kotlin tablet app (tablet/) and puts it on the fixed "Tablet app (Android)" release.
-# On the tablet: open releases/tag/tablet-latest while signed into GitHub, tap the APK, install.
+# Builds the two Android apps (tablet/ workspace + satchel/ pocket) and publishes
+# them to fixed release tags you open on the phone while signed into GitHub.
 #
-# Signed with the KEYSTORE secret, which is the PC's ~/.android/debug.keystore. The app on the tablet
-# was installed from that PC, and Android only updates in place when the key matches; a different
-# key would mean uninstalling, which wipes the app's boards, study decks, journal and sync identity.
+#   tablet-latest  → PDF-Editor-Tablet-Android.apk  (com.rohanw.pdfeditor)
+#   satchel-latest → Kula-Satchel-Android.apk        (com.rohanw.kulasatchel)
+#
+# Separate APKs and icons on purpose. Same KEYSTORE as the PC debug key so updates
+# install over existing installs without wiping data.
 
-name: Build tablet app
+name: Build Android apps
 
 on:
   push:
     branches: [main]
     paths:
       - "tablet/**"
+      - "satchel/**"
       - ".github/workflows/build-tablet-apk.yml"
   workflow_dispatch:
 
@@ -19,16 +22,15 @@ permissions:
   contents: write
 
 concurrency:
-  group: tablet-apk
+  group: android-apks
   cancel-in-progress: true
 
 jobs:
-  build:
+  tablet:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
       APK_NAME: PDF-Editor-Tablet-Android.apk
-
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,13 +48,13 @@ jobs:
           KEYSTORE: ${{ secrets.KEYSTORE }}
         run: |
           if [ -z "$KEYSTORE" ]; then
-            echo "::error::Repo secret KEYSTORE is missing. It must be the PC's ~/.android/debug.keystore (base64), or the APK won't install over the app already on the tablet."
+            echo "::error::Repo secret KEYSTORE is missing. It must be the PC's ~/.android/debug.keystore (base64)."
             exit 1
           fi
           echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/release.keystore"
           echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
 
-      - name: Build and test
+      - name: Build and test tablet
         working-directory: tablet
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -61,7 +63,7 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease testDebugUnitTest --console=plain
 
-      - name: Check the APK is signed
+      - name: Check the tablet APK is signed
         run: |
           APK=tablet/app/build/outputs/apk/release/app-release.apk
           if [ ! -f "$APK" ]; then
@@ -74,7 +76,7 @@ jobs:
           cp "$APK" "$APK_NAME"
           rm -f "$RUNNER_TEMP/release.keystore"
 
-      - name: Publish to the Tablet app release
+      - name: Publish tablet-latest
         run: |
           VERSION="0.1.$(git rev-list --count HEAD)"
           BUILT=$(date -u +"%Y-%m-%d %H:%M UTC")
@@ -82,19 +84,95 @@ jobs:
           cat > notes.md <<EOF
           ## Tablet app (Android)
 
+          Full PDF and notes workspace. Package \`com.rohanw.pdfeditor\`.
+
           Version $VERSION, built $BUILT from commit $COMMIT.
 
           ### Install or update
-          1. Open this page on the tablet while signed into GitHub.
+          1. Open this page on the phone/tablet while signed into GitHub.
           2. Tap **$APK_NAME** under Assets.
           3. Allow installs from this source if Android asks, then tap Install.
 
-          Updates install over the existing app and keep its data. If Android ever says "App not installed" or that the package conflicts, don't uninstall: the app's boards, study decks and sync pairing would be lost.
-
-          For the Windows app, see the **Desktop app (Windows)** release.
+          Pocket capture app: see the **satchel-latest** release (**Kula-Satchel-Android.apk**).
           EOF
           if ! gh release view tablet-latest > /dev/null 2>&1; then
-            gh release create tablet-latest --title "Tablet app (Android)" --target "$GITHUB_SHA" --notes-file notes.md --latest
+            gh release create tablet-latest --title "Tablet app (Android)" --target "$GITHUB_SHA" --notes-file notes.md
           fi
           gh release upload tablet-latest "$APK_NAME" --clobber
           gh release edit tablet-latest --title "Tablet app (Android)" --notes-file notes.md
+
+  satchel:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      APK_NAME: Kula-Satchel-Android.apk
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode signing key
+        env:
+          KEYSTORE: ${{ secrets.KEYSTORE }}
+        run: |
+          if [ -z "$KEYSTORE" ]; then
+            echo "::error::Repo secret KEYSTORE is missing. It must be the PC's ~/.android/debug.keystore (base64)."
+            exit 1
+          fi
+          echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+
+      - name: Build and test Satchel
+        working-directory: satchel
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          chmod +x gradlew
+          ./gradlew :format:test :app:assembleRelease --console=plain
+
+      - name: Check the Satchel APK is signed
+        run: |
+          APK=satchel/app/build/outputs/apk/release/app-release.apk
+          if [ ! -f "$APK" ]; then
+            echo "::error::No signed APK at $APK"
+            ls -la satchel/app/build/outputs/apk/release || true
+            exit 1
+          fi
+          TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$TOOLS/apksigner" verify --print-certs "$APK"
+          cp "$APK" "$APK_NAME"
+          rm -f "$RUNNER_TEMP/release.keystore"
+
+      - name: Publish satchel-latest
+        run: |
+          VERSION="0.1.$(git rev-list --count HEAD)"
+          BUILT=$(date -u +"%Y-%m-%d %H:%M UTC")
+          COMMIT=$(git rev-parse --short HEAD)
+          cat > notes.md <<EOF
+          ## Kula Satchel (Android)
+
+          Pocket app: get things in, check, read. Package \`com.rohanw.kulasatchel\`.
+          Different icon from the tablet workspace app.
+
+          Version $VERSION, built $BUILT from commit $COMMIT.
+
+          ### Install or update
+          1. Open this page on the phone while signed into GitHub.
+          2. Tap **$APK_NAME** under Assets.
+          3. Allow installs from this source if Android asks, then tap Install.
+
+          Full PDF workspace: see the **tablet-latest** release.
+          EOF
+          if ! gh release view satchel-latest > /dev/null 2>&1; then
+            gh release create satchel-latest --title "Kula Satchel (Android)" --target "$GITHUB_SHA" --notes-file notes.md
+          fi
+          gh release upload satchel-latest "$APK_NAME" --clobber
+          gh release edit satchel-latest --title "Kula Satchel (Android)" --notes-file notes.md

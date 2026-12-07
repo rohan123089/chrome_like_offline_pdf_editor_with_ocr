@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+  <title>Satchel Live</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #f7f3eb; color: #1a1714; font: 16px/1.45 system-ui, sans-serif; }
+    #bar { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid #ddd5c8; background: #fffaf2; }
+    #chip { font-size: 13px; color: #6b645c; flex: 1; }
+    #chip.live { color: #c8441b; font-weight: 600; }
+    #editor { box-sizing: border-box; width: 100%; height: calc(100% - 44px); border: 0; padding: 16px; resize: none; background: transparent; color: inherit; font: inherit; outline: none; }
+    #ink { display: none; width: 100%; height: calc(100% - 44px); touch-action: none; background: #fff; }
+    #ink.on { display: block; }
+    #editor.hide { display: none; }
+    button { font: inherit; }
+  </style>
+</head>
+<body>
+  <div id="bar">
+    <span id="chip">Connecting…</span>
+    <button type="button" id="leave">Leave live</button>
+  </div>
+  <textarea id="editor" placeholder="Connecting…"></textarea>
+  <canvas id="ink" width="360" height="640"></canvas>
+  <script src="bundle.js"></script>
+</body>
+</html>

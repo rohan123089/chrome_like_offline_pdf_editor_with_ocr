@@ -1,0 +1,222 @@
+package com.rohanw.kulasatchel.vault
+
+/**
+ * Keep card parse / light edits. Matches desktop `js/keep/cardModel.js` and Contracts.
+ */
+object KeepFormat {
+    val COLORS = listOf("butter", "blush", "sage", "sky", "lilac", "teal", "rose", "plain")
+
+    data class Card(
+        val kind: String,
+        val color: String,
+        val pinned: Boolean,
+        val archived: Boolean,
+        val labels: List<String>,
+        val rank: String,
+        val created: String,
+        val title: String,
+        val body: String,
+        val props: Map<String, String>,
+    )
+
+    fun parseCard(text: String): Card {
+        val (fm, body) = Frontmatter.split(text)
+        val lines = body.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        val title = lines.firstOrNull()?.replace(Regex("^#+\\s*"), "").orEmpty()
+        return Card(
+            kind = fm["kind"] ?: "note",
+            color = fm["color"] ?: "plain",
+            pinned = fm["pinned"] == "true",
+            archived = fm["archived"] == "true",
+            labels = Frontmatter.parseList(fm["labels"]),
+            rank = fm["rank"].orEmpty().trim('"'),
+            created = fm["created"].orEmpty(),
+            title = title,
+            body = body,
+            props = fm,
+        )
+    }
+
+    fun withPinned(text: String, pinned: Boolean): String =
+        Frontmatter.setFields(text, mapOf("pinned" to if (pinned) "true" else "false"))
+
+    fun withColor(text: String, color: String): String {
+        val c = if (color in COLORS) color else "plain"
+        return Frontmatter.setFields(text, mapOf("color" to c))
+    }
+
+    fun withLabels(text: String, labels: List<String>): String {
+        val joined = labels.joinToString(", ") { CaptureFormat.yamlValue(it) }
+        return Frontmatter.setFields(text, mapOf("labels" to "[$joined]"))
+    }
+
+    fun withArchived(text: String, archived: Boolean): String =
+        Frontmatter.setFields(text, mapOf("archived" to if (archived) "true" else "false"))
+
+    /** Reminder stamp as stored on the card (`remind:`). Empty clears. */
+    fun withRemind(text: String, remind: String, remindAtIso: String = ""): String {
+        val v = remind.trim()
+        return if (v.isEmpty()) {
+            Frontmatter.setFields(text, mapOf("remind" to "\"\"", "remind_at" to "\"\""))
+        } else {
+            val fields = mutableMapOf("remind" to CaptureFormat.yamlValue(v))
+            if (remindAtIso.isNotBlank()) fields["remind_at"] = CaptureFormat.yamlValue(remindAtIso)
+            Frontmatter.setFields(text, fields)
+        }
+    }
+
+    fun withRank(text: String, rank: String): String =
+        Frontmatter.setFields(text, mapOf("rank" to CaptureFormat.yamlValue(rank)))
+
+    data class Attachment(
+        val rel: String,
+        val label: String,
+        val kind: String, // photo | file | voice | link
+    )
+
+    /** Attachment paths from frontmatter + wiki/embed links in the body. */
+    fun attachmentsOf(text: String): List<Attachment> {
+        val card = parseCard(text)
+        val out = LinkedHashMap<String, Attachment>()
+        fun put(relRaw: String, kindHint: String) {
+            val rel = relRaw.trim().trim('"').removePrefix("./")
+            if (rel.isEmpty()) return
+            val name = rel.substringAfterLast('/')
+            val kind = when {
+                kindHint.isNotBlank() -> kindHint
+                rel.matches(Regex("""(?i).+\.(png|jpe?g|gif|webp|heic)$""")) -> "photo"
+                rel.matches(Regex("""(?i).+\.(m4a|mp3|wav|ogg|aac)$""")) -> "voice"
+                else -> "file"
+            }
+            if (!out.containsKey(rel)) out[rel] = Attachment(rel, name, kind)
+        }
+        card.props["image"]?.let { put(it, "photo") }
+        card.props["file"]?.let { put(it, "file") }
+        card.props["audio"]?.let { put(it, "voice") }
+        val wiki = Regex("""!?\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]""")
+        for (m in wiki.findAll(card.body)) put(m.groupValues[1].trim(), "")
+        return out.values.toList()
+    }
+
+    /** Linked-page crumb when this card mirrors another note (`path:` / `linked: true`). */
+    fun linkedPathOf(card: Card): String {
+        if (card.props["linked"] == "true") {
+            return card.props["path"].orEmpty().trim().trim('"')
+                .ifBlank { card.props["source_path"].orEmpty().trim().trim('"') }
+        }
+        return card.props["path"].orEmpty().trim().trim('"')
+            .ifBlank { card.props["source_path"].orEmpty().trim().trim('"') }
+    }
+
+    fun crumbOf(path: String): String {
+        val parts = path.replace('\\', '/').split('/').filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return ""
+        val leaf = parts.last().removeSuffix(".md")
+        return if (parts.size == 1) leaf
+        else parts.dropLast(1).takeLast(2).joinToString(" › ") + " › " + leaf
+    }
+
+    /** Replace markdown body (everything after frontmatter). */
+    fun withMarkdownBody(text: String, body: String): String {
+        val m = Regex("^---\\r?\\n([\\s\\S]*?)\\r?\\n---[ \\t]*(?:\\r?\\n|$)").find(text)
+        val trimmed = body.trimEnd()
+        val suffix = if (trimmed.isEmpty()) "\n" else if (trimmed.endsWith("\n")) trimmed else "$trimmed\n"
+        return if (m == null) suffix else text.substring(0, m.range.last + 1) + suffix
+    }
+
+    data class ChecklistLine(val done: Boolean, val text: String, val nested: Int)
+
+    /** Checklist rows from card/capture body for wall and editor previews. */
+    fun checklistPreview(text: String): List<ChecklistLine> {
+        val (_, body) = Frontmatter.split(text)
+        val open = Regex("^(\\s*)- \\[ \\] (.*)$")
+        val closed = Regex("^(\\s*)- \\[[xX]\\] (.*)$")
+        val out = mutableListOf<ChecklistLine>()
+        for (raw in body.lineSequence()) {
+            val line = raw.trimEnd()
+            val m = open.matchEntire(line) ?: closed.matchEntire(line) ?: continue
+            val done = closed.matchEntire(line) != null
+            val indent = m.groupValues[1].length
+            out += ChecklistLine(done, m.groupValues[2].trim(), indent / 2)
+        }
+        return out
+    }
+
+    fun bodyWithoutTitle(card: Card): String {
+        val lines = card.body.lineSequence().toList()
+        if (lines.isEmpty()) return ""
+        return lines.drop(1).joinToString("\n").trim()
+    }
+
+    fun composeBody(title: String, afterTitle: String): String {
+        val t = title.trim()
+        val rest = afterTitle.trim()
+        return when {
+            t.isEmpty() && rest.isEmpty() -> ""
+            t.isEmpty() -> rest
+            rest.isEmpty() -> t
+            else -> "$t\n\n$rest"
+        }
+    }
+
+    /** Append an open checklist item at the end of the markdown body (after title). */
+    fun appendChecklistItem(text: String, itemText: String): String {
+        val item = itemText.trim()
+        if (item.isEmpty()) return text
+        val card = parseCard(text)
+        val after = bodyWithoutTitle(card).trimEnd()
+        val line = "- [ ] $item"
+        val nextBody = when {
+            after.isEmpty() -> "${card.title}\n\n$line"
+            else -> "${card.title}\n\n$after\n$line"
+        }
+        return withMarkdownBody(text, nextBody)
+    }
+
+    /** Tick one checklist line by exact item text; returns null if not found uniquely. */
+    fun tickChecklistItem(text: String, itemText: String, done: Boolean = true): String? {
+        val needle = itemText.trim()
+        val lines = text.replace("\r\n", "\n").lines().toMutableList()
+        val open = Regex("^(\\s*)- \\[ \\] (.*)$")
+        val closed = Regex("^(\\s*)- \\[[xX]\\] (.*)$")
+        var matchAt = -1
+        for ((i, line) in lines.withIndex()) {
+            val m = if (done) open.matchEntire(line) else closed.matchEntire(line)
+            if (m != null && m.groupValues[2].trim() == needle) {
+                if (matchAt >= 0) return null
+                matchAt = i
+            }
+        }
+        if (matchAt < 0) return null
+        val m = (if (done) open else closed).matchEntire(lines[matchAt])!!
+        val mark = if (done) "x" else " "
+        lines[matchAt] = "${m.groupValues[1]}- [$mark] ${m.groupValues[2]}"
+        return lines.joinToString("\n")
+    }
+
+    /** Keep-it transform from an Inbox capture (same fields as desktop keepCardText, plain color). */
+    fun keepCardFromCapture(captureText: String, rank: String, nowIso: String, by: String = "satchel"): String {
+        val item = CaptureFormat.parseCaptureItem(captureText)
+        val kind = if (item.kind in listOf("note", "list", "link", "photo", "file", "voice")) item.kind else "note"
+        val labels = item.labels
+        var out = Frontmatter.setFields(
+            captureText,
+            mapOf(
+                "type" to "keep-card",
+                "keep" to "true",
+                "kind" to kind,
+                "color" to "plain",
+                "pinned" to "false",
+                "archived" to "false",
+                "labels" to "[${labels.joinToString(", ") { CaptureFormat.yamlValue(it) }}]",
+                "rank" to CaptureFormat.yamlValue(rank),
+                "status" to "routed",
+            ),
+        )
+        out = Frontmatter.appendRouted(
+            out,
+            "  - { to: Keep, as: keep, ts: ${CaptureFormat.yamlValue(nowIso)}, by: $by }",
+        )
+        return out
+    }
+}

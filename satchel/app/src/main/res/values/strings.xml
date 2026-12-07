@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Kula Satchel</string>
+    <string name="clipboard_ime_label">Satchel clipboard</string>
+    <string name="share_keep">Keep something</string>
+    <string name="bubble_permission_why">Capture bubble needs permission to draw over other apps and a quiet notification so the floating + stays available while you use other apps. It stays off until you turn it on.</string>
+    <string name="backup_permission_why">Online copy backup reads Photos/Screenshots only for categories you enable, and uploads on Wi‑Fi while charging.</string>
+</resources>

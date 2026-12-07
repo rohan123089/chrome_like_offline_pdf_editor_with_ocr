@@ -332,7 +332,7 @@ fun HomeScreen(
                             section(if (searching) "Matching folders" else "Folders")
                             items(childDirs, key = { "dir:${it.rel}" }) { dir ->
                                 FolderCard(
-                                    name = if (searching && dir.rel.contains('/')) dir.rel.replace('/', ' › ') else dir.name,
+                                    name = if (searching && dir.rel.contains('/')) dir.rel.replace("/", " › ") else dir.name,
                                     count = dir.pdfCount,
                                     tint = folderTint(dir.name),
                                     onClick = {
