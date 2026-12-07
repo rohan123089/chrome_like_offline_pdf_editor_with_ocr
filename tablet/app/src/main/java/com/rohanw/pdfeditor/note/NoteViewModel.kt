@@ -117,7 +117,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         error = null
     }
 
-    fun setScrollY(y: Float) {
+    fun updateScrollY(y: Float) {
         scrollY = y.coerceAtLeast(0f)
     }
 
@@ -130,7 +130,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         scheduleSave()
     }
 
-    fun setInkMode(mode: NoteInkMode) {
+    fun changeInkMode(mode: NoteInkMode) {
         inkMode = mode
         scheduleSave()
     }

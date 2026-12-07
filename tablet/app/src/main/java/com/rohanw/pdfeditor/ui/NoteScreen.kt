@@ -126,7 +126,7 @@ fun NoteScreen(vm: NoteViewModel) {
                             highlighterColor = vm.highlighterColor,
                             penWidth = vm.penWidth,
                             onReady = { webView = it },
-                            onScrollY = vm::setScrollY,
+                            onScrollY = vm::updateScrollY,
                             onWikilink = { target, sub ->
                                 vm.followLink(target, sub) { heading ->
                                     webView?.evaluateJavascript(
@@ -169,19 +169,19 @@ private fun NoteInkBar(vm: NoteViewModel) {
     ) {
         FilterChip(
             selected = vm.inkMode == NoteInkMode.Off,
-            onClick = { vm.setInkMode(NoteInkMode.Off) },
+            onClick = { vm.changeInkMode(NoteInkMode.Off) },
             label = { Text("Off") },
             leadingIcon = { Icon(Icons.Outlined.VisibilityOff, null, Modifier.size(16.dp)) },
         )
         FilterChip(
             selected = vm.inkMode == NoteInkMode.Show,
-            onClick = { vm.setInkMode(NoteInkMode.Show) },
+            onClick = { vm.changeInkMode(NoteInkMode.Show) },
             label = { Text("Show") },
             leadingIcon = { Icon(Icons.Outlined.Visibility, null, Modifier.size(16.dp)) },
         )
         FilterChip(
             selected = vm.inkMode == NoteInkMode.Draw,
-            onClick = { vm.setInkMode(NoteInkMode.Draw) },
+            onClick = { vm.changeInkMode(NoteInkMode.Draw) },
             label = { Text("Draw") },
             leadingIcon = { Icon(Icons.Outlined.Edit, null, Modifier.size(16.dp)) },
         )
