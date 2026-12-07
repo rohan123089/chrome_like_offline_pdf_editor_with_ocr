@@ -1,9 +1,10 @@
 /**
  * An open card: expands from where it sat on the wall. Title, words or checklist, what the card points at (link, file,
- * photo, voice), its labels and reminder, and a tray with colour, pin, archive and Done.
+ * photo, voice), its labels and reminder, and a tray with colour, pin, archive and trash.
  * Changes are saved to the card's file a moment after typing stops (and at once for ticks, colours and labels).
+ * Click the scrim (or press Esc) to close — there is no Done button.
  */
-import { COLORS, checklistOf, setItemText, setTitle, titleOf, restOf, setRest } from "./cardModel.js";
+import { COLORS, checklistOf, setItemText, setTitle, titleOf, restOf, setRest, listFromText } from "./cardModel.js";
 import { flipDelta, prefersReducedMotion, readDuration } from "../ui/motion.js";
 import { h, icon } from "./dom.js";
 
@@ -44,7 +45,7 @@ export function editedText(mtimeMs, now = new Date()) {
   return `Edited ${d.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
 }
 
-export function openCard({ layer, store, id, fromRect, hideSource, onOpenNote, say, onClose, previewUrl }) {
+export function openCard({ layer, store, id, fromRect, hideSource, onOpenNote, say, onClose, previewUrl, insert }) {
   let entry = store.get(id);
   if (!entry) return;
   let closed = false;
@@ -52,6 +53,8 @@ export function openCard({ layer, store, id, fromRect, hideSource, onOpenNote, s
   let pending = null; // body text typed but not saved yet
   let foldOpen = false;
   let confirmDelete = false; // Delete forever asks once more
+  let colorsOpen = false;
+  let plusOpen = false;
 
   const scrim = h("div", { class: "kpScrim" });
   const panel = h("div", { class: "kpExpand", role: "dialog", "aria-label": "Card", "data-color": entry.card.color });
@@ -223,56 +226,174 @@ export function openCard({ layer, store, id, fromRect, hideSource, onOpenNote, s
     body.append(box);
   }
 
-  // ---- labels, reminder, edited ----
+  // ---- labels, reminder, edited (no filepath — the wall already knows where it lives) ----
+  let labelOpen = false;
   function drawMeta() {
     const card = entry.card;
     meta.replaceChildren();
     const chips = h("div", { class: "kpExpChips" });
     if (card.props.remind) chips.append(h("span", { class: "kpChip", text: `Reminder ${String(card.props.remind)}` }));
     for (const l of card.labels) {
-      const chip = h("button", { class: "kpChip", type: "button", title: `Remove ${l}`, "aria-label": `Remove label ${l}`, text: `${l} ×` });
+      const chip = h("button", { class: "kpChip", type: "button", title: `Remove ${l}`, "aria-label": `Remove label ${l}` }, h("span", { text: l }), h("span", { class: "kpChipX", "aria-hidden": "true", text: "×" }));
       chip.addEventListener("click", async () => {
         const res = await store.patch(id, { labels: card.labels.filter((x) => x !== l) });
         if (!res.ok) say(res.error || "Could not change the labels.");
       });
       chips.append(chip);
     }
-    const label = h("input", { class: "kpLabelIn", placeholder: "Add label", "aria-label": "Add label" });
-    label.addEventListener("keydown", async (ev) => {
-      if (ev.key !== "Enter" || !label.value.trim()) return;
-      ev.preventDefault();
-      const v = label.value.trim();
-      if (card.labels.includes(v)) return (label.value = "");
-      const res = await store.patch(id, { labels: [...card.labels, v] });
-      if (!res.ok) say(res.error || "Could not change the labels.");
-    });
-    chips.append(label);
-    const where = entry.rel ? `Saved in ${entry.rel}` : "";
-    meta.append(chips, h("div", { class: "kpExpEdited", text: [editedText(entry.mtimeMs), where].filter(Boolean).join(" · ") }));
+    if (labelOpen) {
+      const label = h("input", { class: "kpLabelIn", placeholder: "Label name", "aria-label": "Add label" });
+      const finish = async (commit) => {
+        const v = label.value.trim();
+        labelOpen = false;
+        if (commit && v && !card.labels.includes(v)) {
+          const res = await store.patch(id, { labels: [...card.labels, v] });
+          if (!res.ok) say(res.error || "Could not change the labels.");
+          return;
+        }
+        drawMeta();
+      };
+      label.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          finish(true);
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          finish(false);
+        }
+      });
+      label.addEventListener("blur", () => finish(Boolean(label.value.trim())));
+      chips.append(label);
+      queueMicrotask(() => label.focus());
+    } else {
+      const add = h("button", { class: "kpLabelAdd", type: "button", "aria-label": "Add label", title: "Add label", text: "+ Label" });
+      add.addEventListener("click", () => {
+        labelOpen = true;
+        drawMeta();
+      });
+      chips.append(add);
+    }
+    const when = editedText(entry.mtimeMs);
+    if (when) meta.append(chips, h("div", { class: "kpExpEdited", text: when }));
+    else meta.append(chips);
   }
 
-  // ---- tray: colour, archive, done ----
+  async function makeChecklist() {
+    await flush();
+    entry = store.get(id) || entry;
+    if (!editable) return say("Open the note to turn it into a checklist.");
+    const body = currentBody();
+    if (entry.card.kind === "list" || checklistOf(body).length) {
+      say("Already a checklist — add items below.");
+      return drawBody();
+    }
+    const title = titleOf(body);
+    const rest = restOf(body);
+    const items = listFromText(rest);
+    const next = title ? (items ? `${title}\n\n${items}` : `${title}\n`) : items || "";
+    pending = null;
+    const textRes = await store.setText(id, next.endsWith("\n") ? next : `${next}\n`);
+    if (!textRes.ok) return say(textRes.error || "Could not make a checklist.");
+    const kindRes = await store.patch(id, { kind: "list" });
+    if (!kindRes.ok) return say(kindRes.error || "Could not make a checklist.");
+    say("Checklist ready.");
+  }
+
+  async function appendVoice(text) {
+    await flush();
+    const body = currentBody();
+    const next = body && !/\s$/.test(body) ? `${body.replace(/\s+$/, "")} ${text}` : `${body || ""}${text}`;
+    pending = null;
+    const res = await store.setText(id, next.endsWith("\n") ? next : `${next}\n`);
+    if (!res.ok) say(res.error || "Could not add what you said.");
+  }
+
+  // ---- tray: +, colour circle, archive, trash (click away / Esc closes) ----
   function drawBar() {
     const card = entry.card;
     bar.replaceChildren();
-    const swatches = h("div", { class: "kpSwatches", role: "group", "aria-label": "Colour" });
+    if (editable && insert) {
+      const plusWrap = h("div", { class: "kpPlusWrap" });
+      const plusBtn = h("button", { class: "kpIconBtn", type: "button", "aria-label": "Add to this note", title: "Add to this note", "aria-haspopup": "menu", "aria-expanded": plusOpen ? "true" : "false" }, icon("plus"));
+      const plusMenu = h("div", { class: "kpPlusMenu", role: "menu", "aria-label": "Add to this note", hidden: !plusOpen });
+      const row = (label, ico, run) => {
+        const b = h("button", { class: "kpPlusItem", type: "button", role: "menuitem" }, icon(ico), h("span", { text: label }));
+        b.addEventListener("click", async () => {
+          plusOpen = false;
+          drawBar();
+          await flush();
+          await run();
+        });
+        return b;
+      };
+      const items = [
+        row("Checklist", "check", makeChecklist),
+        row("Link", "link", () => insert.link()),
+        row("Photos", "photo", () => insert.photo()),
+        row("Files", "file", () => insert.file()),
+        row("Sketch", "pen", () => insert.sketch()),
+      ];
+      if (insert.voiceSupported) {
+        items.push(
+          row("Voice", "mic", async () => {
+            const r = await insert.voice();
+            if (r?.ok && r.text) await appendVoice(r.text);
+          }),
+        );
+      }
+      plusMenu.replaceChildren(...items);
+      plusBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        plusOpen = !plusOpen;
+        colorsOpen = false;
+        drawBar();
+      });
+      plusWrap.append(plusBtn, plusMenu);
+      bar.append(plusWrap);
+    }
+    const pick = h("div", { class: "kpColorPick", "data-open": colorsOpen ? "1" : "0" });
+    const now = h("button", {
+      class: "kpSwatch kpColorNow",
+      type: "button",
+      "data-c": card.color || "plain",
+      "aria-label": "Colour",
+      "aria-expanded": colorsOpen ? "true" : "false",
+      title: "Colour",
+    });
+    now.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      colorsOpen = !colorsOpen;
+      plusOpen = false;
+      pick.dataset.open = colorsOpen ? "1" : "0";
+      now.setAttribute("aria-expanded", colorsOpen ? "true" : "false");
+      const menu = bar.querySelector(".kpPlusMenu");
+      if (menu) menu.hidden = true;
+      const pb = bar.querySelector(".kpPlusWrap .kpIconBtn");
+      pb?.setAttribute("aria-expanded", "false");
+    });
+    const tray = h("div", { class: "kpColorTray", role: "group", "aria-label": "Pick a colour" });
     for (const c of COLORS) {
-      const b = h("button", { class: "kpSwatch", type: "button", "data-c": c, "aria-label": c, "aria-pressed": card.color === c ? "true" : "false", title: c });
-      b.addEventListener("click", async () => {
+      if (c === (card.color || "plain")) continue;
+      const b = h("button", { class: "kpSwatch", type: "button", "data-c": c, "aria-label": c, title: c, tabindex: colorsOpen ? "0" : "-1" });
+      b.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        colorsOpen = false;
         const res = await store.patch(id, { color: c });
         if (!res.ok) say(res.error || "Could not change the colour.");
       });
-      swatches.append(b);
+      tray.append(b);
     }
-    bar.append(h("span", { class: "kpBarLabel", text: "Colour" }), swatches, h("span", { class: "kpGrow", style: "flex:1" }));
-    const act = (label, run, { danger = false } = {}) => {
-      const b = h("button", { class: danger ? "kpBtn kpDanger" : "kpBtn", type: "button", text: label });
+    pick.append(now, tray);
+    bar.append(pick, h("span", { class: "kpGrow", style: "flex:1" }));
+    const iconAct = (label, ico, run) => {
+      const b = h("button", { class: "kpIconBtn", type: "button", "aria-label": label, title: label }, icon(ico));
       b.addEventListener("click", () => run(b));
       return b;
     };
     if (card.trashed) {
       bar.append(
-        act("Restore", async () => {
+        iconAct("Restore", "restore", async () => {
           await flush();
           const res = await store.trash(id, false);
           if (!res.ok) return say(res.error || "Could not restore it.");
@@ -281,34 +402,32 @@ export function openCard({ layer, store, id, fromRect, hideSource, onOpenNote, s
         }),
       );
       if (store.canDestroy(id)) {
-        bar.append(
-          act(
-            confirmDelete ? "Really delete? Kept 30 days" : "Delete forever",
-            async () => {
-              if (!confirmDelete) {
-                confirmDelete = true;
-                return drawBar();
-              }
-              await flush();
-              const res = await store.destroy(id);
-              if (!res.ok) return say(res.error || "Could not delete it.");
-              say("Deleted. It stays in _Quarantine for 30 days.");
-              close();
-            },
-            { danger: true },
-          ),
-        );
+        const del = h("button", { class: confirmDelete ? "kpBtn kpDanger" : "kpIconBtn", type: "button", "aria-label": confirmDelete ? "Really delete? Kept 30 days" : "Delete forever", title: confirmDelete ? "Really delete? Kept 30 days" : "Delete forever" });
+        if (confirmDelete) del.textContent = "Delete forever";
+        else del.append(icon("trash"));
+        del.addEventListener("click", async () => {
+          if (!confirmDelete) {
+            confirmDelete = true;
+            return drawBar();
+          }
+          await flush();
+          const res = await store.destroy(id);
+          if (!res.ok) return say(res.error || "Could not delete it.");
+          say("Deleted. It stays in _Quarantine for 30 days.");
+          close();
+        });
+        bar.append(del);
       }
     } else {
       bar.append(
-        act(card.archived ? "Unarchive" : "Archive", async () => {
+        iconAct(card.archived ? "Unarchive" : "Archive", "archive", async () => {
           await flush();
           const res = await store.archive(id, !card.archived);
           if (!res.ok) return say(res.error || "Could not archive it.");
           say(card.archived ? "Back on the wall." : "Archived. Find it under Archive.");
           close();
         }),
-        act("Trash", async () => {
+        iconAct("Trash", "trash", async () => {
           await flush();
           const res = await store.trash(id, true);
           if (!res.ok) return say(res.error || "Could not move it to Trash.");
@@ -317,7 +436,6 @@ export function openCard({ layer, store, id, fromRect, hideSource, onOpenNote, s
         }),
       );
     }
-    bar.append(h("button", { class: "kpBtn primary", type: "button", text: "Done", onClick: () => close() }));
   }
 
   // ---- close ----
@@ -343,6 +461,21 @@ export function openCard({ layer, store, id, fromRect, hideSource, onOpenNote, s
   };
   document.addEventListener("keydown", onKey, true);
   scrim.addEventListener("click", () => close());
+  panel.addEventListener("pointerdown", (ev) => {
+    if (plusOpen && !ev.target.closest?.(".kpPlusWrap")) {
+      plusOpen = false;
+      const menu = bar.querySelector(".kpPlusMenu");
+      if (menu) menu.hidden = true;
+      bar.querySelector(".kpPlusWrap .kpIconBtn")?.setAttribute("aria-expanded", "false");
+    }
+    if (!colorsOpen) return;
+    if (ev.target.closest?.(".kpColorPick")) return;
+    colorsOpen = false;
+    const pick = bar.querySelector(".kpColorPick");
+    const now = bar.querySelector(".kpColorNow");
+    if (pick) pick.dataset.open = "0";
+    now?.setAttribute("aria-expanded", "false");
+  });
 
   // another change (Claude, sync, a tick) while the card is open: redraw, unless the person is mid-sentence
   const unsub = store.subscribe(() => {

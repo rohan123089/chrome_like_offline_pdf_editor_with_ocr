@@ -6,6 +6,7 @@ import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -163,18 +164,22 @@ object ClipboardSheet {
             setOnClickListener { onTap() }
         }
         if (clip.kind == "image" || clip.imagePlaceholder) {
-            wrap.addView(
-                View(ctx).apply {
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.OVAL
-                        setColor(0xFFE8D5C4.toInt())
-                    }
-                    layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).also {
-                        it.gravity = Gravity.CENTER_HORIZONTAL
-                        it.bottomMargin = dp(6)
-                    }
-                },
-            )
+            val thumb = ImageView(ctx).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(0xFFE8D5C4.toInt())
+                }
+                clipToOutline = true
+                outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+                layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).also {
+                    it.gravity = Gravity.CENTER_HORIZONTAL
+                    it.bottomMargin = dp(6)
+                }
+                val bmp = ClipboardImages.loadBitmap(clip.localPath, maxEdge = 128)
+                if (bmp != null) setImageBitmap(bmp)
+            }
+            wrap.addView(thumb)
             wrap.addView(
                 TextView(ctx).apply {
                     text = "Photo"
@@ -212,12 +217,17 @@ object ClipboardSheet {
 
         if (clip.kind == "image" || clip.imagePlaceholder) {
             row.addView(
-                View(ctx).apply {
+                ImageView(ctx).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
                     background = GradientDrawable().apply {
                         shape = GradientDrawable.OVAL
                         setColor(0xFFE8D5C4.toInt())
                     }
+                    clipToOutline = true
+                    outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
                     layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).also { it.marginEnd = dp(10) }
+                    val bmp = ClipboardImages.loadBitmap(clip.localPath, maxEdge = 96)
+                    if (bmp != null) setImageBitmap(bmp)
                 },
             )
             row.addView(

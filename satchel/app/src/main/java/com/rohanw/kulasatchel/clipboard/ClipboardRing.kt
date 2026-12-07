@@ -377,7 +377,12 @@ object ClipboardRing {
             if (isPhoto) {
                 h.col.visibility = GONE
                 h.photo.visibility = VISIBLE
-                h.photo.setImageDrawable(photoPreviewDrawable(index))
+                val bmp = ClipboardImages.loadBitmap(clip.localPath)
+                if (bmp != null) {
+                    h.photo.setImageBitmap(bmp)
+                } else {
+                    h.photo.setImageDrawable(photoPreviewDrawable(index))
+                }
                 h.ts.visibility = VISIBLE
                 // overlay timestamp on photo via a small chip view — reuse ts in a corner
                 // Keep ts inside col hidden; draw time on photo with a badge TextView if needed.

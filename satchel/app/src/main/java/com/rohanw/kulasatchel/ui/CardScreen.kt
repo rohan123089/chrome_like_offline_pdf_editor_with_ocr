@@ -1,5 +1,10 @@
 package com.rohanw.kulasatchel.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,9 +25,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MoreVert
@@ -30,7 +39,6 @@ import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,7 +55,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -63,31 +74,37 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
     var title by remember(session.rel) { mutableStateOf(session.title) }
     var bodyText by remember(session.rel) { mutableStateOf(KeepFormat.bodyWithoutTitle(KeepFormat.parseCard(session.fullText))) }
     var menuOpen by remember { mutableStateOf(false) }
+    var plusOpen by remember { mutableStateOf(false) }
     var remindOpen by remember { mutableStateOf(false) }
+    var colorsOpen by remember { mutableStateOf(false) }
+    var labelOpen by remember { mutableStateOf(false) }
+    var labelDraft by remember { mutableStateOf("") }
+    val clipboard = LocalClipboardManager.current
+    val labelFocus = remember { FocusRequester() }
 
     LaunchedEffect(session.title, session.body) {
         title = session.title
         bodyText = KeepFormat.bodyWithoutTitle(KeepFormat.parseCard(session.fullText))
     }
-
-    val status = remember(session.fullText) {
-        KeepFormat.parseCard(session.fullText).props["status"].orEmpty()
+    LaunchedEffect(labelOpen) {
+        if (labelOpen) labelFocus.requestFocus()
     }
+
     val kind = session.kind.ifBlank {
         KeepFormat.parseCard(session.fullText).kind
     }
     val cardRow = remember(session) {
         SatchelViewModel.CardRow(
-            session.rel,
-            session.title,
-            session.color,
-            session.pinned,
+            rel = session.rel,
+            title = session.title,
+            color = session.color,
+            pinned = session.pinned,
             preview = "",
             kind = kind,
-            session.labels,
-            session.checklist,
-            session.snapshot,
-            session.body,
+            labels = session.labels,
+            checklist = session.checklist,
+            snapshot = session.snapshot,
+            body = session.body,
             remind = session.remind,
             attachments = session.attachments,
             linkedPath = session.linkedPath,
@@ -100,10 +117,14 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
     val showChecklist = kind == "list" || session.checklist.isNotEmpty()
     var newItem by remember(session.rel) { mutableStateOf("") }
 
+    fun flush() {
+        vm.saveCard(title, KeepFormat.composeBody(title, bodyText))
+    }
+
     Column(
         Modifier
             .fillMaxSize()
-            .background(Paper.colors.background),
+            .background(Paper.tint(session.color)),
     ) {
         Row(
             Modifier
@@ -112,17 +133,15 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(
-                onClick = { vm.closeCard() },
+                onClick = {
+                    flush()
+                    vm.closeCard()
+                },
                 modifier = Modifier.semantics { contentDescription = "Back" },
             ) {
                 Icon(Icons.Outlined.ArrowBack, contentDescription = "Back", tint = Paper.colors.ink)
             }
-            Text(
-                kind.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() },
-                style = MaterialTheme.typography.titleSmall,
-                color = Paper.colors.muted,
-                modifier = Modifier.weight(1f),
-            )
+            Spacer(Modifier.weight(1f))
             IconButton(onClick = { remindOpen = true }) {
                 Icon(
                     Icons.Outlined.Alarm,
@@ -130,15 +149,20 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
                     tint = if (session.remind.isNotBlank()) Paper.colors.accent else Paper.colors.muted,
                 )
             }
-            IconButton(onClick = onPickAttachment) {
-                Icon(Icons.Outlined.AttachFile, contentDescription = "Attach", tint = Paper.colors.muted)
-            }
             IconButton(onClick = { vm.setSessionPinned(!session.pinned) }) {
                 Icon(
                     Icons.Outlined.PushPin,
                     contentDescription = if (session.pinned) "Unpin" else "Pin",
                     tint = if (session.pinned) Paper.colors.accent else Paper.colors.muted,
                 )
+            }
+            IconButton(
+                onClick = {
+                    flush()
+                    vm.archiveCard(session.rel)
+                },
+            ) {
+                Icon(Icons.Outlined.Archive, contentDescription = "Archive", tint = Paper.colors.muted)
             }
             Box {
                 IconButton(onClick = { menuOpen = true }) {
@@ -152,17 +176,9 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
                             vm.openLiveForCard()
                         },
                     )
-                    DropdownMenuItem(
-                        text = { Text("Archive") },
-                        onClick = {
-                            menuOpen = false
-                            vm.archiveCard(session.rel)
-                        },
-                    )
                 }
             }
         }
-        HorizontalDivider(color = Paper.colors.line)
 
         Column(
             Modifier
@@ -175,11 +191,7 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Outlined.Link, null, tint = Paper.colors.muted, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(
-                        KeepFormat.crumbOf(session.linkedPath),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Paper.colors.muted,
-                    )
+                    Text("Linked page", style = MaterialTheme.typography.labelLarge, color = Paper.colors.muted)
                 }
             }
 
@@ -192,7 +204,7 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
                 onValueChange = { title = it },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .onFocusChanged { if (!it.isFocused) vm.saveCard(title, KeepFormat.composeBody(title, bodyText)) },
+                    .onFocusChanged { if (!it.isFocused) flush() },
                 textStyle = MaterialTheme.typography.titleMedium,
                 placeholder = { Text("Title") },
             )
@@ -226,7 +238,7 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
                         value = newItem,
                         onValueChange = { newItem = it },
                         modifier = Modifier.weight(1f),
-                        placeholder = { Text("+ Add item") },
+                        placeholder = { Text("Add item") },
                         singleLine = true,
                     )
                     Text(
@@ -250,8 +262,8 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(200.dp)
-                        .onFocusChanged { if (!it.isFocused) vm.saveCard(title, KeepFormat.composeBody(title, bodyText)) },
-                    placeholder = { Text("Note") },
+                        .onFocusChanged { if (!it.isFocused) flush() },
+                    placeholder = { Text("Take a note…") },
                 )
             }
 
@@ -288,20 +300,61 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
                 }
             }
 
-            Text("Color", style = MaterialTheme.typography.labelLarge, color = Paper.colors.muted)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (c in KeepFormat.COLORS) {
-                    Box(
-                        Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(Paper.tint(c))
-                            .border(
-                                width = if (session.color == c) 2.dp else 1.dp,
-                                color = if (session.color == c) Paper.colors.accent else Paper.colors.line,
-                                shape = CircleShape,
-                            )
-                            .clickable { vm.setSessionColor(c) },
+            // Labels: chips + subtle "+ Label"
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                for (lbl in session.labels) {
+                    Text(
+                        "$lbl ×",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Paper.colors.ink,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Paper.colors.ink.copy(alpha = 0.08f))
+                            .clickable { vm.setSessionLabels(session.labels.filter { it != lbl }) }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+                if (labelOpen) {
+                    OutlinedTextField(
+                        value = labelDraft,
+                        onValueChange = { labelDraft = it },
+                        modifier = Modifier
+                            .width(140.dp)
+                            .focusRequester(labelFocus),
+                        placeholder = { Text("Label name") },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.labelLarge,
+                    )
+                    Text(
+                        "Add",
+                        color = Paper.colors.accent,
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier
+                            .clickable {
+                                val v = labelDraft.trim()
+                                labelOpen = false
+                                if (v.isNotEmpty() && v !in session.labels) {
+                                    vm.setSessionLabels(session.labels + v)
+                                }
+                                labelDraft = ""
+                            }
+                            .padding(6.dp),
+                    )
+                } else {
+                    Text(
+                        "+ Label",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Paper.colors.muted,
+                        modifier = Modifier
+                            .clickable {
+                                labelOpen = true
+                                labelDraft = ""
+                            }
+                            .padding(4.dp),
                     )
                 }
             }
@@ -310,8 +363,7 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
                 Row(
                     Modifier
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Paper.colors.surface)
-                        .border(1.dp, Paper.colors.line, RoundedCornerShape(16.dp))
+                        .background(Paper.colors.surface.copy(alpha = 0.7f))
                         .clickable { remindOpen = true }
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -321,27 +373,104 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
                     Text(session.remind, style = MaterialTheme.typography.labelLarge, color = Paper.colors.ink)
                 }
             }
+        }
 
-            if (session.labels.isNotEmpty()) {
-                Text("Labels", style = MaterialTheme.typography.labelLarge, color = Paper.colors.muted)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (lbl in session.labels) {
-                        Text(
-                            lbl,
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(Paper.colors.surface)
-                                .border(1.dp, Paper.colors.line, RoundedCornerShape(16.dp))
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
+        // Bottom tray: + · colour circle · (archive already in header)
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box {
+                IconButton(onClick = { plusOpen = !plusOpen; colorsOpen = false }) {
+                    Icon(Icons.Outlined.Add, contentDescription = "Add to this note", tint = Paper.colors.ink)
+                }
+                DropdownMenu(expanded = plusOpen, onDismissRequest = { plusOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Checklist") },
+                        leadingIcon = { Icon(Icons.Outlined.CheckBox, null) },
+                        onClick = {
+                            plusOpen = false
+                            flush()
+                            vm.convertSessionToChecklist()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Link") },
+                        leadingIcon = { Icon(Icons.Outlined.Link, null) },
+                        onClick = {
+                            plusOpen = false
+                            val clip = clipboard.getText()?.text.orEmpty().trim()
+                            val url = if (clip.startsWith("http://") || clip.startsWith("https://")) clip else ""
+                            if (url.isEmpty()) {
+                                vm.message = "Copy a web address, then choose Link again"
+                            } else {
+                                flush()
+                                vm.setSessionLink(url)
+                            }
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Photo / file") },
+                        leadingIcon = { Icon(Icons.Outlined.Image, null) },
+                        onClick = {
+                            plusOpen = false
+                            flush()
+                            onPickAttachment()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Voice / file") },
+                        leadingIcon = { Icon(Icons.Outlined.Mic, null) },
+                        onClick = {
+                            plusOpen = false
+                            flush()
+                            onPickAttachment()
+                        },
+                    )
+                }
+            }
+
+            Box(
+                Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(Paper.tint(session.color))
+                    .border(2.dp, Paper.colors.accent, CircleShape)
+                    .clickable {
+                        colorsOpen = !colorsOpen
+                        plusOpen = false
+                    },
+            )
+            AnimatedVisibility(
+                visible = colorsOpen,
+                enter = fadeIn() + expandHorizontally(),
+                exit = fadeOut() + shrinkHorizontally(),
+            ) {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    for (c in KeepFormat.COLORS) {
+                        if (c == session.color) continue
+                        Box(
+                            Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Paper.tint(c))
+                                .border(1.dp, Paper.colors.line, CircleShape)
+                                .clickable {
+                                    colorsOpen = false
+                                    vm.setSessionColor(c)
+                                },
                         )
                     }
                 }
             }
-
-            if (status.isNotBlank()) {
-                Text(status, style = MaterialTheme.typography.bodySmall, color = Paper.colors.muted)
-            }
+            Spacer(Modifier.weight(1f))
         }
     }
 

@@ -10,7 +10,7 @@ A 7-day ring of everything you copy on phone or laptop — text from Chrome/apps
 
 Interactive mock: [`docs/mocks/clipboard-bubble.html`](mocks/clipboard-bubble.html) (+ [`clipboard-wheel.js`](mocks/clipboard-wheel.js)).
 
-**Phone UX (Satchel):** `ClipboardRing` is the radial wheel centered on the movable orb (`CaptureBubbleService`). Tap orb → open; drag orb → hub follows; long-press card → Copy / Keep in Capture / Delete. Photo tiles are portrait. Gradient stand-ins until blob thumbs land.
+**Phone UX (Satchel):** `ClipboardRing` is the radial wheel centered on the movable orb (`CaptureBubbleService`). Tap orb → open; drag orb → hub follows; long-press card → Copy / Keep in Capture / Delete. Photo tiles are portrait. Screenshots / image copies are saved as JPEG under app `clipboard-images/` (and mirrored to `.kula/clipboard-blobs/` when the vault is linked); the ring shows real thumbs.
 
 **Radial wheel (not tiles around the orb):**
 - Wheel center is **off-screen left**; only a gentle arc shows on the right (thumb side).
@@ -40,7 +40,8 @@ Android 10+ only lets the **default IME** read clipboard changes in the backgrou
 ## Desktop (Kula)
 
 - Home rail → **Clipboard**
-- Electron polls Windows clipboard while open; Live room `.kula/shared-clipboard.md`
+- Electron polls Windows clipboard while open (text + screenshot/image via `clipboard.readImage`); Live room `.kula/shared-clipboard.md`
+- Image blobs under `{vault}/.kula/clipboard-blobs/`
 
 ## Sync
 

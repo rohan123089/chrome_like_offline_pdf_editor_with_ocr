@@ -98,6 +98,19 @@ class KeepPartialGapsTest {
     }
 
     @Test
+    fun newCardAndAsChecklist() {
+        val fresh = KeepFormat.newCardText(kind = "note", body = "Groceries\n\nmilk\neggs\n", created = "2026-12-06T19:00:00")
+        assertEquals("note", KeepFormat.parseCard(fresh).kind)
+        assertTrue(fresh.contains("type: keep-card"))
+        assertTrue(fresh.contains("source: satchel"))
+        val list = KeepFormat.asChecklist(fresh)
+        assertEquals("list", KeepFormat.parseCard(list).kind)
+        val items = KeepFormat.checklistPreview(list)
+        assertTrue(items.any { it.text == "milk" })
+        assertTrue(items.any { it.text == "eggs" })
+    }
+
+    @Test
     fun todoStarsVaultFormat() {
         val empty = TodoStarsFormat.parse("", "2026-12-06")
         assertEquals(emptyList<String>(), empty.keys)

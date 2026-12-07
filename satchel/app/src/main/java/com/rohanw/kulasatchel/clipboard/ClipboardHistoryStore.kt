@@ -33,7 +33,16 @@ class ClipboardHistoryStore(app: Context) {
             if (dup) return cur
             cur.add(0, entry.copy(text = text))
         } else {
-            cur.removeAll { it.id == entry.id }
+            // Dedupe images by content hash when present.
+            if (entry.hash.isNotBlank()) {
+                val dup = cur.any {
+                    it.kind == "image" && it.hash == entry.hash && kotlin.math.abs(it.t - entry.t) < 5_000
+                }
+                if (dup) return cur
+                cur.removeAll { it.hash == entry.hash && it.hash.isNotBlank() }
+            } else {
+                cur.removeAll { it.id == entry.id }
+            }
             cur.add(0, entry)
         }
         val next = prune(cur)
@@ -56,15 +65,7 @@ class ClipboardHistoryStore(app: Context) {
     fun snapshotJson(): String = synchronized(lock) {
         val arr = JSONArray()
         for (it in prune(load())) {
-            arr.put(
-                JSONObject()
-                    .put("id", it.id)
-                    .put("t", it.t)
-                    .put("kind", it.kind)
-                    .put("text", it.text)
-                    .put("device", it.device)
-                    .put("imagePlaceholder", it.imagePlaceholder),
-            )
+            arr.put(toJson(it))
         }
         JSONObject().put("v", 1).put("items", arr).toString()
     }
@@ -77,16 +78,7 @@ class ClipboardHistoryStore(app: Context) {
             buildList {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
-                    add(
-                        ClipItem(
-                            id = o.optString("id"),
-                            t = o.optLong("t"),
-                            kind = o.optString("kind", "text"),
-                            text = o.optString("text"),
-                            device = o.optString("device", "phone"),
-                            imagePlaceholder = o.optBoolean("imagePlaceholder"),
-                        ),
-                    )
+                    add(fromJson(o))
                 }
             }
         }.getOrDefault(emptyList())
@@ -94,17 +86,7 @@ class ClipboardHistoryStore(app: Context) {
 
     private fun save(items: List<ClipItem>) {
         val arr = JSONArray()
-        for (it in items) {
-            arr.put(
-                JSONObject()
-                    .put("id", it.id)
-                    .put("t", it.t)
-                    .put("kind", it.kind)
-                    .put("text", it.text)
-                    .put("device", it.device)
-                    .put("imagePlaceholder", it.imagePlaceholder),
-            )
-        }
+        for (it in items) arr.put(toJson(it))
         file.writeText(JSONObject().put("v", 1).put("items", arr).toString())
     }
 
@@ -118,5 +100,36 @@ class ClipboardHistoryStore(app: Context) {
 
     companion object {
         const val WEEK_MS = 7L * 24 * 60 * 60 * 1000
+
+        fun toJson(it: ClipItem): JSONObject =
+            JSONObject()
+                .put("id", it.id)
+                .put("t", it.t)
+                .put("kind", it.kind)
+                .put("text", it.text)
+                .put("device", it.device)
+                .put("imagePlaceholder", it.imagePlaceholder)
+                .put("localPath", it.localPath)
+                .put("blobRel", it.blobRel)
+                .put("mime", it.mime)
+                .put("hash", it.hash)
+                .put("w", it.w)
+                .put("h", it.h)
+
+        fun fromJson(o: JSONObject): ClipItem =
+            ClipItem(
+                id = o.optString("id"),
+                t = o.optLong("t"),
+                kind = o.optString("kind", "text"),
+                text = o.optString("text"),
+                device = o.optString("device", "phone"),
+                imagePlaceholder = o.optBoolean("imagePlaceholder"),
+                localPath = o.optString("localPath"),
+                blobRel = o.optString("blobRel"),
+                mime = o.optString("mime"),
+                hash = o.optString("hash"),
+                w = o.optInt("w"),
+                h = o.optInt("h"),
+            )
     }
 }

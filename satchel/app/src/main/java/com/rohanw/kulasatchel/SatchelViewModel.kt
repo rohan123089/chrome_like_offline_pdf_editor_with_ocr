@@ -426,6 +426,40 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** New Keep card on the wall, then open it (Enter / tap Take a note). */
+    fun createKeepNoteAndOpen(body: String = "") {
+        viewModelScope.launch {
+            val rel = withContext(Dispatchers.IO) {
+                if (!vault.hasVault()) return@withContext null
+                val ranks = vault.listMarkdown("Keep").mapNotNull { vault.readText(it.rel)?.let { t -> KeepFormat.parseCard(t).rank } }
+                val rank = nextRank(ranks)
+                val now = OffsetDateTime.now()
+                val stamp = CaptureFormat.captureStamp(now)
+                val slug = CaptureFormat.captureSlug(body.ifBlank { "note" }, 24)
+                var name = "$stamp-$slug"
+                var n = 2
+                while (vault.readText("Keep/$name.md") != null) {
+                    name = "$stamp-$slug-$n"
+                    n++
+                }
+                val relPath = "Keep/$name.md"
+                val text = KeepFormat.newCardText(
+                    kind = "note",
+                    body = body,
+                    rank = rank,
+                    created = CaptureFormat.localCreatedIso(now),
+                )
+                if (vault.createNew(relPath, text, reason = "new keep note")) relPath else null
+            }
+            if (rel == null) {
+                message = "Could not make a note"
+                return@launch
+            }
+            refresh()
+            openCard(rel)
+        }
+    }
+
     fun createFromPlusWithUri(kind: String, text: String, uri: Uri?, mime: String, why: String = "") {
         plusOpen = false
         viewModelScope.launch {
@@ -932,7 +966,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         openCard(session.rel)
     }
 
-    fun saveWallStyle(style: WallStyleFormat.Style) {
+    fun saveWallStyle(style: WallStyleFormat.Style, quiet: Boolean = false) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 val prev = vault.readText(WallStyleFormat.PATH).orEmpty()
@@ -945,8 +979,65 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             }
             wallStyle = style
             styleSheetOpen = false
-            message = "Wall style saved"
+            if (!quiet) message = "Wall style saved"
         }
+    }
+
+    fun setWallBackground(background: String) {
+        if (background !in WallStyleFormat.BACKGROUNDS) return
+        if (wallStyle.background == background) return
+        saveWallStyle(wallStyle.copy(background = background), quiet = true)
+    }
+
+    fun nudgeWallSize(dir: Int) {
+        val i = WallStyleFormat.SIZES.indexOf(wallStyle.size).let { if (it < 0) 1 else it }
+        val next = WallStyleFormat.SIZES.getOrNull((i + dir).coerceIn(0, WallStyleFormat.SIZES.lastIndex)) ?: return
+        if (next == wallStyle.size) return
+        saveWallStyle(wallStyle.copy(size = next), quiet = true)
+        message = when (next) {
+            "compact" -> "Smaller cards"
+            "large" -> "Larger cards"
+            else -> "Medium cards"
+        }
+    }
+
+    fun setSessionLabels(labels: List<String>) {
+        val session = cardSession ?: return
+        editCard(
+            CardRow(session.rel, session.title, session.color, session.pinned, "", session.kind, session.labels, session.checklist, session.snapshot, session.body),
+            "card labels",
+        ) { KeepFormat.withLabels(it, labels) }
+        openCard(session.rel)
+    }
+
+    fun convertSessionToChecklist() {
+        val session = cardSession ?: return
+        editCard(
+            CardRow(session.rel, session.title, session.color, session.pinned, "", session.kind, session.labels, session.checklist, session.snapshot, session.body),
+            "make checklist",
+        ) { KeepFormat.asChecklist(it) }
+        openCard(session.rel)
+        message = "Checklist ready"
+    }
+
+    fun setSessionLink(url: String) {
+        val session = cardSession ?: return
+        val clean = url.trim()
+        if (clean.isEmpty()) return
+        editCard(
+            CardRow(session.rel, session.title, session.color, session.pinned, "", session.kind, session.labels, session.checklist, session.snapshot, session.body),
+            "add link",
+        ) {
+            Frontmatter.setFields(
+                KeepFormat.withKind(it, "link"),
+                mapOf(
+                    "url" to CaptureFormat.yamlValue(clean),
+                    "site" to CaptureFormat.yamlValue(hostnameOf(clean)),
+                ),
+            )
+        }
+        openCard(session.rel)
+        message = "Link added"
     }
 
     /** Move card one slot in the active Keep list (arrange mode). Writes only that card's rank. */

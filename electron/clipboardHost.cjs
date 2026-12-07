@@ -67,23 +67,14 @@ function registerClipboardHost({ getMainWindow } = {}) {
   function pollOnce() {
     if (Date.now() < suppressUntil) return;
     try {
-      const text = clipboard.readText() || "";
-      if (text && text !== lastText) {
-        lastText = text;
-        lastImageHash = "";
-        broadcast("clipboard-changed", {
-          kind: "text",
-          text,
-          t: Date.now(),
-        });
-        return;
-      }
+      // Prefer image when present so screenshots aren't skipped if a path/label
+      // string also landed on the clipboard in the same copy.
       const image = clipboard.readImage();
       if (image && !image.isEmpty()) {
         const packed = compressImage(image);
         if (packed && packed.hash !== lastImageHash) {
           lastImageHash = packed.hash;
-          lastText = "";
+          lastText = clipboard.readText() || "";
           const id = `img-${packed.hash}`;
           let blobRel = "";
           const tooLarge = packed.buffer.length > INLINE_MAX;
@@ -110,7 +101,18 @@ function registerClipboardHost({ getMainWindow } = {}) {
             tooLarge,
             t: Date.now(),
           });
+          return;
         }
+      }
+      const text = clipboard.readText() || "";
+      if (text && text !== lastText) {
+        lastText = text;
+        lastImageHash = "";
+        broadcast("clipboard-changed", {
+          kind: "text",
+          text,
+          t: Date.now(),
+        });
       }
     } catch {
       /* clipboard can throw briefly on some Windows builds */

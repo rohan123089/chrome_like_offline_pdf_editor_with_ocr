@@ -1,8 +1,8 @@
 package com.rohanw.kulasatchel.clipboard
 
 /**
- * Sample clips for the bubble sheet mock until Live history is wired.
- * Newest first. Images are placeholder thumbs (no bytes yet).
+ * Clip row + sample data for the bubble sheet until Live history is fully wired.
+ * Real images set [localPath] / [blobRel]; [imagePlaceholder] is only for mock chips.
  */
 data class ClipItem(
     val id: String,
@@ -12,6 +12,14 @@ data class ClipItem(
     val device: String = "phone",
     /** True when this row is a mock image chip with no real bitmap yet. */
     val imagePlaceholder: Boolean = false,
+    /** Absolute path under app filesDir/clipboard-images/. */
+    val localPath: String = "",
+    /** Vault-relative path under .kula/clipboard-blobs/ when synced. */
+    val blobRel: String = "",
+    val mime: String = "",
+    val hash: String = "",
+    val w: Int = 0,
+    val h: Int = 0,
 )
 
 object MockClips {

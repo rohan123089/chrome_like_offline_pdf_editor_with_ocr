@@ -53,6 +53,65 @@ object KeepFormat {
     fun withArchived(text: String, archived: Boolean): String =
         Frontmatter.setFields(text, mapOf("archived" to if (archived) "true" else "false"))
 
+    fun withKind(text: String, kind: String): String {
+        val k = if (kind in listOf("note", "list", "link", "photo", "file", "voice")) kind else "note"
+        return Frontmatter.setFields(text, mapOf("kind" to k))
+    }
+
+    /** Brand-new Keep card text (same fields as desktop `newCardText`). */
+    fun newCardText(
+        kind: String = "note",
+        color: String = "plain",
+        labels: List<String> = emptyList(),
+        rank: String = "",
+        created: String = "",
+        body: String = "",
+        extra: Map<String, String> = emptyMap(),
+    ): String {
+        val k = if (kind in listOf("note", "list", "link", "photo", "file", "voice")) kind else "note"
+        val c = if (color in COLORS) color else "plain"
+        val lines = mutableListOf(
+            "type: keep-card",
+            "keep: true",
+            "kind: $k",
+            "color: $c",
+            "pinned: false",
+            "archived: false",
+            "labels: [${labels.joinToString(", ") { CaptureFormat.yamlValue(it) }}]",
+        )
+        if (rank.isNotBlank()) lines += "rank: ${CaptureFormat.yamlValue(rank)}"
+        if (created.isNotBlank()) lines += "created: $created"
+        lines += "source: satchel"
+        for ((key, value) in extra) {
+            if (value.isNotBlank()) lines += "$key: ${CaptureFormat.yamlValue(value)}"
+        }
+        val trimmed = body.trimEnd()
+        val suffix = if (trimmed.isEmpty()) "\n" else if (trimmed.endsWith("\n")) trimmed else "$trimmed\n"
+        return "---\n${lines.joinToString("\n")}\n---\n$suffix"
+    }
+
+    /** Turn plain note body lines into open checklist items; sets kind to list. */
+    fun asChecklist(text: String): String {
+        val card = parseCard(text)
+        if (card.kind == "list" || checklistPreview(text).isNotEmpty()) {
+            return withKind(text, "list")
+        }
+        val title = card.title
+        val rest = bodyWithoutTitle(card)
+        val items = rest.lineSequence()
+            .map { it.replace(Regex("""^\s*(?:[-*]\s+(?:\[[ xX]\]\s+)?)?"""), "").trim() }
+            .filter { it.isNotEmpty() }
+            .map { "- [ ] $it" }
+            .toList()
+        val nextBody = when {
+            title.isNotBlank() && items.isNotEmpty() -> "$title\n\n${items.joinToString("\n")}"
+            title.isNotBlank() -> "$title\n"
+            items.isNotEmpty() -> items.joinToString("\n")
+            else -> ""
+        }
+        return withKind(withMarkdownBody(text, nextBody), "list")
+    }
+
     /** Reminder stamp as stored on the card (`remind:`). Empty clears. */
     fun withRemind(text: String, remind: String, remindAtIso: String = ""): String {
         val v = remind.trim()

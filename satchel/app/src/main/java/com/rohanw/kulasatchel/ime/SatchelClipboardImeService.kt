@@ -21,6 +21,7 @@ import android.widget.TextView
 import android.widget.Toast
 import com.rohanw.kulasatchel.clipboard.ClipItem
 import com.rohanw.kulasatchel.clipboard.ClipboardHistoryStore
+import com.rohanw.kulasatchel.clipboard.ClipboardImages
 import java.util.UUID
 
 /**
@@ -172,6 +173,32 @@ class SatchelClipboardImeService : InputMethodService() {
         if (Build.VERSION.SDK_INT >= 24 && desc?.hasMimeType("text/password") == true) return
 
         val item = clip.getItemAt(0)
+        // Prefer image (screenshots / Photos share) over any accompanying label text.
+        if (isImageClip(desc, item)) {
+            val uri = item.uri ?: findImageUri(clip)
+            val saved = uri?.let { ClipboardImages.saveFromUri(this, it) }
+            if (saved != null) {
+                store.upsert(
+                    ClipItem(
+                        id = saved.id,
+                        t = System.currentTimeMillis(),
+                        kind = "image",
+                        text = "",
+                        device = "phone",
+                        imagePlaceholder = false,
+                        localPath = saved.path,
+                        mime = saved.mime,
+                        hash = saved.hash,
+                        w = saved.w,
+                        h = saved.h,
+                    ),
+                )
+                refreshStrip()
+                notifyHistoryChanged()
+                return
+            }
+        }
+
         val text = item.coerceToText(this)?.toString()?.trim().orEmpty()
         if (text.isNotEmpty()) {
             store.upsert(
@@ -185,23 +212,24 @@ class SatchelClipboardImeService : InputMethodService() {
             )
             refreshStrip()
             notifyHistoryChanged()
-            return
         }
-        val uri = item.uri
-        if (uri != null && looksLikeImage(uri)) {
-            store.upsert(
-                ClipItem(
-                    id = UUID.randomUUID().toString(),
-                    t = System.currentTimeMillis(),
-                    kind = "image",
-                    text = "",
-                    device = "phone",
-                    imagePlaceholder = true,
-                ),
-            )
-            refreshStrip()
-            notifyHistoryChanged()
+    }
+
+    private fun isImageClip(desc: android.content.ClipDescription?, item: ClipData.Item): Boolean {
+        if (desc?.hasMimeType("image/*") == true) return true
+        val uri = item.uri ?: return false
+        val type = runCatching { contentResolver.getType(uri) }.getOrNull().orEmpty()
+        if (type.startsWith("image/")) return true
+        return looksLikeImage(uri)
+    }
+
+    private fun findImageUri(clip: ClipData): Uri? {
+        for (i in 0 until clip.itemCount) {
+            val u = clip.getItemAt(i).uri ?: continue
+            val type = runCatching { contentResolver.getType(u) }.getOrNull().orEmpty()
+            if (type.startsWith("image/") || looksLikeImage(u)) return u
         }
+        return null
     }
 
     private fun notifyHistoryChanged() {
@@ -216,8 +244,28 @@ class SatchelClipboardImeService : InputMethodService() {
     }
 
     private fun insertClip(clip: ClipItem) {
-        if (clip.kind == "text") insertText(clip.text)
-        else Toast.makeText(this, "Photo paste needs the bubble sheet for now", Toast.LENGTH_SHORT).show()
+        if (clip.kind == "text") {
+            insertText(clip.text)
+            return
+        }
+        val path = clip.localPath
+        if (path.isBlank()) {
+            Toast.makeText(this, "Photo not saved yet", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val file = java.io.File(path)
+        if (!file.isFile) {
+            Toast.makeText(this, "Photo file missing", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val uri = androidx.core.content.FileProvider.getUriForFile(
+            this,
+            "$packageName.files",
+            file,
+        )
+        val cm = clipboard ?: return
+        cm.setPrimaryClip(ClipData.newUri(contentResolver, "kula-clipboard", uri))
+        Toast.makeText(this, "Image on clipboard — long-press to paste", Toast.LENGTH_SHORT).show()
     }
 
     private fun insertText(text: String) {

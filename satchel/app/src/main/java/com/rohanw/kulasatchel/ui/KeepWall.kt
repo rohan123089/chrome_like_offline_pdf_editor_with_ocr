@@ -21,18 +21,22 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.CropSquare
+import androidx.compose.material.icons.outlined.Grain
+import androidx.compose.material.icons.outlined.GridOn
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.ZoomIn
+import androidx.compose.material.icons.outlined.ZoomOut
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -47,12 +51,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rohanw.kulasatchel.SatchelViewModel
 import com.rohanw.kulasatchel.ui.theme.Paper
 import com.rohanw.kulasatchel.vault.KeepFormat
-import com.rohanw.kulasatchel.vault.WallStyleFormat
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -116,6 +120,11 @@ fun KeepWall(vm: SatchelViewModel) {
 
     val col0 = remember(filtered) { filtered.filterIndexed { i, _ -> i % 2 == 0 } }
     val col1 = remember(filtered) { filtered.filterIndexed { i, _ -> i % 2 == 1 } }
+    val sizeLabel = when (vm.wallStyle.size) {
+        "compact" -> "Small"
+        "large" -> "Large"
+        else -> "Medium"
+    }
 
     Column(Modifier.fillMaxSize().then(deskPattern)) {
         if (vm.arrangeMode) {
@@ -124,7 +133,6 @@ fun KeepWall(vm: SatchelViewModel) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("Arrange", style = MaterialTheme.typography.titleMedium, color = Paper.colors.ink, modifier = Modifier.weight(1f))
-                TextButton(onClick = { vm.styleSheetOpen = true }) { Text("Style") }
                 TextButton(onClick = { vm.arrangeMode = false }) { Text("Done") }
             }
             Text(
@@ -140,6 +148,7 @@ fun KeepWall(vm: SatchelViewModel) {
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 OutlinedTextField(
                     value = query,
@@ -152,6 +161,34 @@ fun KeepWall(vm: SatchelViewModel) {
                 )
                 TextButton(onClick = { vm.arrangeMode = true }) { Text("Arrange") }
             }
+
+            // Background + zoom live in the Keep view (same idea as desktop toolbar)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                BgToggle("plain", "Plain background", Icons.Outlined.CropSquare, vm)
+                BgToggle("dots", "Dotted background", Icons.Outlined.Grain, vm)
+                BgToggle("grid", "Grid background", Icons.Outlined.GridOn, vm)
+                Spacer(Modifier.width(8.dp))
+                IconButton(
+                    onClick = { vm.nudgeWallSize(-1) },
+                    enabled = vm.wallStyle.size != "compact",
+                ) {
+                    Icon(Icons.Outlined.ZoomOut, contentDescription = "Smaller cards", tint = Paper.colors.muted)
+                }
+                Text(sizeLabel, style = MaterialTheme.typography.labelMedium, color = Paper.colors.muted)
+                IconButton(
+                    onClick = { vm.nudgeWallSize(1) },
+                    enabled = vm.wallStyle.size != "large",
+                ) {
+                    Icon(Icons.Outlined.ZoomIn, contentDescription = "Larger cards", tint = Paper.colors.muted)
+                }
+            }
         }
 
         Row(
@@ -161,7 +198,7 @@ fun KeepWall(vm: SatchelViewModel) {
                 .clip(RoundedCornerShape(8.dp))
                 .background(Paper.colors.surface)
                 .border(1.dp, Paper.colors.line, RoundedCornerShape(8.dp))
-                .clickable { vm.plusOpen = true }
+                .clickable { vm.createKeepNoteAndOpen() }
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -217,39 +254,22 @@ fun KeepWall(vm: SatchelViewModel) {
             }
         }
     }
-
-    if (vm.styleSheetOpen) {
-        WallStyleSheet(vm)
-    }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun WallStyleSheet(vm: SatchelViewModel) {
-    var bg by remember(vm.wallStyle) { mutableStateOf(vm.wallStyle.background) }
-    var size by remember(vm.wallStyle) { mutableStateOf(vm.wallStyle.size) }
-    ModalBottomSheet(onDismissRequest = { vm.styleSheetOpen = false }, containerColor = Paper.colors.surface) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Style for this page", style = MaterialTheme.typography.titleMedium)
-            Text("Keep wall", style = MaterialTheme.typography.labelMedium, color = Paper.colors.muted)
-            Text("Background", style = MaterialTheme.typography.labelLarge, color = Paper.colors.muted)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (b in WallStyleFormat.BACKGROUNDS) {
-                    FilterChip(selected = bg == b, onClick = { bg = b }, label = { Text(b.replaceFirstChar { it.titlecase() }) })
-                }
-            }
-            Text("Card size", style = MaterialTheme.typography.labelLarge, color = Paper.colors.muted)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (s in WallStyleFormat.SIZES) {
-                    FilterChip(selected = size == s, onClick = { size = s }, label = { Text(s.replaceFirstChar { it.titlecase() }) })
-                }
-            }
-            TextButton(
-                onClick = { vm.saveWallStyle(WallStyleFormat.Style(bg, size)) },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("Save on Keep/_wall.md") }
-            Spacer(Modifier.height(16.dp))
-        }
+private fun BgToggle(
+    id: String,
+    label: String,
+    icon: ImageVector,
+    vm: SatchelViewModel,
+) {
+    val selected = vm.wallStyle.background == id
+    IconButton(onClick = { vm.setWallBackground(id) }) {
+        Icon(
+            icon,
+            contentDescription = label,
+            tint = if (selected) Paper.colors.accent else Paper.colors.muted,
+        )
     }
 }
 
@@ -282,7 +302,6 @@ private fun KeepWallCard(card: SatchelViewModel.CardRow, vm: SatchelViewModel, p
     val audioRel = card.audio.ifBlank {
         card.attachments.firstOrNull { it.kind == "voice" }?.rel.orEmpty()
     }
-    val crumb = if (card.linkedPath.isNotBlank()) KeepFormat.crumbOf(card.linkedPath) else ""
 
     Column(
         Modifier
@@ -302,16 +321,6 @@ private fun KeepWallCard(card: SatchelViewModel.CardRow, vm: SatchelViewModel, p
                     Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Move down", tint = Paper.colors.muted)
                 }
             }
-        }
-        if (crumb.isNotBlank()) {
-            Text(
-                crumb,
-                style = MaterialTheme.typography.labelMedium,
-                color = Paper.colors.muted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(4.dp))
         }
 
         when {

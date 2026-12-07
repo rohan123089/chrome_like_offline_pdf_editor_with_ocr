@@ -310,10 +310,22 @@ class CaptureBubbleService : Service() {
         val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
         if (clip.kind == "text" && clip.text.isNotBlank()) {
             cm.setPrimaryClip(ClipData.newPlainText("kula-clipboard", clip.text))
-        } else {
-            // Image bytes not in mock yet — still acknowledge.
-            cm.setPrimaryClip(ClipData.newPlainText("kula-clipboard", "[photo clip ${clip.id}]"))
+            return
         }
+        val path = clip.localPath
+        if (path.isNotBlank()) {
+            val file = java.io.File(path)
+            if (file.isFile) {
+                val uri = androidx.core.content.FileProvider.getUriForFile(
+                    this,
+                    "$packageName.files",
+                    file,
+                )
+                cm.setPrimaryClip(ClipData.newUri(contentResolver, "kula-clipboard", uri))
+                return
+            }
+        }
+        cm.setPrimaryClip(ClipData.newPlainText("kula-clipboard", "[photo clip ${clip.id}]"))
     }
 
     private fun toast(msg: String) {
