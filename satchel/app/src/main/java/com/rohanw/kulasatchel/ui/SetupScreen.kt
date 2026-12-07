@@ -448,17 +448,9 @@ private fun ExtrasStep(vm: SatchelViewModel) {
             "Show QR code. One scan sets up live editing and the online copy, and copies the laptop’s Syncthing ID for the Syncthing app.",
     )
     Spacer(Modifier.height(16.dp))
+    val scanQr = rememberPairScanner(vm)
     Button(
-        onClick = {
-            PairScan.start(
-                ctx,
-                onRaw = { vm.pairFromScan(it) },
-                onFail = {
-                    vm.message = it
-                    vm.pairPasteOpen = true
-                },
-            )
-        },
+        onClick = scanQr,
         shape = ButtonShape,
         colors = ButtonDefaults.buttonColors(
             containerColor = Paper.colors.accent,

@@ -84,7 +84,7 @@ function showCloudPairingModal(payload, copyFn) {
       class: "stSub",
       style: "color:var(--color-amber-700,#b45309);margin:0.5rem 0",
       text: isPhone
-        ? `In Satchel, scan this code. It sets up ${[phoneParts.sync && "file sync", phoneParts.cloud && "the online copy", phoneParts.live && "live editing"].filter(Boolean).join(", ")}.${phoneParts.sync ? " Then accept the phone under Files when it asks." : ""} Treat it like a password and close this when you are done.`
+        ? `Open Satchel and scan this with its Scan QR button (a phone camera or Lens can't read it). It sets up ${[phoneParts.sync && "file sync", phoneParts.cloud && "the online copy", phoneParts.live && "live editing"].filter(Boolean).join(", ")}.${phoneParts.sync ? " Then accept the phone under Files when it asks." : ""} Treat it like a password and close this when you are done.`
         : isLive
           ? "Only between your devices. Unlocks simultaneous editing (not the online-copy backup)."
           : "Only scan or paste between your devices. This unlocks your online copy — treat it like a password.",

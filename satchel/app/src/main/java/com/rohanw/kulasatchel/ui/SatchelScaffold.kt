@@ -469,9 +469,8 @@ private fun SettingsDialog(vm: SatchelViewModel, onClose: () -> Unit) {
                         "Turn on Satchel clipboard keyboard and set it as default — needed so copies from Chrome and Photos are saved."
                 }) { Text("Clipboard keyboard (system settings)") }
                 HorizontalDivider(color = Paper.colors.line)
-                TextButton(onClick = {
-                    PairScan.start(ctx, onRaw = { vm.pairFromScan(it) }, onFail = { vm.message = it; vm.pairPasteOpen = true })
-                }) { Text("Scan QR from laptop") }
+                val scanQr = rememberPairScanner(vm)
+                TextButton(onClick = scanQr) { Text("Scan QR from laptop") }
                 TextButton(onClick = { vm.openSetup() }) { Text("Run setup again") }
                 HorizontalDivider(color = Paper.colors.line)
                 val version = remember {

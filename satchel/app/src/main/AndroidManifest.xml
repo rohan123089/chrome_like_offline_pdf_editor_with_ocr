@@ -68,6 +68,10 @@
                 android:value="Capture bubble overlay for quick Inbox captures" />
         </service>
 
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="barcode_ui" />
+
         <service
             android:name=".ime.SatchelClipboardImeService"
             android:label="@string/clipboard_ime_label"
