@@ -137,7 +137,17 @@ export function createNoteSurfaces({
       outline,
       editable: true,
       onState: (s) => {
-        showSaveState({ pill: $(ids.state), modeSwitch: $(ids.modes), fontBtn: $(ids.font), tidyBtn: $(ids.tidy), aiBtn: $(ids.ai) }, s);
+        showSaveState(
+          {
+            pill: $(ids.state),
+            modeSwitch: $(ids.modes),
+            fontBtn: $(ids.font),
+            tidyBtn: $(ids.tidy),
+            aiBtn: $(ids.ai),
+            onGoLive: () => void view?.goLive?.(),
+          },
+          s,
+        );
         $(ids.region).setAttribute("aria-label", `${s.kind === "txt" ? "Text file" : "Markdown note"}${ids.labelSuffix || ""}`);
         syncRetidy(view, ids);
       },

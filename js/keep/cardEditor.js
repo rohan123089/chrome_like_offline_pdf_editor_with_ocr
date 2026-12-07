@@ -117,14 +117,22 @@ export function openCard({ layer, store, id, fromRect, hideSource, onOpenNote, s
   }
 
   function drawText(card) {
-    const area = h("textarea", { class: "kpExpText", "aria-label": "Note", placeholder: "Take a note…", spellcheck: "true" });
+    const area = h("textarea", { class: "kpExpText", "aria-label": "Note", placeholder: "Take a note…", spellcheck: "true", rows: "6" });
     area.value = restOf(card.body);
     if (!editable) {
       area.readOnly = true;
       area.setAttribute("aria-label", "Text of this note (open the note to edit it)");
     }
-    area.addEventListener("input", () => later(setRest(currentBody(), area.value)));
+    const grow = () => {
+      area.style.height = "auto";
+      area.style.height = `${Math.max(220, area.scrollHeight)}px`;
+    };
+    area.addEventListener("input", () => {
+      grow();
+      later(setRest(currentBody(), area.value));
+    });
     body.append(area);
+    queueMicrotask(grow);
     if (!editable) body.append(h("div", { class: "kpMore", text: entry.linked ? "This card shows a note. Open the note to change its words." : "This note is long. Open the note to change its words." }));
     if (!area.readOnly && !area.value && !titleOf(card.body)) queueMicrotask(() => body.querySelector(".kpExpTitle")?.focus());
     else if (!area.readOnly && !area.value) queueMicrotask(() => area.focus());

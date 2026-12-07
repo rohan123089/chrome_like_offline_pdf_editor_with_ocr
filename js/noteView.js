@@ -145,7 +145,7 @@ export function wireNoteHeader({ modeSwitch = null, fontBtn = null }, getView) {
  * from an `onState` state.
  * @param {{ pill: HTMLElement, modeSwitch?: HTMLElement | null, fontBtn?: HTMLElement | null, tidyBtn?: HTMLElement | null, aiBtn?: HTMLElement | null }} els
  */
-export function showSaveState({ pill, modeSwitch = null, fontBtn = null, tidyBtn = null, aiBtn = null }, s) {
+export function showSaveState({ pill, modeSwitch = null, fontBtn = null, tidyBtn = null, aiBtn = null, onGoLive = null }, s) {
   let text = "";
   let state = "";
   if (s.lock) [text, state] = ["Read-only", "lock"];
@@ -155,17 +155,35 @@ export function showSaveState({ pill, modeSwitch = null, fontBtn = null, tidyBtn
   else if (s.dirty) [text, state] = [s.inPlace ? "Unsaved" : "Not saved · Ctrl+S downloads", "dirty"];
   else if (s.savedAt) [text, state] = ["Saved", "saved"];
   if (s.collab === "live") {
-    text = text ? `${text} · Live` : "Live";
+    const peer = s.collabPeer ? ` with ${s.collabPeer}` : "";
+    text = text ? `${text} · Live${peer}` : `Live${peer}`;
     if (!state) state = "saved";
   } else if (s.collab === "catching-up") {
-    text = text ? `${text} · Syncing` : "Syncing…";
+    text = text ? `${text} · Catching up…` : "Catching up…";
     if (!state || state === "saved") state = "saving";
   } else if (s.collab === "offline" && s.collabActive) {
-    text = text ? `${text} · Offline` : "Offline";
+    text = text ? `${text} · Only on this device` : "Only on this device";
+  } else if (s.collabActive && s.collab === "synced") {
+    text = text ? `${text} · Synced` : "Synced";
+  } else if (!s.collabActive && s.kind === "md" && s.canWrite && typeof onGoLive === "function") {
+    if (!text) {
+      text = "Synced";
+      state = "saved";
+    }
   }
   pill.textContent = text;
   pill.dataset.state = state;
-  pill.title = s.error || s.lock || (s.collabActive ? `Shared note · ${s.collab || "offline"}` : "");
+  const canGoLive = !s.collabActive && s.kind === "md" && s.canWrite && typeof onGoLive === "function";
+  pill.style.cursor = canGoLive ? "pointer" : "";
+  pill.onclick = canGoLive ? () => onGoLive() : null;
+  pill.title =
+    s.error ||
+    s.lock ||
+    (s.collabActive
+      ? `Live = same moment on your devices. Synced = files copy between devices. (${s.collab || "offline"})`
+      : canGoLive
+        ? "Synced as a file. Click to go live with your phone."
+        : "");
   const mdWritable = s.editable && s.kind === "md" && s.canWrite;
   const htmlWritable = s.editable && s.kind === "html" && s.canWrite;
   const mdEditing = mdWritable && isMdLevel(s.mode);
@@ -401,9 +419,12 @@ export function createNoteView(opts) {
   let aiProgress = null;
   /** The reading view's player for the note's embedded recording (notePlayer.js). */
   let player = null;
-  /** W3 Sync Kit Yjs session for shared workspace notes (null for vault notes). */
+  /** W3 Sync Kit Yjs session for shared workspace notes or personal vault Live. */
   let collabSession = null;
   let collabStatus = "";
+  let collabRelPath = "";
+  let collabPeer = "";
+  let collabSessionInfo = null;
   /** Kula-only Reading ink: "off" | "show" | "draw" (never written into the .md). */
   let inkMode = "show";
   let inkItems = [];
@@ -418,10 +439,50 @@ export function createNoteView(opts) {
 
   async function dropCollab() {
     const s = collabSession;
+    const rel = collabRelPath;
+    const notePath = current.path;
+    let flushText = "";
+    if (s) {
+      try {
+        flushText = typeof s.getText === "function" ? s.getText() : current.text;
+      } catch {
+        flushText = current.text;
+      }
+    }
     collabSession = null;
     collabStatus = "";
+    collabRelPath = "";
+    collabPeer = "";
+    collabSessionInfo = null;
     mdEditor?.setCollab?.(null);
+    // Writer rule: only the leave/flush path may write the vault file while (and right after) Live.
+    if (s && notePath && typeof flushText === "string" && api.writeTextFile) {
+      try {
+        current.text = flushText;
+        await api.writeTextFile(notePath, toDisk(flushText), null, {
+          reason: "live flush",
+          client: "live-flush",
+        });
+        dirty = false;
+        savedAt = Date.now();
+      } catch {
+        /* keep soft lock window even if flush fails */
+      }
+    }
+    if (rel) {
+      try {
+        await api.syncKitLiveLock?.({ relPath: rel, on: false });
+      } catch {
+        /* */
+      }
+      try {
+        await api.syncKitQuarantineLiveConflicts?.(notePath || undefined);
+      } catch {
+        /* */
+      }
+    }
     if (s) await s.destroy().catch(() => {});
+    emitState();
   }
 
   async function relayYdocFetch(session, method, box) {
@@ -443,7 +504,52 @@ export function createNoteView(opts) {
     return true;
   }
 
-  async function ensureCollab(notePath, seedText) {
+  async function probePersonalPeers(sessionInfo) {
+    if (!sessionInfo?.relayWsUrl) return 0;
+    return await new Promise((resolve) => {
+      let settled = false;
+      const done = (n) => {
+        if (settled) return;
+        settled = true;
+        try {
+          ws.close();
+        } catch {
+          /* */
+        }
+        resolve(n);
+      };
+      let ws;
+      try {
+        ws = new WebSocket(sessionInfo.relayWsUrl);
+      } catch {
+        resolve(0);
+        return;
+      }
+      const t = setTimeout(() => done(0), 2200);
+      ws.addEventListener("message", (ev) => {
+        try {
+          const msg = JSON.parse(typeof ev.data === "string" ? ev.data : "");
+          if (msg.t === "ready") {
+            clearTimeout(t);
+            done(Number(msg.peers) || 0);
+          }
+        } catch {
+          /* */
+        }
+      });
+      ws.addEventListener("error", () => {
+        clearTimeout(t);
+        done(0);
+      });
+      ws.addEventListener("close", () => {
+        clearTimeout(t);
+        if (!settled) done(0);
+      });
+    });
+  }
+
+  /** @param {{ force?: boolean }} [opts] force=true = user tapped Go live */
+  async function ensureCollab(notePath, seedText, opts = {}) {
     await dropCollab();
     if (!notePath || !api.syncKitCollabSession) return null;
     let sessionInfo = null;
@@ -453,6 +559,26 @@ export function createNoteView(opts) {
       return null;
     }
     if (!sessionInfo?.keyB64) return null;
+    // Personal vault: alone → Synced; peer already Live → auto-join. Workspace share stays always-on.
+    if (sessionInfo.collabMode === "personal" && !opts.force) {
+      const peers = await probePersonalPeers(sessionInfo);
+      if (peers < 1) return null;
+      collabPeer = "your phone";
+    }
+    collabSessionInfo = sessionInfo;
+    collabRelPath = sessionInfo.relPath || "";
+    if (collabRelPath) {
+      try {
+        await api.syncKitLiveLock?.({
+          relPath: collabRelPath,
+          workspaceId: sessionInfo.workspaceId,
+          fileId: sessionInfo.fileId,
+          on: true,
+        });
+      } catch {
+        /* */
+      }
+    }
     const { createYDocSession } = await import("./syncKit/yDocSession.js");
     const session = await createYDocSession({
       session: sessionInfo,
@@ -469,12 +595,19 @@ export function createNoteView(opts) {
         emitState();
         if (!saveTimer) saveTimer = setTimeout(() => save(), AUTOSAVE_MS);
       },
-      persist: (updateB64) => api.syncKitYdocSave?.({ workspaceId: sessionInfo.workspaceId, fileId: sessionInfo.fileId, updateB64 }),
+      persist: (updateB64) =>
+        api.syncKitYdocSave?.({
+          workspaceId: sessionInfo.workspaceId,
+          fileId: sessionInfo.fileId,
+          updateB64,
+          workspacePath: sessionInfo.workspacePath,
+        }),
       getRelayYdoc: () => relayYdocFetch(sessionInfo, "GET"),
       putRelayYdoc: (box) => relayYdocFetch(sessionInfo, "PUT", box),
     });
     collabSession = session;
     collabStatus = session.status || "offline";
+    if (!collabPeer && sessionInfo.collabMode === "personal") collabPeer = "your phone";
     await ensureMdEditor();
     mdEditor?.setCollab?.({
       ytext: session.ytext,
@@ -572,6 +705,7 @@ export function createNoteView(opts) {
       savedAt,
       collab: collabStatus || "",
       collabActive: Boolean(collabSession),
+      collabPeer,
       ai: aiJob ? aiProgress || { step: 0, total: 0, message: "" } : null,
       inkMode,
     });
@@ -1531,12 +1665,24 @@ export function createNoteView(opts) {
       return { ok: true };
     }
     if (conflict && !force) return { ok: false, conflict: true, message: "the file changed on disk" };
+    // While Live, Yjs is source of truth — disk writes wait for leave/flush.
+    if (collabSession && !force) {
+      dirty = false;
+      savedAt = Date.now();
+      emitState();
+      return { ok: true };
+    }
     const target = current;
     const text = current.text;
     const job = (async () => {
       try {
         if (target.path) {
-          const res = await api.writeTextFile(target.path, toDisk(text), force ? null : target.mtime);
+          const res = await api.writeTextFile(
+            target.path,
+            toDisk(text),
+            force ? null : target.mtime,
+            collabSession ? { reason: "live flush", client: "live-flush" } : undefined,
+          );
           if (res?.conflict) {
             if (target === current) showConflict();
             return { ok: false, conflict: true, message: "the file changed on disk" };
@@ -2040,6 +2186,11 @@ export function createNoteView(opts) {
       return current.canWrite;
     },
     liveText: () => current.text,
+    /** Force personal Live even when no peer is in the room yet. */
+    goLive: () => {
+      if (!current.path || current.kind !== "md") return Promise.resolve(null);
+      return ensureCollab(current.path, current.text, { force: true });
+    },
     /** Scroll to `Heading`, `^block` or `L42` in the note as it is (no reload). */
     reveal: (subpath) => revealHere(subpath),
     applyExternalText,

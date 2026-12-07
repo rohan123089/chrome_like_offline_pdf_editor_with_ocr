@@ -27,10 +27,10 @@ export const KEEP_CSS = `
 .kpPageName{width:100%;box-sizing:border-box}
 .kpHint{margin:16px 12px 0;font-size:var(--fs-label);color:var(--muted)}
 .kpToolbar{display:flex;flex-wrap:wrap;align-items:center;gap:12px 16px;padding:16px 16px 0}
-.kpCompose{flex:1 1 220px;min-width:220px;max-width:640px;display:flex;align-items:flex-start;gap:4px;padding:4px 8px 4px 0;border:1px solid var(--line);border-radius:var(--radius-card);background:var(--surface);box-shadow:var(--shadow-sm,none)}
-.kpCompose textarea{flex:1;min-width:0;font:inherit;color:inherit;resize:none;overflow:hidden;height:42px;max-height:200px;padding:9px 14px;border:0;background:transparent;box-sizing:border-box}
-.kpCompose textarea:focus-visible{outline:none}
-.kpCompose:focus-within{border-color:var(--accent)}
+.kpCompose{flex:1 1 220px;min-width:220px;max-width:640px;display:flex;align-items:flex-start;gap:4px;padding:2px 4px 2px 0;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;box-shadow:none}
+.kpCompose textarea{flex:1;min-width:0;font:inherit;color:inherit;resize:none;overflow:hidden;height:42px;max-height:200px;padding:9px 4px;border:0!important;border-radius:0!important;background:transparent!important;box-shadow:none!important;box-sizing:border-box}
+.kpCompose textarea:focus,.kpCompose textarea:focus-visible{outline:none!important;border:0!important;box-shadow:none!important}
+.kpCompose:focus-within{border-bottom-color:var(--accent)}
 .kpIconBtn{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;margin-top:2px;color:var(--muted);background:transparent;border:0;border-radius:50%;cursor:pointer}
 .kpIconBtn[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink)}
 .kpIconBtn:hover{background:var(--bg);color:var(--ink)}
@@ -80,16 +80,24 @@ export const KEEP_CSS = `
 .kpEmpty b{display:block;color:var(--ink);font-size:var(--fs-title);margin-bottom:8px}
 .kpScrim{position:fixed;inset:0;z-index:10050;background:var(--ink);opacity:.35}
 .kpOpenWrap{position:fixed;inset:0;z-index:10051;display:flex;align-items:center;justify-content:center;padding:24px;pointer-events:none}
-.kpExpand{pointer-events:auto;width:min(640px,100%);max-height:100%;display:flex;flex-direction:column;box-sizing:border-box;border:1px solid transparent;border-radius:calc(var(--radius-card) * 2);background:var(--tint-plain);color:var(--ink);box-shadow:var(--shadow-lg);transform-origin:top left}
-.kpExpBody{padding:var(--pad-card);overflow:auto;flex:1;min-height:120px}
-.kpExpTitle{width:100%;box-sizing:border-box;font:inherit;font-family:var(--font-heading,var(--font-ui));font-size:var(--fs-page);font-weight:600;color:inherit;background:transparent;border:0;padding:4px 0;margin-bottom:8px}
-.kpExpText{width:100%;box-sizing:border-box;min-height:200px;font:inherit;font-size:var(--fs-read);color:inherit;background:transparent;border:0;resize:vertical;padding:0}
+/* Free-form open card: paper sheet, not a framed dialog. Beat the shell's global
+   textarea/input border + accent focus (those were drawing the orange box). */
+.kpExpand{pointer-events:auto;width:min(640px,100%);max-height:100%;display:flex;flex-direction:column;box-sizing:border-box;border:0;border-radius:calc(var(--radius-card) * 1.25);background:var(--tint-plain);color:var(--ink);box-shadow:var(--shadow-md,var(--shadow-sm));transform-origin:top left}
+.kpExpBody{padding:22px 28px 16px;overflow:auto;flex:1;min-height:120px}
+.kpExpand input.kpExpTitle,.kpExpand textarea.kpExpText,.kpExpand .kpItemInput{
+  width:100%;box-sizing:border-box;font:inherit;color:inherit;background:transparent!important;
+  border:0!important;border-radius:0!important;box-shadow:none!important;outline:none!important;padding:0
+}
+.kpExpand input.kpExpTitle{font-family:var(--font-heading,var(--font-ui));font-size:var(--fs-page);font-weight:600;padding:4px 0;margin-bottom:12px}
+.kpExpand textarea.kpExpText{min-height:220px;font-size:var(--fs-read);line-height:var(--lh-body);resize:none;overflow:hidden;field-sizing:content}
+.kpExpand input.kpExpTitle:focus,.kpExpand textarea.kpExpText:focus,.kpExpand .kpItemInput:focus,
+.kpExpand input.kpExpTitle:focus-visible,.kpExpand textarea.kpExpText:focus-visible{border:0!important;outline:none!important;box-shadow:none!important;caret-color:var(--accent)}
 .kpExpText[readonly]{opacity:.9}
 .kpExpItems .kpItem{align-items:center}
 .kpItemInput{flex:1;min-width:0;font:inherit;color:inherit;background:transparent;border:0;border-bottom:1px solid transparent;padding:2px 0}
 .kpItemInput:focus{border-bottom-color:var(--line-strong)}
 .kpFold{font:inherit;font-size:var(--fs-label);color:var(--ink-2-on-tint);background:transparent;border:0;cursor:pointer;padding:8px 0;text-decoration:underline}
-.kpBar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px var(--pad-card);border-top:1px solid color-mix(in srgb,var(--ink) 12%,transparent)}
+.kpBar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 28px 16px;border-top:1px solid color-mix(in srgb,var(--ink) 8%,transparent)}
 .kpBar .kpBtn{border-color:transparent;border-radius:var(--radius-lg)}
 .kpBar .kpBtn:hover{background:color-mix(in srgb,var(--ink) 10%,transparent)}
 .kpBar .kpBtn.primary{border-color:var(--accent)}

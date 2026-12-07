@@ -56,7 +56,17 @@ const view = createNoteView({
     if (view) renderRecorder();
   },
   onState: (s) =>
-    showSaveState({ pill: $("noteSaveState"), modeSwitch: $("noteModeSwitch"), fontBtn: $("noteFontBtn"), tidyBtn: $("noteTidyBtn"), aiBtn: $("noteAiParaBtn") }, s),
+    showSaveState(
+      {
+        pill: $("noteSaveState"),
+        modeSwitch: $("noteModeSwitch"),
+        fontBtn: $("noteFontBtn"),
+        tidyBtn: $("noteTidyBtn"),
+        aiBtn: $("noteAiParaBtn"),
+        onGoLive: () => void view?.goLive?.(),
+      },
+      s,
+    ),
   onContentChange: () => {
     if (findBar.isOpen()) findBar.swap(view.findProvider());
   },
