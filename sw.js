@@ -1,5 +1,5 @@
 /* Minimal app-shell service worker. Does not cache user PDFs. */
-const CACHE_NAME = "pdf-editor-shell-v86";
+const CACHE_NAME = "pdf-editor-shell-v87";
 const SHELL_URLS = [
   "./",
   "./chrome_like_offline_pdf_editor.html",
@@ -152,6 +152,13 @@ const SHELL_URLS = [
   "./js/editor/livePreview.js",
   "./js/editor/noteEditor.js",
   "./js/syncKit/yTextReplace.js",
+  "./js/syncKit/yDocSession.js",
+  "./js/syncKit/cryptoBrowser.js",
+  "./js/syncKit/clipboardSession.js",
+  "./js/syncKit/phoneLiveEntry.js",
+  "./js/syncKit/yjsShim.js",
+  "./js/syncKit/annotSession.js",
+  "./js/clipboard/clipboardScreen.js",
   "./js/editor/proof.js",
   "./js/editor/spellRank.js",
   "./js/editor/proofEditor.js",
