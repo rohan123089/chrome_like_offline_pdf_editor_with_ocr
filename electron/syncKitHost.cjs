@@ -22,6 +22,8 @@ const { createRelayClient } = require("./syncKit/relayClient.cjs");
 const { createLocalRelay } = require("./syncKit/localRelay.cjs");
 const { assertSafeRelayUrl, isLoopbackHost } = require("./syncKit/relayUrl.cjs");
 const { deployCloudflareRelay, findSourceRelayDir } = require("./syncKit/deployCloudflare.cjs");
+const vaultPersonal = require("./vaultPersonal.cjs");
+const liveLocks = require("./liveLocks.cjs");
 const crypto = require("node:crypto");
 
 const OFFLINE_RELAY_PLACEHOLDER = "http://127.0.0.1:9";
@@ -47,6 +49,9 @@ function createSyncKitHost({
   decryptString,
   encryptionAvailable = () => false,
   allowLoopbackJoin = false,
+  getPinnedRoots = () => [],
+  /** Override baked defaultRelay.json (tests pass `() => ({})`). */
+  getDefaultRelay = readDefaultRelay,
 } = {}) {
   if (!userDataDir || !workspaceApi) throw new Error("syncKitHost: userDataDir and workspaceApi required");
 
@@ -54,10 +59,19 @@ function createSyncKitHost({
   let localRelayInfo = null;
   let inflight = 0;
   let stopAfterInflight = null;
+  /** In-memory Live path locks (also mirrored to vault `.kula/live-locks.json`). */
+  const liveLocksMem = new Map(); // relPath -> { since, workspaceId, fileId }
 
   const keysPath = () => path.join(userDataDir, KEYS_FILE);
   const settingsPath = () => path.join(userDataDir, SETTINGS_FILE);
   const relayStoreDir = () => path.join(userDataDir, "sync-kit-relay");
+  const bakedDefault = () => {
+    try {
+      return getDefaultRelay() || {};
+    } catch {
+      return {};
+    }
+  };
 
   function requireKeyStore() {
     if (!encryptionAvailable()) {
@@ -172,7 +186,7 @@ function createSyncKitHost({
       const token = String(settings.relayToken || "");
       return { relayUrl, local: false, token, urls: [relayUrl], source: "settings" };
     }
-    const baked = readDefaultRelay();
+    const baked = bakedDefault();
     const defaultUrl = String(baked.url || "").trim();
     if (defaultUrl) {
       const relayUrl = assertSafeRelayUrl(defaultUrl, { allowLoopback: false });
@@ -355,26 +369,69 @@ function createSyncKitHost({
     return u.toString();
   }
 
+  async function keyForPersonalVault(collabId, vaultRoot) {
+    let key = loadWorkspaceKey(collabId);
+    if (key) return key;
+    key = randomKey();
+    saveWorkspaceKey(collabId, key);
+    await vaultPersonal.patchPersonalShare(vaultRoot, {
+      verification: verificationCode(key),
+      preparedAt: new Date().toISOString(),
+      remoteWorkspaceId: collabId,
+    });
+    vaultPersonal.registerPersonalIndex(userDataDir, collabId, vaultRoot);
+    return key;
+  }
+
   /**
-   * Live collab session for a workspace note or PDF. Null for vault files / unknown paths.
+   * Live collab session for a workspace OR vault (personal) note/PDF.
    * @param {string} filePath
    * @param {{ kind?: "note"|"pdf"|"any" }} [opts]
    */
   async function collabSessionForFile(filePath, { kind = "any" } = {}) {
     requireKeyStore();
-    if (!filePath || !workspaceApi.resolveWorkspaceFile) return null;
-    const resolved = await workspaceApi.resolveWorkspaceFile(filePath);
-    if (!resolved) return null;
-    const { workspace, meta, file } = resolved;
+    if (!filePath) return null;
+
+    let mode = "workspace";
+    let workspace = null;
+    let meta = null;
+    let file = null;
+    let storageRoot = null;
+
+    const wsResolved =
+      workspaceApi.resolveWorkspaceFile && (await workspaceApi.resolveWorkspaceFile(filePath));
+    if (wsResolved) {
+      ({ workspace, meta, file } = wsResolved);
+      storageRoot = workspace.path;
+    } else {
+      const vault = await vaultPersonal.resolveVaultCollab(filePath, {
+        getPinnedRoots,
+        userDataDir,
+        kind,
+      });
+      if (!vault) return null;
+      mode = "personal";
+      meta = vault.meta;
+      file = vault.file;
+      storageRoot = vault.vaultRoot;
+      workspace = { id: meta.id, path: vault.vaultRoot };
+    }
+
     const isNote =
       file.kind === "note" || /\.md$/i.test(file.path || "") || /\.md$/i.test(filePath);
     const isPdf = file.kind === "pdf" || /\.pdf$/i.test(file.path || "") || /\.pdf$/i.test(filePath);
     if (kind === "note" && !isNote) return null;
     if (kind === "pdf" && !isPdf) return null;
     if (kind === "any" && !isNote && !isPdf) return null;
-    // Prepare a workspace key on first open (local ydoc / later Share). Do not start the LAN relay here.
-    let key = loadWorkspaceKey(workspace.id) || loadWorkspaceKey(meta.share?.remoteWorkspaceId);
-    if (!key) key = await keyForWorkspace(workspace.id, workspace.path);
+
+    let key =
+      loadWorkspaceKey(workspace.id) || loadWorkspaceKey(meta.share?.remoteWorkspaceId);
+    if (!key) {
+      key =
+        mode === "personal"
+          ? await keyForPersonalVault(meta.id, storageRoot)
+          : await keyForWorkspace(workspace.id, workspace.path);
+    }
     const remoteId = meta.share?.remoteWorkspaceId || meta.id;
     let relay = null;
     let relayError = "";
@@ -385,11 +442,15 @@ function createSyncKitHost({
     }
     const displayName = String(readSettings().displayName || "").trim() || osUserName();
     const ydocFileId = isPdf ? `pdf:${file.fileId}` : file.fileId;
-    const localUpdate = await loadYdocBytes(workspace.path, ydocFileId);
+    const localUpdate =
+      mode === "personal"
+        ? await vaultPersonal.loadPersonalYdoc(storageRoot, ydocFileId)
+        : await loadYdocBytes(storageRoot, ydocFileId);
     return {
       workspaceId: workspace.id,
       remoteWorkspaceId: remoteId,
-      workspacePath: workspace.path,
+      workspacePath: storageRoot,
+      collabMode: mode,
       fileId: ydocFileId,
       sourceFileId: file.fileId,
       kind: isPdf ? "pdf" : "note",
@@ -423,14 +484,121 @@ function createSyncKitHost({
     }
   }
 
-  async function persistYdoc({ workspaceId, fileId, updateB64 }) {
-    const ws = workspaceApi.getWorkspace(workspaceId);
-    if (!ws) throw new Error("That workspace is not registered.");
+  async function persistYdoc({ workspaceId, fileId, updateB64, workspacePath } = {}) {
     if (!fileId || !updateB64) throw new Error("Missing ydoc payload.");
     const bytes = Buffer.from(String(updateB64), "base64");
     if (bytes.length > 8 * 1024 * 1024) throw new Error("Yjs update too large.");
-    await saveYdocBytes(ws.path, fileId, bytes);
-    return { ok: true, bytes: bytes.length };
+    const ws = workspaceApi.getWorkspace(workspaceId);
+    const root =
+      ws?.path ||
+      workspacePath ||
+      vaultPersonal.lookupVaultRootByCollabId(userDataDir, workspaceId);
+    if (!root) throw new Error("That workspace is not registered.");
+    if (ws) await saveYdocBytes(root, fileId, bytes);
+    else await vaultPersonal.savePersonalYdoc(root, fileId, bytes);
+    return { ok: true, bytes: bytes.length, collabMode: ws ? "workspace" : "personal" };
+  }
+
+  function vaultRootForRel(relPath) {
+    const key = String(relPath || "").replace(/\\/g, "/");
+    const roots = (typeof getPinnedRoots === "function" ? getPinnedRoots() : []) || [];
+    const { findVaultRootSync } = require("./kulaIgnore.cjs");
+    let fallback = null;
+    for (const root of roots.map((r) => path.resolve(r))) {
+      try {
+        if (!fs.existsSync(root)) continue;
+        const vr = findVaultRootSync(root);
+        if (!vr) continue;
+        if (!fallback) fallback = vr;
+        if (key && fs.existsSync(path.join(vr, key))) return vr;
+      } catch {
+        /* */
+      }
+    }
+    return fallback;
+  }
+
+  function setLiveLock({ relPath, workspaceId, fileId, on } = {}) {
+    const key = String(relPath || "").replace(/\\/g, "/");
+    if (!key) return { ok: false };
+    if (on) liveLocksMem.set(key, { since: Date.now(), workspaceId, fileId });
+    else liveLocksMem.delete(key);
+    const vaultRoot = vaultRootForRel(key);
+    if (vaultRoot) liveLocks.setLock(vaultRoot, key, { workspaceId, fileId, on: Boolean(on) });
+    return { ok: true, locked: liveLocksMem.has(key) || (vaultRoot ? liveLocks.isLocked(vaultRoot, key) : false) };
+  }
+
+  function isLiveLocked(relPath) {
+    const key = String(relPath || "").replace(/\\/g, "/");
+    if (!key) return false;
+    if (liveLocksMem.has(key)) return true;
+    for (const k of liveLocksMem.keys()) {
+      if (k === key || k.endsWith("/" + key) || key.endsWith("/" + k)) return true;
+    }
+    const vaultRoot = vaultRootForRel(key);
+    if (vaultRoot && liveLocks.isLocked(vaultRoot, key)) return true;
+    return false;
+  }
+
+  function listLiveLocks() {
+    const out = [...liveLocksMem.entries()].map(([relPath, v]) => ({ relPath, ...v }));
+    const vaultRoot = vaultRootForRel("Keep");
+    if (vaultRoot) {
+      const disk = liveLocks.prune(liveLocks.readLocks(vaultRoot));
+      for (const [relPath, v] of Object.entries(disk.locks || {})) {
+        if (!out.some((x) => x.relPath === relPath)) out.push({ relPath, ...v });
+      }
+    }
+    return out;
+  }
+
+  function quarantineLiveConflicts(absPath) {
+    const vaultRoot = vaultRootForRel("Keep") || (absPath ? require("./kulaIgnore.cjs").findVaultRootSync(absPath) : null);
+    if (!vaultRoot) return { moved: [] };
+    return liveLocks.quarantineLiveConflicts(vaultRoot, absPath || vaultRoot);
+  }
+
+  async function personalLivePairingPayload() {
+    requireKeyStore();
+    const roots = (typeof getPinnedRoots === "function" ? getPinnedRoots() : []) || [];
+    const root = roots.map((r) => path.resolve(r)).find((r) => fs.existsSync(r));
+    if (!root) throw new Error("Pin a vault folder on Home first.");
+    const vaultRoot = require("./kulaIgnore.cjs").findVaultRootSync(root);
+    const meta = await vaultPersonal.ensurePersonalMeta(vaultRoot, { userDataDir });
+    let key = loadWorkspaceKey(meta.id);
+    if (!key) key = await keyForPersonalVault(meta.id, vaultRoot);
+    const relay = await resolveRelay({ startLocal: false });
+    return vaultPersonal.livePairingPayload({
+      collabId: meta.id,
+      keyB64: keyToB64url(key),
+      relayUrl: relay?.relayUrl || "",
+      relayToken: relay?.token || "",
+      deviceLabel: String(readSettings().displayName || "").trim() || osUserName(),
+    });
+  }
+
+  function acceptLivePairingPayload(payload) {
+    requireKeyStore();
+    const lines = String(payload || "")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (!lines.length) throw new Error("Empty pairing payload");
+    if (lines[0].toLowerCase() !== "kula-live-v1") {
+      if (lines[0].toLowerCase().startsWith("kula-live-v")) {
+        throw new Error(`Unknown Live pairing version "${lines[0]}".`);
+      }
+      throw new Error("Need a kula-live-v1 pairing code.");
+    }
+    const collabId = lines[1];
+    const keyB64 = lines[2];
+    const relayUrl = lines[3] || "";
+    const relayToken = lines[4] || "";
+    if (!collabId || !keyB64) throw new Error("Live pairing is missing workspace id or key.");
+    const key = keyFromB64url(keyB64);
+    saveWorkspaceKey(collabId, key);
+    if (relayUrl) writeSettings({ relayUrl, relayToken: relayToken || readSettings().relayToken || "" });
+    return { ok: true, collabId, verification: verificationCode(key) };
   }
 
   /** W4: write encrypted pack to disk (no relay). */
@@ -554,17 +722,23 @@ function createSyncKitHost({
     collabSessionForNote,
     collabSessionForFile,
     persistYdoc,
+    setLiveLock,
+    isLiveLocked,
+    listLiveLocks,
+    quarantineLiveConflicts,
+    personalLivePairingPayload,
+    acceptLivePairingPayload,
     probeRelay,
     decodeInvite: (raw) => decodeInvite(raw, { allowLoopback: loopbackAllowed() }),
     resolveRelayUrl: async () => (await resolveRelay())?.relayUrl || "",
     resolveRelay,
-    getDefaultRelay: readDefaultRelay,
+    getDefaultRelay: bakedDefault,
     ensureLocalRelay,
     stop,
     busy,
     getSettings: () => {
       const s = readSettings();
-      const baked = readDefaultRelay();
+      const baked = bakedDefault();
       return {
         ...s,
         defaultRelayUrl: String(baked.url || "").trim(),
@@ -606,8 +780,9 @@ function createSyncKitHost({
   };
 }
 
-function registerSyncKit({ app, ipcMain, workspaceApi, safeStorage } = {}) {
+function registerSyncKit({ app, ipcMain, workspaceApi, safeStorage, getPinnedRoots } = {}) {
   const encryptionAvailable = () => Boolean(safeStorage?.isEncryptionAvailable?.());
+  const pinned = getPinnedRoots || (() => []);
   const host = createSyncKitHost({
     userDataDir: app.getPath("userData"),
     documentsDir: app.getPath("documents"),
@@ -615,6 +790,17 @@ function registerSyncKit({ app, ipcMain, workspaceApi, safeStorage } = {}) {
     encryptString: (s) => safeStorage.encryptString(s),
     decryptString: (b) => safeStorage.decryptString(b),
     encryptionAvailable,
+    getPinnedRoots: pinned,
+  });
+
+  // textFiles / journal writers ask the gate without importing this host (no cycles).
+  const { configureLiveLockGate } = require("./liveLockGate.cjs");
+  configureLiveLockGate({
+    getPinnedRoots: pinned,
+    memIsLocked: (absPath) => {
+      const hit = liveLocks.relForAbs(absPath, pinned);
+      return Boolean(hit && host.isLiveLocked(hit.rel));
+    },
   });
 
   ipcMain.handle("sync-kit-share", async (_e, { workspaceId } = {}) => host.shareWorkspace(workspaceId));
@@ -642,6 +828,16 @@ function registerSyncKit({ app, ipcMain, workspaceApi, safeStorage } = {}) {
     return host.collabSessionForNote(notePath);
   });
   ipcMain.handle("sync-kit-ydoc-save", (_e, payload = {}) => host.persistYdoc(payload));
+  ipcMain.handle("sync-kit-live-lock", (_e, payload = {}) => host.setLiveLock(payload));
+  ipcMain.handle("sync-kit-live-locked", (_e, { relPath } = {}) => host.isLiveLocked(relPath));
+  ipcMain.handle("sync-kit-live-locks", () => host.listLiveLocks());
+  ipcMain.handle("sync-kit-quarantine-live-conflicts", (_e, { absPath } = {}) =>
+    host.quarantineLiveConflicts(absPath),
+  );
+  ipcMain.handle("sync-kit-live-pairing-payload", () => host.personalLivePairingPayload());
+  ipcMain.handle("sync-kit-live-pairing-accept", (_e, { payload } = {}) =>
+    host.acceptLivePairingPayload(payload),
+  );
   ipcMain.handle("sync-kit-export-pack", (_e, { workspaceId, destPath } = {}) =>
     host.exportLocalPack(workspaceId, destPath),
   );

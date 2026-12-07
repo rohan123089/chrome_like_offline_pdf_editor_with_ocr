@@ -96,6 +96,7 @@ import { openEpubPreview } from "./epubPreview.js";
 import { pickCaptureRoot } from "../capture/captureFormat.js";
 import { openQuickCapture } from "../capture/quickCapture.js";
 import { closeInboxScreen, openInboxScreen } from "../inbox/inboxScreen.js";
+import { closeClipboardScreen, openClipboardScreen } from "../clipboard/clipboardScreen.js";
 import { setVaultFilesProvider } from "../capture/vaultFiles.js";
 import { activeTool, closeActiveTool, onToolChange, openTool, registerTool } from "../ui/tools.js";
 import {
@@ -2297,6 +2298,14 @@ export function initHome(hooks) {
 
   setVaultFilesProvider(() => { const r = captureVaultRoot(); return r ? allFilesOf(r) : []; });
   registerTool("inbox", { open: (o) => openInboxTriage({ page: o?.page }), close: closeInboxScreen });
+  registerTool("clipboard", {
+    open: (o) => openClipboardScreen({
+      status: hooks.status,
+      page: o?.page !== false,
+      roots: listFolderRoots(),
+    }),
+    close: closeClipboardScreen,
+  });
   onToolChange(() => renderPlaces());
   // Choosing anything else in the rail leaves the tool page.
   $("homePlaces")?.addEventListener(
@@ -2658,6 +2667,13 @@ export function initHome(hooks) {
     }
     items.push(placeButton({ id: "todo", label: "To-do", icon: "list", active: activeTool() === "todo", onClick: () => openTool("todo") }));
     items.push(placeButton({ id: "keep", label: "Keep", icon: "layers", active: activeTool() === "keep", onClick: () => openTool("keep") }));
+    items.push(placeButton({
+      id: "clipboard",
+      label: "Clipboard",
+      icon: "keyboard",
+      active: activeTool() === "clipboard",
+      onClick: () => openTool("clipboard"),
+    }));
     syncDriveCopies();
     const drive = hooks.getDriveState();
     items.push(

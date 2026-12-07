@@ -27,7 +27,7 @@ const HARD_SKIP_DIRS = new Set([
 ]);
 
 /** Used when no `.kulaignore` file exists at the vault root. */
-const DEFAULT_PATTERNS = ["**/_Backups/", "**/_backups*/"];
+const DEFAULT_PATTERNS = ["**/_Backups/", "**/_backups*/", "**/.kula/collab-docs/"];
 
 const cache = new Map(); // vaultRoot → { mtimeMs, rules, checkedAt }
 const IGNORE_RECHECK_MS = 2000;

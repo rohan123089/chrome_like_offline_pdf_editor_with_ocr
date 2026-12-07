@@ -166,6 +166,41 @@ contextBridge.exposeInMainWorld("electronAPI", {
   clipboardWriteImage(buffer) {
     return ipcRenderer.invoke("clipboard-write-image", buffer);
   },
+  clipboardWatchStart(payload) {
+    return ipcRenderer.invoke("clipboard-watch-start", payload || {});
+  },
+  clipboardWatchStop() {
+    return ipcRenderer.invoke("clipboard-watch-stop");
+  },
+  clipboardSetVault(payload) {
+    return ipcRenderer.invoke("clipboard-set-vault", payload || {});
+  },
+  clipboardSuppress(ms) {
+    return ipcRenderer.invoke("clipboard-suppress", ms);
+  },
+  clipboardReadText() {
+    return ipcRenderer.invoke("clipboard-read-text");
+  },
+  clipboardWriteText(text) {
+    return ipcRenderer.invoke("clipboard-write-text", text);
+  },
+  clipboardWriteImageB64(b64) {
+    return ipcRenderer.invoke("clipboard-write-image-b64", b64);
+  },
+  ensureClipboardBacking(payload) {
+    return ipcRenderer.invoke("ensure-clipboard-backing", payload || {});
+  },
+  clipboardWriteBlob(payload) {
+    return ipcRenderer.invoke("clipboard-write-blob", payload || {});
+  },
+  clipboardReadBlob(payload) {
+    return ipcRenderer.invoke("clipboard-read-blob", payload || {});
+  },
+  onClipboardChanged(handler) {
+    const fn = (_e, payload) => handler?.(payload);
+    ipcRenderer.on("clipboard-changed", fn);
+    return () => ipcRenderer.removeListener("clipboard-changed", fn);
+  },
   /** Stage a PNG snip for AI (temp file + index). payload: { buffer, name?, page?, pdfName?, pdfPath? }. */
   snipStage(payload) {
     return ipcRenderer.invoke("snip-stage", payload || {});
@@ -400,6 +435,24 @@ contextBridge.exposeInMainWorld("electronAPI", {
   syncKitYdocSave(payload) {
     return ipcRenderer.invoke("sync-kit-ydoc-save", payload || {});
   },
+  syncKitLiveLock(payload) {
+    return ipcRenderer.invoke("sync-kit-live-lock", payload || {});
+  },
+  syncKitLiveLocked(relPath) {
+    return ipcRenderer.invoke("sync-kit-live-locked", { relPath });
+  },
+  syncKitLiveLocks() {
+    return ipcRenderer.invoke("sync-kit-live-locks");
+  },
+  syncKitQuarantineLiveConflicts(absPath) {
+    return ipcRenderer.invoke("sync-kit-quarantine-live-conflicts", { absPath });
+  },
+  syncKitLivePairingPayload() {
+    return ipcRenderer.invoke("sync-kit-live-pairing-payload");
+  },
+  syncKitLivePairingAccept(payload) {
+    return ipcRenderer.invoke("sync-kit-live-pairing-accept", { payload });
+  },
   syncKitExportPack(payload) {
     return ipcRenderer.invoke("sync-kit-export-pack", payload || {});
   },
@@ -439,6 +492,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
     checkToken: (p) => ipcRenderer.invoke("cloud-vault-check-token", p || {}),
     sync: () => ipcRenderer.invoke("cloud-vault-sync"),
     recovery: () => ipcRenderer.invoke("cloud-vault-recovery"),
+    pairingPayload: () => ipcRenderer.invoke("cloud-vault-pairing-payload"),
     useRecovery: (p) => ipcRenderer.invoke("cloud-vault-use-recovery", p || {}),
     suggestions: () => ipcRenderer.invoke("cloud-vault-suggestions"),
     decide: (id, apply) => ipcRenderer.invoke("cloud-vault-decide", { id, apply }),

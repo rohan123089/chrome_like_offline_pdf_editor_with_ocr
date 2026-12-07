@@ -1,5 +1,5 @@
 {
-  "url": "",
+  "url": "https://kula-sync-kit-relay.rohan-kula.workers.dev",
   "token": "",
-  "note": "After `cd relay/cloudflare && npx wrangler deploy`, put the workers.dev HTTPS URL here (and matching RELAY_TOKEN if set). Empty url = use LAN localRelay until Settings overrides."
+  "note": "Deployed 2026-12-06 via wrangler. Empty token = Worker allows open access until RELAY_TOKEN is set. Settings can still override."
 }

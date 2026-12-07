@@ -84,6 +84,16 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
 
   const revealRecovery = () => keysLib.toRecovery(Buffer.from(unseal(readCfg().masterEnc), "base64"));
 
+  /**
+   * Multiline pairing text for Satchel / another PC (`kula-cloud-v1`).
+   * Recovery + Worker base URL + ingest token (not the Claude /mcp passphrase).
+   */
+  function pairingPayload() {
+    const c = readCfg();
+    if (!configured(c)) throw new Error("Not set up yet.");
+    return ["kula-cloud-v1", revealRecovery(), String(c.url || "").replace(/\/+$/, ""), unseal(c.tokenEnc)].join("\n");
+  }
+
   /** Top-level folders of the vault with sizes, and which are private. */
   async function folders() {
     const c = readCfg(); const root = vaultRoot(c);
@@ -257,7 +267,7 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
   }
   function stopTimer() { if (timer) clearInterval(timer); timer = null; }
 
-  return { setup, useRecoveryKey, revealRecovery, folders, setFolder, setExcluded, setEnabled, syncNow, status, fileState, suggestions, decide, startTimer, stopTimer, isConfigured: () => configured() };
+  return { setup, useRecoveryKey, revealRecovery, pairingPayload, folders, setFolder, setExcluded, setEnabled, syncNow, status, fileState, suggestions, decide, startTimer, stopTimer, isConfigured: () => configured() };
 }
 
 function registerCloudVault({ app, ipcMain, safeStorage, getVaultRoots, BrowserWindow }) {
@@ -273,6 +283,7 @@ function registerCloudVault({ app, ipcMain, safeStorage, getVaultRoots, BrowserW
   h("setup", (p) => host.setup({ ...p, onProgress: (line) => send("cloud-vault-setup-progress", line) }));
   h("sync", () => host.syncNow());
   h("recovery", () => host.revealRecovery());
+  h("pairing-payload", () => host.pairingPayload());
   h("use-recovery", (p) => host.useRecoveryKey(p));
   h("suggestions", () => host.suggestions());
   h("decide", (p) => host.decide(p.id, p.apply));

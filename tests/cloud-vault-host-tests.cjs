@@ -47,6 +47,21 @@ const safeStorage = { isEncryptionAvailable: () => true, encryptString: (s) => B
   const cfgText = fs.readFileSync(path.join(tmp, "ud", "cloud-vault", "config.json"), "utf8");
   assert.ok(!cfgText.includes("correct horse") && !cfgText.includes(r2.passphrase) && !cfgText.includes("tok\""), "no passphrase or token stored in the clear");
   assert.equal(host.revealRecovery(), r.recoveryKey);
+  {
+    const payload = host.pairingPayload();
+    const lines = payload.split("\n");
+    assert.equal(lines[0], "kula-cloud-v1");
+    assert.equal(lines[1], r.recoveryKey);
+    assert.match(lines[2], /^https:\/\//);
+    assert.ok(lines[3] && lines[3].length > 8, "ingest token present");
+    assert.ok(!payload.includes(r2.passphrase), "Claude passphrase stays out of pairing QR");
+    const again = createCloudVaultHost({
+      userDataDir: path.join(tmp, "ud2"), getVaultRoots: () => [vault], safeStorage, makeClient: () => cl,
+      deploy: async () => ({ url: "https://kula-mcp.example.workers.dev" }),
+    });
+    again.useRecoveryKey({ recoveryKey: lines[1], url: lines[2], ingestToken: lines[3] });
+    assert.equal(again.revealRecovery(), r.recoveryKey);
+  }
 
   const fl = await host.folders();
   assert.deepEqual(fl.folders.map((f) => [f.name, f.private]).sort(), [["Med", false], ["Secret", true]]);

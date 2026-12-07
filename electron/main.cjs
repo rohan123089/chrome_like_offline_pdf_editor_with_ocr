@@ -751,7 +751,16 @@ const workspaceApi = registerWorkspaces({
     }
   },
 });
-registerSyncKit({ app, ipcMain, workspaceApi, safeStorage });
+registerSyncKit({
+  app,
+  ipcMain,
+  workspaceApi,
+  safeStorage,
+  getPinnedRoots: () => {
+    const s = aiAccess?.host?.settings || {};
+    return [...(s.homeRoots || []), ...(s.extraRoots || [])].filter(Boolean);
+  },
+});
 require("./cloudVaultHost.cjs").registerCloudVault({
   app, ipcMain, safeStorage, BrowserWindow,
   getVaultRoots: () => {
@@ -783,6 +792,8 @@ const noteFiles = registerNoteFiles({
   show: !E2E_PROFILE,
   backgroundThrottling: !E2E_PROFILE,
 });
+const { registerClipboardHost } = require("./clipboardHost.cjs");
+registerClipboardHost({ getMainWindow: () => getEditorWindow() });
 registerRecorderBridge({ getMainWindow: () => getEditorWindow(), getNoteWindows: () => noteFiles.windows });
 
 const { createSnipStage } = require("./snipStage.cjs");
@@ -1128,6 +1139,23 @@ ipcMain.handle("watch-folder", (_event, rootPath) => {
       const base = path.basename(rel);
       if (base && isSyncthingTempName(base)) return;
       if (/\.ope-tmp$/i.test(base)) return;
+      // Syncthing conflict copies on recently Live paths → quarantine (keep Live flush).
+      if (base.includes(".sync-conflict-")) {
+        try {
+          const vaultRoot = findVaultRootSync(root);
+          if (vaultRoot) {
+            const abs = path.join(root, rel);
+            const { quarantineLiveConflicts } = require("./liveLocks.cjs");
+            const { markSelfWrite } = require("./fileSave.cjs");
+            const { moved } = quarantineLiveConflicts(vaultRoot, abs);
+            for (const m of moved || []) markSelfWrite(path.join(vaultRoot, m));
+            markSelfWrite(abs);
+          }
+        } catch {
+          /* */
+        }
+        return;
+      }
       const ext = path.extname(base).toLowerCase();
       // Hidden / skipped folders and junk files never change what Home shows.
       if (rel.split(/[\\/]/).some((seg) => seg && shouldSkipScanDir(seg) && seg !== base)) return;

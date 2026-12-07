@@ -41,6 +41,19 @@ read keys), so it protects against leaks of the stored data, not against someone
 4. Kula shows the connector address + "Add to Claude" steps and sets the sign-in passphrase.
 5. Pairing another device (phone, new laptop): scan a QR / type the recovery key. No other account needed.
 
+### Frozen pairing contract: `kula-cloud-v1` (2026-12-06)
+
+UTF-8, newline-separated (Satchel `CloudPairing.pairFromPayload`; desktop `pairingPayload()`):
+
+```
+kula-cloud-v1
+<KULA- recovery key>
+<https://….workers.dev>   # Worker base, no /mcp
+<ingest-token>            # Bearer for /ingest — not the Claude /mcp passphrase
+```
+
+Rules: version line required; unknown `kula-cloud-v*` → refuse; ingest token is `tokenEnc` (not `OWNER_PASSPHRASE`); rotating ingest invalidates old QRs; Claude passphrase stays out of this QR. UI: Settings → Online copy → Connect → Show pairing… (QR + Copy). Separate from Syncthing device ID and later `kula-live-v1`.
+
 **The switch:** one master switch plus per-folder choices in everyday words: *Keep a private copy online* and *Let Claude read this*. Folders are off until switched on. Private folders are marked clearly and cannot be switched on.
 
 **Storage view:** how much is online against the free limit (progress bar, warns at 80%); a list by folder with sizes (data already exists: `breakdown()` of the sealed file list + `usage()` from the Worker); what is online-only-stored vs readable by Claude; what is waiting to upload; how many PDFs are scanned images that still need reading (OCR) before Claude can search them (`pdfNeedsOcr`), with a button to run Kula's OCR.

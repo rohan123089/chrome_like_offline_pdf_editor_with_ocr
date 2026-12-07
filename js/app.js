@@ -193,6 +193,7 @@ import { homeConnections } from "./home/connections.js";
 import { openQuickCapture, seedQuickCaptureHotkey } from "./capture/quickCapture.js";
 import { closeTodo, installTodoShortcut, openTodo } from "./todo/todoPanel.js";
 import { openKeep, openKeepImport, closeKeep } from "./keep/index.js"; // P3c Keep wall
+import { closeClipboardScreen, openClipboardScreen } from "./clipboard/clipboardScreen.js";
 import { activeTool, closeActiveTool, openTool, registerTool } from "./ui/tools.js";
 import { setRecorderHandoff } from "./capture/voiceCapture.js";
 import { renderObsidianHtml } from "./core/obsidianMarkdown.js";
@@ -10395,11 +10396,18 @@ installTodoShortcut(todoOptions);
 setRecorderHandoff(() => (recorderPanel?.supported ? recorderPanel.request({}) : undefined)); // Capture: long notes and the Recorder button
 registerTool("todo", { open: (o) => openTodo({ ...todoOptions, page: o?.page }), close: closeTodo });
 registerTool("keep", { open: (o) => openKeep({ status, page: o?.page, onOpenTodo: () => openTool("todo") }), close: closeKeep });
+registerTool("clipboard", { open: (o) => openClipboardScreen({ status, page: o?.page !== false }), close: closeClipboardScreen });
 
 const cmdPalette = createCommandPalette({
   dynamic: paletteJumpItems,
   commands: [
     ...ambientControl.palette(),
+    {
+      id: "open-clipboard",
+      label: "Open Clipboard (shared phone ↔ laptop history)",
+      keywords: "clipboard paste copy shared clips phone bubble history",
+      run: () => (activeTool() === "clipboard" ? closeActiveTool() : openTool("clipboard")),
+    },
     {
       id: "quick-capture",
       label: "Capture (link, text or file → Inbox, To-do or Keep)",

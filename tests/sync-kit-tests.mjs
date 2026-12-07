@@ -41,6 +41,8 @@ const mockCrypto = {
   decryptString: (s) => (Buffer.isBuffer(s) ? s.toString("utf8") : String(s)),
   encryptionAvailable: () => true,
   allowLoopbackJoin: true,
+  /** Tests expect LAN-only behavior; ignore baked Cloudflare defaultRelay.json. */
+  getDefaultRelay: () => ({}),
 };
 
 try {

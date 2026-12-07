@@ -51,6 +51,17 @@ async function writeTextFile(filePath, text, expectMtime, opts = {}) {
   const file = path.resolve(filePath);
   if (!writable.has(keyOf(file))) throw new Error("Open the file before saving it.");
   if (Buffer.byteLength(text, "utf8") > TEXT_READ_MAX_BYTES) throw new Error("The file would be over 2 MB.");
+  // Refuse disk writes while Live owns the path (flush path uses a different reason).
+  if (opts.reason !== "live flush" && opts.client !== "live-flush") {
+    try {
+      const { isLiveLockedPath } = require("./liveLockGate.cjs");
+      if (isLiveLockedPath(file)) {
+        throw new Error("This note is Live on your devices — leave Live before saving as a normal file.");
+      }
+    } catch (e) {
+      if (String(e?.message || e).includes("Live on your devices")) throw e;
+    }
+  }
   if (expectMtime != null) {
     const current = await fs.promises.stat(file).catch(() => null);
     const onDisk = current ? current.mtimeMs : 0;
