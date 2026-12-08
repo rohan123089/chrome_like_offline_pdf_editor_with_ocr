@@ -114,7 +114,7 @@ export const KEEP_CSS = `
 .kpSwatch[aria-pressed="true"]{outline:2px solid var(--accent);outline-offset:2px}
 .kpColorPick{display:flex;align-items:center;gap:0;min-height:28px}
 .kpColorNow{outline:2px solid var(--accent);outline-offset:2px}
-.kpColorTray{display:flex;align-items:center;gap:6px;margin-left:0;overflow:hidden;max-width:0;opacity:0;transform:translateX(-8px);pointer-events:none;transition:max-width var(--dur-open,220ms) var(--ease-out,ease-out),opacity var(--dur-lift,160ms) var(--ease-out,ease-out),transform var(--dur-open,220ms) var(--ease-out,ease-out),margin-left var(--dur-open,220ms) var(--ease-out,ease-out)}
+.kpColorTray{display:flex;align-items:center;gap:6px;margin-left:0;overflow:hidden;max-width:0;opacity:0;transform:translateX(-8px);pointer-events:none;transition:max-width var(--dur-open) var(--ease-out),opacity var(--dur-lift) var(--ease-out),transform var(--dur-open) var(--ease-out),margin-left var(--dur-open) var(--ease-out)}
 .kpColorPick[data-open="1"] .kpColorTray{max-width:280px;margin-left:8px;opacity:1;transform:none;pointer-events:auto}
 @media (prefers-reduced-motion:reduce){.kpColorTray{transition:none}}
 .kpLabelIn{font:inherit;font-size:var(--fs-label);color:inherit;background:transparent;border:0;border-bottom:1px solid var(--line-strong);border-radius:0;padding:2px 0;width:120px}

@@ -347,11 +347,14 @@ export function createAmbientControl(deps) {
   }
 
   const statsView = () => stats;
-  return { init, toggle, setOn, palette, isOn: () => settings.on, getSettings: () => ({ ...settings }), stats: () => layer?.stats?.() ?? { running: false },
+  return { init, toggle, setOn, set: update, palette, isOn: () => settings.on, getSettings: () => ({ ...settings }), stats: () => layer?.stats?.() ?? { running: false },
     /** For checks only. */
     debug: () => ({ getDoc: layerDeps.getDoc, getPageText: layerDeps.getPageText, loadExtras }),
     openAddQuestion,
     openOptions,
+    reducedMotion: reduced,
+    summary: () => stats.summary(),
+    clearHistory: () => stats.reset(),
     /** The app calls this when a page comes into view. Cheap; adds no timers or listeners. */
     notePage: (docKey, page) => stats.notePage(docKey, page),
     history: statsView,

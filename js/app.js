@@ -189,6 +189,7 @@ import { createPrintPanel } from "./printPanel.js";
 import { createBrokenLinksPanel } from "./brokenLinksPanel.js";
 import { createSettingsPage } from "./settingsPage.js";
 import { createAppearance } from "./ui/appearance.js";
+import { getComfort } from "./core/writingComfort.js";
 import { homeConnections } from "./home/connections.js";
 import { openQuickCapture, seedQuickCaptureHotkey } from "./capture/quickCapture.js";
 import { closeTodo, installTodoShortcut, openTodo } from "./todo/todoPanel.js";
@@ -10498,9 +10499,9 @@ const cmdPalette = createCommandPalette({
     {
       id: "journal-history",
       label: "History & changes (undo AI edits)…",
-      keywords: "history changes journal undo ai batch revert who changed versions approvals",
+      keywords: "history changes journal undo ai batch revert who changed versions approvals settings",
       when: () => Boolean(window.electronAPI?.journal),
-      run: () => void openJournalHistory(),
+      run: () => settingsPage.open({ group: "History" }),
     },
     {
       id: "backlinks",
@@ -10736,6 +10737,8 @@ var brokenLinksPanel = createBrokenLinksPanel({
 var appearance = createAppearance({ onChange: () => comfortUi?.reapply?.() });
 appearance.init();
 
+const COMFORT_PRESET_LABELS = { standard: "Standard", comfort: "Comfort", dim: "Dim", custom: "Custom" };
+
 // Settings: one page for what otherwise lives in menus and panels (broken-link count first).
 var settingsPage = createSettingsPage({
   status,
@@ -10744,9 +10747,23 @@ var settingsPage = createSettingsPage({
   hotkeys: { openSettings: () => hotkeys.openSettings(), count: () => Object.keys(hotkeys.bindings || {}).length },
   autoFix: { get: autoFixEnabled, set: setAutoFixEnabled },
   openComfort: () => comfortUi.open(),
+  comfortSummary: () => {
+    const preset = getComfort("note")?.preset || "standard";
+    const label = COMFORT_PRESET_LABELS[preset] || "Custom";
+    return `${label} · font, size, spacing and page colour for notes.`;
+  },
   keepImport: window.electronAPI?.keep ? () => openKeepImport({ status }) : null,
   openAmbientOptions: () => ambientControl.openOptions(),
+  ambient: {
+    get: () => ambientControl.getSettings(),
+    set: (patch) => ambientControl.set(patch),
+    addQuestion: () => ambientControl.openAddQuestion(),
+    summary: () => ambientControl.summary(),
+    clearHistory: () => ambientControl.clearHistory(),
+    get reducedMotion() { return ambientControl.reducedMotion(); },
+  },
   openAiSettings: () => openAiTools("settings"),
+  aiEngineText: () => (typeof aiPanel !== "undefined" && aiPanel?.engineText?.()) || "",
   openAccount: () => {
     openModal("accountModal");
     updateAccountStatus();
@@ -10760,7 +10777,14 @@ var settingsPage = createSettingsPage({
   canImportBundles: () => Boolean(homeBrowser?.canImportBundles?.()),
   appearance,
   connections: () => homeConnections(),
-  setDefaultPdfApp: window.electronAPI && $("setDefaultPdfBtn") ? () => $("setDefaultPdfBtn").click() : null,
+  setDefaultPdfApp: window.electronAPI?.registerAsDefaultPdf ? () => registerAsDefaultPdfApp() : null,
+  journal: window.electronAPI?.journal
+    ? {
+        get api() { return journalHistoryApi(); },
+        getOpenPath: () => backlinksTargetPath(),
+        onOpenPath: (p) => openJournalHistoryPath(p),
+      }
+    : null,
 });
 // Ctrl+, opens Settings (as in most desktop apps).
 window.addEventListener(
@@ -10830,34 +10854,34 @@ var notePrintPanel = createPrintPanel({
 var backlinksSeq = 0;
 var backlinksTimer = 0;
 
-/** S2/J3: History panel (this note + Changes feed + undo). Vault-relative paths open via the vault they came from. */
-async function openJournalHistory() {
+/** S2/J3: History panel API (this note + Changes feed + undo). Vault-relative paths open via the vault they came from. */
+var journalVaultOf = new Map();
+function journalHistoryApi() {
   const raw = window.electronAPI?.journal;
-  if (!raw) return;
-  const { openHistoryOverlay } = await import("./journal/historyPanel.js");
-  const vaultOf = new Map();
-  const api = {
+  if (!raw) return null;
+  return {
     ...raw,
     async changes(opts) {
       const r = await raw.changes(opts);
-      for (const e of r?.entries || []) if (e.vaultRoot && e.path) vaultOf.set(e.path, e.vaultRoot);
+      for (const e of r?.entries || []) if (e.vaultRoot && e.path) journalVaultOf.set(e.path, e.vaultRoot);
       return r;
     },
     async history(opts) {
       const r = await raw.history(opts);
-      for (const e of r?.entries || []) if (r.vaultRoot && e.path) vaultOf.set(e.path, r.vaultRoot);
+      for (const e of r?.entries || []) if (r.vaultRoot && e.path) journalVaultOf.set(e.path, r.vaultRoot);
       return r;
     },
   };
-  openHistoryOverlay({
-    api,
-    getOpenPath: () => backlinksTargetPath(),
-    onOpenPath: (p) => {
-      const root = vaultOf.get(p);
-      const abs = /^([a-z]:[\\/]|[\\/])/i.test(p) ? p : root ? `${root.replace(/[\\/]+$/, "")}\\${p.replace(/\//g, "\\")}` : "";
-      if (abs && /\.(md|markdown)$/i.test(abs)) void noteSurfaces.openDoc(abs, "", { navigated: true });
-    },
-  });
+}
+function openJournalHistoryPath(p) {
+  const root = journalVaultOf.get(p);
+  const abs = /^([a-z]:[\\/]|[\\/])/i.test(p) ? p : root ? `${root.replace(/[\\/]+$/, "")}\\${p.replace(/\//g, "\\")}` : "";
+  if (abs && /\.(md|markdown)$/i.test(abs)) void noteSurfaces.openDoc(abs, "", { navigated: true });
+}
+/** Opens Settings → History (replaces the old side drawer). */
+function openJournalHistory() {
+  if (!window.electronAPI?.journal) return;
+  settingsPage.open({ group: "History" });
 }
 
 function backlinksTargetPath() {
@@ -11875,7 +11899,7 @@ document.addEventListener("keydown", (event) => {
 wireSidebarEdgeGestures();
 syncSidebarEdgeChrome();
 $("darkBtn").onclick = () => appearance.toggleDark();
-$("setDefaultPdfBtn").onclick = async () => {
+async function registerAsDefaultPdfApp() {
   if (!window.electronAPI?.registerAsDefaultPdf) {
     status("Open the desktop app (Open Kula.bat / Kula.exe) to set the default PDF viewer.");
     return;
@@ -11892,7 +11916,7 @@ $("setDefaultPdfBtn").onclick = async () => {
               "",
               "1. Run: npm run dist:dir",
               "2. Launch with Open Kula.bat (not npm start)",
-              "3. More → Set as Default PDF again",
+              "3. Settings → Vault → Default PDF app again",
             ].join("\n")
         );
       }
@@ -11904,7 +11928,7 @@ $("setDefaultPdfBtn").onclick = async () => {
           "Registered Kula for .pdf, but this window was launched via electron.exe (npm start).",
           "",
           "Windows defaults and the taskbar name stick reliably only when you use the packaged app:",
-          "Open Kula.bat → More → Set as Default PDF.",
+          "Open Kula.bat → Settings → Vault → Default PDF app.",
           "",
           "Windows Settings should still open — pick Kula for .pdf.",
         ].join("\n")
@@ -11914,7 +11938,8 @@ $("setDefaultPdfBtn").onclick = async () => {
   } catch (error) {
     handleError(error, "Could not register as default PDF app.");
   }
-};
+}
+$("setDefaultPdfBtn")?.addEventListener("click", () => void registerAsDefaultPdfApp());
 $("docOpsBtn").onclick = () => {
   openModal("docOpsModal");
   setDocOpsSection("reorder");
