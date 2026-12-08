@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.os.Bundle;
 import android.view.View;
@@ -18,7 +19,9 @@ import android.widget.Toast;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /** Library screen (launcher): Continue + Get new things + shelf. Sleep face is TRMNL. */
 public class LibraryActivity extends Activity {
@@ -32,6 +35,8 @@ public class LibraryActivity extends Activity {
     private final List<BundleIndex.Item> items = new ArrayList<BundleIndex.Item>();
     private ItemAdapter adapter;
     private boolean sortRecent = true;
+    private final Map<String, Bitmap> covers = new HashMap<String, Bitmap>();
+    private int reloadGeneration;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -87,12 +92,59 @@ public class LibraryActivity extends Activity {
     }
 
     private void reload() {
-        // When USB is unplugged, My Files is back — fold new USB copies into the
-        // internal folder so the next plugged-in session still has them.
-        KulaPaths.ingestMediaIntoInternal(this);
+        // Disk work (USB ingest, index parse, cover decode) stays off the UI thread.
+        final int gen = ++reloadGeneration;
+        new Thread(new Runnable() {
+            public void run() {
+                // When USB is unplugged, My Files is back — fold new USB copies into the
+                // internal folder so the next plugged-in session still has them.
+                KulaPaths.ingestMediaIntoInternal(LibraryActivity.this);
+                File root = KulaPaths.libraryRoot(LibraryActivity.this);
+                final List<BundleIndex.Item> loaded = BundleIndex.load(root);
+                final Map<String, Bitmap> decoded = new HashMap<String, Bitmap>();
+                for (int i = 0; i < loaded.size(); i++) {
+                    File cf = KulaPaths.coverFile(loaded.get(i).dir);
+                    Bitmap bmp = decodeCover(cf);
+                    if (bmp != null) {
+                        decoded.put(cf.getAbsolutePath(), bmp);
+                    }
+                }
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (gen == reloadGeneration && !isFinishing()) {
+                            covers.clear();
+                            covers.putAll(decoded);
+                            showItems(loaded);
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private static Bitmap decodeCover(File f) {
+        if (f == null || !f.isFile()) {
+            return null;
+        }
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(f.getAbsolutePath(), bounds);
+            int sample = 1;
+            while (bounds.outWidth / (sample * 2) >= 200) {
+                sample *= 2;
+            }
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inSampleSize = sample;
+            return BitmapFactory.decodeFile(f.getAbsolutePath(), o);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private void showItems(List<BundleIndex.Item> loaded) {
         items.clear();
-        File root = KulaPaths.libraryRoot(this);
-        items.addAll(BundleIndex.load(root));
+        items.addAll(loaded);
         applySort();
         adapter.notifyDataSetChanged();
         boolean none = items.isEmpty();
@@ -181,13 +233,10 @@ public class LibraryActivity extends Activity {
             title.setText(item.title);
             progress.setText(item.progressLabel());
             File coverFile = KulaPaths.coverFile(item.dir);
-            if (coverFile.isFile()) {
-                try {
-                    cover.setImageBitmap(BitmapFactory.decodeFile(coverFile.getAbsolutePath()));
-                    cover.setVisibility(View.VISIBLE);
-                } catch (Exception e) {
-                    cover.setVisibility(View.GONE);
-                }
+            Bitmap bmp = covers.get(coverFile.getAbsolutePath());
+            if (bmp != null) {
+                cover.setImageBitmap(bmp);
+                cover.setVisibility(View.VISIBLE);
             } else {
                 cover.setImageBitmap(null);
                 cover.setVisibility(View.GONE);

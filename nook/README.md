@@ -11,7 +11,7 @@ Vault plan: `Projects/Kula-Nook-Reader-Spec.md`.
 - **Text** — font size + margins (saved in `prefs.json`)
 - **Jump** — last ~8 recent items so you can hop between notes
 - **Get new things** — re-scan the USB Library folder after a desktop copy
-- **Sleep face** — on screen-off, shows `sleep.png` or `sleep-info.json` (set from Kula → Settings → Nook)
+- **Sleep face** — handled by the TRMNL app, not this app (the old in-app SleepActivity was removed as dead code)
 
 No Wi-Fi, encryption, or highlights sync in this phase. Desktop can send DRM-free EPUBs (and .md) as HTML bundles; the Nook app still only reads those bundles.
 

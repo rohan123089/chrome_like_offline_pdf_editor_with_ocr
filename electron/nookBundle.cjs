@@ -1531,7 +1531,7 @@ function writeBundleToKulaRoot(kulaRoot, bundle) {
   for (const name of fs.readdirSync(itemDir)) {
     if (
       /^ch-\d+\.html$/i.test(name) ||
-      /^diag-\d+\.png$/i.test(name) ||
+      /^(diag|img)-\d+\.png$/i.test(name) ||
       name === "meta.json" ||
       name === "cover.png"
     ) {
@@ -1678,15 +1678,36 @@ function adbPushLibrary(localRoot) {
   return { ok: true, remote: ADB_REMOTE_KULA, uid };
 }
 
-/** Fixed home-LAN token — no pairing ceremony. Nook ships with the same value. */
-const LAN_TOKEN = "kula";
+/** Random per-install pairing token. Reaches the Nook via lan-token.txt in the library (USB/ADB push). */
+const LAN_TOKEN_FILE = "lan-token.txt";
+
+function newLanToken() {
+  return crypto.randomBytes(16).toString("hex");
+}
 
 function ensurePairingToken(userDataDir) {
   const settings = getSettings(userDataDir);
-  if (settings.lanToken !== LAN_TOKEN || !settings.lanPort) {
-    setSettings({ lanToken: LAN_TOKEN, lanPort: settings.lanPort || LAN_DEFAULT_PORT }, userDataDir);
+  let token = String(settings.lanToken || "");
+  // Older builds used a fixed, guessable "kula" token; replace it.
+  if (token.length < 16) {
+    token = newLanToken();
+    setSettings({ lanToken: token, lanPort: settings.lanPort || LAN_DEFAULT_PORT }, userDataDir);
+  } else if (!settings.lanPort) {
+    setSettings({ lanPort: LAN_DEFAULT_PORT }, userDataDir);
   }
-  return LAN_TOKEN;
+  return token;
+}
+
+/** Keep the library mirror's token file in step so the next USB/ADB push carries it to the Nook. */
+function writeLanTokenFile(root, token) {
+  try {
+    const file = path.join(root, LAN_TOKEN_FILE);
+    if (!fs.existsSync(file) || fs.readFileSync(file, "utf8").trim() !== token) {
+      fs.writeFileSync(file, token, "utf8");
+    }
+  } catch {
+    /* best effort */
+  }
 }
 
 async function ensureLanServing(userDataDir) {
@@ -1697,6 +1718,7 @@ async function ensureLanServing(userDataDir) {
   }
   const root = localLibraryRoot(userDataDir);
   const token = ensurePairingToken(userDataDir);
+  writeLanTokenFile(root, token);
   const port = Number(settings.lanPort) > 0 ? Number(settings.lanPort) : LAN_DEFAULT_PORT;
   try {
     const status = await startLanServer({ root, port, token });
@@ -1748,7 +1770,7 @@ function syncMirrorToUsb(usbRoot, userDataDir) {
     copied += 1;
   }
   writeJson(path.join(dest, INDEX_FILE), mirrorIndex);
-  for (const extra of ["sleep.png", "sleep-info.json"]) {
+  for (const extra of ["sleep.png", "sleep-info.json", LAN_TOKEN_FILE]) {
     const from = path.join(mirror, extra);
     if (fs.existsSync(from)) {
       try {
@@ -2505,7 +2527,7 @@ function registerNookBundle({ getWindow } = {}) {
     return stopLanServer();
   });
   ipcMain.handle("nook-lan-new-code", async () => {
-    const token = String(Math.floor(100000 + Math.random() * 900000));
+    const token = newLanToken();
     setSettings({ lanToken: token });
     return ensureLanServing();
   });

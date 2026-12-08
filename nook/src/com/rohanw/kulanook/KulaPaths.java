@@ -127,10 +127,27 @@ public final class KulaPaths {
                     if (copyItemDir(src, dst)) {
                         copied += 1;
                     }
+                    syncReadingState(src, dst);
                 }
             }
         }
         return copied;
+    }
+
+    /** Keep the most recently updated reading position in both copies of an item. */
+    private static void syncReadingState(File a, File b) {
+        File fa = stateFile(a);
+        File fb = stateFile(b);
+        try {
+            long ta = fa.isFile() ? ReadingState.load(fa).lastRead : -1L;
+            long tb = fb.isFile() ? ReadingState.load(fb).lastRead : -1L;
+            if (ta > tb) {
+                ReadingState.load(fa).save(fb);
+            } else if (tb > ta) {
+                ReadingState.load(fb).save(fa);
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     private static boolean copyItemDir(File src, File dst) {
@@ -162,7 +179,7 @@ public final class KulaPaths {
         if (!src.isFile()) {
             return false;
         }
-        if (dst.isFile() && dst.length() == src.length() && dst.lastModified() >= src.lastModified()) {
+        if (dst.isFile() && dst.lastModified() >= src.lastModified()) {
             return false;
         }
         try {

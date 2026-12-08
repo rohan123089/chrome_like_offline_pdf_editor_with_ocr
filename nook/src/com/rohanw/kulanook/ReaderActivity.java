@@ -39,6 +39,8 @@ public class ReaderActivity extends Activity {
     private View chrome;
     private TextView footer;
     private boolean pageReady;
+    /** Bumped on every loadChapter so stale delayed settle callbacks can be ignored. */
+    private int loadGeneration;
     private float pendingPos;
     private int pendingOffset;
     private boolean pendingEnd;
@@ -85,9 +87,12 @@ public class ReaderActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 // Layout is final only now: restore the position, then allow page turns.
+                final int gen = loadGeneration;
                 web.postDelayed(new Runnable() {
                     public void run() {
-                        settlePage();
+                        if (gen == loadGeneration && !pageReady) {
+                            settlePage();
+                        }
                     }
                 }, 120);
             }
@@ -432,7 +437,9 @@ public class ReaderActivity extends Activity {
         int step = pageStep();
         int max = web.maxScrollY();
         int pages = max <= 0 ? 1 : (max + step - 1) / step + 1;
-        int page = max <= 0 ? 1 : Math.min(pages, Math.round(web.getScrollY() / (float) step) + 1);
+        int page = max <= 0 ? 1
+                : (web.getScrollY() >= max - 4 ? pages
+                : Math.min(pages, Math.round(web.getScrollY() / (float) step) + 1));
         footer.setText(currentNoteTitle() + "   ·   section " + (chapterIndex + 1) + "/" + chapters.size()
                 + "   ·   page " + page + "/" + pages + "   ·   text " + prefs.fontSize);
     }
@@ -573,6 +580,7 @@ public class ReaderActivity extends Activity {
             return;
         }
         pageReady = false;
+        loadGeneration++;
         pendingEnd = toEnd;
         pendingPos = pos;
         pendingOffset = rawOffset;
@@ -701,8 +709,14 @@ public class ReaderActivity extends Activity {
             state = new ReadingState();
         }
         state.chapter = chapterIndex;
-        state.offset = web != null ? web.getScrollY() : 0;
-        state.pos = web != null && pageReady ? currentPos() : state.pos;
+        if (web != null && pageReady) {
+            state.offset = web.getScrollY();
+            state.pos = currentPos();
+        } else {
+            // Chapter still loading: save where we're about to land, not the old chapter's scroll.
+            state.pos = pendingEnd ? 1f : pendingPos;
+            state.offset = pendingOffset > 0 ? pendingOffset : 0;
+        }
         state.lastRead = System.currentTimeMillis();
         state.save(KulaPaths.stateFile(itemDir));
     }

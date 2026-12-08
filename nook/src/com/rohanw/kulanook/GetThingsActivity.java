@@ -19,8 +19,8 @@ public class GetThingsActivity extends Activity {
     private static final String KEY_LAST_AT = "last_pull_at";
     private static final String KEY_LAST_N = "last_pull_n";
     private static final String DEFAULT_HOST = "10.0.0.32";
-    /** Must match desktop LAN_TOKEN in electron/nookBundle.cjs */
-    private static final String TOKEN = "kula";
+    /** Random pairing token the PC writes to lan-token.txt in the library (pushed over USB/ADB). */
+    private static final String TOKEN_FILE = "lan-token.txt";
     private static final int DEFAULT_PORT = 18765;
 
     private TextView status;
@@ -66,20 +66,59 @@ public class GetThingsActivity extends Activity {
     }
 
     private void lookUsb() {
-        int ingested = KulaPaths.ingestMediaIntoInternal(this);
-        File root = KulaPaths.libraryRoot(this);
-        List<BundleIndex.Item> items = BundleIndex.load(root);
-        int n = items.size();
-        if (n == 0) {
-            status.setText("Still empty. Send from Kula, then tap Get from Kula.");
-        } else {
-            String extra = ingested > 0 ? (" Picked up " + ingested + " from USB.") : "";
-            status.setText("Found " + n + (n == 1 ? " item." : " items.") + extra);
+        if (pulling) {
+            return;
         }
+        pulling = true;
+        lookBtn.setEnabled(false);
+        wifiBtn.setEnabled(false);
+        status.setText("Looking…");
+        new Thread(new Runnable() {
+            public void run() {
+                final int ingested = KulaPaths.ingestMediaIntoInternal(GetThingsActivity.this);
+                File root = KulaPaths.libraryRoot(GetThingsActivity.this);
+                final int n = BundleIndex.load(root).size();
+                handler.post(new Runnable() {
+                    public void run() {
+                        pulling = false;
+                        lookBtn.setEnabled(true);
+                        wifiBtn.setEnabled(true);
+                        if (n == 0) {
+                            status.setText("Still empty. Send from Kula, then tap Get from Kula.");
+                        } else {
+                            String extra = ingested > 0 ? (" Picked up " + ingested + " from USB.") : "";
+                            status.setText("Found " + n + (n == 1 ? " item." : " items.") + extra);
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private String readToken() {
+        File[] roots = new File[] {KulaPaths.internalLibraryRoot(this), KulaPaths.mediaLibraryRoot()};
+        for (int i = 0; i < roots.length; i++) {
+            File f = new File(roots[i], TOKEN_FILE);
+            if (f.isFile()) {
+                try {
+                    String t = ReadingState.readAll(f).trim();
+                    if (t.length() > 0) {
+                        return t;
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return "";
     }
 
     private void connectWifi() {
         if (pulling) {
+            return;
+        }
+        final String TOKEN = readToken();
+        if (TOKEN.length() == 0) {
+            status.setText("Not paired yet. Send something from Kula over USB once so this Nook gets its pairing code, then try again.");
             return;
         }
         String hostRaw = hostField.getText() != null ? hostField.getText().toString().trim() : "";
@@ -111,7 +150,7 @@ public class GetThingsActivity extends Activity {
                 WifiPull.Result first = WifiPull.pull(base, TOKEN, root, progress);
                 String foundHost = null;
                 String ownIp = "";
-                if (first.error != null && !first.error.startsWith("Wrong pairing")) {
+                if (first.error != null && first.unreachable) {
                     // Saved address is stale (new Wi-Fi / new lease): sweep this network for Kula.
                     ownIp = HostFinder.ownAddress();
                     showStatus("Can't reach " + base.substring("http://".length())

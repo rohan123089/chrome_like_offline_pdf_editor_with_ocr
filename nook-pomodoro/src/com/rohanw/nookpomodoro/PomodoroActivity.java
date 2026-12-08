@@ -5,6 +5,7 @@ import android.media.AudioManager;
 import android.media.ToneGenerator;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.SystemClock;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -34,25 +35,54 @@ public class PomodoroActivity extends Activity {
     private boolean onBreak;
     private int focusSec;
     private int breakSec;
+    /** Elapsed-realtime deadline of the current phase while running (not paused). */
+    private long endAtMs;
+    /** Remaining time while paused. */
+    private long pausedRemainingMs;
     private int remainingSec;
     private ToneGenerator tone;
 
     private final Runnable tick = new Runnable() {
         public void run() {
+            handler.removeCallbacks(this);
             if (!running || paused) {
                 return;
             }
-            remainingSec -= 1;
-            if (remainingSec <= 0) {
-                remainingSec = 0;
-                renderClock();
-                onPhaseComplete();
-                return;
+            syncClock();
+            if (running && !paused) {
+                handler.postDelayed(this, TICK_MS);
             }
-            renderClock();
-            handler.postDelayed(this, TICK_MS);
         }
     };
+
+    /**
+     * Recompute remaining time from the monotonic clock (which keeps counting while the
+     * CPU sleeps), advancing through any phases that finished in the meantime.
+     */
+    private void syncClock() {
+        boolean completed = false;
+        long now = SystemClock.elapsedRealtime();
+        while (now >= endAtMs) {
+            completed = true;
+            onBreak = !onBreak;
+            endAtMs += (onBreak ? breakSec : focusSec) * 1000L;
+        }
+        if (completed) {
+            updatePhaseLabel();
+            beep();
+        }
+        remainingSec = (int) ((endAtMs - now + 999L) / 1000L);
+        renderClock();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (running && !paused) {
+            stopTicker();
+            tick.run();
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -125,6 +155,7 @@ public class PomodoroActivity extends Activity {
         breakSec = brk;
         onBreak = false;
         remainingSec = focusSec;
+        endAtMs = SystemClock.elapsedRealtime() + focusSec * 1000L;
         paused = false;
         running = true;
         showRun();
@@ -142,10 +173,14 @@ public class PomodoroActivity extends Activity {
         }
         if (paused) {
             paused = false;
+            endAtMs = SystemClock.elapsedRealtime() + pausedRemainingMs;
             pauseBtn.setText(R.string.pause);
+            stopTicker();
             handler.postDelayed(tick, TICK_MS);
         } else {
+            syncClock();
             paused = true;
+            pausedRemainingMs = Math.max(0L, endAtMs - SystemClock.elapsedRealtime());
             pauseBtn.setText(R.string.resume);
             stopTicker();
         }
@@ -153,34 +188,18 @@ public class PomodoroActivity extends Activity {
 
     private void resetCurrentPhase() {
         stopTicker();
-        paused = false;
+        long full = (onBreak ? breakSec : focusSec) * 1000L;
         remainingSec = onBreak ? breakSec : focusSec;
-        pauseBtn.setText(R.string.pause);
-        renderClock();
-        if (running) {
-            handler.postDelayed(tick, TICK_MS);
-        }
-    }
-
-    private void onPhaseComplete() {
-        stopTicker();
-        beep();
-        if (!onBreak) {
-            onBreak = true;
-            remainingSec = breakSec;
-            updatePhaseLabel();
-            renderClock();
-            paused = false;
-            pauseBtn.setText(R.string.pause);
-            handler.postDelayed(tick, TICK_MS);
+        if (paused) {
+            // Stay paused: just restore the full phase length.
+            pausedRemainingMs = full;
+            pauseBtn.setText(R.string.resume);
         } else {
-            // Break done → next focus round automatically
-            onBreak = false;
-            remainingSec = focusSec;
-            updatePhaseLabel();
-            renderClock();
-            paused = false;
+            endAtMs = SystemClock.elapsedRealtime() + full;
             pauseBtn.setText(R.string.pause);
+        }
+        renderClock();
+        if (running && !paused) {
             handler.postDelayed(tick, TICK_MS);
         }
     }

@@ -3,7 +3,10 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
 
-$sdk = "C:\Users\Rohan Waghray\Downloads\Nook-Root\android-sdk-local"
+# Toolchain root: set NOOK_ROOT, or it falls back to <profile>\Downloads\Nook-Root.
+# NOOK_SDK / NOOK_KEYSTORE override the SDK and keystore individually.
+$nookRoot = if ($env:NOOK_ROOT) { $env:NOOK_ROOT } else { Join-Path $env:USERPROFILE "Downloads\Nook-Root" }
+$sdk = if ($env:NOOK_SDK) { $env:NOOK_SDK } else { Join-Path $nookRoot "android-sdk-local" }
 $bt = Join-Path $sdk "build-tools\25.0.3"
 $androidJar = Join-Path $sdk "platforms\android-7\android.jar"
 # JDK 8 required: dx 25 cannot read class file 52+ from newer javac.
@@ -16,7 +19,7 @@ Write-Host "JAVA_HOME=$javaHome"
 $aapt = Join-Path $bt "aapt.exe"
 $dx = Join-Path $bt "dx.bat"
 $zipalign = Join-Path $bt "zipalign.exe"
-$debugKey = "C:\Users\Rohan Waghray\Downloads\Nook-Root\debug.keystore"
+$debugKey = if ($env:NOOK_KEYSTORE) { $env:NOOK_KEYSTORE } else { Join-Path $nookRoot "debug.keystore" }
 
 if (!(Test-Path $androidJar)) { throw "Missing android.jar at $androidJar" }
 if (!(Test-Path $debugKey)) { throw "Missing debug.keystore at $debugKey" }

@@ -9,6 +9,7 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -26,6 +27,8 @@ public final class WifiPull {
         public int total;
         public String error;
         public String baseUrl;
+        /** True only when the server could not be reached at all (not for HTTP/auth errors). */
+        public boolean unreachable;
     }
 
     private WifiPull() {}
@@ -102,7 +105,7 @@ public final class WifiPull {
                 String folder = it.optString("folder", it.optString("id", ""));
                 String title = it.optString("title", folder);
                 String hash = it.optString("hash", "");
-                if (folder.length() == 0) {
+                if (!isSafeName(folder)) {
                     continue;
                 }
                 File itemDir = KulaPaths.itemDir(libraryRoot, folder);
@@ -124,6 +127,7 @@ public final class WifiPull {
             }
         } catch (Exception e) {
             result.error = e.getMessage() != null ? e.getMessage() : e.toString();
+            result.unreachable = e instanceof java.io.IOException;
         }
         return result;
     }
@@ -140,7 +144,7 @@ public final class WifiPull {
                     continue;
                 }
                 String folder = it.optString("folder", it.optString("id", ""));
-                if (folder.length() == 0) {
+                if (!isSafeName(folder)) {
                     continue;
                 }
                 if (ids.length() > 0) {
@@ -148,7 +152,7 @@ public final class WifiPull {
                 }
                 ids.append(folder);
             }
-            getBytes(baseUrl + "/ack?have=" + ids, token);
+            getBytes(baseUrl + "/ack?have=" + enc(ids.toString()), token);
         } catch (Exception ignored) {
             // Best effort: the pull itself already succeeded.
         }
@@ -173,14 +177,15 @@ public final class WifiPull {
         if (!itemDir.exists()) {
             itemDir.mkdirs();
         }
-        String listJson = getString(baseUrl + "/" + folder + "/list.json", token);
+        String listJson = getString(baseUrl + "/" + enc(folder) + "/list.json", token);
         JSONObject list = new JSONObject(listJson);
         JSONArray files = list.optJSONArray("files");
         List<String> names = new ArrayList<String>();
         if (files != null) {
             for (int i = 0; i < files.length(); i++) {
                 String name = files.optString(i, "");
-                if (name.length() > 0) {
+                // Never trust server-supplied names: no separators or ".." (path traversal).
+                if (isSafeName(name)) {
                     names.add(name);
                 }
             }
@@ -193,7 +198,7 @@ public final class WifiPull {
             if (name.equals("state.json")) {
                 continue;
             }
-            byte[] data = getBytes(baseUrl + "/" + folder + "/" + name, token);
+            byte[] data = getBytes(baseUrl + "/" + enc(folder) + "/" + enc(name), token);
             File out = new File(itemDir, name);
             FileOutputStream fos = new FileOutputStream(out);
             try {
@@ -201,6 +206,21 @@ public final class WifiPull {
             } finally {
                 fos.close();
             }
+        }
+    }
+
+    /** A single plain file/folder name: no path separators, no "." / "..", no odd characters. */
+    private static boolean isSafeName(String name) {
+        return name != null && name.length() > 0 && name.length() <= 128
+                && !name.equals(".") && !name.equals("..")
+                && name.matches("[A-Za-z0-9._-]+");
+    }
+
+    private static String enc(String s) {
+        try {
+            return URLEncoder.encode(s, "UTF-8").replace("+", "%20");
+        } catch (Exception e) {
+            return s;
         }
     }
 
