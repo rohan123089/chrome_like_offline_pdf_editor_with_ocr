@@ -103,6 +103,24 @@ object SocialExtract {
         return parts.joinToString(" ").take(12_000)
     }
 
+    /** WebVTT subtitles (yt-dlp output) -> plain text. Rolling auto-captions repeat lines; adjacent repeats are dropped. */
+    fun parseVtt(vtt: String): String {
+        val out = ArrayList<String>()
+        var last = ""
+        for (raw in vtt.lineSequence()) {
+            val line = raw.trim()
+            if (line.isEmpty() || line == "WEBVTT" || line.contains("-->") ||
+                line.startsWith("Kind:") || line.startsWith("Language:") || line.startsWith("NOTE") ||
+                line.all { it.isDigit() }
+            ) continue
+            val clean = decodeEntities(line.replace(Regex("<[^>]+>"), "")).trim()
+            if (clean.isEmpty() || clean == last) continue
+            out += clean
+            last = clean
+        }
+        return out.joinToString(" ").take(12_000)
+    }
+
     // ---- Instagram / TikTok / X (page meta tags) -----------------------------------------
 
     private fun fetchMeta(url: String, platform: String, log: (String) -> Unit): Post? = when (platform) {

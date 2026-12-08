@@ -673,7 +673,24 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun extractKeyInfo(url: String): String? {
         if (SocialExtract.platformOf(url) == "other") return null
-        val post = runCatching { SocialExtract.fetch(url) }.getOrNull() ?: return null
+        var post = runCatching { SocialExtract.fetch(url) }.getOrNull()
+        // Light read missed the spoken words (or the page entirely): let yt-dlp on the phone try.
+        val geminiKey = ai.configured && !ai.apiKey.startsWith("sk-ant-")
+        val needHeavy = post == null || (post.transcript.isBlank() && (geminiKey || post.platform == "youtube"))
+        if (needHeavy) {
+            val heavy = runCatching { com.rohanw.kulasatchel.ai.YtDlpFetch.read(getApplication(), url, ai.apiKey) }.getOrNull()
+            if (heavy != null) {
+                val light = post
+                post = if (light == null) heavy else light.copy(
+                    title = light.title.ifBlank { heavy.title },
+                    author = light.author.ifBlank { heavy.author },
+                    description = light.description.ifBlank { heavy.description },
+                    transcript = heavy.transcript.ifBlank { light.transcript },
+                    imageUrl = light.imageUrl.ifBlank { heavy.imageUrl },
+                )
+            }
+        }
+        if (post == null) return null
         if (post.title.isBlank() && post.description.isBlank() && post.transcript.isBlank()) return null
         if (ai.configured) {
             val r = com.rohanw.kulasatchel.ai.AiClient.complete(

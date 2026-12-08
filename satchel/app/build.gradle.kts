@@ -28,6 +28,13 @@ android {
         versionCode = (System.currentTimeMillis() / 60_000L).toInt()
         versionName = "0.1.$commitCount"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // yt-dlp ships a Python runtime per CPU (~14 MB each). Phones are arm64; skip the rest.
+        ndk { abiFilters += listOf("arm64-v8a") }
+    }
+
+    packaging {
+        // yt-dlp's Python is shipped as libpython.zip.so and must be extracted to disk.
+        jniLibs { useLegacyPackaging = true }
     }
 
     signingConfigs {
@@ -78,5 +85,6 @@ dependencies {
     implementation(libs.androidx.security.crypto)
     implementation(libs.play.code.scanner)
     implementation(libs.zxing.embedded)
+    implementation(libs.youtubedl.android)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }
