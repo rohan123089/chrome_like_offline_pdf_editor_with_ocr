@@ -16,6 +16,7 @@ import { comparePdfs } from "./core/compare.js";
 import { tryOpenEncryptedPdf, getSecuritySupportMessage, compressPdf, protectPdfWithPassword, exportUnlockedPdf, rebuildPdfAsPlainBytes, formatBytes } from "./core/security.js";
 import { createAiPanel } from "./aiPanel.js";
 import { createStudyPanel } from "./studyPanel.js";
+import { createRightDock } from "./rightDock.js";
 import { createRecorderPanel } from "./recorderPanel.js";
 import { addTranscriptLink } from "./core/transcriptDoc.js";
 import { insertLineAfterHeading, isTranscriptNote } from "./core/recorderAnchor.js";
@@ -11949,6 +11950,10 @@ $("docOpsBtn").onclick = () => {
 $("convertBtn").onclick = () => openModal("convertModal");
 $("securityBtn").onclick = () => openModal("securityModal");
 function openAiTools(tab) {
+  if (rightDock) {
+    if (!tab && rightDock.isOpen() && rightDock.tab() === "ai") return rightDock.close();
+    return rightDock.open("ai", { ai: tab ? { tab } : {} });
+  }
   const selection = normalizeAiCorpus(window.getSelection()?.toString() || "");
   if (tab) aiPanel.open(selection, { tab });
   else aiPanel.toggle(selection);
@@ -12592,6 +12597,8 @@ const aiBuiltin = builtinSupported() ? builtinProvider : null;
 setBuiltinProvider(aiBuiltin);
 /** Filled after createStudyPanel; AI and Study close each other. */
 let studyPanel = null;
+/** Filled after Study exists; P2 dock with AI + Study tabs. */
+let rightDock = null;
 const aiPanel = createAiPanel({
   $,
   builtin: aiBuiltin,
@@ -12881,6 +12888,19 @@ studyPanel = createStudyPanel({
   },
 });
 
+/** P2: one right dock with AI + Study tabs over the existing side panes. */
+rightDock = createRightDock({
+  openAi: (opts = {}) => {
+    const selection = normalizeAiCorpus(window.getSelection()?.toString() || "");
+    aiPanel.open(selection, opts);
+  },
+  closeAi: () => aiPanel.close(),
+  isAiOpen: () => aiPanel.isOpen(),
+  openStudy: () => studyPanel.open(),
+  closeStudy: () => studyPanel.close(),
+  isStudyOpen: () => studyPanel.isOpen(),
+}).install();
+
 function studyAction(run, failMessage) {
   return async () => {
     try {
@@ -12893,9 +12913,9 @@ function studyAction(run, failMessage) {
 
 $("studyBtn").onclick = studyAction(() => {
   setMoreMenuOpen(false);
-  return studyPanel.open();
+  return rightDock.open("study");
 }, "Couldn't open Study.");
-$("studyToolBtn").onclick = studyAction(() => studyPanel.toggle(), "Couldn't open Study.");
+$("studyToolBtn").onclick = studyAction(() => (studyPanel.isOpen() ? rightDock.close() : rightDock.open("study")), "Couldn't open Study.");
 // Study on a note: the note header's Study button quizzes whatever the note holds, with or without a PDF.
 for (const [id, which] of [["noteDocStudyBtn", "doc"], ["sidePaneStudyBtn", "side"]]) {
   $(id)?.addEventListener(

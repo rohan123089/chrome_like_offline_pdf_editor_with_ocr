@@ -99,6 +99,7 @@ const NODE_SUITES = [
   { name: "inbox", file: "tests/inbox-tests.mjs" },
   { name: "inbox-move", file: "tests/inbox-move-tests.mjs" },
   { name: "folder-apps-journal", file: "tests/folder-apps-journal-tests.mjs" },
+  { name: "right-dock", file: "tests/right-dock-tests.mjs" },
   { name: "inbox-electron", file: "tests/inbox-electron-tests.mjs" },
   { name: "inbox-seen", file: "tests/inbox-seen-tests.mjs" },
   { name: "workspace", file: "tests/workspace-tests.mjs" },
