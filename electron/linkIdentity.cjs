@@ -104,27 +104,59 @@ async function indexFileByHash(absPath, hash) {
   return sid;
 }
 
-async function findAllByBasename(vaultRoot, basename) {
-  const want = String(basename || "").toLowerCase();
-  if (!want || !vaultRoot) return [];
-  const out = [];
+const BASENAME_TTL_MS = 30000;
+const BASENAME_MAX_DIRS = 8000;
+const BASENAME_BATCH = 32;
+const basenameCache = new Map(); // vaultRoot (lower) → { at, promise }
+
+/** One walk of the vault (directories read in parallel batches) → lower-case file name → paths. */
+async function buildBasenameIndex(vaultRoot) {
+  const byName = new Map();
   const queue = [vaultRoot];
   let dirs = 0;
-  while (queue.length && dirs++ < 8000 && out.length < 20) {
-    const dir = queue.shift();
-    if (isIgnored(dir, vaultRoot, { isDir: true })) continue;
-    const entries = await fs.promises.readdir(dir, { withFileTypes: true }).catch(() => []);
-    for (const ent of entries) {
-      if (ent.name.startsWith(".")) continue;
-      const abs = path.join(dir, ent.name);
-      if (ent.isDirectory()) {
-        if (!shouldSkipDirName(ent.name, vaultRoot)) queue.push(abs);
-      } else if (ent.isFile() && ent.name.toLowerCase() === want && !isIgnored(abs, vaultRoot, { isDir: false })) {
-        out.push(abs);
+  while (queue.length && dirs < BASENAME_MAX_DIRS) {
+    const batch = queue.splice(0, Math.min(BASENAME_BATCH, BASENAME_MAX_DIRS - dirs));
+    dirs += batch.length;
+    const listings = await Promise.all(
+      batch.map(async (dir) =>
+        isIgnored(dir, vaultRoot, { isDir: true })
+          ? { dir, entries: [] }
+          : { dir, entries: await fs.promises.readdir(dir, { withFileTypes: true }).catch(() => []) },
+      ),
+    );
+    for (const { dir, entries } of listings) {
+      for (const ent of entries) {
+        if (ent.name.startsWith(".")) continue;
+        const abs = path.join(dir, ent.name);
+        if (ent.isDirectory()) {
+          if (!shouldSkipDirName(ent.name, vaultRoot)) queue.push(abs);
+        } else if (ent.isFile() && !isIgnored(abs, vaultRoot, { isDir: false })) {
+          const key = ent.name.toLowerCase();
+          const list = byName.get(key);
+          if (!list) byName.set(key, [abs]);
+          else if (list.length < 20) list.push(abs);
+        }
       }
     }
   }
-  return out;
+  return byName;
+}
+
+function basenameIndex(vaultRoot) {
+  const key = path.resolve(vaultRoot).toLowerCase();
+  const hit = basenameCache.get(key);
+  if (hit && Date.now() - hit.at < BASENAME_TTL_MS) return hit.promise;
+  const promise = buildBasenameIndex(vaultRoot);
+  basenameCache.set(key, { at: Date.now(), promise });
+  promise.catch(() => basenameCache.get(key)?.promise === promise && basenameCache.delete(key));
+  return promise;
+}
+
+async function findAllByBasename(vaultRoot, basename) {
+  const want = String(basename || "").toLowerCase();
+  if (!want || !vaultRoot) return [];
+  const index = await basenameIndex(vaultRoot);
+  return [...(index.get(want) || [])];
 }
 
 /**

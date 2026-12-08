@@ -10,6 +10,7 @@ Checked on 2026-12-03 by reading the code, running the tests and looking at git.
 | Inbox "new" counter | `js/capture/inboxSeen.js` used by `js/home/homeController.js` | Tests pass. Only a counter. There is no triage screen. |
 | To-do, first version | `js/todo/todoModel.js` (reads `- [ ]` lines with days), `todoPanel.js`, `electron/todoHost.cjs` (registered in `main.cjs`) | Tests pass. A plain list, first 500 open items, opened from a command. No lists, steps, folding, stars, filter, shade or paging. |
 | Claude-from-anywhere relay | `relay/kula-mcp/*` (bundled in `package.json`) | Its test passes. **Deployed? Unknown: no address recorded anywhere.** Test was not in the main runner until today. |
+| Nook auto re-send of Study Journeys (added 2026-12-08) | `electron/nookBundle.cjs` (`checkAutoResends`, run by the 4 s timer), `nook-autosend.json` in userData; off with Nook setting `autoResendJourneys: false` | Unit test passes. A journey `.md` sent to the Nook once is rebuilt and re-sent after each save (same Library item, reading place kept). **Not tried against a real Nook or the running app.** |
 
 ## 2. Only drawn (mockup boards, no code)
 Keep wall (desktop and phone), tinted cards, drag to arrange, per-page style, neutral light and dark themes, editable to-do lists, the pull-down to-do and the global add shortcut, desktop Inbox triage, share-in from other apps, reader mode, capture bubble, Google Keep import, phone storage and backup screens, calendar owned by Kula, the phone layout and bottom bar.

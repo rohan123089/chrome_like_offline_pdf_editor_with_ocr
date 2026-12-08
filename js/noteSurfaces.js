@@ -95,6 +95,7 @@ export function createNoteSurfaces({
   status,
   onOpenPdf,
   onOpenPath,
+  onStudyNotes,
   onSideOpen = () => {},
   onDocContentChange = () => {},
   onDocShown = () => {},
@@ -163,6 +164,7 @@ export function createNoteSurfaces({
       },
       onOpenPdf,
       onOpenPath: typeof onOpenPath === "function" ? onOpenPath : undefined,
+      onStudyNotes: typeof onStudyNotes === "function" ? onStudyNotes : undefined,
       onOpenInNewWindow: canPop ? (notePath, subpath) => api.openNoteWindow(notePath, subpath) : null,
       onNavigateToNote: (info) => onDocNavigate(info),
       onModeChange: (mode) => {

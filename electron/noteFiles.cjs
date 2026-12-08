@@ -38,7 +38,7 @@ async function isFile(p) {
  * Optional `hintId` / `hintHash` come from stored link metadata after a quiet path correction.
  * @returns {Promise<{ path: string, kind: "md"|"pdf"|"other", id?: string, pathCorrected?: boolean } | { ambiguous: true, candidates: { path: string, kind: string }[] } | null>}
  */
-async function resolveNoteLink(fromPath, target, { hintId = "", hintHash = "" } = {}) {
+async function resolveNoteLink(fromPath, target, { hintId = "", hintHash = "", quick = false } = {}) {
   if (!fromPath || !/\.md$/i.test(String(fromPath))) return null;
   let clean = String(target || "").split("#")[0].trim();
   try {
@@ -86,6 +86,8 @@ async function resolveNoteLink(fromPath, target, { hintId = "", hintHash = "" } 
       return { ambiguous: true, candidates: all.map((p) => ({ path: p, kind: linkKind(p) })) };
     }
   }
+  // `quick` (bundle counting): the name index above already covered the vault, so skip a second full walk.
+  if (quick) return null;
   // Fall back to old depth-first findByName for empty vault-root edge cases.
   for (const name of names) {
     const hit = await findByName(vaultRoot, path.basename(name));

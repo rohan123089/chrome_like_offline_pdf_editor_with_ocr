@@ -283,4 +283,33 @@ test("mdToNookBlocks: every Obsidian callout kind becomes a labeled box; nested,
   assert(!html.includes("<!--"), "html comment removed");
 });
 
+test("auto re-send: tracked journey re-sends after a save, settles first, skips other notes, untracks deleted", async () => {
+  const ud = path.join(tmp, "autosend-ud");
+  fs.mkdirSync(ud, { recursive: true });
+  const j = path.join(tmp, "Exam 3 Study Journey.md");
+  write(j, "# Journey\n\nStop 1\n");
+  assert(nb.isAutoResendPath(j), "journey .md qualifies");
+  assert(!nb.isAutoResendPath(path.join(tmp, "Penicillins.md")), "plain note does not");
+  assert(!nb.isAutoResendPath(path.join(tmp, "Journey.pdf")), "non-md does not");
+
+  nb.trackAutoResend(j, fs.statSync(j).mtimeMs, ud);
+  const calls = [];
+  const send = async (p) => { calls.push(p); };
+
+  let r = await nb.checkAutoResends({ userDataDir: ud, send });
+  assertEq(r.resent.length, 0, "unchanged file is not re-sent");
+
+  fs.appendFileSync(j, "Stop 2 (new lecture)\n");
+  const old = new Date(Date.now() - 60000);
+  fs.utimesSync(j, old, old);
+  r = await nb.checkAutoResends({ userDataDir: ud, send, now: Date.now() - 59500 });
+  assertEq(r.resent.length, 0, "still inside settle window");
+  r = await nb.checkAutoResends({ userDataDir: ud, send });
+  assertEq(calls.length, 1, "re-sent once after save");
+
+  fs.unlinkSync(j);
+  await nb.checkAutoResends({ userDataDir: ud, send });
+  assertEq(nb.listAutoResend(ud).length, 0, "deleted file untracked");
+});
+
 finish();

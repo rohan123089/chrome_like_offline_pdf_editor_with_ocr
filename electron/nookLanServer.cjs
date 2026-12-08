@@ -132,6 +132,7 @@ function listItemFiles(itemDir) {
       if (!name || name === "state.json") return false;
       if (name === "meta.json" || name === "cover.png") return true;
       if (/^ch-\d+\.html$/i.test(name)) return true;
+      if (/^(diag|img)-\d+\.png$/i.test(name)) return true;
       return false;
     })
     .sort();

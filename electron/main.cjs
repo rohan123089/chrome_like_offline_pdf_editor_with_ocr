@@ -717,6 +717,7 @@ registerAiBridge();
 registerClaudeCode();
 registerWindowChrome();
 registerStudyFiles();
+require("./practiceIndex.cjs").registerPracticeIpc();
 registerTextFiles();
 registerBinaryWrite();
 registerFileSave(() => getEditorWindow());

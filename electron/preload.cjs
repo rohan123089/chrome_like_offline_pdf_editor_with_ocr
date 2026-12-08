@@ -109,6 +109,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
   folderAppBridge(token, op, args) {
     return ipcRenderer.invoke("folder-app-bridge", { token, op, args });
   },
+  practiceAttempt(payload) {
+    return ipcRenderer.invoke("practice-attempt", payload);
+  },
   openInObsidian(filePath) {
     return ipcRenderer.invoke("open-in-obsidian", filePath);
   },
@@ -350,14 +353,14 @@ contextBridge.exposeInMainWorld("electronAPI", {
   nookLanStatus() {
     return ipcRenderer.invoke("nook-lan-status");
   },
-  nookLanStart() {
-    return ipcRenderer.invoke("nook-lan-start");
-  },
   nookDeliveryStatus() {
     return ipcRenderer.invoke("nook-delivery-status");
   },
   nookDeliveryFix() {
     return ipcRenderer.invoke("nook-delivery-fix");
+  },
+  nookLanStart() {
+    return ipcRenderer.invoke("nook-lan-start");
   },
   nookLanStop() {
     return ipcRenderer.invoke("nook-lan-stop");

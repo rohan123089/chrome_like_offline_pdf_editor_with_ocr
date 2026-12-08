@@ -32,6 +32,8 @@ const SETTINGS_FILE = "nook-settings.json";
 const INDEX_FILE = "index.json";
 const KULA_FOLDER_NAME = "Kula";
 const QUEUE_FILE = "device-send-queue.json";
+const AUTO_RESEND_FILE = "nook-autosend.json";
+const AUTO_RESEND_SETTLE_MS = 2500;
 const LOCAL_LIBRARY_DIR = "nook-library";
 /** App-private library on the Nook (readable while USB MSC owns My Files). */
 const ADB_REMOTE_KULA = "/data/data/com.rohanw.kulanook/files/Kula";
@@ -2121,11 +2123,14 @@ async function publishBundle(bundle, { getWindow, forcePick } = {}) {
  * allowQueue is kept for callers but Nook sends no longer queue — Wi-Fi mirror is enough.
  * forcePick prompts for the USB Library folder and dual-writes there.
  */
-async function sendToNook(filePath, { getWindow, forcePick, allowQueue = false } = {}) {
+async function sendToNook(filePath, { getWindow, forcePick, allowQueue = false, userDataDir } = {}) {
   const abs = path.resolve(String(filePath || ""));
   if (!abs) throw new Error("No file path.");
+  const mtimeMs = statMtime(abs);
   const bundle = await buildBundleFromPath(abs);
-  return publishBundle(bundle, { getWindow, forcePick });
+  const result = await publishBundle(bundle, { getWindow, forcePick });
+  if (isAutoResendPath(abs)) trackAutoResend(abs, mtimeMs, userDataDir);
+  return result;
 }
 
 /** Send a multi-note pack (from the linked-files dialog) as one Library item. */
@@ -2308,6 +2313,77 @@ function removeQueueItem(id, userDataDir) {
     readQueue(userDataDir).filter((it) => it.id !== id),
     userDataDir,
   );
+}
+
+/**
+ * Auto re-send: a Study Journey that was sent to the Nook once is rebuilt and re-sent whenever the .md is
+ * saved again (same path, so same Library item; the hash check skips unchanged content). Only .md files
+ * named like a journey are tracked. Off via the `autoResendJourneys: false` Nook setting.
+ */
+function isAutoResendPath(abs) {
+  return /\.md$/i.test(abs) && /journey/i.test(path.basename(abs));
+}
+
+function statMtime(abs) {
+  try {
+    return fs.statSync(abs).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+function autoResendPath(userDataDir) {
+  return path.join(path.dirname(queuePath(userDataDir)), AUTO_RESEND_FILE);
+}
+
+function readAutoResend(userDataDir) {
+  const data = readJsonSafe(autoResendPath(userDataDir), { items: {} });
+  return data && data.items && typeof data.items === "object" ? data.items : {};
+}
+
+function trackAutoResend(abs, mtimeMs, userDataDir) {
+  const items = readAutoResend(userDataDir);
+  items[abs] = { mtimeMs: mtimeMs || statMtime(abs), sentAt: new Date().toISOString() };
+  writeJson(autoResendPath(userDataDir), { version: 1, items });
+}
+
+function untrackAutoResend(abs, userDataDir) {
+  const items = readAutoResend(userDataDir);
+  if (!(abs in items)) return;
+  delete items[abs];
+  writeJson(autoResendPath(userDataDir), { version: 1, items });
+}
+
+function listAutoResend(userDataDir) {
+  return Object.keys(readAutoResend(userDataDir));
+}
+
+/**
+ * Re-send tracked journeys whose file changed since the last send. A file still being written (mtime
+ * within the settle window, e.g. mid Syncthing copy) waits for the next tick. Deleted files are untracked.
+ * @returns {Promise<{ resent: string[], failed: string[] }>}
+ */
+async function checkAutoResends({ getWindow, userDataDir, now = Date.now(), send = sendToNook } = {}) {
+  const resent = [];
+  const failed = [];
+  if (getSettings(userDataDir).autoResendJourneys === false) return { resent, failed };
+  const items = readAutoResend(userDataDir);
+  for (const abs of Object.keys(items)) {
+    const mtime = statMtime(abs);
+    if (!mtime) {
+      untrackAutoResend(abs, userDataDir);
+      continue;
+    }
+    if (mtime === items[abs].mtimeMs) continue;
+    if (now - mtime < AUTO_RESEND_SETTLE_MS) continue;
+    try {
+      await send(abs, { getWindow, userDataDir });
+      resent.push(abs);
+    } catch {
+      failed.push(abs);
+    }
+  }
+  return { resent, failed };
 }
 
 /**
@@ -2496,6 +2572,11 @@ function registerNookBundle({ getWindow } = {}) {
   let lastUsbSyncAt = 0;
 
   const tickQueue = async () => {
+    try {
+      await checkAutoResends({ getWindow });
+    } catch {
+      /* keep watching */
+    }
     try {
       if (isNookConnected()) {
         const now = Date.now();
@@ -2743,6 +2824,11 @@ module.exports = {
   isNookConnected,
   isTabletConnected,
   enqueueSend,
+  checkAutoResends,
+  trackAutoResend,
+  isAutoResendPath,
+  listAutoResend,
+  untrackAutoResend,
   listQueue,
   flushSendQueue,
   pickTabletRoot,

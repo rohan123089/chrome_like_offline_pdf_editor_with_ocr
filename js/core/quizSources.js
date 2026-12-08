@@ -266,6 +266,7 @@ export function toCard(parsed, { source, note, ord, progress = {} }) {
     uid: `${note.key}#${parsed.key}`,
     key: parsed.key,
     ord,
+    noteN: String(parsed.n ?? ""),
     order: parsed.order || 1,
     hasOrder: Boolean(parsed.order),
     type: parsed.type,

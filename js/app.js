@@ -448,9 +448,13 @@ const noteSurfaces = createNoteSurfaces({
   api: window.electronAPI || {},
   status: (message) => status(message),
   onOpenPdf: (pdfPath, page) => openPdfPathAt(pdfPath, page),
+  onStudyNotes: (paths, replace) => {
+    studyPanel?.openQuiz(paths.map((p) => ({ kind: "note", entry: { path: p } })), { replace }).catch((error) => handleError(error, "Couldn't open Study."));
+  },
   onOpenPath: (absPath) => {
     if (!absPath) return;
     if (/\.pdf$/i.test(absPath)) openPdfPathAt(absPath, 0);
+    else if (/\.(md|markdown)$/i.test(absPath)) noteSurfaces.openDoc(absPath, "").catch((error) => handleError(error, "Couldn't open that note."));
     else if (window.electronAPI?.readPdfFile) {
       window.electronAPI.readPdfFile(absPath).then((read) => openDocumentFromElectronRead(read, absPath)).catch((error) => handleError(error, "Couldn't open that file."));
     }
@@ -12824,6 +12828,10 @@ function notifyQuizScreen() {
 studyPanel = createStudyPanel({
   $,
   quizEnv,
+  onNoteGraded: (q, correct, at) => {
+    const p = q?.noteEntry?.path;
+    if (p && window.electronAPI?.practiceAttempt) window.electronAPI.practiceAttempt({ path: p, n: q.noteN, ok: correct, t: at || Date.now() }).catch(() => {});
+  },
   store: studyStore,
   getDocId: () => state.docId || "",
   getEmbeddedDeck: () => state.embeddedStudyDeck,

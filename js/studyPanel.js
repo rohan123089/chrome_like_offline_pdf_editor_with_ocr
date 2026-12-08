@@ -99,6 +99,7 @@ export function createStudyPanel(deps) {
           },
         },
         getContext: () => ({ pdfKey: stableDocKey(), legacyPdfKey: docKey(), hasPdf: hasPdf(), screenKind: deps.quizEnv.screenKind?.() || "none", screenKey: deps.quizEnv.screenKey?.() || "" }),
+        onNoteGraded: (q, correct, t) => deps.onNoteGraded?.(q, correct, t),
         onActiveChange: (active) => {
           panel.classList.toggle("quizMode", active);
           document.body.classList.toggle("quiz-open", active && isOpen);
@@ -920,11 +921,12 @@ export function createStudyPanel(deps) {
     againRound,
     importQuestions,
     /** Study on a note: opens the panel (no PDF needed) and adds `source` ({ kind: "current" | "note", entry }) to the question sources. */
-    async openQuiz(sources = null) {
+    async openQuiz(sources = null, { replace = false } = {}) {
       if (!quiz) return;
       await open();
       const list = (Array.isArray(sources) ? sources : sources ? [sources] : []).map((s) => makeSource(s));
-      if (list.length) await quiz.addSources(list);
+      if (list.length && replace) await quiz.setSources(list.map((s) => ({ ...s, enabled: true })));
+      else if (list.length) await quiz.addSources(list);
       document.body.classList.toggle("quiz-open", Boolean(quiz.isActive()));
     },
     /** Opens the "Questions from…" picker. */

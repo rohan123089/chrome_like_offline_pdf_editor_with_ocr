@@ -150,6 +150,11 @@ export function createQuizPanel(deps) {
     if (my !== token) return;
     pool = result.pool;
     reports = result.reports;
+    try {
+      seedPracticeMap(pool);
+    } catch {
+      /* the map is optional */
+    }
     // Study Journey / group-kit hubs with no questions of their own: leave them off so From stays clean.
     let dirty = false;
     // A pinned folder that was unpinned can never be read again: drop its notes instead of leaving a "!" chip.
@@ -579,6 +584,37 @@ export function createQuizPanel(deps) {
     $("quizCard")?.scrollIntoView?.({ block: "nearest" });
   }
 
+  /** Questions answered before the Practice Map existed: hand their saved right/wrong counts to the map once each. */
+  function seedPracticeMap(cards) {
+    if (!deps.onNoteGraded) return;
+    const KEY = "pdfEditor.practiceMap.seeded";
+    let seen;
+    try {
+      seen = new Set(JSON.parse(storage.getItem(KEY) || "[]"));
+    } catch {
+      seen = new Set();
+    }
+    let added = false;
+    for (const q of cards) {
+      if (q.from !== "note" || !q.noteEntry?.path || !/practice questions/i.test(q.noteEntry.path)) continue;
+      if (!(q.right > 0 || q.wrong > 0) || seen.has(q.uid)) continue;
+      const base = Date.parse(q.last) || Date.now();
+      const rights = Math.min(q.right | 0, 5);
+      const wrongs = Math.min(q.wrong | 0, 5);
+      for (let i = 0; i < wrongs; i++) deps.onNoteGraded(q, false, base - 1000 * (i + 1) - 5000);
+      for (let i = 0; i < rights; i++) deps.onNoteGraded(q, true, i === 0 ? base : base - 1000 * (i + 1));
+      seen.add(q.uid);
+      added = true;
+    }
+    if (added) {
+      try {
+        storage.setItem(KEY, JSON.stringify([...seen]));
+      } catch {
+        /* best-effort */
+      }
+    }
+  }
+
   function record(correct) {
     const q = current;
     if (!q || graded) return;
@@ -586,6 +622,11 @@ export function createQuizPanel(deps) {
     else {
       gradeNoteQuestion(q, correct);
       saveQuestionProgress(storage, q);
+      try {
+        deps.onNoteGraded?.(q, correct);
+      } catch {
+        /* the map is optional */
+      }
     }
     graded = true;
     revealed = true;

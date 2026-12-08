@@ -969,6 +969,7 @@ export function createNoteView(opts) {
       if (opts.onOpenPath) opts.onOpenPath(res.result.absPath);
       else if (opts.onOpenPdf && /\.pdf$/i.test(res.result.absPath)) opts.onOpenPdf(res.result.absPath, 0);
     }
+    if (d.op === "studyOpen" && Array.isArray(res.result?.paths) && opts.onStudyNotes) opts.onStudyNotes(res.result.paths, Boolean(res.result.replace));
     reply({ ok: true, result: res.result });
   }
 

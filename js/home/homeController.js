@@ -475,6 +475,22 @@ export function initHome(hooks) {
     hooks.status(`Make “${folderRel ? model.baseName(folderRel) : root.name}” an app with ${name}? Right-click → Make this an app…`);
   }
 
+  function canPinSubfolder(root) {
+    return root?.kind === "electron" && Boolean(root.path) && canPickFolders();
+  }
+
+  /** Pin a folder from inside a pinned one: it gets its own sidebar entry and opens as an app when it has a space.md. */
+  function pinSubfolder(root, rel) {
+    try {
+      const pinned = addRootPath(absPathFor(root, rel));
+      startWatching(pinned);
+      hooks.status(`Pinned “${pinned.name}”.`);
+      goPlace(`root:${pinned.id}`);
+    } catch (error) {
+      hooks.handleError(error, "Couldn't pin that folder.");
+    }
+  }
+
   /** Enter a folder: space.md → localStorage start file → file list (+ optional suggest). */
   function openFolder(rel, { browse = false } = {}) {
     const root = currentRoot();
@@ -2590,6 +2606,7 @@ export function initHome(hooks) {
     const wired = openAsFor(root.id, "");
     const wiredName = wired ? model.baseName(wired) : "";
     showMenu(anchor, [
+      { label: "Browse folder", icon: "folder", onClick: () => openFolder("", { browse: true }) },
       { label: "Rescan now", icon: "layers", onClick: () => ensureTree(root, { force: true, interactive: true }) },
       canShowInFolder() ? { label: "Show in Explorer", icon: "folder", onClick: () => showInFolder(root, "") } : null,
       { label: "Set color or emoji…", icon: "palette", onClick: () => pickStyle(anchor, root, "") },
@@ -2759,8 +2776,9 @@ export function initHome(hooks) {
         if (token === navToken) content.classList.remove("is-navigating");
       });
     });
-    // Pinned folder wired to a start file: open that HTML/app instead of the root file list.
-    if (root && place.startsWith("root:") && openAsFor(root.id, "")) {
+    // Pinned folder that is an app (space.md, or a start file chosen earlier): open it instead of the file list.
+    // Browse folder / the crumbs still reach the list, because they go through navigate, not here.
+    if (root && place.startsWith("root:")) {
       openFolder("", { browse: false });
     }
   }
@@ -5131,6 +5149,7 @@ export function initHome(hooks) {
       showMenu(point, [
         { label: wired ? `Open “${wiredName}”` : "Open", icon: "doc", onClick: () => openFolder(rel) },
         { label: "Browse folder", icon: "folder", onClick: () => openFolder(rel, { browse: true }) },
+        canPinSubfolder(root) ? { label: "Pin to sidebar", icon: "pin", title: "Add this folder to the left list. If it is an app, it opens as the app.", onClick: () => pinSubfolder(root, rel) } : null,
         {
           label: wired ? "Change app file…" : "Make this an app…",
           icon: "search",

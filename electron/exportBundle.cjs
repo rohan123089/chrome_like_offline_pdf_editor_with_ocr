@@ -187,8 +187,8 @@ async function resolveTarget(fromPath, link, baseRoot) {
     if (!isInside(abs, baseRoot)) return { reason: "outside-vault" };
     return (await isFile(abs)) ? { path: abs } : { reason: "missing" };
   }
-  let hit = await resolveNoteLink(fromPath, target);
-  if (!hit && link.kind === "wiki" && !/\.md$/i.test(target)) hit = await resolveNoteLink(fromPath, `${target}.md`);
+  let hit = await resolveNoteLink(fromPath, target, { quick: true });
+  if (!hit && link.kind === "wiki" && !/\.md$/i.test(target)) hit = await resolveNoteLink(fromPath, `${target}.md`, { quick: true });
   return hit ? { path: hit.path } : { reason: "missing" };
 }
 
@@ -250,8 +250,8 @@ async function collectBundle(notePath, { depth = DEFAULT_DEPTH, includeFiles = t
     if (st.size > NOTE_MAX_BYTES) throw new Error(`“${path.basename(note.abs)}” is over 20 MB, too large to export as a note.`);
     note.text = await fs.promises.readFile(note.abs, "utf8");
     note.links = linkSpans(note.text);
+    await Promise.all(note.links.map(async (link) => { link.res = await resolveOnce(note.abs, link); }));
     for (const link of note.links) {
-      link.res = await resolveOnce(note.abs, link);
       if (!link.res.path) continue;
       const kind = kindOf(link.res.path);
       const known = files.get(keyOf(link.res.path));

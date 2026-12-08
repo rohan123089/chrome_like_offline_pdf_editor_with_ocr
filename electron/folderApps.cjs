@@ -160,7 +160,11 @@ function bridgeScript(token) {
     read:function(rel){return call("read",{rel:rel});},
     write:function(rel,text){return call("write",{rel:rel,text:text});},
     list:function(rel){return call("list",{rel:rel||""});},
-    open:function(rel){return call("open",{rel:rel});}
+    open:function(rel){return call("open",{rel:rel});},
+    practiceIndex:function(){return call("practiceIndex",{});},
+    practiceTidyPlan:function(){return call("practiceTidyPlan",{});},
+    practiceTidyApply:function(){return call("practiceTidyApply",{});},
+    studyOpen:function(rels,replace){return call("studyOpen",{rels:rels,replace:!!replace});}
   };
   /* Understory helper-compatible /api/* over the bridge (dashboard-data.js still fetch()s). */
   var realFetch=window.fetch.bind(window);
@@ -354,6 +358,17 @@ async function bridgeOp(token, op, args = {}) {
   if (op === "list") {
     return { entries: await listDir(realRoot, args.rel || "") };
   }
+  if (op === "practiceIndex" || op === "practiceTidyPlan" || op === "practiceTidyApply" || op === "studyOpen") {
+    // Opt-in: the app's space.md must say `needs: practice-index`.
+    let spaceText = "";
+    try { spaceText = await fsp.readFile(path.join(realRoot, "space.md"), "utf8"); } catch { /* none */ }
+    if (!/^needs:.*\bpractice-index\b/m.test(spaceText)) throw new Error("This app hasn't asked for the practice index (needs: practice-index in space.md).");
+    const pi = require("./practiceIndex.cjs");
+    if (op === "practiceIndex") return pi.getIndex(realRoot);
+    if (op === "studyOpen") return pi.resolveStudyPaths(realRoot, args.rels, !!args.replace);
+    if (op === "practiceTidyPlan") return pi.summarizeTidy(pi.planTidy(realRoot));
+    return pi.applyTidy(realRoot, findVaultRootSync(realRoot));
+  }
   if (op === "open") {
     let real;
     try {
@@ -400,6 +415,7 @@ function registerFolderApps() {
     const key = String(token || "");
     const sess = sessions.get(key);
     if (sess) tokenByRoot.delete(sess.realRoot);
+    if (sess) { try { require("./practiceIndex.cjs").releaseWatchers(sess.realRoot); } catch { /* none */ } }
     sessions.delete(key);
     return { ok: true };
   });
