@@ -17,7 +17,7 @@ object LinkPreview {
 
     typealias Result = Preview
 
-    fun fetch(url: String, timeoutMs: Long = 4_000, log: (String) -> Unit = {}, userAgent: String? = null): Preview? {
+    fun fetch(url: String, timeoutMs: Long = 4_000, userAgent: String? = null, log: (String) -> Unit = {}): Preview? {
         log("link-preview GET $url")
         return runCatching {
             val conn = (URI(url).toURL().openConnection() as HttpURLConnection).apply {
