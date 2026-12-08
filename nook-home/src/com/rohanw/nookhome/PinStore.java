@@ -12,26 +12,55 @@ import java.util.Set;
 public class PinStore {
     private static final String PREFS = "nook_home_pins";
     private static final String KEY = "pins";
-    private static final String[] DEFAULTS = new String[] {
-            "com.rohanw.kulanook/com.rohanw.kulanook.LibraryActivity",
-            "com.rohanw.nookpomodoro/com.rohanw.nookpomodoro.PomodoroActivity",
-            "com.bpmct.trmnl_nook_simple_touch/com.bpmct.trmnl_nook_simple_touch.DisplayActivity"
-    };
+    private static final String MIGRATED = "pins_v2_pomodoro_only";
+    private static final String POMODORO =
+            "com.rohanw.nookpomodoro/com.rohanw.nookpomodoro.PomodoroActivity";
+    private static final String[] DEFAULTS = new String[] { POMODORO };
 
     private final SharedPreferences prefs;
 
     public PinStore(Context ctx) {
         prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         if (!prefs.contains(KEY)) {
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < DEFAULTS.length; i++) {
-                if (i > 0) {
-                    sb.append(',');
-                }
-                sb.append(DEFAULTS[i]);
-            }
-            prefs.edit().putString(KEY, sb.toString()).commit();
+            saveDefaults();
+        } else if (!prefs.getBoolean(MIGRATED, false)) {
+            migrateOffKulaAndTrmnl();
         }
+    }
+
+    private void saveDefaults() {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < DEFAULTS.length; i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            sb.append(DEFAULTS[i]);
+        }
+        prefs.edit().putString(KEY, sb.toString()).putBoolean(MIGRATED, true).commit();
+    }
+
+    /** Drop Kula/TRMNL pins — Library is the bottom bar; TRMNL is sleep-only. */
+    private void migrateOffKulaAndTrmnl() {
+        List<String> pins = getPins();
+        List<String> kept = new ArrayList<String>();
+        boolean changed = false;
+        for (int i = 0; i < pins.size(); i++) {
+            String p = pins.get(i);
+            if (p.indexOf("com.rohanw.kulanook") >= 0
+                    || p.indexOf("com.bpmct.trmnl_nook_simple_touch") >= 0) {
+                changed = true;
+                continue;
+            }
+            kept.add(p);
+        }
+        if (kept.isEmpty()) {
+            kept.add(POMODORO);
+            changed = true;
+        }
+        if (changed) {
+            save(kept);
+        }
+        prefs.edit().putBoolean(MIGRATED, true).commit();
     }
 
     public List<String> getPins() {

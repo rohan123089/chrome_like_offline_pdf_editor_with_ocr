@@ -1,17 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Home</string>
+    <string name="library">Library</string>
     <string name="apps">Apps</string>
     <string name="pinned">Pinned</string>
-    <string name="all_apps">All apps</string>
     <string name="pin">Pin</string>
     <string name="unpin">Unpin</string>
-    <string name="no_pins">Long-press an app in Apps to pin it here</string>
+    <string name="no_pins">Pomodoro pins here when installed</string>
     <string name="close">Close</string>
     <string name="settings">Settings</string>
     <string name="wifi">Wi‑Fi</string>
+    <string name="not_installed">Not installed</string>
     <string name="launch_failed">Couldn\'t open that app</string>
     <string name="settings_failed">Couldn\'t open Settings</string>
     <string name="wifi_failed">Couldn\'t open Wi‑Fi</string>
-    <string name="bn_broken">B&amp;N Shop is broken on this ROM — use Kula / Apps instead</string>
+    <string name="library_failed">Couldn\'t open Library</string>
 </resources>
