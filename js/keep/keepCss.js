@@ -48,10 +48,13 @@ export const KEEP_CSS = `
 .kpLayer:not(.isPage) .kpViewBar{margin-left:auto}
 .kpLayer.isPage .kpViewBar{margin-left:auto}
 .kpMain{display:flex;flex-direction:column;min-width:0;min-height:0}
-.kpScroll{flex:1;min-height:0;overflow:auto;padding:16px;position:relative}
+.kpScroll{flex:1;min-height:0;overflow:auto;padding:16px;position:relative;overscroll-behavior:contain}
 .kpSpace{position:relative;width:100%}
-.kpSlot{position:absolute;top:0;left:0;will-change:transform}
-.kpSlot[data-dragging="1"]{z-index:5;pointer-events:none}
+.kpSlot{position:absolute;top:0;left:0;will-change:transform;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
+.kpSlot img{-webkit-user-drag:none;user-drag:none}
+.kpSlot[data-dragging="1"]{z-index:6;pointer-events:none}
+.kpSlot[data-settling="1"]{z-index:5}
+.kpLayer.isDragging,.kpLayer.isDragging *{cursor:grabbing!important}
 .kpCard{position:relative;box-sizing:border-box;padding:var(--pad-card);border:1px solid transparent;border-radius:calc(var(--radius-card) * 1.5);box-shadow:var(--shadow-sm,none);background:var(--tint-plain);color:var(--ink);cursor:pointer;overflow:hidden;user-select:none}
 .kpCard:not([data-color]),.kpCard[data-color="plain"]{border-color:var(--line)}
 .kpCard[data-color="butter"],.kpExpand[data-color="butter"]{background:var(--tint-butter)}
@@ -63,8 +66,10 @@ export const KEEP_CSS = `
 .kpCard[data-color="rose"],.kpExpand[data-color="rose"]{background:var(--tint-rose)}
 .kpSlot{outline:none}
 .kpSlot:focus-visible>.kpCard{outline:2px solid var(--accent);outline-offset:0}
-.kpCard[data-lifted="1"]{box-shadow:var(--shadow-lg)}
-.kpGap{position:absolute;top:0;left:0;box-sizing:border-box;border:2px dashed var(--line-strong);border-radius:var(--radius-card)}
+.kpCard{transition:box-shadow var(--dur-settle) var(--ease-settle)}
+.kpCard[data-lifted="1"]{box-shadow:var(--shadow-lg),0 18px 36px -12px rgba(0,0,0,.28)}
+.kpGap{position:absolute;top:0;left:0;box-sizing:border-box;border:2px dashed var(--line-strong);border-radius:calc(var(--radius-card) * 1.5);background:color-mix(in srgb,var(--accent) 6%,transparent);pointer-events:none;animation:kpGapIn var(--dur-lift) var(--ease-out)}
+@keyframes kpGapIn{from{opacity:0}to{opacity:1}}
 .kpTitle{font-family:var(--font-heading,var(--font-ui));font-weight:600;font-size:var(--fs-read);overflow-wrap:anywhere;margin-bottom:6px}
 .kpLine{overflow-wrap:anywhere;margin:2px 0;font-size:var(--fs-ui)}
 .kpItem{display:flex;gap:8px;align-items:flex-start;margin:3px 0;overflow-wrap:anywhere}

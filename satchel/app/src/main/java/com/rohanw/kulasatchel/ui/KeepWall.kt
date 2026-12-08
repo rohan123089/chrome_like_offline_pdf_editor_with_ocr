@@ -1,10 +1,36 @@
 package com.rohanw.kulasatchel.ui
 
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridItemInfo
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,6 +89,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.rohanw.kulasatchel.SatchelViewModel
 import com.rohanw.kulasatchel.ui.theme.Paper
@@ -82,8 +109,6 @@ fun KeepWall(vm: SatchelViewModel) {
     var sortMenu by remember { mutableStateOf(false) }
     var layout by remember { mutableStateOf(KeepLayout.Grid) }
     var pinchAccum by remember { mutableFloatStateOf(1f) }
-    var draggingRel by remember { mutableStateOf<String?>(null) }
-    var dragY by remember { mutableFloatStateOf(0f) }
 
     val allLabels = remember(vm.keepCards) {
         vm.keepCards.flatMap { it.labels }.distinct().sorted()
@@ -118,24 +143,6 @@ fun KeepWall(vm: SatchelViewModel) {
         else -> 10.dp
     }
 
-    // Shortest-column masonry (estimate height from content).
-    val (col0, col1) = remember(filtered) {
-        val left = mutableListOf<SatchelViewModel.CardRow>()
-        val right = mutableListOf<SatchelViewModel.CardRow>()
-        var h0 = 0
-        var h1 = 0
-        for (card in filtered) {
-            val est = keepCardHeightEstimate(card)
-            if (h0 <= h1) {
-                left += card
-                h0 += est
-            } else {
-                right += card
-                h1 += est
-            }
-        }
-        left to right
-    }
     val canArrange = (labelFilter == null || labelFilter == "All") && query.isBlank()
 
     Column(
@@ -320,108 +327,155 @@ fun KeepWall(vm: SatchelViewModel) {
             hasContent = vm.keepCards.isNotEmpty() || vm.keepArchived.isNotEmpty(),
             loadingText = "Loading Keep…",
         ) {
-            if (layout == KeepLayout.List) {
-                LazyColumn(
-                    Modifier
+            val columns = if (layout == KeepLayout.List) 1 else 2
+            val arrange = canArrange && sort == KeepSort.Rank
+            val gridState = rememberLazyStaggeredGridState()
+            val scope = rememberCoroutineScope()
+            val haptics = LocalHapticFeedback.current
+            val edgePx = with(LocalDensity.current) { 88.dp.toPx() }
+            val baseConfig = LocalViewConfiguration.current
+            // Pick-up should come a little sooner than the system long press.
+            val quickHold = remember(baseConfig) {
+                object : ViewConfiguration by baseConfig {
+                    override val longPressTimeoutMillis: Long = 260L
+                }
+            }
+            // While a card is in the hand the wall shows the new order locally; it is written once, on drop.
+            var dragOrder by remember { mutableStateOf<List<String>?>(null) }
+            val drag = remember { KeepDragState() }
+            val latestFiltered by rememberUpdatedState(filtered) // the gesture outlives recompositions
+            val shown = remember(filtered, dragOrder) {
+                val order = dragOrder
+                if (order == null) filtered else {
+                    val byRel = filtered.associateBy { it.rel }
+                    order.mapNotNull { byRel[it] }
+                }
+            }
+
+            fun reorder() {
+                val rel = drag.rel ?: return
+                val order = dragOrder ?: return
+                val items = gridState.layoutInfo.visibleItemsInfo
+                val me = items.firstOrNull { it.key == rel } ?: return
+                val p = drag.pointer
+                // Only swap once the finger has left the card's own slot, so cards never ping-pong.
+                if (keepInside(me, p)) return
+                val target = items.firstOrNull { it.key != rel && keepInside(it, p) } ?: return
+                val now = System.currentTimeMillis()
+                if (now - drag.lastSwap < 140L) return
+                val to = order.indexOf(target.key as? String ?: return)
+                if (to < 0) return
+                drag.lastSwap = now
+                dragOrder = order.toMutableList().also { it.remove(rel); it.add(to, rel) }
+            }
+
+            fun drop() {
+                val rel = drag.rel ?: return
+                val me = gridState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == rel }
+                val from = if (me != null) drag.pointer - drag.grab - Offset(me.offset.x.toFloat(), me.offset.y.toFloat()) else Offset.Zero
+                val order = dragOrder
+                scope.launch {
+                    // Hand the card to its settle animation at exactly the place it was held, then let go.
+                    drag.settle.snapTo(from)
+                    drag.settleRel = rel
+                    drag.rel = null
+                    val finalIndex = order?.indexOf(rel) ?: -1
+                    if (finalIndex >= 0 && latestFiltered.getOrNull(finalIndex)?.rel != rel) vm.moveCardToIndex(rel, finalIndex)
+                    dragOrder = null
+                    drag.settle.animateTo(Offset.Zero, spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium))
+                    if (drag.settleRel == rel) drag.settleRel = null
+                }
+            }
+
+            // Edge auto-scroll while a card is held near the top or bottom.
+            val holding = drag.rel
+            LaunchedEffect(holding) {
+                if (holding == null) return@LaunchedEffect
+                while (true) {
+                    withFrameNanos { }
+                    val h = gridState.layoutInfo.viewportSize.height.toFloat()
+                    val y = drag.pointer.y
+                    val dy = when {
+                        y < edgePx -> -(edgePx - y) / edgePx * 30f
+                        y > h - edgePx -> (y - (h - edgePx)) / edgePx * 30f
+                        else -> 0f
+                    }
+                    if (dy != 0f) {
+                        gridState.scrollBy(dy)
+                        reorder()
+                    }
+                }
+            }
+
+            CompositionLocalProvider(LocalViewConfiguration provides quickHold) {
+                LazyVerticalStaggeredGrid(
+                    columns = StaggeredGridCells.Fixed(columns),
+                    state = gridState,
+                    userScrollEnabled = drag.rel == null,
+                    modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 8.dp),
-                    contentPadding = PaddingValues(top = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(horizontal = 8.dp)
+                        .then(
+                            if (arrange) {
+                                Modifier.pointerInput(arrange) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                        // A swipe is claimed by the scroll and cancels this; a steady press picks the card up.
+                                        awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+                                        val start = gridState.layoutInfo.visibleItemsInfo.firstOrNull { keepInside(it, down.position) }
+                                            ?: return@awaitEachGesture
+                                        val rel = start.key as? String ?: return@awaitEachGesture
+                                        scope.launch { drag.settle.stop() }
+                                        drag.settleRel = null
+                                        drag.grab = down.position - Offset(start.offset.x.toFloat(), start.offset.y.toFloat())
+                                        drag.pointer = down.position
+                                        dragOrder = latestFiltered.map { it.rel }
+                                        drag.rel = rel
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        // From here the card follows the finger; the grid never sees these moves.
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                            change.consume()
+                                            if (!change.pressed) break
+                                            drag.pointer = change.position
+                                            reorder()
+                                        }
+                                        drop()
+                                    }
+                                }
+                            } else {
+                                Modifier
+                            },
+                        ),
+                    contentPadding = PaddingValues(top = 6.dp, bottom = 72.dp),
+                    verticalItemSpacing = 8.dp,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    itemsIndexed(filtered, key = { _, c -> c.rel }) { _, card ->
+                    items(shown, key = { it.rel }) { card ->
+                        val isDragging = drag.rel == card.rel
                         KeepWallCard(
                             card = card,
                             vm = vm,
                             pad = pad,
-                            dragging = draggingRel == card.rel,
-                            dragOffsetY = if (draggingRel == card.rel) dragY else 0f,
-                            arrangeEnabled = canArrange && sort == KeepSort.Rank,
-                            stepPx = 96f,
-                            onReorderStep = { dir ->
-                                val i = filtered.indexOfFirst { it.rel == card.rel }
-                                if (i >= 0) vm.moveCardToIndex(card.rel, i + dir)
+                            dragging = isDragging,
+                            browsing = drag.rel == null,
+                            translation = {
+                                when {
+                                    drag.rel == card.rel -> {
+                                        val me = gridState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == card.rel }
+                                        if (me != null) drag.pointer - drag.grab - Offset(me.offset.x.toFloat(), me.offset.y.toFloat()) else Offset.Zero
+                                    }
+                                    drag.settleRel == card.rel -> drag.settle.value
+                                    else -> Offset.Zero
+                                }
                             },
-                            onLongDrag = { dy ->
-                                draggingRel = card.rel
-                                dragY = dy
-                            },
-                            onLongDragEnd = {
-                                draggingRel = null
-                                dragY = 0f
-                            },
+                            raised = isDragging || drag.settleRel == card.rel,
+                            modifier = Modifier.animateItem(
+                                placementSpec = if (isDragging) null else spring<IntOffset>(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
+                            ),
                         )
                     }
-                    item { Spacer(Modifier.height(72.dp)) }
-                }
-            } else {
-                LazyColumn(
-                    Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 8.dp),
-                    contentPadding = PaddingValues(top = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val rows = maxOf(col0.size, col1.size)
-                    items(rows, key = { "row-$it" }) { rowIndex ->
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(Modifier.weight(1f)) {
-                                col0.getOrNull(rowIndex)?.let { card ->
-                                    KeepWallCard(
-                                        card = card,
-                                        vm = vm,
-                                        pad = pad,
-                                        dragging = draggingRel == card.rel,
-                                        dragOffsetY = if (draggingRel == card.rel) dragY else 0f,
-                                        arrangeEnabled = canArrange && sort == KeepSort.Rank,
-                                        stepPx = 110f,
-                                        stepDir = 1,
-                                        onReorderStep = { dir ->
-                                            val i = filtered.indexOfFirst { it.rel == card.rel }
-                                            if (i >= 0) vm.moveCardToIndex(card.rel, i + dir)
-                                        },
-                                        onLongDrag = { dy ->
-                                            draggingRel = card.rel
-                                            dragY = dy
-                                        },
-                                        onLongDragEnd = {
-                                            draggingRel = null
-                                            dragY = 0f
-                                        },
-                                    )
-                                }
-                            }
-                            Box(Modifier.weight(1f)) {
-                                col1.getOrNull(rowIndex)?.let { card ->
-                                    KeepWallCard(
-                                        card = card,
-                                        vm = vm,
-                                        pad = pad,
-                                        dragging = draggingRel == card.rel,
-                                        dragOffsetY = if (draggingRel == card.rel) dragY else 0f,
-                                        arrangeEnabled = canArrange && sort == KeepSort.Rank,
-                                        stepPx = 110f,
-                                        stepDir = 1,
-                                        onReorderStep = { dir ->
-                                            val i = filtered.indexOfFirst { it.rel == card.rel }
-                                            if (i >= 0) vm.moveCardToIndex(card.rel, i + dir)
-                                        },
-                                        onLongDrag = { dy ->
-                                            draggingRel = card.rel
-                                            dragY = dy
-                                        },
-                                        onLongDragEnd = {
-                                            draggingRel = null
-                                            dragY = 0f
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    item { Spacer(Modifier.height(72.dp)) }
                 }
             }
         }
@@ -469,16 +523,6 @@ fun KeepWall(vm: SatchelViewModel) {
     }
 }
 
-private fun keepCardHeightEstimate(card: SatchelViewModel.CardRow): Int {
-    var h = 48
-    if (card.title.isNotBlank()) h += 28
-    if (card.preview.isNotBlank() || card.kind == "list") h += 56
-    if (card.image.isNotBlank() || card.kind == "photo") h += 88
-    if (card.labels.isNotEmpty()) h += 24
-    if (card.remind.isNotBlank()) h += 20
-    return h
-}
-
 @Composable
 private fun DrawerRow(
     label: String,
@@ -506,17 +550,20 @@ private fun KeepWallCard(
     card: SatchelViewModel.CardRow,
     vm: SatchelViewModel,
     pad: androidx.compose.ui.unit.Dp = 10.dp,
+    modifier: Modifier = Modifier,
     dragging: Boolean = false,
-    dragOffsetY: Float = 0f,
-    arrangeEnabled: Boolean = true,
-    stepPx: Float = 96f,
-    stepDir: Int = 1,
-    onReorderStep: (Int) -> Unit = {},
-    onLongDrag: (Float) -> Unit = {},
-    onLongDragEnd: () -> Unit = {},
+    browsing: Boolean = true,
+    raised: Boolean = false,
+    translation: () -> Offset = { Offset.Zero },
 ) {
     val shape = RoundedCornerShape(8.dp)
-    val elevation by animateDpAsState(if (dragging) 8.dp else 0.dp, label = "keep-card-elev")
+    val lift by animateFloatAsState(
+        if (dragging) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMedium),
+        label = "keep-card-lift",
+    )
+    val elevation by animateDpAsState(if (dragging) 14.dp else 0.dp, label = "keep-card-elev")
+    val leadPx = with(LocalDensity.current) { 28.dp.toPx() }
     val previewText = remember(card.preview, card.snapshot) {
         card.preview.ifBlank {
             KeepFormat.editableBody(KeepFormat.parseCard(card.snapshot.text)).take(120)
@@ -536,12 +583,18 @@ private fun KeepWallCard(
     }
 
     Column(
-        Modifier
+        modifier
             .fillMaxWidth()
+            .zIndex(if (raised) 1f else 0f)
             .graphicsLayer {
-                translationY = dragOffsetY
-                scaleX = if (dragging) 1.03f else 1f
-                scaleY = if (dragging) 1.03f else 1f
+                val t = translation()
+                // The card rides a little above the fingertip so the finger does not hide it.
+                translationX = t.x
+                translationY = t.y - lift * leadPx
+                val grow = 1f + 0.05f * lift
+                scaleX = grow
+                scaleY = grow
+                rotationZ = -1.2f * lift
             }
             .shadow(elevation, shape)
             .clip(shape)
@@ -551,40 +604,7 @@ private fun KeepWallCard(
                 color = if (dragging) Paper.colors.accent.copy(alpha = 0.45f) else Paper.colors.line.copy(alpha = 0.6f),
                 shape = shape,
             )
-            .then(
-                if (arrangeEnabled) {
-                    Modifier.pointerInput(card.rel, stepPx, stepDir) {
-                        var accum = 0f
-                        detectDragGesturesAfterLongPress(
-                            onDragStart = { accum = 0f },
-                            onDragEnd = {
-                                accum = 0f
-                                onLongDragEnd()
-                            },
-                            onDragCancel = {
-                                accum = 0f
-                                onLongDragEnd()
-                            },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                accum += dragAmount.y
-                                while (accum > stepPx) {
-                                    onReorderStep(stepDir)
-                                    accum -= stepPx
-                                }
-                                while (accum < -stepPx) {
-                                    onReorderStep(-stepDir)
-                                    accum += stepPx
-                                }
-                                onLongDrag(accum)
-                            },
-                        )
-                    }
-                } else {
-                    Modifier
-                },
-            )
-            .clickable(enabled = !dragging) { vm.openCard(card.rel) },
+            .clickable(enabled = browsing) { vm.openCard(card.rel) },
     ) {
         // Photo-only cards: the photo is the whole card (no padding, no caption, no empty space).
         val genericTitle = card.title.isBlank() ||
@@ -763,3 +783,18 @@ private fun ChecklistPreviewRow(done: Boolean, text: String, nested: Boolean, on
         )
     }
 }
+
+
+/** What the wall remembers while a card is being moved. Plain state so the card can read it in the draw phase. */
+private class KeepDragState {
+    var rel by mutableStateOf<String?>(null)
+    var pointer by mutableStateOf(Offset.Zero) // the finger, in grid coordinates
+    var grab by mutableStateOf(Offset.Zero) // where inside the card it was picked up
+    var settleRel by mutableStateOf<String?>(null)
+    val settle = Animatable(Offset.Zero, Offset.VectorConverter)
+    var lastSwap = 0L
+}
+
+private fun keepInside(info: LazyStaggeredGridItemInfo, p: Offset): Boolean =
+    p.x >= info.offset.x && p.x < info.offset.x + info.size.width &&
+        p.y >= info.offset.y && p.y < info.offset.y + info.size.height
