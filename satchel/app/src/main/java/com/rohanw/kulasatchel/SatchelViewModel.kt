@@ -1560,16 +1560,36 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         if (i == j) return
         val moved = list.removeAt(i)
         list.add(j, moved)
-        // Optimistic UI so neighbors don't wait on disk.
-        keepCards = list
-        val prevRank = list.getOrNull(j - 1)?.rank?.takeIf { it.isNotEmpty() }
-        val nextRank = list.getOrNull(j + 1)?.rank?.takeIf { it.isNotEmpty() }
-        val newRank = RankFormat.rankBetween(prevRank, nextRank)
+        // Make the rank order match the new order for this card's pin group. Cards with no rank
+        // (or a rank that clashes) get one; cards already in order are left alone.
+        val group = list.indices.filter { list[it].pinned == moved.pinned }
+        val updates = mutableMapOf<String, String>()
+        var prev: String? = null
+        for ((gi, idx) in group.withIndex()) {
+            val c = list[idx]
+            val ok = c.rank.isNotEmpty() && (prev == null || RankFormat.compare(c.rank, prev) > 0)
+            // The card being moved always gets a fresh rank between its new neighbours.
+            val keep = ok && c.rel != rel
+            if (keep) {
+                prev = c.rank
+            } else {
+                var upper: String? = null
+                for (k in gi + 1 until group.size) {
+                    val r = list[group[k]].rank
+                    if (r.isNotEmpty() && (prev == null || RankFormat.compare(r, prev) > 0)) { upper = r; break }
+                }
+                val nr = RankFormat.rankBetween(prev, upper)
+                updates[c.rel] = nr
+                prev = nr
+            }
+        }
+        keepCards = list.map { c -> updates[c.rel]?.let { c.copy(rank = it) } ?: c }
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
-                val current = vault.readText(rel) ?: return@withContext
-                val next = KeepFormat.withRank(current, newRank)
-                vault.writeExisting(rel, next, reason = "arrange card", before = current)
+                for ((r, nr) in updates) {
+                    val current = vault.readText(r) ?: continue
+                    vault.writeExisting(r, KeepFormat.withRank(current, nr), reason = "arrange card", before = current)
+                }
             }
             // Soft refresh — ranks only; avoid blanking the wall.
             refresh()
