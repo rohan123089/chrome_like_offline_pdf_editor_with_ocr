@@ -20,6 +20,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import com.rohanw.kulasatchel.ui.theme.SheetShape
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -54,7 +55,7 @@ fun ShareSheet(vm: SatchelViewModel, draft: SatchelViewModel.ShareDraft) {
     val title = if (hasStream || isImage) "Keep this" else "Keep something"
     val canSave = hasStream || text.trim().isNotEmpty()
 
-    ModalBottomSheet(onDismissRequest = { vm.dismissShare() }, containerColor = Paper.colors.surface) {
+    ModalBottomSheet(shape = SheetShape, onDismissRequest = { vm.dismissShare() }, containerColor = Paper.colors.surface) {
         Column(
             Modifier
                 .padding(horizontal = 20.dp)

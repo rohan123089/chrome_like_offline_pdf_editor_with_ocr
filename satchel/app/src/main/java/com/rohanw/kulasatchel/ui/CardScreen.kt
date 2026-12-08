@@ -52,6 +52,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import com.rohanw.kulasatchel.ui.theme.SheetShape
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -82,7 +83,10 @@ import com.rohanw.kulasatchel.vault.TodoFormat
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
-    val session = vm.cardSession ?: return
+    // Keep the last session around so the screen can animate out after closeCard().
+    var lastSession by remember { mutableStateOf(vm.cardSession) }
+    vm.cardSession?.let { lastSession = it }
+    val session = vm.cardSession ?: lastSession ?: return
     var title by remember(session.rel) { mutableStateOf(session.title) }
     var bodyText by remember(session.rel) { mutableStateOf(KeepFormat.bodyWithoutTitle(KeepFormat.parseCard(session.fullText))) }
     var menuOpen by remember { mutableStateOf(false) }
@@ -99,10 +103,11 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
         vm.saveCard(title, KeepFormat.composeBody(title, bodyText))
     }
 
-    BackHandler {
-        flush()
-        vm.closeCard()
+    fun saveAndClose() {
+        vm.saveAndCloseCard(title, KeepFormat.composeBody(title, bodyText))
     }
+
+    BackHandler(enabled = vm.cardSession != null) { saveAndClose() }
 
     LaunchedEffect(session.title, session.body) {
         title = session.title
@@ -159,10 +164,7 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(
-                onClick = {
-                    flush()
-                    vm.closeCard()
-                },
+                onClick = { saveAndClose() },
                 modifier = Modifier.semantics { contentDescription = "Back" },
             ) {
                 Icon(Icons.Outlined.ArrowBack, contentDescription = "Back", tint = Paper.colors.ink)
@@ -582,7 +584,7 @@ private fun RemindSheet(
 ) {
     val today = TodoFormat.today()
     val tomorrow = TodoFormat.addDays(today, 1)
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Paper.colors.surface) {
+    ModalBottomSheet(shape = SheetShape, onDismissRequest = onDismiss, containerColor = Paper.colors.surface) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Reminder", style = MaterialTheme.typography.titleMedium)
             Text(

@@ -714,6 +714,37 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         refresh()
     }
 
+    /**
+     * Back from a card: close immediately (smooth), write in the background, then refresh the wall.
+     * Must NOT call openCard() afterwards — that was re-opening the card right after "back".
+     */
+    fun saveAndCloseCard(title: String, body: String) {
+        val session = cardSession ?: return
+        openCardRel = null
+        cardSession = null
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val current = vault.readText(session.rel) ?: return@withContext null
+                val applied = SafeEdit.apply(session.snapshot, current) { text ->
+                    KeepFormat.withMarkdownBody(text, body.ifBlank { title })
+                }
+                when (applied) {
+                    is SafeEdit.Result.Written -> {
+                        if (vault.writeExisting(session.rel, applied.text, reason = "edit card", before = current)) applied
+                        else SafeEdit.Result.ChangedOnOtherDevice
+                    }
+                    else -> applied
+                }
+            }
+            when (result) {
+                SafeEdit.Result.ChangedOnOtherDevice -> message = "Changed on another device"
+                SafeEdit.Result.TransformMissed -> message = "Could not save"
+                else -> Unit
+            }
+            refresh()
+        }
+    }
+
     fun saveCard(title: String, body: String) {
         val session = cardSession ?: return
         viewModelScope.launch {
@@ -731,7 +762,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             when (result) {
-                is SafeEdit.Result.Written -> openCard(session.rel)
+                is SafeEdit.Result.Written -> if (cardSession?.rel == session.rel) openCard(session.rel)
                 SafeEdit.Result.ChangedOnOtherDevice -> message = "Changed on another device"
                 SafeEdit.Result.TransformMissed -> message = "Could not save"
             }

@@ -117,6 +117,9 @@ val PlexMono = FontFamily(
     Font(R.font.ibm_plex_mono_bold, FontWeight.Bold),
 )
 
+/** Bottom sheets: Material's default (extraLarge) is 999dp here, which bent them into an arch. */
+val SheetShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+
 /** Fully rounded chips; cards stay 8dp. */
 private val PaperShapes = Shapes(
     extraSmall = RoundedCornerShape(4.dp),

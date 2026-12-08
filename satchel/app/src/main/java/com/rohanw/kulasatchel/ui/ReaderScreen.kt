@@ -27,6 +27,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,13 +42,15 @@ import com.rohanw.kulasatchel.ui.theme.Paper
 
 @Composable
 fun ReaderScreen(vm: SatchelViewModel) {
-    val session = vm.reader ?: return
+    var lastSession by remember { mutableStateOf(vm.reader) }
+    vm.reader?.let { lastSession = it }
+    val session = vm.reader ?: lastSession ?: return
     val uriHandler = LocalUriHandler.current
     val sizeSp = remember { mutableFloatStateOf(18f) }
     val highlightNeedle = remember { mutableStateOf("") }
     val noteText = remember { mutableStateOf("") }
 
-    BackHandler { vm.closeReader() }
+    BackHandler(enabled = vm.reader != null) { vm.closeReader() }
 
     Column(
         Modifier

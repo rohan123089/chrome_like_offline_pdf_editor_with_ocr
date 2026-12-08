@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,6 +44,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import com.rohanw.kulasatchel.ui.theme.SheetShape
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -322,7 +324,8 @@ fun KeepWall(vm: SatchelViewModel) {
                 LazyColumn(
                     Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 12.dp),
+                        .padding(horizontal = 8.dp),
+                    contentPadding = PaddingValues(top = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     itemsIndexed(filtered, key = { _, c -> c.rel }) { _, card ->
@@ -355,6 +358,7 @@ fun KeepWall(vm: SatchelViewModel) {
                     Modifier
                         .fillMaxSize()
                         .padding(horizontal = 8.dp),
+                    contentPadding = PaddingValues(top = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     val rows = maxOf(col0.size, col1.size)
@@ -425,6 +429,7 @@ fun KeepWall(vm: SatchelViewModel) {
 
     if (drawerOpen) {
         ModalBottomSheet(
+            shape = SheetShape,
             onDismissRequest = { drawerOpen = false },
             containerColor = Paper.colors.surface,
         ) {

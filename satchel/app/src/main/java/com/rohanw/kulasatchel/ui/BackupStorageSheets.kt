@@ -15,6 +15,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import com.rohanw.kulasatchel.ui.theme.SheetShape
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -33,7 +34,7 @@ import com.rohanw.kulasatchel.ui.theme.Paper
 @Composable
 fun LivePairSheet(vm: SatchelViewModel, onClose: () -> Unit) {
     val payload = remember { mutableStateOf("") }
-    ModalBottomSheet(onDismissRequest = onClose, containerColor = Paper.colors.surface) {
+    ModalBottomSheet(shape = SheetShape, onDismissRequest = onClose, containerColor = Paper.colors.surface) {
         Column(
             Modifier
                 .padding(20.dp)
@@ -87,7 +88,7 @@ fun BackupSheet(vm: SatchelViewModel, onClose: () -> Unit) {
     val camera = remember { mutableStateOf(vm.backupPrefs.includeCamera) }
     val docs = remember { mutableStateOf(vm.backupPrefs.includeDocuments) }
 
-    ModalBottomSheet(onDismissRequest = onClose, containerColor = Paper.colors.surface) {
+    ModalBottomSheet(shape = SheetShape, onDismissRequest = onClose, containerColor = Paper.colors.surface) {
         Column(
             Modifier
                 .padding(20.dp)
@@ -226,7 +227,7 @@ fun StorageSheet(vm: SatchelViewModel, onClose: () -> Unit) {
     val confirm = remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { vm.refreshStorage() }
 
-    ModalBottomSheet(onDismissRequest = onClose, containerColor = Paper.colors.surface) {
+    ModalBottomSheet(shape = SheetShape, onDismissRequest = onClose, containerColor = Paper.colors.surface) {
         Column(
             Modifier
                 .padding(20.dp)

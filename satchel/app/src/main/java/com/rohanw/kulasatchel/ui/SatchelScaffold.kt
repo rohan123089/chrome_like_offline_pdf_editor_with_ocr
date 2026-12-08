@@ -9,6 +9,9 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -169,77 +172,109 @@ fun SatchelScaffold(vm: SatchelViewModel, windowSize: WindowSizeClass) {
     }
 
     val compact = windowSize.widthSizeClass == WindowWidthSizeClass.Compact
-    val layer = when {
+    // Setup / live replace the home screen; card + reader slide OVER it so the Keep wall
+    // (scroll, filters) stays composed underneath and nothing flashes on open/close.
+    val baseLayer = when {
         vm.setupOpen -> "setup"
         vm.liveSession != null -> "live"
-        vm.reader != null -> "reader"
-        vm.cardSession != null -> "card"
         else -> "home"
     }
+    val overlay = when {
+        baseLayer != "home" -> "none"
+        vm.reader != null -> "reader"
+        vm.cardSession != null -> "card"
+        else -> "none"
+    }
     val layerMs = motionDurationMs(240)
+    val overlayMs = motionDurationMs(260)
 
-    AnimatedContent(
-        targetState = layer,
-        transitionSpec = {
-            val enterFade = fadeIn(animationSpec = androidx.compose.animation.core.tween(layerMs))
-            val exitFade = fadeOut(animationSpec = androidx.compose.animation.core.tween(layerMs))
-            if (targetState == "card" || targetState == "reader") {
-                (enterFade + slideInVertically(animationSpec = androidx.compose.animation.core.tween(layerMs)) { it / 5 }) togetherWith
-                    (exitFade + slideOutVertically(animationSpec = androidx.compose.animation.core.tween(layerMs)) { -it / 16 })
-            } else if (initialState == "card" || initialState == "reader") {
-                (enterFade + slideInVertically(animationSpec = androidx.compose.animation.core.tween(layerMs)) { -it / 16 }) togetherWith
-                    (exitFade + slideOutVertically(animationSpec = androidx.compose.animation.core.tween(layerMs)) { it / 5 })
-            } else {
-                enterFade togetherWith exitFade
-            }
-        },
-        label = "satchel-layer",
-    ) { which ->
-        when (which) {
-            "setup" -> SetupScreen(vm, snack, onPickVault = { pickVault.launch(null) })
-            "live" -> LiveHostScreen(vm)
-            "reader" -> ReaderScreen(vm)
-            "card" -> CardScreen(vm, onPickAttachment = { pickCardAttach.launch("*/*") })
-            else -> {
-                Scaffold(
-                    snackbarHost = { SnackbarHost(snack) },
-                    containerColor = Paper.colors.background,
-                    bottomBar = { if (compact) BottomBar(vm) },
-                ) { padding ->
-                    Column(
-                        Modifier
-                            .padding(padding)
-                            .fillMaxSize()
-                            .navigationBarsPadding(),
-                    ) {
-                        SlimChrome(
-                            vm = vm,
-                            onSettings = { vm.settingsOpen = true },
-                        )
-                        if (!vm.vault.hasVault()) {
-                            EmptyVault(onPick = { pickVault.launch(null) })
-                        } else if (compact) {
-                            Box(Modifier.weight(1f).fillMaxWidth()) { TabBody(vm) }
-                        } else {
-                            Row(Modifier.weight(1f).fillMaxWidth()) {
-                                SideRail(vm, Modifier.width(88.dp).fillMaxHeight())
-                                VerticalDivider(color = Paper.colors.line)
-                                Box(Modifier.weight(1f).fillMaxHeight()) {
-                                    when (vm.tab) {
-                                        SatchelTab.Keep, SatchelTab.Todo -> {
-                                            Row(Modifier.fillMaxSize()) {
-                                                Box(Modifier.weight(1f)) { KeepWall(vm) }
-                                                VerticalDivider(color = Paper.colors.line)
-                                                Box(Modifier.weight(1f)) { TodoScreen(vm) }
+    Box(Modifier.fillMaxSize().background(Paper.colors.background)) {
+        AnimatedContent(
+            targetState = baseLayer,
+            transitionSpec = {
+                fadeIn(animationSpec = androidx.compose.animation.core.tween(layerMs)) togetherWith
+                    fadeOut(animationSpec = androidx.compose.animation.core.tween(layerMs))
+            },
+            label = "satchel-layer",
+        ) { which ->
+            when (which) {
+                "setup" -> SetupScreen(vm, snack, onPickVault = { pickVault.launch(null) })
+                "live" -> LiveHostScreen(vm)
+                else -> {
+                    Scaffold(
+                        snackbarHost = { SnackbarHost(snack) },
+                        containerColor = Paper.colors.background,
+                        bottomBar = { if (compact) BottomBar(vm) },
+                    ) { padding ->
+                        Column(
+                            Modifier
+                                .padding(padding)
+                                .fillMaxSize()
+                                .navigationBarsPadding(),
+                        ) {
+                            SlimChrome(
+                                vm = vm,
+                                onSettings = { vm.settingsOpen = true },
+                            )
+                            if (!vm.vault.hasVault()) {
+                                EmptyVault(onPick = { pickVault.launch(null) })
+                            } else if (compact) {
+                                Box(Modifier.weight(1f).fillMaxWidth()) { TabBody(vm) }
+                            } else {
+                                Row(Modifier.weight(1f).fillMaxWidth()) {
+                                    SideRail(vm, Modifier.width(88.dp).fillMaxHeight())
+                                    VerticalDivider(color = Paper.colors.line)
+                                    Box(Modifier.weight(1f).fillMaxHeight()) {
+                                        when (vm.tab) {
+                                            SatchelTab.Keep, SatchelTab.Todo -> {
+                                                Row(Modifier.fillMaxSize()) {
+                                                    Box(Modifier.weight(1f)) { KeepWall(vm) }
+                                                    VerticalDivider(color = Paper.colors.line)
+                                                    Box(Modifier.weight(1f)) { TodoScreen(vm) }
+                                                }
                                             }
+                                            else -> TabBody(vm)
                                         }
-                                        else -> TabBody(vm)
                                     }
                                 }
                             }
                         }
                     }
                 }
+            }
+        }
+
+        AnimatedContent(
+            targetState = overlay,
+            transitionSpec = {
+                val slide = androidx.compose.animation.core.tween<androidx.compose.ui.unit.IntOffset>(overlayMs)
+                val fade = androidx.compose.animation.core.tween<Float>(overlayMs)
+                if (targetState != "none") {
+                    // Opening: new screen rises in over the (untouched) home screen.
+                    ContentTransform(
+                        targetContentEnter = slideInVertically(slide) { it / 6 } + fadeIn(fade),
+                        initialContentExit = ExitTransition.None,
+                        targetContentZIndex = 1f,
+                        sizeTransform = null,
+                    )
+                } else {
+                    // Closing: the card sinks away; home is already fully drawn beneath it.
+                    ContentTransform(
+                        targetContentEnter = EnterTransition.None,
+                        initialContentExit = slideOutVertically(slide) { it / 6 } + fadeOut(fade),
+                        targetContentZIndex = 0f,
+                        sizeTransform = null,
+                    )
+                }
+            },
+            label = "satchel-overlay",
+        ) { which ->
+            when (which) {
+                "reader" -> Box(Modifier.fillMaxSize().swallowTouches()) { ReaderScreen(vm) }
+                "card" -> Box(Modifier.fillMaxSize().swallowTouches()) {
+                    CardScreen(vm, onPickAttachment = { pickCardAttach.launch("*/*") })
+                }
+                else -> Box(Modifier)
             }
         }
     }
@@ -585,3 +620,12 @@ private fun SettingsDialog(vm: SatchelViewModel, onClose: () -> Unit) {
         dismissButton = { TextButton(onClick = onClose) { Text("Close") } },
     )
 }
+
+/** Stops taps on an overlay screen from falling through to the home screen beneath it. */
+@Composable
+private fun Modifier.swallowTouches(): Modifier =
+    clickable(
+        interactionSource = remember { MutableInteractionSource() },
+        indication = null,
+        onClick = {},
+    )

@@ -27,6 +27,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import com.rohanw.kulasatchel.ui.theme.SheetShape
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -199,6 +200,7 @@ fun InboxScreen(vm: SatchelViewModel) {
     val mode = triageMode
     if (row != null && mode != null) {
         ModalBottomSheet(
+            shape = SheetShape,
             onDismissRequest = {
                 triageRow = null
                 triageMode = null
