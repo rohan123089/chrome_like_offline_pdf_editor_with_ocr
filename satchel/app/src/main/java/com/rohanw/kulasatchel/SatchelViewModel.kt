@@ -610,25 +610,70 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         preferredKind: String?,
         labels: List<String>,
         dest: String,
+        fetchPreview: Boolean = true,
     ): String {
         val created = createCapture(
             text, why, stream, mime,
             preferredKind = preferredKind,
             labels = labels,
             returnRel = true,
+            fetchPreview = fetchPreview,
         )
         if (created == null) return "Queued offline"
         val d = dest.lowercase(Locale.ROOT)
-        return when {
+        var finalRel: String? = null
+        val msg = when {
             d == "keep" -> {
-                if (routeCaptureToKeep(created)) "Kept as a card" else "In Inbox (Keep failed)"
+                if (routeCaptureToKeep(created)) {
+                    finalRel = "Keep/${created.substringAfterLast('/')}"
+                    "Kept as a card"
+                } else {
+                    finalRel = created
+                    "In Inbox (Keep failed)"
+                }
             }
             d == "todo" || d == "to-do" -> {
                 val listId = selectedListId.ifBlank { todoLists.firstOrNull()?.id ?: "st" }
                 val n = routeCaptureToTodo(created, labels, listId)
                 if (n > 0) "$n to-do${if (n == 1) "" else "s"} added" else "In Inbox (to-do failed)"
             }
-            else -> "Kept in Inbox"
+            else -> {
+                finalRel = created
+                "Kept in Inbox"
+            }
+        }
+        // Reels / shorts / posts: fill in description, recipe, places, title and labels after the save.
+        val url = CaptureFormat.extractUrl(text)
+        val rel = finalRel
+        if (rel != null && url.isNotEmpty() && SocialExtract.platformOf(url) != "other") {
+            com.rohanw.kulasatchel.ai.KeyInfoWorker.enqueue(getApplication(), rel, url)
+        }
+        return msg
+    }
+
+    /**
+     * Share with zero extra steps: everything lands in Inbox (you decide later: keep, read later, file, to-do).
+     * Reels / shorts are read in the background (description, recipe, places) and labelled by source.
+     */
+    fun quickShare(payload: com.rohanw.kulasatchel.share.SharePayload, onDone: (String) -> Unit) {
+        viewModelScope.launch {
+            val msg = withContext(Dispatchers.IO) {
+                val text = payload.text.ifBlank { payload.url }
+                val url = CaptureFormat.extractUrl(text)
+                val platform = if (url.isNotEmpty()) SocialExtract.platformOf(url) else ""
+                val auto = com.rohanw.kulasatchel.ai.KeyInfo.platformLabel(platform)
+                val result = routeNewCapture(
+                    text, "", payload.streamUri, payload.mime,
+                    preferredKind = null,
+                    labels = if (auto.isNotEmpty()) listOf(auto) else emptyList(),
+                    dest = "inbox",
+                    // Social links are read by the background job; ordinary pages get their preview now.
+                    fetchPreview = platform == "other",
+                )
+                if (result.startsWith("Queued")) "Saved offline — Satchel will finish when the vault is ready"
+                else "Saved to Satchel Inbox"
+            }
+            onDone(msg)
         }
     }
 
@@ -636,7 +681,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             linkPreview = withContext(Dispatchers.IO) {
                 val u = CaptureFormat.extractUrl(url.trim()).ifEmpty { url.trim() }
-                if (u.isEmpty()) null else LinkPreview.fetch(u)
+                if (u.isEmpty()) null else LinkPreview.fetch(u) { }
             }
         }
     }
@@ -672,47 +717,9 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
      * Blocking: call off the main thread. Null when the link isn't one of those or nothing could be read.
      */
     private fun extractKeyInfo(url: String): String? {
-        if (SocialExtract.platformOf(url) == "other") return null
-        var post = runCatching { SocialExtract.fetch(url) }.getOrNull()
-        // Light read missed the spoken words (or the page entirely): let yt-dlp on the phone try.
-        val geminiKey = ai.configured && !ai.apiKey.startsWith("sk-ant-")
-        val needHeavy = post == null || (post.transcript.isBlank() && (geminiKey || post.platform == "youtube"))
-        if (needHeavy) {
-            val heavy = runCatching { com.rohanw.kulasatchel.ai.YtDlpFetch.read(getApplication(), url, ai.apiKey) }.getOrNull()
-            if (heavy != null) {
-                val light = post
-                post = if (light == null) heavy else light.copy(
-                    title = light.title.ifBlank { heavy.title },
-                    author = light.author.ifBlank { heavy.author },
-                    description = light.description.ifBlank { heavy.description },
-                    transcript = heavy.transcript.ifBlank { light.transcript },
-                    imageUrl = light.imageUrl.ifBlank { heavy.imageUrl },
-                )
-            }
-        }
-        if (post == null) return null
-        if (post.title.isBlank() && post.description.isBlank() && post.transcript.isBlank()) return null
-        if (ai.configured) {
-            val r = com.rohanw.kulasatchel.ai.AiClient.complete(
-                ai.apiKey, SocialExtract.SYSTEM_PROMPT, SocialExtract.userPrompt(post),
-            )
-            r.getOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
-            r.exceptionOrNull()?.message?.let { message = it }
-        }
-        return if (post.description.isNotBlank()) "## Description\n\n${post.description.trim()}" else null
-    }
-
-    /** Save first, read later: appends key info to an already-saved capture without blocking the share. */
-    private fun enrichCaptureInBackground(rel: String, url: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val info = extractKeyInfo(url) ?: return@launch
-            val current = vault.readText(rel) ?: return@launch
-            if (current.contains(info.take(60))) return@launch
-            val next = current.trimEnd() + "\n\n" + info + "\n"
-            if (vault.writeExisting(rel, next, reason = "key info", before = current)) {
-                withContext(Dispatchers.Main) { refresh() }
-            }
-        }
+        val info = com.rohanw.kulasatchel.ai.KeyInfo.extract(getApplication(), url, ai.apiKey) ?: return null
+        info.aiError?.let { message = it }
+        return info.markdown
     }
 
     /** "Pull key info" on a note that has a link: appends the result to the note. */
@@ -934,6 +941,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         saveVideo: Boolean = false,
         labels: List<String> = emptyList(),
         returnRel: Boolean = false,
+        fetchPreview: Boolean = true,
     ): String? {
         val kind = preferredKind ?: when {
             mime.startsWith("image/") || (stream != null && mime.startsWith("image/")) -> "photo"
@@ -947,8 +955,8 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         }
         val url = CaptureFormat.extractUrl(text)
         val previewMap = mutableMapOf<String, String>()
-        if (kind == "link" && url.isNotEmpty()) {
-            LinkPreview.fetch(url)?.let {
+        if (kind == "link" && url.isNotEmpty() && fetchPreview) {
+            LinkPreview.fetch(url) { }?.let {
                 if (it.title.isNotBlank()) previewMap["title"] = it.title
                 if (it.description.isNotBlank()) previewMap["description"] = it.description
                 if (it.site.isNotBlank()) previewMap["site"] = it.site
@@ -1024,10 +1032,6 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (vault.createNew(rel, note, reason = "capture $kind")) {
             flushQueue()
-            // Reels / shorts / posts: fill in description, recipe, places or summary in the background.
-            if (kind == "link" && url.isNotEmpty() && SocialExtract.platformOf(url) != "other") {
-                enrichCaptureInBackground(rel, url)
-            }
             return if (returnRel) rel else "ok"
         }
         queue.enqueue(rel, note, pendingAttName, pendingAttBytes)
@@ -1684,6 +1688,27 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) { routeCaptureToKeep(row.rel) }
             message = if (ok) "Kept it" else "Could not Keep it"
+            refresh()
+        }
+    }
+
+    /** Inbox link -> Saved/ (article text for offline reading); the Inbox item is marked routed. */
+    fun readLaterInbox(row: InboxRow) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                val text = vault.readText(row.rel) ?: return@withContext false
+                val url = CaptureFormat.extractUrl(Frontmatter.split(text).first["url"].orEmpty())
+                    .ifEmpty { CaptureFormat.extractUrl(text) }
+                if (url.isEmpty()) return@withContext false
+                savePageFromLink(url, "")
+                val now = CaptureFormat.localCreatedIso()
+                val next = Frontmatter.setFields(
+                    Frontmatter.appendRouted(text, InboxActions.routedEntry("Saved", "read-later", nowIso = now)),
+                    mapOf("status" to "archived"), // leaves the Inbox list; the trail stays in the file
+                )
+                vault.writeExisting(row.rel, next, reason = "read later trail", before = text)
+            }
+            message = if (ok) "Saved to Read" else "No link to save"
             refresh()
         }
     }

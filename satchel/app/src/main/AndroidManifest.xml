@@ -35,8 +35,15 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+        </activity>
 
-            <!-- Share target: one Inbox file per capture (Shelf-style filters). -->
+        <!-- Share target: no screen. Saves + auto-sorts, toasts, and returns you to the app you shared from. -->
+        <activity
+            android:name=".share.ShareReceiverActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.KulaSatchel.Share">
             <intent-filter android:label="@string/share_keep">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
