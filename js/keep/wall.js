@@ -17,8 +17,9 @@ import { BACKGROUNDS, SIZES, MIN_COL_BY_SIZE, PAGE_COLORS, pageRel } from "./wal
 
 const MIN_COL = MIN_COL_BY_SIZE.comfortable; // narrowest a column gets before the wall drops a column (the Style panel changes it)
 const DRAG_START = 4; // mouse: pixels moved before the card is pulled out
-const HOLD_MS = 260; // touch / pen: press and hold this long to pick a card up (a quick swipe still scrolls)
-const HOLD_SLOP = 7; // touch / pen: moving more than this before the hold finishes means "scroll", not "pick up"
+const HOLD_MS = 230; // touch / pen: press and hold this long to pick a card up (a quick swipe still scrolls)
+const HOLD_SLOP = 12; // touch / pen: moving more than this before the hold finishes means "scroll", not "pick up"
+const FINGER_LEAD = 34; // touch: the card rides this far above the fingertip so the finger does not hide it
 const DWELL_MS = 55; // a new drop spot must be held this long before the others slide, so sweeping past does not thrash
 const FACE_LINES = 10;
 
@@ -950,6 +951,7 @@ export function createWall(deps) {
 
   function follow(ev) {
     const p = spacePoint(ev);
+    p.y += drag.lead;
     drag.slot.style.transform = `translate(${p.x - drag.offX}px, ${p.y - drag.offY}px)`;
     return p;
   }
@@ -969,6 +971,7 @@ export function createWall(deps) {
     const rect = inner.getBoundingClientRect();
     const sp = space.getBoundingClientRect();
     drag.moved = true;
+    drag.lead = ev.pointerType === "mouse" ? 0 : -FINGER_LEAD;
     drag.entry = e;
     drag.offX = ev.clientX - rect.left;
     drag.offY = ev.clientY - rect.top;
@@ -989,6 +992,11 @@ export function createWall(deps) {
     gap.style.width = `${drag.w}px`;
     placeGap();
     slot.style.transform = `translate(${rect.left - sp.left}px, ${rect.top - sp.top}px)`;
+    if (drag.lead) {
+      const to = `translate(${rect.left - sp.left}px, ${rect.top - sp.top + drag.lead}px)`;
+      slot.animate([{ transform: slot.style.transform }, { transform: to }], { duration: 160, easing: "cubic-bezier(.2,.9,.3,1)" });
+      slot.style.transform = to;
+    }
     // grow from the point being held so the card stays under the finger / cursor
     inner.style.transformOrigin = `${drag.offX}px ${drag.offY}px`;
     inner.dataset.lifted = "1";
@@ -1080,8 +1088,7 @@ export function createWall(deps) {
         else if (ev.clientY > r.bottom - edge) dy = Math.ceil((ev.clientY - (r.bottom - edge)) / 4);
         if (dy) {
           scroll.scrollTop += dy;
-          follow(ev);
-          if (!drag.rail) chooseIndex(dropIndex(drag.base, spacePoint(ev)));
+          if (!drag.rail) chooseIndex(dropIndex(drag.base, follow(ev)));
           syncVisible();
         }
       }

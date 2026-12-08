@@ -48,9 +48,9 @@ export const KEEP_CSS = `
 .kpLayer:not(.isPage) .kpViewBar{margin-left:auto}
 .kpLayer.isPage .kpViewBar{margin-left:auto}
 .kpMain{display:flex;flex-direction:column;min-width:0;min-height:0}
-.kpScroll{flex:1;min-height:0;overflow:auto;padding:16px;position:relative}
+.kpScroll{flex:1;min-height:0;overflow:auto;padding:16px;position:relative;overscroll-behavior:contain}
 .kpSpace{position:relative;width:100%}
-.kpSlot{position:absolute;top:0;left:0;will-change:transform;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+.kpSlot{position:absolute;top:0;left:0;will-change:transform;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
 .kpSlot img{-webkit-user-drag:none;user-drag:none}
 .kpSlot[data-dragging="1"]{z-index:6;pointer-events:none}
 .kpSlot[data-settling="1"]{z-index:5}
