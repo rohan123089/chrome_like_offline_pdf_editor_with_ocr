@@ -1,6 +1,7 @@
 package com.rohanw.kulasatchel.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.lazy.items
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.input.TextFieldValue
@@ -767,7 +768,6 @@ private fun NoteAttachments(vm: SatchelViewModel, session: SatchelViewModel.Card
         for (url in links) {
             LinkPreview(
                 url = url,
-                site = if (url == session.url) session.site else "",
                 imageRel = if (url == session.url && session.kind == "link") session.image else "",
                 vm = vm,
             )
@@ -909,32 +909,52 @@ private fun FilePreview(att: KeepFormat.Attachment, vm: SatchelViewModel) {
     }
 }
 
+/** Page images already fetched this run (null = page has none), so reopening a note doesn't refetch. */
+private val linkImageCache = java.util.concurrent.ConcurrentHashMap<String, android.graphics.Bitmap>()
+private val linkNoImage = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+/** The page itself: its preview image, full width, tap to open. No address or title text. */
 @Composable
-private fun LinkPreview(url: String, site: String, imageRel: String, vm: SatchelViewModel) {
+private fun LinkPreview(url: String, imageRel: String, vm: SatchelViewModel) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    val host = remember(url) {
-        runCatching { java.net.URI(url).host.orEmpty().removePrefix("www.") }.getOrDefault("")
-    }
-    PreviewShell(onClick = { openWeb(ctx, url) }) {
-        if (imageRel.isNotBlank()) {
-            VaultPhoto(imageRel, vm, Modifier.size(56.dp).clip(RoundedCornerShape(6.dp)))
-        } else {
-            Icon(Icons.Outlined.Link, null, tint = Paper.colors.accent, modifier = Modifier.size(32.dp))
+    val fetched by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(linkImageCache[url], url, imageRel) {
+        if (imageRel.isNotBlank() || value != null || url in linkNoImage) return@produceState
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val img = com.rohanw.kulasatchel.vault.LinkPreview.fetch(url)?.imageUrl.orEmpty()
+            val bytes = if (img.isBlank()) null else com.rohanw.kulasatchel.vault.LinkPreview.downloadBytes(img)
+            val bmp = bytes?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
+            if (bmp != null) linkImageCache[url] = bmp else linkNoImage.add(url)
+            bmp
         }
-        Column(Modifier.weight(1f)) {
-            Text(
-                site.ifBlank { host }.ifBlank { url },
-                style = MaterialTheme.typography.bodyMedium,
-                color = Paper.colors.ink,
-                maxLines = 1,
+    }
+    val shape = RoundedCornerShape(8.dp)
+    val open = { openWeb(ctx, url) }
+    when {
+        imageRel.isNotBlank() -> VaultPhoto(imageRel, vm, Modifier.clip(shape).clickable(onClick = open))
+        fetched != null -> {
+            val bmp = fetched!!
+            androidx.compose.foundation.Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = "Open link",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio((bmp.width.toFloat() / bmp.height).coerceIn(1.2f, 2.0f))
+                    .clip(shape)
+                    .clickable(onClick = open),
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
             )
-            Text(
-                url.removePrefix("https://").removePrefix("http://"),
-                style = MaterialTheme.typography.bodySmall,
-                color = Paper.colors.muted,
-                maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-            )
+        }
+        else -> Box(
+            Modifier
+                .fillMaxWidth()
+                .height(88.dp)
+                .clip(shape)
+                .background(Paper.colors.surface.copy(alpha = 0.75f))
+                .border(1.dp, Paper.colors.line.copy(alpha = 0.6f), shape)
+                .clickable(onClick = open),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Outlined.Link, contentDescription = "Open link", tint = Paper.colors.muted, modifier = Modifier.size(32.dp))
         }
     }
 }
