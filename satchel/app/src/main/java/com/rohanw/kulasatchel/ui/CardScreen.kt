@@ -1,6 +1,10 @@
 package com.rohanw.kulasatchel.ui
 
 import androidx.activity.compose.BackHandler
+import android.net.Uri
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Badge
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
@@ -82,7 +86,12 @@ import com.rohanw.kulasatchel.vault.TodoFormat
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
+fun CardScreen(
+    vm: SatchelViewModel,
+    onPickAttachment: () -> Unit = {},
+    onTakePhoto: () -> Unit = {},
+    onEnsureMic: (onGranted: () -> Unit) -> Unit = { it() },
+) {
     // Keep the last session around so the screen can animate out after closeCard().
     var lastSession by remember { mutableStateOf(vm.cardSession) }
     vm.cardSession?.let { lastSession = it }
@@ -92,6 +101,8 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
     var menuOpen by remember { mutableStateOf(false) }
     var plusOpen by remember { mutableStateOf(false) }
     var remindOpen by remember { mutableStateOf(false) }
+    var attachmentsOpen by remember { mutableStateOf(false) }
+    var recorderOpen by remember { mutableStateOf(false) }
     var colorsOpen by remember { mutableStateOf(false) }
     var labelOpen by remember { mutableStateOf(false) }
     var labelDraft by remember { mutableStateOf("") }
@@ -238,10 +249,6 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
                 }
             }
 
-            if (session.image.isNotBlank()) {
-                VaultImage(session.image, vm, height = 160.dp)
-            }
-
             BasicTextField(
                 value = title,
                 onValueChange = { title = it },
@@ -322,39 +329,6 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
                         }
                     },
                 )
-            }
-
-            if (session.attachments.isNotEmpty()) {
-                Text("Attached", style = MaterialTheme.typography.labelLarge, color = Paper.colors.muted)
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    for (att in session.attachments) {
-                        Column(
-                            Modifier
-                                .width(88.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Paper.colors.surface)
-                                .border(1.dp, Paper.colors.line, RoundedCornerShape(8.dp))
-                                .padding(8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            when (att.kind) {
-                                "photo" -> VaultImage(att.rel, vm, height = 56.dp)
-                                "voice" -> Icon(Icons.Outlined.Mic, null, tint = Paper.colors.accent)
-                                else -> Icon(Icons.Outlined.AttachFile, null, tint = Paper.colors.accent)
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                att.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Paper.colors.ink,
-                                maxLines = 2,
-                            )
-                        }
-                    }
-                }
             }
 
             // Labels: chips + subtle "+ Label"
@@ -470,20 +444,30 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("Photo / file") },
-                        leadingIcon = { Icon(Icons.Outlined.Image, null) },
+                        text = { Text("Take photo") },
+                        leadingIcon = { Icon(Icons.Outlined.PhotoCamera, null) },
                         onClick = {
                             plusOpen = false
                             flush()
-                            onPickAttachment()
+                            onTakePhoto()
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("Voice / file") },
+                        text = { Text("Record voice") },
                         leadingIcon = { Icon(Icons.Outlined.Mic, null) },
                         onClick = {
                             plusOpen = false
                             flush()
+                            recorderOpen = true
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Add file") },
+                        leadingIcon = { Icon(Icons.Outlined.AttachFile, null) },
+                        onClick = {
+                            plusOpen = false
+                            flush()
+                            // Photo / recording / anything else is routed by type in attachToCard.
                             onPickAttachment()
                         },
                     )
@@ -528,7 +512,31 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
                 }
             }
             Spacer(Modifier.weight(1f))
+            if (session.attachments.isNotEmpty()) {
+                IconButton(onClick = { attachmentsOpen = true }) {
+                    BadgedBox(
+                        badge = {
+                            Badge(containerColor = Paper.colors.accent) { Text("${session.attachments.size}") }
+                        },
+                    ) {
+                        Icon(Icons.Outlined.AttachFile, contentDescription = "Attachments", tint = Paper.colors.ink)
+                    }
+                }
+            }
         }
+    }
+
+    if (attachmentsOpen) {
+        AttachmentsSheet(vm, session.attachments) { attachmentsOpen = false }
+    }
+    if (recorderOpen) {
+        VoiceRecorderDialog(
+            onEnsureMic = onEnsureMic,
+            onDone = { uri ->
+                recorderOpen = false
+                if (uri != null) vm.attachToCard(uri, "audio/mp4")
+            },
+        )
     }
 
     if (remindOpen) {
@@ -614,4 +622,97 @@ private fun RemindSheet(
             Spacer(Modifier.height(16.dp))
         }
     }
+}
+
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AttachmentsSheet(vm: SatchelViewModel, items: List<KeepFormat.Attachment>, onClose: () -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    ModalBottomSheet(shape = SheetShape, onDismissRequest = onClose, containerColor = Paper.colors.surface) {
+        Column(
+            Modifier.padding(horizontal = 20.dp).padding(bottom = 16.dp).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("Attachments", style = MaterialTheme.typography.titleMedium, color = Paper.colors.ink)
+            for (att in items) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            val uri = vm.vault.uriFor(att.rel) ?: return@clickable
+                            runCatching {
+                                ctx.startActivity(
+                                    android.content.Intent(android.content.Intent.ACTION_VIEW)
+                                        .setDataAndType(uri, ctx.contentResolver.getType(uri) ?: "*/*")
+                                        .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }
+                        }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(Modifier.size(56.dp).clip(RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
+                        when (att.kind) {
+                            "photo" -> VaultPhoto(att.rel, vm, Modifier.size(56.dp))
+                            "voice" -> Icon(Icons.Outlined.Mic, null, tint = Paper.colors.accent)
+                            else -> Icon(Icons.Outlined.AttachFile, null, tint = Paper.colors.accent)
+                        }
+                    }
+                    Text(att.label, style = MaterialTheme.typography.bodyMedium, color = Paper.colors.ink, maxLines = 2)
+                }
+            }
+        }
+    }
+}
+
+/** Minimal voice recorder: Record → Stop & attach (or Cancel to discard). */
+@Composable
+private fun VoiceRecorderDialog(onEnsureMic: (() -> Unit) -> Unit, onDone: (Uri?) -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val recorder = remember { com.rohanw.kulasatchel.capture.LiveCapture.Recorder(ctx) }
+    var recording by remember { mutableStateOf(false) }
+    var seconds by remember { mutableStateOf(0) }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { if (recorder.recording) recorder.stop() } }
+    LaunchedEffect(recording) {
+        seconds = 0
+        while (recording) {
+            kotlinx.coroutines.delay(1000)
+            seconds++
+        }
+    }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = {
+            if (recorder.recording) recorder.stop()
+            onDone(null)
+        },
+        title = { Text("Record voice") },
+        text = {
+            Text(
+                if (recording) "Recording… %d:%02d".format(seconds / 60, seconds % 60) else "Tap Record to start.",
+                color = Paper.colors.ink,
+            )
+        },
+        confirmButton = {
+            if (recording) {
+                TextButton(onClick = {
+                    val uri = recorder.stop()
+                    recording = false
+                    onDone(uri)
+                }) { Text("Stop & attach") }
+            } else {
+                TextButton(onClick = {
+                    onEnsureMic { recording = recorder.start() }
+                }) { Text("Record") }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = {
+                if (recorder.recording) recorder.stop()
+                onDone(null)
+            }) { Text("Cancel") }
+        },
+    )
 }

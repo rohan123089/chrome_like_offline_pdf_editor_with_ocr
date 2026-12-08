@@ -1,12 +1,17 @@
 package com.rohanw.kulasatchel.ui
 
+import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -29,6 +34,57 @@ import androidx.compose.ui.unit.dp
 import com.rohanw.kulasatchel.SatchelViewModel
 import com.rohanw.kulasatchel.ui.theme.Paper
 
+/** Decode a downsampled bitmap and rotate it upright using EXIF (BitmapFactory ignores orientation). */
+internal fun decodeUpright(ctx: Context, uri: Uri, maxPx: Int = 1280): Bitmap? = runCatching {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    var sample = 1
+    while (bounds.outWidth / (sample * 2) >= maxPx || bounds.outHeight / (sample * 2) >= maxPx) sample *= 2
+    val raw = ctx.contentResolver.openInputStream(uri)?.use {
+        BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+    } ?: return@runCatching null
+    val orientation = ctx.contentResolver.openInputStream(uri)?.use {
+        ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    } ?: ExifInterface.ORIENTATION_NORMAL
+    val m = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> m.postRotate(90f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> m.postRotate(180f)
+        ExifInterface.ORIENTATION_ROTATE_270 -> m.postRotate(270f)
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.postScale(-1f, 1f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.postScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> { m.postRotate(90f); m.postScale(-1f, 1f) }
+        ExifInterface.ORIENTATION_TRANSVERSE -> { m.postRotate(270f); m.postScale(-1f, 1f) }
+        else -> return@runCatching raw
+    }
+    Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
+}.getOrNull()
+
+/**
+ * Wall photo: the picture IS the card — full width, no padding, upright, kept small by
+ * clamping the aspect ratio (tall shots are cropped rather than stretching the wall).
+ */
+@Composable
+fun VaultPhoto(rel: String, vm: SatchelViewModel, modifier: Modifier = Modifier) {
+    val ctx = LocalContext.current
+    val bitmap = remember(rel, vm.vault.treeUri) {
+        vm.vault.uriFor(rel)?.let { decodeUpright(ctx, it, 960) }
+    }
+    if (bitmap == null) {
+        Box(modifier.fillMaxWidth().height(72.dp).background(Paper.colors.surface), contentAlignment = Alignment.Center) {
+            Text("No preview", style = MaterialTheme.typography.labelMedium, color = Paper.colors.muted)
+        }
+        return
+    }
+    val ratio = (bitmap.width.toFloat() / bitmap.height.toFloat()).coerceIn(0.9f, 2.0f)
+    Image(
+        bitmap = bitmap.asImageBitmap(),
+        contentDescription = null,
+        modifier = modifier.fillMaxWidth().aspectRatio(ratio),
+        contentScale = ContentScale.Crop,
+    )
+}
+
 @Composable
 fun VaultImage(
     rel: String,
@@ -38,10 +94,7 @@ fun VaultImage(
 ) {
     val ctx = LocalContext.current
     val bitmap = remember(rel, vm.vault.treeUri) {
-        val uri = vm.vault.uriFor(rel) ?: return@remember null
-        runCatching {
-            ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
-        }.getOrNull()
+        vm.vault.uriFor(rel)?.let { decodeUpright(ctx, it) }
     }
     Box(
         modifier
@@ -88,10 +141,7 @@ fun FileKindBanner(kind: String, title: String, meta: String, modifier: Modifier
 fun UriThumb(uri: Uri?, modifier: Modifier = Modifier, height: Dp = 72.dp) {
     val ctx = LocalContext.current
     val bitmap = remember(uri) {
-        if (uri == null) return@remember null
-        runCatching {
-            ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
-        }.getOrNull()
+        if (uri == null) null else decodeUpright(ctx, uri)
     }
     Box(
         modifier

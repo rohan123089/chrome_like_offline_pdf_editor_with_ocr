@@ -160,6 +160,39 @@ fun SatchelScaffold(vm: SatchelViewModel, windowSize: WindowSizeClass) {
         }
     }
 
+    val pendingCardCameraUri = remember { mutableStateOf<Uri?>(null) }
+    val takeCardPicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val uri = pendingCardCameraUri.value
+        pendingCardCameraUri.value = null
+        if (ok && uri != null) vm.attachToCard(uri, "image/jpeg")
+    }
+    val requestCardCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            val uri = LiveCapture.photoUri(ctx)
+            pendingCardCameraUri.value = uri
+            takeCardPicture.launch(uri)
+        } else {
+            vm.message = "Camera permission needed"
+        }
+    }
+    fun launchCardCamera() {
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            val uri = LiveCapture.photoUri(ctx)
+            pendingCardCameraUri.value = uri
+            takeCardPicture.launch(uri)
+        } else {
+            requestCardCamera.launch(Manifest.permission.CAMERA)
+        }
+    }
+    fun ensureMic(then: () -> Unit) {
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            then()
+        } else {
+            pendingMicAction.value = then
+            requestMic.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
     fun launchCamera() {
         when {
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED -> {
@@ -272,7 +305,12 @@ fun SatchelScaffold(vm: SatchelViewModel, windowSize: WindowSizeClass) {
             when (which) {
                 "reader" -> Box(Modifier.fillMaxSize().swallowTouches()) { ReaderScreen(vm) }
                 "card" -> Box(Modifier.fillMaxSize().swallowTouches()) {
-                    CardScreen(vm, onPickAttachment = { pickCardAttach.launch("*/*") })
+                    CardScreen(
+                        vm,
+                        onPickAttachment = { pickCardAttach.launch("*/*") },
+                        onTakePhoto = { launchCardCamera() },
+                        onEnsureMic = { then -> ensureMic(then) },
+                    )
                 }
                 else -> Box(Modifier)
             }

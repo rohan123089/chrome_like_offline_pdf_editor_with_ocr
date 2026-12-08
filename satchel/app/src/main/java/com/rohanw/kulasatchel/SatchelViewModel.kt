@@ -1519,10 +1519,18 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                 val attRel = "Keep/_attachments/$id/$field$ext"
                 if (!vault.writeBytes(attRel, bytes)) return@withContext false
                 val current = vault.readText(session.rel) ?: return@withContext false
-                val fields = mutableMapOf(field to CaptureFormat.yamlValue(attRel))
-                if (mime.isNotBlank()) fields["mime"] = CaptureFormat.yamlValue(mime)
-                fields["size"] = CaptureFormat.yamlValue(formatSize(bytes.size.toLong()))
-                val next = Frontmatter.setFields(current, fields)
+                val card = KeepFormat.parseCard(current)
+                val next = if (card.props[field].orEmpty().isBlank()) {
+                    // First of its kind: store in the card's own field (image / audio / file).
+                    val fields = mutableMapOf(field to CaptureFormat.yamlValue(attRel))
+                    if (mime.isNotBlank()) fields["mime"] = CaptureFormat.yamlValue(mime)
+                    fields["size"] = CaptureFormat.yamlValue(formatSize(bytes.size.toLong()))
+                    Frontmatter.setFields(current, fields)
+                } else {
+                    // Already has one: embed as a wiki link so earlier attachments aren't replaced.
+                    val body = card.body.trimEnd()
+                    KeepFormat.withMarkdownBody(current, (if (body.isEmpty()) "" else body + "\n\n") + "![[$attRel]]")
+                }
                 vault.writeExisting(session.rel, next, reason = "attach file", before = current)
             }
             if (ok) openCard(session.rel) else message = "Could not attach"

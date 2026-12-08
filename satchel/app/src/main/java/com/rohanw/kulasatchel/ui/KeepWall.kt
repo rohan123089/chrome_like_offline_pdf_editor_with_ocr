@@ -584,13 +584,20 @@ private fun KeepWallCard(
                     Modifier
                 },
             )
-            .clickable(enabled = !dragging) { vm.openCard(card.rel) }
-            .padding(pad),
+            .clickable(enabled = !dragging) { vm.openCard(card.rel) },
     ) {
+        // Photo-only cards: the photo is the whole card (no padding, no caption, no empty space).
+        val genericTitle = card.title.isBlank() ||
+            card.title.lowercase() in setOf("shared file", "photo", "note", "shared photo")
+        if (card.kind == "photo" && imageRel.isNotBlank() && genericTitle && checklist.isEmpty()) {
+            VaultPhoto(imageRel, vm)
+            return@Column
+        }
+        Column(Modifier.fillMaxWidth().padding(pad)) {
         when {
             card.kind == "photo" || (imageRel.isNotBlank() && card.kind != "link") -> {
                 if (imageRel.isNotBlank()) {
-                    VaultImage(imageRel, vm, height = 88.dp)
+                    VaultPhoto(imageRel, vm, Modifier.clip(RoundedCornerShape(6.dp)))
                     Spacer(Modifier.height(8.dp))
                 }
             }
@@ -725,6 +732,7 @@ private fun KeepWallCard(
                     )
                 }
             }
+        }
         }
     }
 }
