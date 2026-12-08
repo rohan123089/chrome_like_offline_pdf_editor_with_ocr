@@ -11,6 +11,7 @@ import android.view.WindowManager;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import org.json.JSONObject;
@@ -25,6 +26,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
 
 /**
  * Reader: chapter HTML in a WebView.
@@ -33,8 +35,17 @@ import java.util.Map;
  * Keep the screen on while reading so the Nook doesn't drop into its screensaver.
  */
 public class ReaderActivity extends Activity {
-    private WebView web;
+    private PagerWebView web;
     private View chrome;
+    private TextView footer;
+    private boolean pageReady;
+    private float pendingPos;
+    private int pendingOffset;
+    private boolean pendingEnd;
+    /** Where we were before following a link: {chapter, position in permille}. */
+    private final List<int[]> history = new ArrayList<int[]>();
+    private final List<Integer> noteStartIdx = new ArrayList<Integer>();
+    private final List<String> noteStartTitle = new ArrayList<String>();
     private File itemDir;
     private File libraryRoot;
     private final List<String> chapters = new ArrayList<String>();
@@ -44,7 +55,6 @@ public class ReaderActivity extends Activity {
     private int chapterIndex;
     private ReadingState state;
     private ReaderPrefs prefs;
-    private int turnsSinceRefresh;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -56,7 +66,8 @@ public class ReaderActivity extends Activity {
         // screensaver mid-read and looks like the page is "closing down".
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setContentView(R.layout.activity_reader);
-        web = (WebView) findViewById(R.id.webview);
+        web = (PagerWebView) findViewById(R.id.webview);
+        footer = (TextView) findViewById(R.id.footer);
         chrome = findViewById(R.id.chrome);
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(false);
@@ -72,10 +83,21 @@ public class ReaderActivity extends Activity {
         web.setBackgroundColor(0xFFFFFFFF);
         web.setWebViewClient(new WebViewClient() {
             @Override
+            public void onPageFinished(WebView view, String url) {
+                // Layout is final only now: restore the position, then allow page turns.
+                web.postDelayed(new Runnable() {
+                    public void run() {
+                        settlePage();
+                    }
+                }, 120);
+            }
+
+            @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
                 if (url == null) {
                     return true;
                 }
+                web.cancelPendingTap();
                 if (url.startsWith("kula-note:")) {
                     jumpToNote(url.substring("kula-note:".length()).trim());
                     return true;
@@ -121,21 +143,22 @@ public class ReaderActivity extends Activity {
             chapterIndex = chapters.size() - 1;
         }
 
-        findViewById(R.id.zone_prev).setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
+        web.setListener(new PagerWebView.Listener() {
+            public void onSwipe(int direction) {
                 hideChrome();
-                goPage(-1);
+                goPage(direction);
             }
-        });
-        findViewById(R.id.zone_next).setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                hideChrome();
-                goPage(1);
-            }
-        });
-        findViewById(R.id.zone_menu).setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                toggleChrome();
+
+            public void onTap(float x, float width) {
+                if (chrome.getVisibility() == View.VISIBLE) {
+                    hideChrome();
+                } else if (x < width * 0.25f) {
+                    goPage(-1);
+                } else if (x > width * 0.75f) {
+                    goPage(1);
+                } else {
+                    showChrome();
+                }
             }
         });
         findViewById(R.id.btn_library).setOnClickListener(new View.OnClickListener() {
@@ -144,10 +167,16 @@ public class ReaderActivity extends Activity {
                 finish();
             }
         });
-        findViewById(R.id.btn_text).setOnClickListener(new View.OnClickListener() {
+        findViewById(R.id.btn_close).setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 hideChrome();
-                showTextDialog();
+            }
+        });
+        findViewById(R.id.btn_back).setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (!goBack()) {
+                    Toast.makeText(ReaderActivity.this, R.string.back_empty, Toast.LENGTH_SHORT).show();
+                }
             }
         });
         findViewById(R.id.btn_go_to).setOnClickListener(new View.OnClickListener() {
@@ -162,8 +191,40 @@ public class ReaderActivity extends Activity {
                 showJumpDialog();
             }
         });
+        findViewById(R.id.btn_smaller).setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                prefs.fontSize = ReaderPrefs.clampFont(prefs.fontSize - 2);
+                textChanged();
+            }
+        });
+        findViewById(R.id.btn_larger).setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                prefs.fontSize = ReaderPrefs.clampFont(prefs.fontSize + 2);
+                textChanged();
+            }
+        });
+        findViewById(R.id.btn_font).setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                prefs.fontFamily = prefs.fontFamily == ReaderPrefs.FONT_SERIF
+                        ? ReaderPrefs.FONT_SANS : ReaderPrefs.FONT_SERIF;
+                textChanged();
+            }
+        });
+        findViewById(R.id.btn_margins).setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                prefs.margin = (prefs.margin + 1) % 4;
+                textChanged();
+            }
+        });
+        findViewById(R.id.btn_spacing).setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                prefs.lineSpacing = (prefs.lineSpacing + 1) % 3;
+                textChanged();
+            }
+        });
+        refreshTextButtons();
 
-        loadChapter(true);
+        loadChapter(state.pos >= 0f ? state.pos : -1f, false, state.offset);
     }
 
     @Override
@@ -178,29 +239,38 @@ public class ReaderActivity extends Activity {
             toggleChrome();
             return true;
         }
-        if (keyCode == KeyEvent.KEYCODE_BACK && chrome.getVisibility() == View.VISIBLE) {
-            hideChrome();
-            return true;
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            if (chrome.getVisibility() == View.VISIBLE) {
+                hideChrome();
+                return true;
+            }
+            if (goBack()) {
+                return true;
+            }
+            return super.onKeyDown(keyCode, event);
         }
         // PAGE_UP/DOWN constants are API 9+; use literals so we still compile for API 7.
+        int dir = 0;
         if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+                || keyCode == KeyEvent.KEYCODE_DPAD_UP
                 || keyCode == 92 /* KEYCODE_PAGE_UP */
                 || keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
-            hideChrome();
-            goPage(-1);
-            return true;
-        }
-        if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
+            dir = -1;
+        } else if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
+                || keyCode == KeyEvent.KEYCODE_DPAD_DOWN
                 || keyCode == 93 /* KEYCODE_PAGE_DOWN */
                 || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
                 || keyCode == KeyEvent.KEYCODE_DPAD_CENTER
                 || keyCode == KeyEvent.KEYCODE_ENTER) {
-            if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
-                toggleChrome();
-                return true;
+            // The hardware "next" button always turns the page. Options open from a
+            // center tap on the page or the MENU key.
+            dir = 1;
+        }
+        if (dir != 0) {
+            if (event.getRepeatCount() == 0) {
+                hideChrome();
+                goPage(dir);
             }
-            hideChrome();
-            goPage(1);
             return true;
         }
         return super.onKeyDown(keyCode, event);
@@ -210,72 +280,161 @@ public class ReaderActivity extends Activity {
         if (chrome.getVisibility() == View.VISIBLE) {
             hideChrome();
         } else {
-            chrome.setVisibility(View.VISIBLE);
+            showChrome();
         }
+    }
+
+    private void showChrome() {
+        refreshTextButtons();
+        chrome.setVisibility(View.VISIBLE);
     }
 
     private void hideChrome() {
         chrome.setVisibility(View.GONE);
     }
 
+    private void refreshTextButtons() {
+        ((android.widget.Button) findViewById(R.id.btn_font)).setText(prefs.fontFamilyLabel());
+        ((android.widget.Button) findViewById(R.id.btn_margins)).setText("Margins: " + prefs.marginLabel());
+        ((android.widget.Button) findViewById(R.id.btn_spacing)).setText("Lines: " + prefs.spacingLabel());
+        updateFooter();
+    }
+
+    /** Font/margin/spacing changed: save, then re-lay out the same spot in the chapter. */
+    private void textChanged() {
+        prefs.save(KulaPaths.prefsFile(libraryRoot));
+        refreshTextButtons();
+        loadChapter(currentPos(), false, -1);
+    }
+
+    private int pageStep() {
+        int viewH = web.getHeight();
+        return Math.max(1, viewH - Math.max(24, viewH / 14));
+    }
+
+    private float currentPos() {
+        int max = web.maxScrollY();
+        if (max <= 0) {
+            return 0f;
+        }
+        float p = web.getScrollY() / (float) max;
+        return p < 0f ? 0f : (p > 1f ? 1f : p);
+    }
+
+    /** After the page has laid out: jump to the pending spot and unlock page turns. */
+    private void settlePage() {
+        int max = web.maxScrollY();
+        if (pendingEnd) {
+            web.scrollTo(0, max);
+        } else if (pendingPos >= 0f) {
+            web.scrollTo(0, Math.round(Math.min(1f, pendingPos) * max));
+        } else {
+            web.scrollTo(0, Math.max(0, Math.min(max, pendingOffset)));
+        }
+        pendingEnd = false;
+        pendingOffset = 0;
+        pendingPos = 0f;
+        pageReady = true;
+        updateFooter();
+    }
+
     /**
-     * Scroll one viewport inside the current chapter; at the ends, change chapter.
+     * Scroll one page inside the chapter; past either end, continue into the neighbouring
+     * chapter (which for a note with linked notes means the next section of the whole pack).
      */
     private void goPage(int delta) {
-        if (web == null) {
-            goChapter(delta);
+        if (web == null || !pageReady || web.getHeight() <= 0) {
             return;
         }
-        int viewH = web.getHeight();
-        if (viewH <= 0) {
-            goChapter(delta);
-            return;
-        }
-        // Content height is CSS px; scale to device pixels on API 7 WebView.
-        float scale = 1f;
-        try {
-            scale = web.getScale();
-        } catch (Exception ignored) {
-        }
-        if (scale <= 0f) {
-            scale = 1f;
-        }
-        int contentH = (int) (web.getContentHeight() * scale);
-        int maxScroll = Math.max(0, contentH - viewH);
+        int max = web.maxScrollY();
         int y = web.getScrollY();
-        int step = Math.max(viewH - 24, viewH * 9 / 10);
+        int step = pageStep();
         if (delta > 0) {
-            if (y + 8 < maxScroll) {
-                int next = Math.min(maxScroll, y + step);
-                web.scrollTo(0, next);
-                saveState();
+            if (y < max - 4) {
+                web.scrollTo(0, Math.min(max, y + step));
+                afterTurn();
                 return;
             }
             goChapter(1);
         } else {
-            if (y > 8) {
-                int next = Math.max(0, y - step);
-                web.scrollTo(0, next);
-                saveState();
+            if (y > 4) {
+                web.scrollTo(0, Math.max(0, y - step));
+                afterTurn();
                 return;
             }
             goChapter(-1);
         }
     }
 
+    private void afterTurn() {
+        saveState();
+        updateFooter();
+    }
+
     private void goChapter(int delta) {
         int next = chapterIndex + delta;
         if (next < 0 || next >= chapters.size()) {
+            Toast.makeText(this, delta > 0 ? R.string.end_of_item : R.string.start_of_item,
+                    Toast.LENGTH_SHORT).show();
             return;
         }
         chapterIndex = next;
-        // loadChapter already redraws; do not flash visibility (looks like screensaver).
-        turnsSinceRefresh += 1;
-        if (turnsSinceRefresh >= prefs.refreshEvery) {
-            turnsSinceRefresh = 0;
-        }
-        loadChapter(false);
+        // Going back lands on the last page of the previous chapter, like turning a book page back.
+        loadChapter(delta < 0 ? 1f : 0f, delta < 0, -1);
         saveState();
+    }
+
+    private void pushHistory() {
+        history.add(new int[] {chapterIndex, Math.round(currentPos() * 1000f)});
+        while (history.size() > 30) {
+            history.remove(0);
+        }
+    }
+
+    private boolean goBack() {
+        if (history.isEmpty()) {
+            return false;
+        }
+        int[] h = history.remove(history.size() - 1);
+        chapterIndex = Math.max(0, Math.min(chapters.size() - 1, h[0]));
+        loadChapter(h[1] / 1000f, false, -1);
+        saveState();
+        return true;
+    }
+
+    private void jumpTo(int chapter) {
+        if (chapter < 0 || chapter >= chapters.size()) {
+            return;
+        }
+        pushHistory();
+        chapterIndex = chapter;
+        loadChapter(0f, false, -1);
+        saveState();
+    }
+
+    private String currentNoteTitle() {
+        String t = null;
+        for (int i = 0; i < noteStartIdx.size(); i++) {
+            if (noteStartIdx.get(i).intValue() <= chapterIndex) {
+                t = noteStartTitle.get(i);
+            }
+        }
+        if (t == null || t.length() == 0) {
+            t = chapterIndex < chapterTitles.size() ? chapterTitles.get(chapterIndex) : "";
+        }
+        return t;
+    }
+
+    private void updateFooter() {
+        if (footer == null || chapters.isEmpty()) {
+            return;
+        }
+        int step = pageStep();
+        int max = web.maxScrollY();
+        int pages = max <= 0 ? 1 : (max + step - 1) / step + 1;
+        int page = max <= 0 ? 1 : Math.min(pages, Math.round(web.getScrollY() / (float) step) + 1);
+        footer.setText(currentNoteTitle() + "   ·   section " + (chapterIndex + 1) + "/" + chapters.size()
+                + "   ·   page " + page + "/" + pages + "   ·   text " + prefs.fontSize);
     }
 
     private void jumpToNote(String noteId) {
@@ -291,10 +450,7 @@ public class ReaderActivity extends Activity {
             Toast.makeText(this, R.string.link_not_in_pack, Toast.LENGTH_SHORT).show();
             return;
         }
-        chapterIndex = idx.intValue();
-        turnsSinceRefresh = 0;
-        loadChapter(false);
-        saveState();
+        jumpTo(idx.intValue());
     }
 
     private void jumpToChapterNumber(String raw) {
@@ -305,10 +461,7 @@ public class ReaderActivity extends Activity {
             if (idx < 0 || idx >= chapters.size()) {
                 return;
             }
-            chapterIndex = idx;
-            turnsSinceRefresh = 0;
-            loadChapter(false);
-            saveState();
+            jumpTo(idx);
         } catch (Exception ignored) {
         }
     }
@@ -321,6 +474,18 @@ public class ReaderActivity extends Activity {
         }
         try {
             JSONObject o = new JSONObject(ReadingState.readAll(meta));
+            org.json.JSONArray notes = o.optJSONArray("notes");
+            noteStartIdx.clear();
+            noteStartTitle.clear();
+            if (notes != null) {
+                for (int i = 0; i < notes.length(); i++) {
+                    JSONObject n = notes.optJSONObject(i);
+                    if (n != null) {
+                        noteStartIdx.add(Integer.valueOf(n.optInt("start", 0)));
+                        noteStartTitle.add(n.optString("title", ""));
+                    }
+                }
+            }
             JSONObject ids = o.optJSONObject("noteIds");
             if (ids == null) {
                 return;
@@ -370,7 +535,7 @@ public class ReaderActivity extends Activity {
                 continue;
             }
             String name = f.getName();
-            if (!name.startsWith("diag-") || !name.endsWith(".png")) {
+            if (!(name.startsWith("diag-") || name.startsWith("img-")) || !name.endsWith(".png")) {
                 continue;
             }
             File dest = new File(cacheDir, name);
@@ -399,15 +564,23 @@ public class ReaderActivity extends Activity {
         }
     }
 
-    private void loadChapter(boolean restoreScroll) {
+    /**
+     * @param pos 0..1 spot inside the chapter (negative = use rawOffset / top)
+     * @param toEnd land on the last page
+     */
+    private void loadChapter(float pos, boolean toEnd, int rawOffset) {
         if (chapters.isEmpty()) {
             return;
         }
+        pageReady = false;
+        pendingEnd = toEnd;
+        pendingPos = pos;
+        pendingOffset = rawOffset;
         File htmlFile = new File(itemDir, chapters.get(chapterIndex));
-        final int offset = restoreScroll && state != null ? state.offset : 0;
         try {
             if (!htmlFile.isFile()) {
                 Toast.makeText(this, R.string.cant_open_item, Toast.LENGTH_SHORT).show();
+                pageReady = true;
                 return;
             }
             String raw = ReadingState.readAll(htmlFile);
@@ -428,15 +601,7 @@ public class ReaderActivity extends Activity {
             } catch (Exception ignored) {
             }
         }
-        if (offset > 0) {
-            web.postDelayed(new Runnable() {
-                public void run() {
-                    web.scrollTo(0, offset);
-                }
-            }, 200);
-        } else {
-            web.scrollTo(0, 0);
-        }
+        updateFooter();
     }
 
     private String applyPrefsToHtml(String html) {
@@ -444,10 +609,11 @@ public class ReaderActivity extends Activity {
         int fs = prefs.fontSize;
         String family = prefs.fontFamilyCss();
         String bodyStyle = "body{margin:" + m + "px;font-family:" + family + ";font-size:" + fs
-                + "px;line-height:1.5;color:#000;background:#fff;}";
+                + "px;line-height:" + prefs.lineHeightCss() + ";color:#000;background:#fff;}";
         String extra = "h1{font-size:1.35em;font-weight:bold;margin:0.9em 0 0.45em;border-bottom:2px solid #000;padding-bottom:0.2em;}"
                 + "h2{font-size:1.2em;font-weight:bold;margin:0.85em 0 0.4em;}"
                 + "h3{font-size:1.05em;font-weight:bold;margin:0.75em 0 0.35em;}"
+                + "h4,h5,h6{font-size:1em;font-weight:bold;margin:0.7em 0 0.3em;}"
                 + "p{margin:0 0 0.75em;} ul,ol{margin:0 0 0.75em 1.25em;} li{margin:0.25em 0;}"
                 + "blockquote{margin:0.6em 0;padding:0.2em 0 0.2em 0.8em;border-left:3px solid #000;}"
                 + "pre{margin:0.6em 0;padding:0.5em;border:1px solid #000;white-space:pre-wrap;font-family:monospace;font-size:0.9em;}"
@@ -459,7 +625,8 @@ public class ReaderActivity extends Activity {
                 + "img{max-width:100%;height:auto;display:block;margin:0.6em 0;}"
                 + "a{color:#000;text-decoration:underline;}";
         if (html.indexOf("<style>") >= 0) {
-            return html.replaceFirst("(?s)<style>.*?</style>", "<style>" + bodyStyle + extra + "</style>");
+            return html.replaceFirst("(?s)<style>.*?</style>",
+                    Matcher.quoteReplacement("<style>" + bodyStyle + extra + "</style>"));
         }
         int head = html.indexOf("<head>");
         if (head >= 0) {
@@ -468,69 +635,30 @@ public class ReaderActivity extends Activity {
         return "<html><head><style>" + bodyStyle + extra + "</style></head><body>" + html + "</body></html>";
     }
 
-    private void showTextDialog() {
-        final String[] lines = new String[] {
-            "Size: " + prefs.fontSize + " · " + prefs.fontFamilyLabel() + " · margins " + prefs.marginLabel(),
-            "Refresh every " + prefs.refreshEvery + " turns",
-            getString(R.string.text_smaller),
-            getString(R.string.text_larger),
-            getString(R.string.text_font_serif),
-            getString(R.string.text_font_sans),
-            "Margins: Narrow",
-            "Margins: Normal",
-            "Margins: Wide",
-            getString(R.string.text_refresh_more),
-            getString(R.string.text_refresh_less),
-        };
-        new AlertDialog.Builder(this)
-                .setTitle(R.string.text_title)
-                .setItems(lines, new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface dialog, int which) {
-                        if (which == 2) {
-                            prefs.fontSize = ReaderPrefs.clampFont(prefs.fontSize - 2);
-                        } else if (which == 3) {
-                            prefs.fontSize = ReaderPrefs.clampFont(prefs.fontSize + 2);
-                        } else if (which == 4) {
-                            prefs.fontFamily = ReaderPrefs.FONT_SERIF;
-                        } else if (which == 5) {
-                            prefs.fontFamily = ReaderPrefs.FONT_SANS;
-                        } else if (which == 6) {
-                            prefs.margin = ReaderPrefs.MARGIN_NARROW;
-                        } else if (which == 7) {
-                            prefs.margin = ReaderPrefs.MARGIN_NORMAL;
-                        } else if (which == 8) {
-                            prefs.margin = ReaderPrefs.MARGIN_WIDE;
-                        } else if (which == 9) {
-                            prefs.refreshEvery = ReaderPrefs.clampRefresh(prefs.refreshEvery - 1);
-                        } else if (which == 10) {
-                            prefs.refreshEvery = ReaderPrefs.clampRefresh(prefs.refreshEvery + 1);
-                        } else {
-                            return;
-                        }
-                        prefs.save(KulaPaths.prefsFile(libraryRoot));
-                        loadChapter(true);
-                    }
-                })
-                .setNegativeButton(android.R.string.cancel, null)
-                .show();
-    }
-
     private void showGoToDialog() {
         if (chapterTitles.isEmpty()) {
             return;
         }
-        final String[] labels = new String[chapterTitles.size()];
+        // Linked notes get a header row so you can jump to a whole note or into its sections.
+        final List<String> labels = new ArrayList<String>();
+        final List<Integer> targets = new ArrayList<Integer>();
         for (int i = 0; i < chapterTitles.size(); i++) {
-            labels[i] = (i + 1) + ". " + chapterTitles.get(i);
+            int n = noteStartIdx.indexOf(Integer.valueOf(i));
+            if (n >= 0 && noteStartIdx.size() > 1) {
+                labels.add("■ " + noteStartTitle.get(n));
+                targets.add(Integer.valueOf(i));
+            }
+            labels.add((noteStartIdx.size() > 1 ? "    " : "") + (i + 1) + ". " + chapterTitles.get(i));
+            targets.add(Integer.valueOf(i));
         }
         new AlertDialog.Builder(this)
                 .setTitle(R.string.go_to_title)
-                .setItems(labels, new DialogInterface.OnClickListener() {
+                .setItems(labels.toArray(new String[labels.size()]), new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface dialog, int which) {
-                        chapterIndex = which;
-                        turnsSinceRefresh = 0;
-                        loadChapter(false);
-                        saveState();
+                        int target = targets.get(which).intValue();
+                        if (target != chapterIndex) {
+                            jumpTo(target);
+                        }
                     }
                 })
                 .setNegativeButton(android.R.string.cancel, null)
@@ -574,6 +702,7 @@ public class ReaderActivity extends Activity {
         }
         state.chapter = chapterIndex;
         state.offset = web != null ? web.getScrollY() : 0;
+        state.pos = web != null && pageReady ? currentPos() : state.pos;
         state.lastRead = System.currentTimeMillis();
         state.save(KulaPaths.stateFile(itemDir));
     }

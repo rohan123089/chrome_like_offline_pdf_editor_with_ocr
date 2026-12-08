@@ -17,6 +17,18 @@ let servingRoot = "";
 let servingToken = "";
 let servingPort = DEFAULT_PORT;
 
+/** Last "I now hold these folders" report from the Nook: { at, have: [folder ids], from }. */
+let lastAck = null;
+let ackHandler = null;
+
+function setAckHandler(fn) {
+  ackHandler = typeof fn === "function" ? fn : null;
+}
+
+function getLastAck() {
+  return lastAck;
+}
+
 function lanAddresses() {
   const out = [];
   const ifaces = os.networkInterfaces();
@@ -160,6 +172,22 @@ function handleRequest(req, res) {
     return;
   }
 
+  // The Nook reports which Library folders it holds after a successful pull.
+  if (parts.length === 1 && parts[0] === "ack") {
+    const have = String(url.searchParams.get("have") || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => /^[\w.-]+$/.test(s));
+    lastAck = { at: new Date().toISOString(), have, from: req.socket?.remoteAddress || "" };
+    try {
+      ackHandler?.(lastAck);
+    } catch {
+      /* ignore */
+    }
+    sendJson(res, { ok: true, items: have.length });
+    return;
+  }
+
   if (parts.length === 1 && parts[0] === "index.json") {
     sendFile(res, path.join(servingRoot, "index.json"));
     return;
@@ -253,4 +281,6 @@ module.exports = {
   stopLanServer,
   getLanStatus,
   lanAddresses,
+  setAckHandler,
+  getLastAck,
 };

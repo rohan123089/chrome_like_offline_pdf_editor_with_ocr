@@ -53,6 +53,8 @@ async function refresh() {
   const items = lib.items || [];
   const waiting = (queueState.queue || []).filter((q) => q.dest === "nook" || q.dest === "tablet");
   const lanHost = lan?.hosts?.[0] || "10.0.0.32";
+  const deliveryEl = h("section", {}, h("h3", { text: "Did it reach the Nook?" }), h("p", { class: "mini", text: "Checking…" }));
+  void loadDelivery(deliveryEl);
 
   bodyEl.replaceChildren(
     h(
@@ -115,6 +117,7 @@ async function refresh() {
             ),
           ),
     ),
+    deliveryEl,
     waiting.length
       ? h(
           "section",
@@ -147,6 +150,54 @@ async function refresh() {
         )
       : null,
   );
+}
+
+const mark = (v) => (v === null ? "–" : v ? "✓" : "✗");
+
+/** Fills the "Did it reach the Nook?" section: PC copy vs USB drive vs Nook app vs Wi‑Fi confirmation. */
+async function loadDelivery(sectionEl) {
+  const api = host();
+  const note = (text) => h("p", { class: "mini", text });
+  const render = (...kids) => sectionEl.replaceChildren(h("h3", { text: "Did it reach the Nook?" }), ...kids);
+  if (!api?.nookDeliveryStatus) {
+    render(note("Restart Kula to turn this on."));
+    return;
+  }
+  try {
+    const d = await api.nookDeliveryStatus();
+    const behind = d.items.some((it) => it.onUsb === false || it.inApp === false);
+    render(
+      note(`On this PC, ready to send: ${d.items.length}`),
+      note(d.usb.connected ? `On the Nook’s USB drive: ${d.usb.count}` : "Nook USB drive: not plugged in"),
+      note(d.app.adb ? `Inside the Nook app (checked over the cable): ${d.app.count}` : "Inside the Nook app: can’t check without the cable"),
+      note(d.ack ? `Nook last confirmed over Wi‑Fi: ${ago(d.ack.at)} (${d.ack.count} items)` : "Nook has not confirmed over Wi‑Fi yet"),
+      h(
+        "ul",
+        { class: "nookItemList" },
+        ...d.items.map((it) =>
+          h("li", {}, h("strong", { text: it.title }), ` · USB ${mark(it.onUsb)} · App ${mark(it.inApp)} · Wi‑Fi ${mark(it.confirmedWifi)}`),
+        ),
+      ),
+      behind && api.nookDeliveryFix
+        ? h(
+            "button",
+            {
+              type: "button",
+              class: "mini",
+              onclick: async () => {
+                render(note("Copying to the Nook over the cable…"));
+                const r = await api.nookDeliveryFix().catch((e) => ({ ok: false, error: e?.message }));
+                await loadDelivery(sectionEl);
+                if (!r?.ok) sectionEl.append(note(r?.error || "Could not copy."));
+              },
+            },
+            "Copy to Nook over the cable",
+          )
+        : null,
+    );
+  } catch (error) {
+    render(note(error?.message || "Could not check."));
+  }
 }
 
 async function pickAndSend() {

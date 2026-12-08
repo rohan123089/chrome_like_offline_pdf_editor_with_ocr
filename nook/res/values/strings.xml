@@ -40,4 +40,11 @@
     <string name="remove_done">Removed from Library.</string>
     <string name="remove_failed">Could not remove that item.</string>
     <string name="link_not_in_pack">That note was not included in this send.</string>
+    <string name="menu_back">Back</string>
+    <string name="menu_close">Close</string>
+    <string name="text_a_minus">A−</string>
+    <string name="text_a_plus">A+</string>
+    <string name="back_empty">Nothing to go back to.</string>
+    <string name="end_of_item">End.</string>
+    <string name="start_of_item">Start.</string>
 </resources>

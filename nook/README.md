@@ -7,7 +7,7 @@ Vault plan: `Projects/Kula-Nook-Reader-Spec.md`.
 ## What it does
 
 - **Library** (launcher) — Continue hero, Recent / A–Z sort, **Get new things**, Note/Book type on each row
-- **Reader** — chapter HTML; page-turn keys + side taps; center tap / MENU → **Library · Text · Go to · Jump**
+- **Reader** — page-aligned reading: hardware next/prev buttons, swipe (left/up = next), tap left/right edge = prev/next page, **center tap or MENU** opens options (A−/A+, font, margins, line spacing, Library, Go to, Jump, Back). Footer shows note · section · page. Pages flow on into the next section / linked note; following a link pushes a Back history.
 - **Text** — font size + margins (saved in `prefs.json`)
 - **Jump** — last ~8 recent items so you can hop between notes
 - **Get new things** — re-scan the USB Library folder after a desktop copy

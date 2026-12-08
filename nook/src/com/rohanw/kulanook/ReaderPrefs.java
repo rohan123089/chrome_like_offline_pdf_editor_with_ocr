@@ -7,11 +7,15 @@ import java.io.File;
 /** Device-wide reader Text settings (font size, family, margins, e-ink refresh). */
 public final class ReaderPrefs {
     public static final int FONT_MIN = 14;
-    public static final int FONT_MAX = 28;
+    public static final int FONT_MAX = 40;
     public static final int FONT_DEFAULT = 18;
     public static final int MARGIN_NARROW = 0;
     public static final int MARGIN_NORMAL = 1;
     public static final int MARGIN_WIDE = 2;
+    public static final int MARGIN_XWIDE = 3;
+    public static final int SPACING_TIGHT = 0;
+    public static final int SPACING_NORMAL = 1;
+    public static final int SPACING_LOOSE = 2;
     public static final int FONT_SERIF = 0;
     public static final int FONT_SANS = 1;
     public static final int REFRESH_MIN = 1;
@@ -21,6 +25,7 @@ public final class ReaderPrefs {
     public int fontSize = FONT_DEFAULT;
     public int margin = MARGIN_NORMAL;
     public int fontFamily = FONT_SERIF;
+    public int lineSpacing = SPACING_NORMAL;
     /** Full e-ink redraw every N chapter turns (ghosting cleanup). */
     public int refreshEvery = REFRESH_DEFAULT;
 
@@ -34,6 +39,7 @@ public final class ReaderPrefs {
             p.fontSize = clampFont(o.optInt("fontSize", FONT_DEFAULT));
             p.margin = clampMargin(o.optInt("margin", MARGIN_NORMAL));
             p.fontFamily = clampFamily(o.optInt("fontFamily", FONT_SERIF));
+            p.lineSpacing = clampSpacing(o.optInt("lineSpacing", SPACING_NORMAL));
             p.refreshEvery = clampRefresh(o.optInt("refreshEvery", REFRESH_DEFAULT));
         } catch (Exception ignored) {
             // defaults
@@ -50,6 +56,7 @@ public final class ReaderPrefs {
             o.put("fontSize", clampFont(fontSize));
             o.put("margin", clampMargin(margin));
             o.put("fontFamily", clampFamily(fontFamily));
+            o.put("lineSpacing", clampSpacing(lineSpacing));
             o.put("refreshEvery", clampRefresh(refreshEvery));
             ReadingState.writeAll(prefsFile, o.toString());
         } catch (Exception ignored) {
@@ -64,6 +71,9 @@ public final class ReaderPrefs {
         if (margin == MARGIN_WIDE) {
             return 28;
         }
+        if (margin == MARGIN_XWIDE) {
+            return 48;
+        }
         return 12;
     }
 
@@ -73,6 +83,9 @@ public final class ReaderPrefs {
         }
         if (margin == MARGIN_WIDE) {
             return "Wide";
+        }
+        if (margin == MARGIN_XWIDE) {
+            return "Widest";
         }
         return "Normal";
     }
@@ -99,8 +112,38 @@ public final class ReaderPrefs {
         if (v < MARGIN_NARROW) {
             return MARGIN_NARROW;
         }
-        if (v > MARGIN_WIDE) {
-            return MARGIN_WIDE;
+        if (v > MARGIN_XWIDE) {
+            return MARGIN_XWIDE;
+        }
+        return v;
+    }
+
+    public String lineHeightCss() {
+        if (lineSpacing == SPACING_TIGHT) {
+            return "1.3";
+        }
+        if (lineSpacing == SPACING_LOOSE) {
+            return "1.8";
+        }
+        return "1.5";
+    }
+
+    public String spacingLabel() {
+        if (lineSpacing == SPACING_TIGHT) {
+            return "Tight";
+        }
+        if (lineSpacing == SPACING_LOOSE) {
+            return "Loose";
+        }
+        return "Normal";
+    }
+
+    public static int clampSpacing(int v) {
+        if (v < SPACING_TIGHT) {
+            return SPACING_TIGHT;
+        }
+        if (v > SPACING_LOOSE) {
+            return SPACING_LOOSE;
         }
         return v;
     }

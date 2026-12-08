@@ -353,6 +353,12 @@ contextBridge.exposeInMainWorld("electronAPI", {
   nookLanStart() {
     return ipcRenderer.invoke("nook-lan-start");
   },
+  nookDeliveryStatus() {
+    return ipcRenderer.invoke("nook-delivery-status");
+  },
+  nookDeliveryFix() {
+    return ipcRenderer.invoke("nook-delivery-fix");
+  },
   nookLanStop() {
     return ipcRenderer.invoke("nook-lan-stop");
   },

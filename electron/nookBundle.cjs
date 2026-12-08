@@ -23,6 +23,8 @@ const {
   startLanServer,
   stopLanServer,
   getLanStatus,
+  setAckHandler,
+  getLastAck,
 } = require("./nookLanServer.cjs");
 
 const CHUNK_MAX = 25 * 1024;
@@ -129,6 +131,7 @@ const EINK_CSS = [
   "h1{font-size:1.35em;font-weight:bold;margin:0.9em 0 0.45em;border-bottom:2px solid #000;padding-bottom:0.2em;}",
   "h2{font-size:1.2em;font-weight:bold;margin:0.85em 0 0.4em;}",
   "h3{font-size:1.05em;font-weight:bold;margin:0.75em 0 0.35em;}",
+  "h4,h5,h6{font-size:1em;font-weight:bold;margin:0.7em 0 0.3em;}",
   "p{margin:0 0 0.75em;} ul,ol{margin:0 0 0.75em 1.25em;} li{margin:0.25em 0;}",
   "blockquote{margin:0.6em 0;padding:0.2em 0 0.2em 0.8em;border-left:3px solid #000;}",
   "pre{margin:0.6em 0;padding:0.5em;border:1px solid #000;white-space:pre-wrap;font-family:monospace;font-size:0.9em;}",
@@ -301,6 +304,283 @@ function mdToSimplifiedHtml(md, opts = {}) {
   return out.join("\n");
 }
 
+// ---------- markdown → Nook HTML via marked (same parser Kula desktop uses) ----------
+
+let markedMod = null;
+async function loadMarked() {
+  if (!markedMod) markedMod = await import("marked");
+  return markedMod;
+}
+
+function titleCase(s) {
+  const t = String(s || "").replace(/[-_]+/g, " ").trim();
+  return t ? t.charAt(0).toUpperCase() + t.slice(1) : "Note";
+}
+
+// Same groups Kula's reader uses (js/core/obsidianMarkdown.js CALLOUT_GROUPS).
+const CALLOUT_GROUPS = {
+  note: "note", info: "note", todo: "note",
+  abstract: "abstract", summary: "abstract", tldr: "abstract",
+  tip: "tip", hint: "tip", important: "tip",
+  success: "success", check: "success", done: "success",
+  question: "question", help: "question", faq: "question",
+  warning: "warning", caution: "warning", attention: "warning",
+  failure: "danger", fail: "danger", missing: "danger", danger: "danger", error: "danger", bug: "danger",
+  example: "example",
+  quote: "quote", cite: "quote",
+};
+
+// No color on e-ink: each group gets its own border style + a plain-text marker.
+const CALLOUT_LOOK = {
+  note: { border: "1px solid #000", mark: "i" },
+  abstract: { border: "3px double #000", mark: "=" },
+  tip: { border: "2px dashed #000", mark: "*" },
+  success: { border: "2px solid #000", mark: "[+]" },
+  question: { border: "2px dotted #000", mark: "?" },
+  warning: { border: "3px solid #000", mark: "!" },
+  danger: { border: "4px double #000", mark: "!!" },
+  example: { border: "1px dashed #000", mark: ">>" },
+  quote: { border: "0", left: "4px solid #000", mark: "“" },
+};
+
+function calloutGroup(kind) {
+  return CALLOUT_GROUPS[String(kind || "").toLowerCase()] || "note";
+}
+
+const GREEK = {
+  alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ε", varepsilon: "ε", zeta: "ζ", eta: "η",
+  theta: "θ", iota: "ι", kappa: "κ", lambda: "λ", mu: "μ", nu: "ν", xi: "ξ", pi: "π", rho: "ρ",
+  sigma: "σ", tau: "τ", upsilon: "υ", phi: "φ", varphi: "φ", chi: "χ", psi: "ψ", omega: "ω",
+  Gamma: "Γ", Delta: "Δ", Theta: "Θ", Lambda: "Λ", Xi: "Ξ", Pi: "Π", Sigma: "Σ", Phi: "Φ", Psi: "Ψ", Omega: "Ω",
+  times: "×", cdot: "·", pm: "±", mp: "∓", div: "÷", leq: "≤", le: "≤", geq: "≥", ge: "≥", neq: "≠", ne: "≠",
+  approx: "≈", sim: "~", equiv: "≡", propto: "∝", infty: "∞", partial: "∂", nabla: "∇", sum: "Σ", prod: "Π",
+  int: "∫", sqrt: "√", rightarrow: "→", to: "→", leftarrow: "←", Rightarrow: "⇒", Leftarrow: "⇐",
+  leftrightarrow: "↔", Leftrightarrow: "⇔", uparrow: "↑", downarrow: "↓", degree: "°", circ: "°",
+  in: "∈", notin: "∉", subset: "⊂", cup: "∪", cap: "∩", forall: "∀", exists: "∃", ldots: "…", cdots: "…", dots: "…",
+};
+const SUP = { "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴", "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹", "+": "⁺", "-": "⁻", n: "ⁿ", i: "ⁱ" };
+const SUB = { "0": "₀", "1": "₁", "2": "₂", "3": "₃", "4": "₄", "5": "₅", "6": "₆", "7": "₇", "8": "₈", "9": "₉", "+": "₊", "-": "₋" };
+
+/** TeX → readable plain text (Greek, operators, fractions, simple super/subscripts). No image, no fonts needed. */
+function texToText(tex) {
+  let t = String(tex || "");
+  for (let i = 0; i < 4; i++) {
+    t = t.replace(/\\[dt]?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, "($1)/($2)");
+    t = t.replace(/\\sqrt\s*\{([^{}]*)\}/g, "√($1)");
+    t = t.replace(/\\(?:text|mathrm|mathbf|mathit|textbf|operatorname)\s*\{([^{}]*)\}/g, "$1");
+  }
+  t = t.replace(/\\(left|right|big|Big|,|;|:|!|quad|qquad)\b\.?/g, (m, w) => (/quad/.test(w) ? " " : ""));
+  t = t.replace(/\\([A-Za-z]+)/g, (m, name) => (GREEK[name] != null ? GREEK[name] : name));
+  t = t.replace(/\^\{([^{}]*)\}/g, (m, s) => (/^[0-9+\-ni]+$/.test(s) ? [...s].map((c) => SUP[c] || c).join("") : `^(${s})`));
+  t = t.replace(/\^([0-9+\-ni])/g, (m, c) => SUP[c] || `^${c}`);
+  t = t.replace(/_\{([^{}]*)\}/g, (m, s) => (/^[0-9+\-]+$/.test(s) ? [...s].map((c) => SUB[c] || c).join("") : `_(${s})`));
+  t = t.replace(/_([0-9+\-])/g, (m, c) => SUB[c] || `_${c}`);
+  return t.replace(/[{}]/g, "").replace(/\s+/g, " ").trim();
+}
+
+/** Section of `text` under the heading named `sub` (to the next heading of same or higher level). */
+function extractSectionText(text, sub) {
+  const want = String(sub || "").replace(/^\^/, "").trim().toLowerCase();
+  if (!want) return text;
+  const lines = String(text).split("\n");
+  let start = -1;
+  let level = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(lines[i]);
+    if (!m) continue;
+    if (start < 0) {
+      if (m[2].trim().toLowerCase() === want) {
+        start = i;
+        level = m[1].length;
+      }
+    } else if (m[1].length <= level) {
+      return lines.slice(start, i).join("\n");
+    }
+  }
+  return start >= 0 ? lines.slice(start).join("\n") : "";
+}
+
+/**
+ * Obsidian-only syntax → plain markdown marked understands. Skips fenced code.
+ * opts: linkHrefByStem, noteTextByStem (for ![[Note]] embeds), images (collector), depth.
+ */
+function preprocessObsidian(md, opts = {}) {
+  const map = opts.linkHrefByStem || {};
+  const texts = opts.noteTextByStem || {};
+  const depth = opts.depth || 0;
+  const prep = (seg) => {
+    let t = seg;
+    t = t.replace(/%%[\s\S]*?%%/g, "");
+    t = t.replace(/<!--[\s\S]*?-->/g, "");
+    t = t.replace(/[ \t]+\^[A-Za-z0-9-]+[ \t]*$/gm, "");
+    // ![[image.png]] / ![[Note#Section]] embeds
+    t = t.replace(/!\[\[([^\]\n]+?)\]\]/g, (_all, inner) => {
+      const w = parseWikilinkInner(inner, "!");
+      const rawTarget = String(inner).split("|")[0].split("#")[0].trim();
+      if (/\.(png|jpe?g|gif|webp|bmp)$/i.test(rawTarget)) {
+        return opts.images ? `\n\n![${w.alias || ""}](nook-img:${encodeURIComponent(rawTarget)})\n\n` : "";
+      }
+      const stem = (w.target.split(/[/\\]/).pop() || w.target).toLowerCase();
+      const src = texts[stem];
+      if (src && depth < 1) {
+        const hashAt = String(inner).split("|")[0].indexOf("#");
+        const sub = hashAt >= 0 ? String(inner).split("|")[0].slice(hashAt + 1) : "";
+        let body = stripFrontmatter(src).replace(/\r\n/g, "\n");
+        body = sub ? extractSectionText(body, sub) : body;
+        body = preprocessObsidian(body, { ...opts, depth: depth + 1 }).slice(0, 8000).trim();
+        if (body) return `\n\n> [!quote] ${w.display}\n${body.split("\n").map((l) => `> ${l}`).join("\n")}\n\n`;
+      }
+      return "";
+    });
+    // wikilinks
+    t = t.replace(/\[\[([^\]\n]+?)\]\]/g, (_all, inner) => {
+      const w = parseWikilinkInner(inner, "");
+      const stem = (w.target.split(/[/\\]/).pop() || w.target).toLowerCase();
+      const href = map[stem];
+      const label = w.display.replace(/[\[\]]/g, "");
+      return href ? `[${label}](${href})` : label;
+    });
+    // [text](Other%20Note.md#sec) → in-pack link when that note was included
+    t = t.replace(/\]\(<?([^)\s>]+?\.md)(?:#[^)\s>]*)?>?\)/gi, (all, href) => {
+      let dec = href;
+      try { dec = decodeURIComponent(href); } catch { /* keep raw */ }
+      const stem = (dec.split(/[/\\]/).pop() || dec).replace(/\.md$/i, "").toLowerCase();
+      return map[stem] ? `](${map[stem]})` : all;
+    });
+    // Markdown images → collected as local picture requests
+    t = t.replace(/!\[([^\]]*)\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\)/g, (all, alt, src) => {
+      if (/^[a-z]+:/i.test(src) && !/^nook-img:/i.test(src)) return "";
+      if (/^nook-img:/i.test(src)) return all;
+      return opts.images ? `![${alt}](nook-img:${encodeURIComponent(src)})` : "";
+    });
+    // math: $$…$$ and $…$ (not "$5 and $10") → readable text
+    t = t.replace(/\$\$([\s\S]+?)\$\$/g, (_a, tex) => `\n\n**${escapeMd(texToText(tex))}**\n\n`);
+    t = t.replace(/\$(?=[^\s$])([^$\n]*?[^\s$\\])\$(?!\d)/g, (_a, tex) => `*${escapeMd(texToText(tex))}*`);
+    // ==highlight==
+    t = t.replace(/==([^=\n]+)==/g, "**$1**");
+    return t;
+  };
+  const parts = String(md || "").split(/(```[\s\S]*?```|~~~[\s\S]*?~~~)/g);
+  return parts.map((p, i) => (i % 2 ? p : prep(p))).join("");
+}
+
+function escapeMd(s) {
+  return String(s || "").replace(/([*_`\\])/g, "\\$1");
+}
+
+/** Keep only kula-note:/kula-ch: links; every other link becomes its text. Strip anything e-ink can't show. */
+function sanitizeNookHtml(html) {
+  let h = String(html || "");
+  h = h.replace(/<(script|style|iframe|svg|object|embed|form|button|video|audio)\b[\s\S]*?<\/\1>/gi, "");
+  h = h.replace(/<img\b[^>]*>/gi, (tag) => (/\bsrc="(?:diag|img)-\d+\.png"/i.test(tag) ? tag : ""));
+  h = h.replace(/<input\b[^>]*type="checkbox"[^>]*>\s*/gi, (tag) => (/\bchecked\b/i.test(tag) ? "[x] " : "[ ] "));
+  h = h.replace(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi, (_all, attrs, inner) => {
+    const m = /href="(kula-(?:note|ch):[^"]*)"/i.exec(attrs);
+    return m ? `<a href="${m[1]}">${inner}</a>` : inner;
+  });
+  h = h.replace(/<table>/gi, '<table border="1" cellpadding="4" cellspacing="0" width="100%">');
+  h = h.replace(/\s(?:class|id|style|on\w+)="[^"]*"/gi, "");
+  return h;
+}
+
+/**
+ * Markdown → array of top-level Nook-safe HTML blocks (one per heading, paragraph, list, table, …).
+ * opts.assets: collector for mermaid diagrams (diag-NNN.png) and pictures (img-NNN.png, via opts.imageRefs).
+ * opts.imageRefs: array; when given, local images are pushed as { file, ref } for the caller to resolve.
+ */
+async function mdToNookBlocks(md, opts = {}) {
+  const { marked } = await loadMarked();
+  const assets = Array.isArray(opts.assets) ? opts.assets : null;
+  const imageRefs = Array.isArray(opts.imageRefs) ? opts.imageRefs : null;
+  const footIds = [];
+  const footDefs = new Map();
+  let src = stripFrontmatter(md).replace(/\r\n/g, "\n");
+  // footnote definitions: [^id]: text (continuation lines indented)
+  src = src.replace(/^\[\^([^\]\s]+)\]:[ \t]*([^\n]*(?:\n(?: {2,}|\t)[^\n]*)*)(?:\n|$)/gm, (_a, id, text) => {
+    footDefs.set(id, text.replace(/\n(?: {2,}|\t)/g, " ").trim());
+    return "";
+  });
+  src = src.replace(/\[\^([^\]\s]+)\]/g, (all, id) => {
+    if (!footDefs.has(id)) return all;
+    if (!footIds.includes(id)) footIds.push(id);
+    return `<sup>${footIds.indexOf(id) + 1}</sup>`;
+  });
+  src = preprocessObsidian(src, { ...opts, images: Boolean(imageRefs) });
+  const tokens = marked.lexer(src, { gfm: true, breaks: false });
+
+  const renderInline = (text) => sanitizeNookHtml(marked.parseInline(String(text || ""), { gfm: true }));
+
+  const renderTok = (tok, links) => {
+    if (tok.type === "space") return "";
+    if (tok.type === "code" && String(tok.lang || "").trim().toLowerCase() === "mermaid" && assets) {
+      const name = `diag-${String(assets.length + 1).padStart(3, "0")}.png`;
+      assets.push({ file: name, mermaid: tok.text, data: null });
+      return `<p class="diagram"><img src="${name}" alt="diagram"></p>`;
+    }
+    if (tok.type === "paragraph" && imageRefs) {
+      // a paragraph that is just a picture → <img>, resolved by the caller
+      const m = /^!\[([^\]]*)\]\(nook-img:([^)]+)\)$/.exec(String(tok.text || "").trim());
+      if (m) {
+        const name = `img-${String(imageRefs.length + 1).padStart(3, "0")}.png`;
+        imageRefs.push({ file: name, ref: decodeURIComponent(m[2]), alt: m[1] });
+        return `<p class="diagram"><img src="${name}" alt="${escapeHtml(m[1] || "picture")}"></p>`;
+      }
+    }
+    if (tok.type === "blockquote") {
+      // Obsidian callout: > [!kind]± Title \n > body  (bodies may hold lists, tables, nested callouts…)
+      const m = /^\[!([\w-]+)\][+-]?[ \t]*([^\n]*)\n?([\s\S]*)$/.exec(String(tok.text || "").trim());
+      if (m) {
+        const kind = m[1].toLowerCase();
+        const look = CALLOUT_LOOK[calloutGroup(kind)];
+        const title = m[2].trim() ? renderInline(m[2].trim()) : escapeHtml(titleCase(kind));
+        const inner = m[3].trim();
+        let bodyHtml = "";
+        if (inner) {
+          const innerTokens = marked.lexer(inner, { gfm: true });
+          bodyHtml = innerTokens
+            .map((t) => {
+              const l = [t];
+              l.links = innerTokens.links;
+              return renderTok(t, l);
+            })
+            .filter(Boolean)
+            .join("\n");
+        }
+        const style = look.left
+          ? `border-left:${look.left};padding:2px 0 2px 10px;margin:0.7em 0;font-style:italic`
+          : `border:${look.border};padding:4px 10px;margin:0.7em 0`;
+        return (
+          `<div style="${style}">` +
+          `<p style="margin:0.2em 0;font-style:normal"><strong>${escapeHtml(look.mark)}&nbsp; ${title}</strong></p>` +
+          `${bodyHtml}</div>`
+        );
+      }
+    }
+    if (tok.type === "html") {
+      const text = String(tok.text || "").replace(/<!--[\s\S]*?-->/g, "").replace(/<[^>]+>/g, "").trim();
+      return text ? `<p>${escapeHtml(text)}</p>` : "";
+    }
+    const list = [tok];
+    list.links = links || tokens.links;
+    return sanitizeNookHtml(marked.parser(list, { gfm: true })).trim();
+  };
+
+  const blocks = [];
+  for (const tok of tokens) {
+    const out = renderTok(tok, tokens.links);
+    if (out) blocks.push(out);
+  }
+  if (footIds.length) {
+    const items = footIds
+      .map((id, i) => `<li value="${i + 1}">${renderInline(footDefs.get(id) || "")}</li>`)
+      .join("");
+    blocks.push("<hr>");
+    blocks.push(`<ol>${items}</ol>`);
+  }
+  if (!blocks.length) blocks.push("<p></p>");
+  return blocks;
+}
+
 /**
  * Split HTML body fragments into chapters on h1/h2/h3, else ~CHUNK_MAX byte chunks.
  */
@@ -309,6 +589,11 @@ function splitChapters(html, fallbackTitle) {
     .split(/\n(?=<)/)
     .map((s) => s.trim())
     .filter(Boolean);
+  return splitChapterBlocks(blocks, fallbackTitle);
+}
+
+/** Same as splitChapters but takes already-separated top-level HTML blocks (never cuts inside a list/table). */
+function splitChapterBlocks(blocks, fallbackTitle) {
   if (!blocks.length) {
     return [{ title: fallbackTitle || "Note", file: "ch-001.html", html: wrapChapterHtml("<p></p>", fallbackTitle) }];
   }
@@ -322,7 +607,7 @@ function splitChapters(html, fallbackTitle) {
   };
 
   for (const block of blocks) {
-    const hm = /^<h([123])>([\s\S]*?)<\/h\1>$/i.exec(block);
+    const hm = /^<h([123])(?:\s[^>]*)?>([\s\S]*?)<\/h\1>$/i.exec(block);
     if (hm && current.parts.length) {
       push();
       current = { title: hm[2].replace(/<[^>]+>/g, "").trim() || fallbackTitle || "Note", parts: [block] };
@@ -812,17 +1097,82 @@ function applyMermaidFallbacks(html, assets) {
 }
 
 /** Build an in-memory Nook bundle from a .md file path (single note). */
-async function buildNoteBundle(notePath) {
+async function buildNoteBundle(notePath, { followLinks = true } = {}) {
+  let notePaths = [notePath];
+  if (followLinks) {
+    // Include notes this one links to (2 hops) so wikilinks work on the Nook, not just the root file.
+    try {
+      const { collectBundle } = require("./exportBundle.cjs");
+      const plan = await collectBundle(notePath, { includeFiles: false });
+      const found = plan.files.filter((f) => f.kind === "note" && f.abs).map((f) => f.abs);
+      if (found.length) notePaths = found;
+    } catch {
+      /* fall back to the single note */
+    }
+  }
   return buildNoteBundleFromPaths({
     rootPath: notePath,
-    notePaths: [notePath],
+    notePaths,
   });
+}
+
+const IMG_MAX_W = 560;
+const IMG_SKIP_DIRS = new Set(["node_modules", ".git", ".obsidian", ".trash", "_Quarantine"]);
+
+/** basename(lowercase) → absolute path for pictures under the vault (capped walk, built once per bundle). */
+function indexVaultImages(root, cap = 40000) {
+  const out = new Map();
+  let seen = 0;
+  const walk = (dir) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (seen++ > cap) return;
+      if (e.isDirectory()) {
+        if (!IMG_SKIP_DIRS.has(e.name)) walk(path.join(dir, e.name));
+      } else if (/\.(png|jpe?g|gif|webp|bmp)$/i.test(e.name)) {
+        const k = e.name.toLowerCase();
+        if (!out.has(k)) out.set(k, path.join(dir, e.name));
+      }
+    }
+  };
+  walk(root);
+  return out;
+}
+
+/** Picture → e-ink-sized PNG (max 560px wide) via Electron's nativeImage. Null outside Electron / on failure. */
+function picturePng(file) {
+  try {
+    const { nativeImage } = require("electron");
+    if (!nativeImage?.createFromPath) return null;
+    let img = nativeImage.createFromPath(file);
+    if (!img || img.isEmpty()) return null;
+    const { width } = img.getSize();
+    if (width > IMG_MAX_W) img = img.resize({ width: IMG_MAX_W, quality: "good" });
+    const png = img.toPNG();
+    return png && png.length ? png : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
  * Build one Library item from a root note + included linked notes.
  * Wikilinks to included notes become kula-note:<id> hrefs; others stay plain text.
  */
+async function findImageRoot(rootAbs) {
+  try {
+    const { findVaultRoot } = require("./studyFiles.cjs");
+    return (await findVaultRoot(rootAbs)) || path.dirname(rootAbs);
+  } catch {
+    return path.dirname(rootAbs);
+  }
+}
+
 async function buildNoteBundleFromPaths({ rootPath, notePaths } = {}) {
   const rootAbs = path.resolve(String(rootPath || ""));
   if (!/\.md$/i.test(rootAbs)) throw new Error("Only Markdown notes can use buildNoteBundle.");
@@ -858,6 +1208,18 @@ async function buildNoteBundleFromPaths({ rootPath, notePaths } = {}) {
   const assets = [];
   const allChapters = [];
   const noteStarts = {};
+  const noteList = [];
+  const imageRefs = [];
+  const imageAssets = [];
+  let vaultImages = null;
+  const noteTextByStem = {};
+  for (const abs of ordered) {
+    try {
+      noteTextByStem[path.basename(abs, path.extname(abs)).toLowerCase()] = fs.readFileSync(abs, "utf8");
+    } catch {
+      /* unreadable note: skip its embed */
+    }
+  }
   const rootMd = fs.readFileSync(rootAbs, "utf8");
   const title = titleFromNote(rootAbs, rootMd);
 
@@ -866,8 +1228,28 @@ async function buildNoteBundleFromPaths({ rootPath, notePaths } = {}) {
     const noteTitle = titleFromNote(abs, md);
     const noteId = idByPath[abs.toLowerCase()];
     noteStarts[noteId] = allChapters.length;
-    const simplified = mdToSimplifiedHtml(md, { linkHrefByStem, assets });
-    const parts = splitChapters(simplified, noteTitle);
+    let parts;
+    try {
+      const firstRef = imageRefs.length;
+      const blocks = await mdToNookBlocks(md, { linkHrefByStem, assets, imageRefs, noteTextByStem });
+      for (const r of imageRefs.slice(firstRef)) {
+        let ref = r.ref;
+        try { ref = decodeURIComponent(ref); } catch { /* raw */ }
+        let hit = path.resolve(path.dirname(abs), ref);
+        if (!fs.existsSync(hit)) {
+          if (!vaultImages) vaultImages = indexVaultImages(await findImageRoot(rootAbs));
+          hit = vaultImages.get((ref.split(/[/\\]/).pop() || ref).toLowerCase()) || "";
+        }
+        const png = hit ? picturePng(hit) : null;
+        if (png) imageAssets.push({ file: r.file, data: png });
+        else r.failed = true;
+      }
+      parts = splitChapterBlocks(blocks, noteTitle);
+    } catch {
+      const simplified = mdToSimplifiedHtml(md, { linkHrefByStem, assets });
+      parts = splitChapters(simplified, noteTitle);
+    }
+    noteList.push({ id: noteId, title: noteTitle, start: allChapters.length });
     if (abs !== rootAbs && parts.length) {
       // Mark the first chapter of a linked note with the note title if needed
       if (!parts[0].title || parts[0].title === noteTitle) {
@@ -878,9 +1260,14 @@ async function buildNoteBundleFromPaths({ rootPath, notePaths } = {}) {
   }
 
   await finalizeMermaidAssets(assets);
-  const goodAssets = assets.filter((a) => a.data && !a.failed);
+  const goodAssets = assets.filter((a) => a.data && !a.failed).concat(imageAssets);
   for (const ch of allChapters) {
     ch.html = applyMermaidFallbacks(ch.html, assets);
+    for (const r of imageRefs) {
+      if (!r.failed) continue;
+      const tag = `<p class="diagram"><img src="${r.file}" alt="${escapeHtml(r.alt || "picture")}"></p>`;
+      ch.html = ch.html.split(tag).join(`<p><em>[picture: ${escapeHtml(r.alt || r.ref)}]</em></p>`);
+    }
   }
 
   // Renumber chapter files sequentially across the whole pack
@@ -908,6 +1295,7 @@ async function buildNoteBundleFromPaths({ rootPath, notePaths } = {}) {
     contentHash: hash,
     updated,
     noteIds: noteStarts,
+    notes: noteList,
     includedNotes: ordered,
     chapters: renumbered.map((c) => ({ file: c.file, title: c.title })),
   };
@@ -1918,6 +2306,74 @@ async function flushSendQueue({ getWindow, userDataDir } = {}) {
   return { sent, stillWaiting: keep.length };
 }
 
+function readIndexItems(indexText) {
+  try {
+    const items = JSON.parse(indexText).items;
+    return (Array.isArray(items) ? items : [])
+      .map((it) => ({ folder: String(it.folder || it.id || ""), title: it.title || it.folder || it.id || "" }))
+      .filter((it) => it.folder);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Delivery check: what the PC will hand out (mirror), what is on the Nook's USB drive, what the Nook
+ * app itself holds (over ADB), and what the Nook last confirmed over Wi-Fi.
+ */
+function nookDeliveryStatus(userDataDir) {
+  const settings = getSettings(userDataDir);
+  const mirror = readIndexItems(readTextSafe(path.join(localLibraryRoot(userDataDir), "index.json")));
+
+  const usbRoot = findMountedNookKulaRoot() || (isNookConnected(userDataDir) ? settings.kulaRoot : "") || "";
+  const usbItems = usbRoot ? readIndexItems(readTextSafe(path.join(usbRoot, "index.json"))) : null;
+
+  let appItems = null;
+  if (adbDeviceSerial()) {
+    const r = adbRun(["shell", "cat", `${ADB_REMOTE_KULA}/index.json`], { timeout: 15000 });
+    appItems = r.status === 0 ? readIndexItems(String(r.stdout || "")) : [];
+  }
+
+  const ack = getLastAck() || settings.lastNookAck || null;
+  const acked = new Set(ack?.have || []);
+  const usbSet = usbItems && new Set(usbItems.map((i) => i.folder));
+  const appSet = appItems && new Set(appItems.map((i) => i.folder));
+
+  return {
+    items: mirror.map((it) => ({
+      ...it,
+      onUsb: usbSet ? usbSet.has(it.folder) : null,
+      inApp: appSet ? appSet.has(it.folder) : null,
+      confirmedWifi: acked.has(it.folder),
+    })),
+    usb: { connected: Boolean(usbItems), count: usbItems ? usbItems.length : 0 },
+    app: { adb: Boolean(appItems), count: appItems ? appItems.length : 0 },
+    ack: ack ? { at: ack.at, count: (ack.have || []).length } : null,
+  };
+}
+
+function readTextSafe(file) {
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+/** Copy the library onto the Nook over the cable (USB copy preferred, else the PC mirror). */
+function nookDeliveryFix(userDataDir) {
+  const usbRoot = findMountedNookKulaRoot() || "";
+  const mirror = localLibraryRoot(userDataDir);
+  if (usbRoot && fs.existsSync(mirror)) {
+    try {
+      syncMirrorToUsb(usbRoot, userDataDir);
+    } catch {
+      /* push below still helps */
+    }
+  }
+  return adbPushLibrary(usbRoot && fs.existsSync(usbRoot) ? usbRoot : mirror);
+}
+
 /**
  * Library listing: live USB if plugged in, else the Wi-Fi mirror, else last cache.
  */
@@ -2036,7 +2492,10 @@ function registerNookBundle({ getWindow } = {}) {
     }
     return next;
   });
+  setAckHandler((ack) => setSettings({ lastNookAck: ack }));
   ipcMain.handle("nook-lan-status", async () => ensureLanServing());
+  ipcMain.handle("nook-delivery-status", async () => nookDeliveryStatus());
+  ipcMain.handle("nook-delivery-fix", async () => nookDeliveryFix());
   ipcMain.handle("nook-lan-start", async () => {
     setSettings({ lanEnabled: true });
     return ensureLanServing();
@@ -2201,6 +2660,9 @@ function registerNookBundle({ getWindow } = {}) {
 
 module.exports = {
   CHUNK_MAX,
+  texToText,
+  mdToNookBlocks,
+  splitChapterBlocks,
   stripFrontmatter,
   wikilinksToText,
   dropImages,

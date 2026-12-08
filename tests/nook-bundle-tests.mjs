@@ -57,7 +57,7 @@ test("mdToSimplifiedHtml keeps headings bold lists tables blockquotes and drops 
   assert(html.includes("<strong>world</strong>"), "bold");
   assert(html.includes("<em>italics</em>"), "italic");
   assert(html.includes("<ul>"), "list");
-  assert(html.includes("<table>"), "table");
+  assert(html.includes("<table"), "table");
   assert(html.includes("<blockquote>"), "blockquote");
   assert(!html.includes("img"), "no images");
   assert(!html.includes("tags"), "no frontmatter");
@@ -249,6 +249,38 @@ test("listLibraryItems reads index; setSleepInfoBoard writes sleep-info.json", a
   const payload = JSON.parse(fs.readFileSync(path.join(kula, "sleep-info.json"), "utf8"));
   assertEq(payload.continueTitle, "Sleep Note");
   assertEq(listed.sleepInfo || fs.existsSync(path.join(kula, "sleep-info.json")), true);
+});
+
+test("mdToNookBlocks: nested lists, h4, task lists, in-pack md links, plain external links", async () => {
+  const blocks = await nb.mdToNookBlocks(
+    "# T\n\n#### Deep\n\n- a\n  - nested\n- [x] done\n- [ ] todo\n\nSee [Other](Other.md) and [web](http://a.com).\n",
+    { linkHrefByStem: { other: "kula-note:abc" } },
+  );
+  const html = blocks.join("\n");
+  assert(html.includes("<h4>Deep</h4>"), "h4 kept");
+  assert(/<li>a<ul>/.test(html), "nested list");
+  assert(html.includes("[x] done") && html.includes("[ ] todo"), "task boxes as text");
+  assert(html.includes('href="kula-note:abc"'), "md link to included note");
+  assert(!html.includes("http://a.com"), "external link unwrapped");
+  const chapters = nb.splitChapterBlocks(blocks, "T");
+  assert(
+    chapters.every((c) => (c.html.match(/<ul>/g) || []).length === (c.html.match(/<\/ul>/g) || []).length),
+    "no list cut across chapters",
+  );
+});
+
+test("mdToNookBlocks: every Obsidian callout kind becomes a labeled box; nested, math, footnotes, embeds", async () => {
+  const kinds = ["note", "info", "todo", "abstract", "summary", "tldr", "tip", "hint", "important", "success", "check", "done", "question", "help", "faq", "warning", "caution", "attention", "failure", "fail", "missing", "danger", "error", "bug", "example", "quote", "cite"];
+  const md = kinds.map((k) => "> [!" + k + "]\n> body " + k).join("\n\n")
+    + "\n\n> [!warning]- Folded\n> outer\n> > [!tip] Inner\n> > deep\n\nMath $\\alpha^2$ and $$x_1$$ and $5 and $10.\n\nNote[^1] <!-- c -->\n\n[^1]: The footnote.\n\n![[Other#Sec]]\n";
+  const html = (await nb.mdToNookBlocks(md, { noteTextByStem: { other: "# Other\n\n## Sec\n\nEmbedded body\n\n## After\n\nnope" } })).join("\n");
+  for (const k of kinds) assert(html.includes("&nbsp; " + k[0].toUpperCase() + k.slice(1) + "</strong>"), "callout " + k);
+  assert(html.includes("Folded") && html.includes("&nbsp; Inner</strong>"), "nested callout");
+  assert(html.includes("α²") && html.includes("x₁"), "math as text");
+  assert(html.includes("$5 and $10"), "dollar amounts untouched");
+  assert(html.includes("<sup>1</sup>") && html.includes("The footnote."), "footnote");
+  assert(html.includes("Embedded body") && !html.includes("nope"), "note embed by section");
+  assert(!html.includes("<!--"), "html comment removed");
 });
 
 finish();

@@ -16,6 +16,8 @@ import java.util.List;
 public class GetThingsActivity extends Activity {
     private static final String PREFS = "kula_wifi";
     private static final String KEY_HOST = "host";
+    private static final String KEY_LAST_AT = "last_pull_at";
+    private static final String KEY_LAST_N = "last_pull_n";
     private static final String DEFAULT_HOST = "10.0.0.32";
     /** Must match desktop LAN_TOKEN in electron/nookBundle.cjs */
     private static final String TOKEN = "kula";
@@ -44,6 +46,7 @@ public class GetThingsActivity extends Activity {
             saved = DEFAULT_HOST;
         }
         hostField.setText(saved);
+        showLastPull();
 
         wifiBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
@@ -100,33 +103,83 @@ public class GetThingsActivity extends Activity {
         final File root = KulaPaths.internalLibraryRoot(this);
         new Thread(new Runnable() {
             public void run() {
-                final WifiPull.Result result = WifiPull.pull(base, TOKEN, root, new WifiPull.Progress() {
+                WifiPull.Progress progress = new WifiPull.Progress() {
                     public void onProgress(final String message) {
-                        handler.post(new Runnable() {
-                            public void run() {
-                                status.setText(message);
-                            }
-                        });
+                        showStatus(message);
                     }
-                });
+                };
+                WifiPull.Result first = WifiPull.pull(base, TOKEN, root, progress);
+                String foundHost = null;
+                String ownIp = "";
+                if (first.error != null && !first.error.startsWith("Wrong pairing")) {
+                    // Saved address is stale (new Wi-Fi / new lease): sweep this network for Kula.
+                    ownIp = HostFinder.ownAddress();
+                    showStatus("Can't reach " + base.substring("http://".length())
+                            + ".\nLooking for Kula on this Wi‑Fi (" + (ownIp.length() > 0 ? ownIp : "no address") + ")…");
+                    foundHost = HostFinder.find(DEFAULT_PORT, TOKEN);
+                    if (foundHost != null) {
+                        first = WifiPull.pull("http://" + foundHost, TOKEN, root, progress);
+                    }
+                }
+                final WifiPull.Result result = first;
+                final String found = foundHost;
+                final String own = ownIp;
+                if (result.error == null) {
+                    WifiPull.ack(result.baseUrl, TOKEN, root);
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                            .putLong(KEY_LAST_AT, System.currentTimeMillis())
+                            .putInt(KEY_LAST_N, result.total)
+                            .commit();
+                }
                 handler.post(new Runnable() {
                     public void run() {
                         pulling = false;
                         wifiBtn.setEnabled(true);
                         lookBtn.setEnabled(true);
+                        if (found != null && result.error == null) {
+                            String h = found.substring(0, found.lastIndexOf(':'));
+                            hostField.setText(h);
+                            getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_HOST, h).commit();
+                        }
                         if (result.error != null) {
-                            status.setText("Could not reach Kula.\n\n" + result.error
-                                    + "\n\nSame Wi‑Fi? Is Kula open on the PC?");
+                            String help = own.length() == 0
+                                    ? "\n\nThe Nook isn't on Wi‑Fi. Turn Wi‑Fi on and join the same network as the PC."
+                                    : "\n\nThe Nook is on " + own + " but found no Kula there. Is Kula open on the PC, "
+                                            + "on this same Wi‑Fi? (Phone hotspots and guest Wi‑Fi often block this.) "
+                                            + "Or copy over USB instead.";
+                            status.setText("Could not reach Kula.\n\n" + result.error + help);
                         } else if (result.downloaded == 0 && result.skipped == 0) {
                             status.setText("Kula has nothing to send yet. Send a note on the PC, then try again.");
                         } else {
                             status.setText("Done — "
                                     + result.downloaded + " new, "
-                                    + result.skipped + " already here.\n\nBack to Library to read.");
+                                    + result.skipped + " already here."
+                                    + (found != null ? "\nFound Kula at " + found + "." : "")
+                                    + "\n\nBack to Library to read.");
                         }
                     }
                 });
             }
         }).start();
+    }
+
+    private void showStatus(final String message) {
+        handler.post(new Runnable() {
+            public void run() {
+                status.setText(message);
+            }
+        });
+    }
+
+    private void showLastPull() {
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        long at = prefs.getLong(KEY_LAST_AT, 0L);
+        if (at <= 0L) {
+            status.setText("No Wi‑Fi pull yet.");
+            return;
+        }
+        long min = (System.currentTimeMillis() - at) / 60000L;
+        String when = min < 1 ? "just now" : min < 60 ? (min + " min ago") : ((min / 60) + " h ago");
+        status.setText("Last pulled from Kula: " + when + " (" + prefs.getInt(KEY_LAST_N, 0) + " items on Kula).");
     }
 }

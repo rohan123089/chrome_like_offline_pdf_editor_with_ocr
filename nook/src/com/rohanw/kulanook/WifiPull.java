@@ -128,6 +128,32 @@ public final class WifiPull {
         return result;
     }
 
+    /** Tell Kula which items this Nook now holds, so the PC can show a real delivery check. */
+    public static void ack(String baseUrl, String token, File libraryRoot) {
+        try {
+            JSONObject index = new JSONObject(ReadingState.readAll(KulaPaths.indexFile(libraryRoot)));
+            JSONArray arr = index.optJSONArray("items");
+            StringBuilder ids = new StringBuilder();
+            for (int i = 0; arr != null && i < arr.length(); i++) {
+                JSONObject it = arr.optJSONObject(i);
+                if (it == null) {
+                    continue;
+                }
+                String folder = it.optString("folder", it.optString("id", ""));
+                if (folder.length() == 0) {
+                    continue;
+                }
+                if (ids.length() > 0) {
+                    ids.append(',');
+                }
+                ids.append(folder);
+            }
+            getBytes(baseUrl + "/ack?have=" + ids, token);
+        } catch (Exception ignored) {
+            // Best effort: the pull itself already succeeded.
+        }
+    }
+
     private static boolean sameHash(File itemDir, String hash) {
         File meta = KulaPaths.metaFile(itemDir);
         if (!meta.isFile()) {

@@ -13,11 +13,14 @@ import java.io.OutputStreamWriter;
 public final class ReadingState {
     public int chapter;
     public int offset;
+    /** 0..1 position inside the chapter; survives font-size changes. */
+    public float pos;
     public long lastRead;
 
     public ReadingState() {
         this.chapter = 0;
         this.offset = 0;
+        this.pos = -1f;
         this.lastRead = 0L;
     }
 
@@ -31,6 +34,7 @@ public final class ReadingState {
             JSONObject o = new JSONObject(json);
             s.chapter = o.optInt("chapter", 0);
             s.offset = o.optInt("offset", 0);
+            s.pos = (float) o.optDouble("pos", -1.0);
             s.lastRead = o.optLong("lastRead", 0L);
         } catch (Exception ignored) {
             // keep defaults
@@ -46,6 +50,7 @@ public final class ReadingState {
             JSONObject o = new JSONObject();
             o.put("chapter", chapter);
             o.put("offset", offset);
+            o.put("pos", (double) pos);
             o.put("lastRead", lastRead > 0L ? lastRead : System.currentTimeMillis());
             writeAll(stateFile, o.toString());
         } catch (Exception ignored) {
