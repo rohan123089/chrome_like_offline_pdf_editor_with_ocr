@@ -143,6 +143,19 @@ fun InboxScreen(vm: SatchelViewModel) {
                             color = Paper.colors.muted,
                             modifier = Modifier.padding(top = 4.dp),
                         )
+                        val hint = when {
+                            "places" in row.labels -> "Places — Keep it, or File it with your lists"
+                            "recipe" in row.labels -> "Recipe — Keep it to cook from later"
+                            else -> ""
+                        }
+                        if (hint.isNotEmpty()) {
+                            Text(
+                                hint,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Paper.colors.accent,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -151,6 +164,11 @@ fun InboxScreen(vm: SatchelViewModel) {
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Button(onClick = { vm.keepInbox(row) }) { Text("Keep it") }
+                            if (row.kind == "link") {
+                                TextButton(onClick = { vm.readLaterInbox(row) }) {
+                                    Text("Read later", color = Paper.colors.ink)
+                                }
+                            }
                             TextButton(onClick = { vm.throwInbox(row) }) {
                                 Text("Throw away", color = Paper.colors.ink)
                             }

@@ -652,8 +652,8 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Share with zero extra steps: article links go to Saved (offline reading); everything else becomes a
-     * Keep card, labelled by source. Reels / shorts are then read in the background (description, recipe, places).
+     * Share with zero extra steps: everything lands in Inbox (you decide later: keep, read later, file, to-do).
+     * Reels / shorts are read in the background (description, recipe, places) and labelled by source.
      */
     fun quickShare(payload: com.rohanw.kulasatchel.share.SharePayload, onDone: (String) -> Unit) {
         viewModelScope.launch {
@@ -661,20 +661,17 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                 val text = payload.text.ifBlank { payload.url }
                 val url = CaptureFormat.extractUrl(text)
                 val platform = if (url.isNotEmpty()) SocialExtract.platformOf(url) else ""
-                val result = if (payload.streamUri == null && platform == "other") {
-                    if (savePageFromLink(text, "")) "Saved for reading" else "Queued offline"
-                } else {
-                    val auto = com.rohanw.kulasatchel.ai.KeyInfo.platformLabel(platform)
-                    routeNewCapture(
-                        text, "", payload.streamUri, payload.mime,
-                        preferredKind = null,
-                        labels = if (auto.isNotEmpty()) listOf(auto) else emptyList(),
-                        dest = "keep",
-                        fetchPreview = false,
-                    )
-                }
+                val auto = com.rohanw.kulasatchel.ai.KeyInfo.platformLabel(platform)
+                val result = routeNewCapture(
+                    text, "", payload.streamUri, payload.mime,
+                    preferredKind = null,
+                    labels = if (auto.isNotEmpty()) listOf(auto) else emptyList(),
+                    dest = "inbox",
+                    // Social links are read by the background job; ordinary pages get their preview now.
+                    fetchPreview = platform == "other",
+                )
                 if (result.startsWith("Queued")) "Saved offline — Satchel will finish when the vault is ready"
-                else "Saved to Satchel"
+                else "Saved to Satchel Inbox"
             }
             onDone(msg)
         }
@@ -1691,6 +1688,27 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) { routeCaptureToKeep(row.rel) }
             message = if (ok) "Kept it" else "Could not Keep it"
+            refresh()
+        }
+    }
+
+    /** Inbox link -> Saved/ (article text for offline reading); the Inbox item is marked routed. */
+    fun readLaterInbox(row: InboxRow) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                val text = vault.readText(row.rel) ?: return@withContext false
+                val url = CaptureFormat.extractUrl(Frontmatter.split(text).first["url"].orEmpty())
+                    .ifEmpty { CaptureFormat.extractUrl(text) }
+                if (url.isEmpty()) return@withContext false
+                savePageFromLink(url, "")
+                val now = CaptureFormat.localCreatedIso()
+                val next = Frontmatter.setFields(
+                    Frontmatter.appendRouted(text, InboxActions.routedEntry("Saved", "read-later", nowIso = now)),
+                    mapOf("status" to "archived"), // leaves the Inbox list; the trail stays in the file
+                )
+                vault.writeExisting(row.rel, next, reason = "read later trail", before = text)
+            }
+            message = if (ok) "Saved to Read" else "No link to save"
             refresh()
         }
     }
