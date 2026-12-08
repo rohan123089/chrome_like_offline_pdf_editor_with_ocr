@@ -1,5 +1,6 @@
 package com.rohanw.kulasatchel.ui
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,9 +9,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -24,9 +31,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rohanw.kulasatchel.SatchelViewModel
 import com.rohanw.kulasatchel.ui.theme.Paper
+import com.rohanw.kulasatchel.vault.CaptureFormat
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -37,8 +47,12 @@ fun ShareSheet(vm: SatchelViewModel, draft: SatchelViewModel.ShareDraft) {
     var dest by remember(draft.destination) { mutableStateOf(draft.destination) }
     var saveVideo by remember { mutableStateOf(false) }
     val isVideo = draft.mime.startsWith("video/")
+    val isImage = draft.mime.startsWith("image/")
+    val hasStream = draft.streamUri != null
+    val linkUrl = CaptureFormat.extractUrl(text.trim())
 
-    val title = if (draft.streamUri != null || draft.mime.startsWith("image/")) "Keep this" else "Keep something"
+    val title = if (hasStream || isImage) "Keep this" else "Keep something"
+    val canSave = hasStream || text.trim().isNotEmpty()
 
     ModalBottomSheet(onDismissRequest = { vm.dismissShare() }, containerColor = Paper.colors.surface) {
         Column(
@@ -48,6 +62,51 @@ fun ShareSheet(vm: SatchelViewModel, draft: SatchelViewModel.ShareDraft) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(title, style = MaterialTheme.typography.titleMedium, color = Paper.colors.ink)
+
+            if (hasStream || linkUrl.isNotEmpty()) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .border(1.dp, Paper.colors.line, RoundedCornerShape(8.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    when {
+                        isImage && draft.streamUri != null -> UriThumb(draft.streamUri, height = 120.dp)
+                        hasStream -> Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                if (isVideo) Icons.Outlined.Image else Icons.Outlined.AttachFile,
+                                contentDescription = null,
+                                tint = Paper.colors.muted,
+                            )
+                            Text(
+                                draft.mime.ifBlank { "Shared file" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Paper.colors.ink,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        else -> Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(Icons.Outlined.Link, contentDescription = null, tint = Paper.colors.muted)
+                            Text(
+                                linkUrl,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Paper.colors.ink,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
 
             OutlinedTextField(
                 value = text,
@@ -121,9 +180,11 @@ fun ShareSheet(vm: SatchelViewModel, draft: SatchelViewModel.ShareDraft) {
                 }
                 Button(
                     onClick = {
+                        if (!canSave) return@Button
                         vm.shareDraft = draft.copy(text = text, why = why, destination = dest)
                         vm.saveShare(why, saveVideo = saveVideo, labelsRaw = labels)
                     },
+                    enabled = canSave,
                     modifier = Modifier.weight(1f).height(48.dp),
                 ) { Text("Keep") }
             }

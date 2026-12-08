@@ -201,6 +201,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         val why: String = "",
         val labels: List<String> = emptyList(),
         val body: String = "",
+        val image: String = "",
         val snapshot: SafeEdit.Snapshot = SafeEdit.Snapshot(""),
     )
     data class SavedRow(val rel: String, val title: String, val isPdf: Boolean, val uri: Uri?)
@@ -249,7 +250,8 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             paneError = null
             return
         }
-        loading = true
+        val hadContent = keepCards.isNotEmpty() || todos.isNotEmpty() || inbox.isNotEmpty() || saved.isNotEmpty()
+        if (!hadContent) loading = true
         paneError = null
         viewModelScope.launch {
             try {
@@ -317,6 +319,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                             why = item.why,
                             labels = item.labels,
                             body = item.body,
+                            image = item.image.trim().trim('"'),
                             snapshot = SafeEdit.Snapshot(text),
                         )
                     }
@@ -1425,15 +1428,24 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         message = "Link added"
     }
 
-    /** Move card one slot in the active Keep list (arrange mode). Writes only that card's rank. */
+    /** Move card one slot in the active Keep list. Writes only that card's rank. */
     fun moveCard(rel: String, direction: Int) {
+        val i = keepCards.indexOfFirst { it.rel == rel }
+        if (i < 0) return
+        moveCardToIndex(rel, (i + direction).coerceIn(0, keepCards.lastIndex))
+    }
+
+    /** Place card at target index in the active Keep list (long-press reorder). */
+    fun moveCardToIndex(rel: String, targetIndex: Int) {
         val list = keepCards.toMutableList()
         val i = list.indexOfFirst { it.rel == rel }
         if (i < 0) return
-        val j = i + direction
-        if (j !in list.indices) return
+        val j = targetIndex.coerceIn(0, list.lastIndex)
+        if (i == j) return
         val moved = list.removeAt(i)
         list.add(j, moved)
+        // Optimistic UI so neighbors don't wait on disk.
+        keepCards = list
         val prevRank = list.getOrNull(j - 1)?.rank?.takeIf { it.isNotEmpty() }
         val nextRank = list.getOrNull(j + 1)?.rank?.takeIf { it.isNotEmpty() }
         val newRank = RankFormat.rankBetween(prevRank, nextRank)
@@ -1443,6 +1455,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                 val next = KeepFormat.withRank(current, newRank)
                 vault.writeExisting(rel, next, reason = "arrange card", before = current)
             }
+            // Soft refresh — ranks only; avoid blanking the wall.
             refresh()
         }
     }

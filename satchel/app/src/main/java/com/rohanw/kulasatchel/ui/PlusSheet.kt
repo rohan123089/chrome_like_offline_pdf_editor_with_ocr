@@ -360,6 +360,12 @@ fun PlusSheet(
 
             HorizontalDivider(color = Paper.colors.line)
 
+            val canSave = when (vm.plusKind) {
+                "photo", "file", "voice" -> pickedUri != null || recording
+                "link", "save-page" -> CaptureFormat.extractUrl(text.trim()).isNotEmpty()
+                else -> text.trim().isNotEmpty()
+            }
+
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -370,6 +376,7 @@ fun PlusSheet(
                 ) { Text("Cancel") }
                 Button(
                     onClick = {
+                        if (!canSave) return@Button
                         val kind = vm.plusKind
                         vm.plusDest = dest
                         if (pickedUri != null) {
@@ -378,6 +385,7 @@ fun PlusSheet(
                             vm.createFromPlus(kind, text, why, labels, dest)
                         }
                     },
+                    enabled = canSave,
                     modifier = Modifier.weight(1f).height(48.dp),
                 ) { Text("Keep it") }
             }

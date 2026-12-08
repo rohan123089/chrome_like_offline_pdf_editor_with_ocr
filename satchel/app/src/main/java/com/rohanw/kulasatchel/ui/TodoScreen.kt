@@ -20,15 +20,24 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -177,6 +186,10 @@ fun TodoScreen(vm: SatchelViewModel) {
             loading = vm.loading,
             empty = inList.isEmpty(),
             emptyText = "Nothing open in this list",
+            emptySupporting = "Add one above, or capture from +.",
+            error = vm.paneError,
+            onRetry = { vm.refresh() },
+            hasContent = vm.todos.isNotEmpty(),
             loadingText = "Loading to-dos…",
         ) {
             LazyColumn(
@@ -472,6 +485,20 @@ private fun TodoRow(
     val day = TodoFormat.dayLabel(row.due, todayStr)
     val isStarred = starred || vm.isTodoStarred(row)
     val steps = if (expanded && row.stepsTotal > 0) vm.stepsFor(row) else emptyList()
+    var settling by remember(row.noteRel, row.lineIndex) { mutableStateOf(false) }
+    val settleMs = motionDurationMs(280)
+
+    LaunchedEffect(settling) {
+        if (!settling) return@LaunchedEffect
+        if (settleMs > 0) kotlinx.coroutines.delay(settleMs.toLong())
+        vm.tickTodo(row)
+        settling = false
+    }
+
+    fun requestTick() {
+        if (settling) return
+        settling = true
+    }
 
     Column(Modifier.fillMaxWidth()) {
         Row(
@@ -485,18 +512,29 @@ private fun TodoRow(
                     .size(22.dp)
                     .clip(CircleShape)
                     .border(2.dp, if (overdue) Paper.colors.accent else Paper.colors.muted, CircleShape)
-                    .clickable { vm.tickTodo(row) },
+                    .clickable(onClick = ::requestTick),
                 contentAlignment = Alignment.Center,
-            ) {}
+            ) {
+                if (settling) {
+                    Icon(
+                        Icons.Outlined.Check,
+                        contentDescription = null,
+                        tint = Paper.colors.ink,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+            }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     row.title,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = Paper.colors.ink,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        textDecoration = if (settling) TextDecoration.LineThrough else TextDecoration.None,
+                        color = if (settling) Paper.colors.muted else Paper.colors.ink,
+                    ),
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.clickable { vm.tickTodo(row) },
+                    modifier = Modifier.clickable(onClick = ::requestTick),
                 )
                 Row(
                     Modifier.padding(top = 4.dp),
@@ -517,23 +555,32 @@ private fun TodoRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (row.stepsTotal > 0) {
-                        Text(
-                            (if (expanded) "▼ " else "▶ ") + "${row.stepsDone} of ${row.stepsTotal}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Paper.colors.ink,
-                            modifier = Modifier.clickable(onClick = onToggleSteps),
-                        )
+                        Row(
+                            Modifier.clickable(onClick = onToggleSteps),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = null,
+                                tint = Paper.colors.ink,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                "${row.stepsDone} of ${row.stepsTotal}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Paper.colors.ink,
+                            )
+                        }
                     }
                 }
             }
-            Text(
-                if (isStarred) "★" else "☆",
-                style = MaterialTheme.typography.titleMedium,
-                color = if (isStarred) Paper.colors.accent else Paper.colors.muted,
-                modifier = Modifier
-                    .padding(start = 4.dp)
-                    .clickable { vm.toggleTodoStar(row) },
-            )
+            IconButton(onClick = { vm.toggleTodoStar(row) }, modifier = Modifier.size(40.dp)) {
+                Icon(
+                    if (isStarred) Icons.Outlined.Star else Icons.Outlined.StarBorder,
+                    contentDescription = if (isStarred) "Unstar" else "Star for today",
+                    tint = if (isStarred) Paper.colors.ink else Paper.colors.muted,
+                )
+            }
         }
         for (step in steps) {
             if (step.done) continue

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Image
@@ -42,6 +43,8 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RestoreFromTrash
+import androidx.compose.ui.text.style.TextDecoration
+import com.rohanw.kulasatchel.ui.theme.PaperReading
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -188,18 +191,6 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
                 Icon(Icons.Outlined.Archive, contentDescription = "Archive", tint = Paper.colors.muted)
             }
             val inTrash = vm.keepTrashed.any { it.rel == session.rel }
-            IconButton(
-                onClick = {
-                    flush()
-                    if (inTrash) vm.restoreFromTrash(session.rel) else vm.trashCard(session.rel)
-                },
-            ) {
-                Icon(
-                    if (inTrash) Icons.Outlined.RestoreFromTrash else Icons.Outlined.Delete,
-                    contentDescription = if (inTrash) "Restore" else "Trash",
-                    tint = Paper.colors.muted,
-                )
-            }
             Box {
                 IconButton(onClick = { menuOpen = true }) {
                     Icon(Icons.Outlined.MoreVert, contentDescription = "More", tint = Paper.colors.ink)
@@ -214,6 +205,12 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
                     )
                     DropdownMenuItem(
                         text = { Text(if (inTrash) "Restore from Trash" else "Move to Trash") },
+                        leadingIcon = {
+                            Icon(
+                                if (inTrash) Icons.Outlined.RestoreFromTrash else Icons.Outlined.Delete,
+                                null,
+                            )
+                        },
                         onClick = {
                             menuOpen = false
                             flush()
@@ -250,16 +247,12 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
                     .fillMaxWidth()
                     .focusRequester(titleFocus)
                     .onFocusChanged { if (!it.isFocused) flush() },
-                textStyle = TextStyle(
-                    color = Paper.colors.ink,
-                    fontSize = 22.sp,
-                    lineHeight = 28.sp,
-                ),
-                cursorBrush = SolidColor(Paper.colors.accent),
+                textStyle = PaperReading.title,
+                cursorBrush = SolidColor(Paper.colors.ink),
                 decorationBox = { inner ->
                     Box(Modifier.fillMaxWidth()) {
                         if (title.isEmpty()) {
-                            Text("Title", style = MaterialTheme.typography.titleLarge, color = Paper.colors.muted)
+                            Text("Title", style = PaperReading.title.copy(color = Paper.colors.onTintMuted))
                         }
                         inner()
                     }
@@ -267,23 +260,20 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
             )
 
             if (showChecklist) {
-                for (line in session.checklist) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(start = if (line.nested) 12.dp else 0.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            Modifier
-                                .size(22.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .border(2.dp, Paper.colors.ink, RoundedCornerShape(4.dp))
-                                .background(if (line.done) Paper.colors.ink.copy(alpha = 0.12f) else Paper.colors.surface)
-                                .clickable { vm.tickChecklist(cardRow, line.text) },
-                        )
-                        Spacer(Modifier.size(10.dp))
-                        Text(line.text, style = MaterialTheme.typography.bodyLarge, color = Paper.colors.ink)
+                val openItems = session.checklist.filter { !it.done }
+                val doneItems = session.checklist.filter { it.done }
+                for (line in openItems) {
+                    ChecklistEditorRow(line = line, onTick = { vm.tickChecklist(cardRow, line.text) })
+                }
+                if (doneItems.isNotEmpty()) {
+                    Text(
+                        "Checked (${doneItems.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Paper.colors.onTintMuted,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                    for (line in doneItems) {
+                        ChecklistEditorRow(line = line, onTick = { vm.tickChecklist(cardRow, line.text) })
                     }
                 }
                 Row(
@@ -319,16 +309,12 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .onFocusChanged { if (!it.isFocused) flush() },
-                    textStyle = TextStyle(
-                        color = Paper.colors.ink,
-                        fontSize = 16.sp,
-                        lineHeight = 22.sp,
-                    ),
-                    cursorBrush = SolidColor(Paper.colors.accent),
+                    textStyle = PaperReading.body,
+                    cursorBrush = SolidColor(Paper.colors.ink),
                     decorationBox = { inner ->
                         Box(Modifier.fillMaxWidth().height(220.dp)) {
                             if (bodyText.isEmpty()) {
-                                Text("Note", style = MaterialTheme.typography.bodyLarge, color = Paper.colors.muted)
+                                Text("Note", style = PaperReading.body.copy(color = Paper.colors.onTintMuted))
                             }
                             inner()
                         }
@@ -551,6 +537,38 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
                 vm.setCardRemind(display, iso)
                 remindOpen = false
             },
+        )
+    }
+}
+
+@Composable
+private fun ChecklistEditorRow(line: SatchelViewModel.CheckItem, onTick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = if (line.nested) 12.dp else 0.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(22.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .border(2.dp, Paper.colors.ink.copy(alpha = 0.75f), RoundedCornerShape(4.dp))
+                .background(if (line.done) Paper.colors.ink.copy(alpha = 0.14f) else Paper.colors.surface.copy(alpha = 0.35f))
+                .clickable(onClick = onTick),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (line.done) {
+                Icon(Icons.Outlined.Check, null, tint = Paper.colors.ink, modifier = Modifier.size(14.dp))
+            }
+        }
+        Spacer(Modifier.size(10.dp))
+        Text(
+            line.text,
+            style = MaterialTheme.typography.bodyLarge.copy(
+                textDecoration = if (line.done) TextDecoration.LineThrough else TextDecoration.None,
+                color = if (line.done) Paper.colors.onTintMuted else Paper.colors.ink,
+            ),
         )
     }
 }
