@@ -636,7 +636,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             linkPreview = withContext(Dispatchers.IO) {
                 val u = CaptureFormat.extractUrl(url.trim()).ifEmpty { url.trim() }
-                if (u.isEmpty()) null else LinkPreview.fetch(u) { }
+                if (u.isEmpty()) null else LinkPreview.fetch(u)
             }
         }
     }
@@ -948,7 +948,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         val url = CaptureFormat.extractUrl(text)
         val previewMap = mutableMapOf<String, String>()
         if (kind == "link" && url.isNotEmpty()) {
-            LinkPreview.fetch(url) { }?.let {
+            LinkPreview.fetch(url)?.let {
                 if (it.title.isNotBlank()) previewMap["title"] = it.title
                 if (it.description.isNotBlank()) previewMap["description"] = it.description
                 if (it.site.isNotBlank()) previewMap["site"] = it.site
