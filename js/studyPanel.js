@@ -597,12 +597,27 @@ export function createStudyPanel(deps) {
     }
     const text = pages.map((p) => p.text).join("\n\n");
     const shortlist = vault ? lectureShortlist(vault, text) : [];
+    /** P2: same evidence pack Ask uses (find_evidence / vaultRetrieve). */
+    let evidenceLabels = [];
+    try {
+      const { vaultRetrieve } = await import("./study/librarian/indexBridge.js");
+      const q = text.replace(/\s+/g, " ").trim().slice(0, 280);
+      if (q) {
+        const pack = await vaultRetrieve(q, { mode: "evidence", limit: 6, aiFacing: true });
+        evidenceLabels = (pack.blocks || [])
+          .map((b) => b.heading || (b.path && String(b.path).split(/[/\\]/).pop()) || b.id)
+          .filter(Boolean);
+      }
+    } catch {
+      /* index may be cold */
+    }
+    const relatedNotes = [...new Set([...shortlist.map((n) => n.title), ...evidenceLabels])];
     const order = Number($("studyOrder")?.value || 1);
     const count = Number($("studyCount")?.value || 8);
     const types = $("studyTypes")?.value || "mixed";
     controller = new AbortController();
     setBusy(true);
-    setText("studyGenMsg", "Starting…");
+    setText("studyGenMsg", evidenceLabels.length ? `Evidence ${evidenceLabels.length} · Starting…` : "Starting…");
     try {
       const result = await deps.runTask("study-generate", async (update) => {
         update({ progress: 10, message: "Writing questions…" });
@@ -616,7 +631,7 @@ export function createStudyPanel(deps) {
           instructions: $("studyInstructions")?.value.trim() || "",
           engine: pref,
           config: cfgNow,
-          relatedNotes: shortlist.map((n) => n.title),
+          relatedNotes,
           signal: controller.signal,
           onProgress: (p) => {
             setText("studyGenMsg", p.message);

@@ -107,6 +107,8 @@ function createMcpHost(opts) {
     liveNote: opts.liveNote,
     getApprovalPolicy: () => settings.approvalPolicy,
     getAgentTask: typeof opts.getAgentTask === "function" ? opts.getAgentTask : () => ({}),
+    ensureAgentSession: typeof opts.ensureAgentSession === "function" ? opts.ensureAgentSession : null,
+    getPrivacyZones: typeof opts.getPrivacyZones === "function" ? opts.getPrivacyZones : null,
   });
   /** sessionId → { transport, server, connectionId, clientName, lastAt } */
   const sessions = new Map();

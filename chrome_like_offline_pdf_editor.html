@@ -804,8 +804,16 @@ body.focusMode :is(#noteDoc,#sidePane,#splitPane) > .noteDocBar{display:none}
 /* AI side chat (Study-like column). Chat first; settings behind the gear. */
 #aiPanel{
   --ai-w:400px;width:var(--ai-w);min-width:0;min-height:0;display:flex;flex-direction:column;gap:8px;
-  background:var(--color-neutral-100);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);padding:14px;overflow:hidden;outline:none;
+  background:var(--color-neutral-100);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);padding:14px;overflow:hidden;outline:none;position:relative;
 }
+#aiPanel .sidePaneResizer,#studyPanel .sidePaneResizer{position:absolute;left:0;top:0;bottom:0;width:7px;cursor:col-resize;z-index:2;touch-action:none}
+#aiPanel.resizing .sidePaneResizer,#studyPanel.resizing .sidePaneResizer,
+#aiPanel .sidePaneResizer:hover,#studyPanel .sidePaneResizer:hover{background:color-mix(in srgb,var(--color-accent) 35%,transparent)}
+body.narrow-ui #aiPanel .sidePaneResizer,body.tablet-ui #aiPanel .sidePaneResizer,
+body.narrow-ui #studyPanel .sidePaneResizer,body.tablet-ui #studyPanel .sidePaneResizer{display:none}
+.askSteps{margin:4px 0 0;padding-left:1.2em;font-size:12px;color:var(--muted);max-height:6.5em;overflow:auto}
+.askSteps[hidden],.askCancelBtn[hidden]{display:none!important}
+.askCancelBtn{margin-top:4px;font-size:12px}
 #aiPanel[hidden],body.presentation #aiPanel{display:none!important}
 body.ai-open #workspace{grid-template-columns:minmax(0,auto) 1fr minmax(0,auto)}
 body.ai-open.sidebar-collapsed #workspace{grid-template-columns:0fr 1fr minmax(0,auto)}
@@ -1752,8 +1760,8 @@ body.homeQLOpen{overflow:hidden}
 .homeQLNote .homeNoteTags{margin:0 0 14px}
 /* Study panel: third column of #workspace, bottom sheet on tablets/phones */
 #studyPanel{
-  --study-w:360px;width:var(--study-w);min-width:0;min-height:0;display:flex;flex-direction:column;gap:6px;
-  background:var(--color-neutral-100);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);padding:14px;overflow:hidden;outline:none;
+  --study-w:400px;width:var(--study-w);min-width:0;min-height:0;display:flex;flex-direction:column;gap:6px;
+  background:var(--color-neutral-100);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);padding:14px;overflow:hidden;outline:none;position:relative;
 }
 #studyPanel[hidden],body.libraryHome:not(.note-doc-open):not(.quiz-open) #studyPanel,body.presentation #studyPanel{display:none!important}
 body.study-open #workspace{grid-template-columns:minmax(0,auto) 1fr minmax(0,auto)}
@@ -2901,6 +2909,7 @@ body.libraryHome:not(.note-doc-open) .floatHomeBtn,body.note-doc-open .floatHome
   </section>
 </main>
 <aside id="studyPanel" aria-label="Study" tabindex="-1" hidden>
+  <div id="studyPanelResizer" class="sidePaneResizer" role="separator" aria-orientation="vertical" aria-label="Resize Study dock" tabindex="0"></div>
   <section id="studyRefs" class="quizRefs" aria-label="References for this question" hidden>
     <header class="quizRefsHead">
       <b id="quizRefsTitle">References</b>
@@ -3073,6 +3082,7 @@ body.libraryHome:not(.note-doc-open) .floatHomeBtn,body.note-doc-open .floatHome
   </div>
 </aside>
 <aside id="aiPanel" aria-label="AI" tabindex="-1" hidden>
+  <div id="aiPanelResizer" class="sidePaneResizer" role="separator" aria-orientation="vertical" aria-label="Resize AI dock" tabindex="0"></div>
   <header class="aiSideHead">
     <div class="aiSideTitles">
       <h2>AI <span class="aiStatusDot" aria-hidden="true"></span><span id="aiEngineTag" class="aiStatusLabel">On this device</span></h2>
@@ -3163,6 +3173,7 @@ body.libraryHome:not(.note-doc-open) .floatHomeBtn,body.note-doc-open .floatHome
           <button id="aiStopBtn" type="button" hidden>Stop</button>
           <button id="aiStudyTheseBtn" type="button" class="primary" title="Add these questions to this lecture's Study panel and practice them" hidden>Study these</button>
         </div>
+        <div id="aiAskProgress" class="aiAskProgress" hidden></div>
         <textarea id="aiOutput" aria-label="AI result"></textarea>
       </div>
       <div id="aiAskDetails" hidden>

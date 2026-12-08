@@ -49,6 +49,7 @@ const READ_MANY_MAX = 20;
 const BATCH_MAX = 80;
 const CACHE_MAX_CHARS = 100 * 1024 * 1024;
 const { shouldSkipDirName, isIgnored, findVaultRootSync } = require("./kulaIgnore.cjs");
+const privacyZones = require("./privacyZones.cjs");
 const NOTE_EXT = /\.(md|markdown)$/i;
 const FIND_EXT = { notes: NOTE_EXT, pdfs: /\.pdf$/i, all: /\.(md|markdown|pdf|txt|canvas)$/i };
 
@@ -650,6 +651,16 @@ function createMcpFiles(deps) {
       error.skipped = true;
       throw error;
     }
+    const zone = privacyZones.zoneForPath(abs, privacyZones.normalizeZones(deps.getPrivacyZones?.()));
+    if (privacyZones.blocksOnlineAi(zone)) {
+      const error = new McpFileError(
+        `"${abs}" is in privacy zone "${zone.name}" (${zone.level}). Online AI / MCP cannot read or write it.`,
+        "not_allowed",
+      );
+      error.privacyZone = zone.name;
+      error.privacyLevel = zone.level;
+      throw error;
+    }
     // The nearest existing folder must also be inside after resolving links/junctions.
     let probe = abs;
     for (let i = 0; i < 64; i += 1) {
@@ -763,6 +774,22 @@ function createMcpFiles(deps) {
 
   const planChanged = (plan) => plan.created || plan.next !== plan.base;
 
+  /** Door C: AI writes should carry task_id / rules_version; begin a session if needed. */
+  async function agentTaskForWrite(actor) {
+    if (approvalTiers.isHumanActor(actor)) return {};
+    let agentTask = typeof deps.getAgentTask === "function" ? deps.getAgentTask() || {} : {};
+    if (agentTask.task_id && agentTask.rules_version) return agentTask;
+    if (typeof deps.ensureAgentSession === "function") {
+      try {
+        await deps.ensureAgentSession({});
+      } catch {
+        /* session optional when no vault hint */
+      }
+      agentTask = typeof deps.getAgentTask === "function" ? deps.getAgentTask() || {} : {};
+    }
+    return agentTask || {};
+  }
+
   /**
    * Write one plan: snapshot before/after into .journal/blobs (vault) or mcp-backups (non-vault),
    * change the note, journal it. Returns { path, created, changed, backupId, batchId, mtimeMs, text }.
@@ -787,7 +814,7 @@ function createMcpFiles(deps) {
       await atomicWrite(abs, written);
     }
     const st = await fs.promises.stat(abs).catch(() => null);
-    const agentTask = typeof deps.getAgentTask === "function" ? deps.getAgentTask() || {} : {};
+    const agentTask = await agentTaskForWrite(actor);
     const why = String(reason || "").slice(0, 300);
     await journal.append(vault, {
       batch_id: batchId,

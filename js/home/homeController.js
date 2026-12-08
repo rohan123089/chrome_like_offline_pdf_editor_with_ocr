@@ -1841,7 +1841,11 @@ export function initHome(hooks) {
           .then(({ enqueueVaultIngest }) => {
             const root = listRoots().find((r) => r.id === doc.rootId);
             const abs = (root && absPathFor(root, doc.rel)) || `${doc.rootId}|${doc.rel}`;
-            const privacy = /personal documents/i.test(abs) ? "ai-ok-local" : "open";
+            const privacy = /personal documents|[/\\]records[/\\]|[/\\]photos[/\\]|[/\\]receipts[/\\]/i.test(abs)
+              ? /[/\\]photos[/\\]|[/\\]receipts[/\\]/i.test(abs)
+                ? "local-only"
+                : "ai-ok-local"
+              : "open";
             return enqueueVaultIngest(
               {
                 path: abs,

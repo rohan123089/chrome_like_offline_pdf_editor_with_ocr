@@ -15,11 +15,14 @@ function fakeDom() {
   const makePanel = (id) => ({
     id,
     hidden: true,
+    style: { setProperty() {} },
+    classList: { add() {}, remove() {}, toggle() {} },
     querySelector: () => null,
     prepend(node) {
       this._tabs = node;
     },
     firstElementChild: null,
+    getBoundingClientRect: () => ({ width: 400 }),
   });
   const ai = makePanel("aiPanel");
   const study = makePanel("studyPanel");

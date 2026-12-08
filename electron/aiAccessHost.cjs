@@ -145,6 +145,8 @@ function registerAiAccess(deps) {
       notify,
       snipStage: deps.snipStage || null,
       getAgentTask: typeof deps.getAgentTask === "function" ? deps.getAgentTask : () => ({}),
+      ensureAgentSession: typeof deps.ensureAgentSession === "function" ? deps.ensureAgentSession : null,
+      getPrivacyZones: typeof deps.getPrivacyZones === "function" ? deps.getPrivacyZones : null,
       encrypt: (s) => safeStorage.encryptString(s),
       decrypt: (b) => safeStorage.decryptString(b),
       canEncrypt: () => {

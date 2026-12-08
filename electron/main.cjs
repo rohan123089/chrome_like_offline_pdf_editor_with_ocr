@@ -816,6 +816,7 @@ const aiAccess = registerAiAccess({
   },
   snipStage,
   getAgentTask: () => agentSessions.getActiveAgentTask(),
+  ensureAgentSession: (opts) => agentSessions.ensureSession(opts || {}),
 });
 
 require("./todoHost.cjs").registerTodo({ ipcMain, getFiles: () => aiAccess.host?.files });

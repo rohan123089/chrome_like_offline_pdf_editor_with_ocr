@@ -16,6 +16,7 @@ export function getTasks() {
 
 export async function runTask(kind, run) {
   const id = `${kind}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+  const ac = typeof AbortController === "function" ? new AbortController() : null;
   const task = {
     id,
     kind,
@@ -24,6 +25,7 @@ export async function runTask(kind, run) {
     message: "Starting...",
     createdAt: Date.now(),
     updatedAt: Date.now(),
+    cancel: () => ac?.abort(),
   };
   tasks.set(id, task);
   emit({ type: "created", task: { ...task } });
@@ -33,11 +35,23 @@ export async function runTask(kind, run) {
     emit({ type: "updated", task: { ...next } });
   };
   try {
-    const result = await run(update);
+    const result = await run(update, ac?.signal);
     update({ status: "success", progress: 100, message: "Completed" });
     return result;
   } catch (error) {
     update({ status: "error", message: error?.message || "Failed" });
     throw error;
+  } finally {
+    const done = tasks.get(id);
+    if (done) {
+      delete done.cancel;
+      tasks.set(id, done);
+    }
   }
+}
+
+/** Abort a running task by id (no-op if missing or already finished). */
+export function cancelTask(id) {
+  const t = tasks.get(id);
+  t?.cancel?.();
 }

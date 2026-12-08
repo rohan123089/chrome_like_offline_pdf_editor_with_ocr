@@ -2,10 +2,77 @@
  * Right dock (P2): one side column with AI and Study tabs.
  * Wraps the existing #aiPanel / #studyPanel side panes — switching tabs closes one and opens the other
  * without dropping the dock column. Last tab is remembered in localStorage.
+ * Shared width via pdfEditor.rightDockWidth (--ai-w / --study-w).
  */
 const TAB_KEY = "pdfEditor.rightDockTab";
 const WIDTH_KEY = "pdfEditor.rightDockWidth";
 const DOCK_MIN = 300;
+const DOCK_DEFAULT = 400;
+
+function applyDockWidth(px) {
+  const w = Math.round(Math.min(900, Math.max(DOCK_MIN, px)));
+  const css = `${w}px`;
+  for (const id of ["aiPanel", "studyPanel"]) {
+    const el = typeof document !== "undefined" ? document.getElementById?.(id) : null;
+    if (!el?.style?.setProperty) continue;
+    el.style.setProperty("--ai-w", css);
+    el.style.setProperty("--study-w", css);
+  }
+  return w;
+}
+
+function loadDockWidth() {
+  try {
+    const n = Number(localStorage.getItem(WIDTH_KEY));
+    if (n) return applyDockWidth(n);
+  } catch {
+    /* private mode */
+  }
+  return applyDockWidth(DOCK_DEFAULT);
+}
+
+function wireDockResizer(pane, handle) {
+  if (!pane || !handle || handle.dataset.dockResize === "1") return;
+  handle.dataset.dockResize = "1";
+  const max = () => Math.max(DOCK_MIN, Math.min(900, Math.round(window.innerWidth * 0.6)));
+  let drag = null;
+  handle.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    handle.setPointerCapture(event.pointerId);
+    drag = { x: event.clientX, w: pane.getBoundingClientRect().width };
+    pane.classList.add("resizing");
+  });
+  handle.addEventListener("pointermove", (event) => {
+    if (!drag) return;
+    applyDockWidth(Math.min(max(), Math.max(DOCK_MIN, drag.w - (event.clientX - drag.x))));
+  });
+  const end = () => {
+    if (!drag) return;
+    drag = null;
+    pane.classList.remove("resizing");
+    const w = applyDockWidth(pane.getBoundingClientRect().width);
+    try {
+      localStorage.setItem(WIDTH_KEY, String(w));
+    } catch {
+      /* private mode */
+    }
+  };
+  handle.addEventListener("pointerup", end);
+  handle.addEventListener("pointercancel", end);
+  handle.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const step = event.shiftKey ? 80 : 24;
+    const cur = pane.getBoundingClientRect().width;
+    const w = applyDockWidth(event.key === "ArrowLeft" ? cur + step : cur - step);
+    try {
+      localStorage.setItem(WIDTH_KEY, String(w));
+    } catch {
+      /* private mode */
+    }
+  });
+}
 
 /**
  * @param {{
@@ -130,8 +197,13 @@ export function createRightDock(deps) {
   }
 
   function install() {
-    ensureChrome(document.getElementById("aiPanel"));
-    ensureChrome(document.getElementById("studyPanel"));
+    const ai = document.getElementById("aiPanel");
+    const study = document.getElementById("studyPanel");
+    ensureChrome(ai);
+    ensureChrome(study);
+    loadDockWidth();
+    wireDockResizer(ai, document.getElementById("aiPanelResizer"));
+    wireDockResizer(study, document.getElementById("studyPanelResizer"));
     paintTabs();
     // Keep body.dock-open in sync when either panel toggles itself.
     if (typeof MutationObserver === "function") {
