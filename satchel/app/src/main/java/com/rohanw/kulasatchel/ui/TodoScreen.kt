@@ -33,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import com.rohanw.kulasatchel.ui.theme.SheetShape
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -330,6 +331,7 @@ fun TodoScreen(vm: SatchelViewModel) {
 
     if (whenSheetOpen || dueRow != null) {
         ModalBottomSheet(
+            shape = SheetShape,
             onDismissRequest = {
                 whenSheetOpen = false
                 dueRow = null
@@ -378,6 +380,7 @@ fun TodoScreen(vm: SatchelViewModel) {
 
     if (listsSheetOpen) {
         ModalBottomSheet(
+            shape = SheetShape,
             onDismissRequest = { listsSheetOpen = false },
             containerColor = Paper.colors.surface,
         ) {

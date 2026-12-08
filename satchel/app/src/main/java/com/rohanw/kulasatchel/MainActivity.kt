@@ -49,6 +49,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Share saves and background key-info fills happen outside this screen.
+        if (vm.vault.hasVault()) vm.refresh()
+    }
+
     override fun onDestroy() {
         runCatching { unregisterReceiver(clipboardHistoryReceiver) }
         super.onDestroy()

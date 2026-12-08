@@ -18,6 +18,7 @@ import com.rohanw.kulasatchel.cloud.PhoneStorage
 import com.rohanw.kulasatchel.cloud.StorageBreakdown
 import com.rohanw.kulasatchel.share.SharePayload
 import com.rohanw.kulasatchel.vault.ArticleExtract
+import com.rohanw.kulasatchel.vault.SocialExtract
 import com.rohanw.kulasatchel.vault.ArticleFetcher
 import com.rohanw.kulasatchel.vault.CaptureFormat
 import com.rohanw.kulasatchel.vault.Frontmatter
@@ -54,6 +55,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
     val live = LivePairing(app)
     val backupPrefs = BackupPrefs(app)
     val bubblePrefs = BubblePrefs(app)
+    val ai = com.rohanw.kulasatchel.ai.AiPrefs(app)
     val setup = com.rohanw.kulasatchel.vault.SetupPrefs(app)
     val todoStars = TodoStarsPrefs(app)
     val clipboardStore = com.rohanw.kulasatchel.clipboard.ClipboardHistoryStore(app)
@@ -371,7 +373,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         val checklist = checklistItems(card.body)
         val preview = card.body.lines()
             .map { it.trim() }
-            .filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith("- [") }
+            .filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith("- [") && !it.startsWith("![[") }
             .drop(1)
             .joinToString(" ")
             .take(120)
@@ -608,25 +610,70 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         preferredKind: String?,
         labels: List<String>,
         dest: String,
+        fetchPreview: Boolean = true,
     ): String {
         val created = createCapture(
             text, why, stream, mime,
             preferredKind = preferredKind,
             labels = labels,
             returnRel = true,
+            fetchPreview = fetchPreview,
         )
         if (created == null) return "Queued offline"
         val d = dest.lowercase(Locale.ROOT)
-        return when {
+        var finalRel: String? = null
+        val msg = when {
             d == "keep" -> {
-                if (routeCaptureToKeep(created)) "Kept as a card" else "In Inbox (Keep failed)"
+                if (routeCaptureToKeep(created)) {
+                    finalRel = "Keep/${created.substringAfterLast('/')}"
+                    "Kept as a card"
+                } else {
+                    finalRel = created
+                    "In Inbox (Keep failed)"
+                }
             }
             d == "todo" || d == "to-do" -> {
                 val listId = selectedListId.ifBlank { todoLists.firstOrNull()?.id ?: "st" }
                 val n = routeCaptureToTodo(created, labels, listId)
                 if (n > 0) "$n to-do${if (n == 1) "" else "s"} added" else "In Inbox (to-do failed)"
             }
-            else -> "Kept in Inbox"
+            else -> {
+                finalRel = created
+                "Kept in Inbox"
+            }
+        }
+        // Reels / shorts / posts: fill in description, recipe, places, title and labels after the save.
+        val url = CaptureFormat.extractUrl(text)
+        val rel = finalRel
+        if (rel != null && url.isNotEmpty() && SocialExtract.platformOf(url) != "other") {
+            com.rohanw.kulasatchel.ai.KeyInfoWorker.enqueue(getApplication(), rel, url)
+        }
+        return msg
+    }
+
+    /**
+     * Share with zero extra steps: everything lands in Inbox (you decide later: keep, read later, file, to-do).
+     * Reels / shorts are read in the background (description, recipe, places) and labelled by source.
+     */
+    fun quickShare(payload: com.rohanw.kulasatchel.share.SharePayload, onDone: (String) -> Unit) {
+        viewModelScope.launch {
+            val msg = withContext(Dispatchers.IO) {
+                val text = payload.text.ifBlank { payload.url }
+                val url = CaptureFormat.extractUrl(text)
+                val platform = if (url.isNotEmpty()) SocialExtract.platformOf(url) else ""
+                val auto = com.rohanw.kulasatchel.ai.KeyInfo.platformLabel(platform)
+                val result = routeNewCapture(
+                    text, "", payload.streamUri, payload.mime,
+                    preferredKind = null,
+                    labels = if (auto.isNotEmpty()) listOf(auto) else emptyList(),
+                    dest = "inbox",
+                    // Social links are read by the background job; ordinary pages get their preview now.
+                    fetchPreview = platform == "other",
+                )
+                if (result.startsWith("Queued")) "Saved offline — Satchel will finish when the vault is ready"
+                else "Saved to Satchel Inbox"
+            }
+            onDone(msg)
         }
     }
 
@@ -662,6 +709,42 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             }
             if (ok) message = "Added"
             refresh()
+        }
+    }
+
+    /**
+     * Description + (with an API key) recipe / places / summary for a YouTube, Instagram, TikTok or X link.
+     * Blocking: call off the main thread. Null when the link isn't one of those or nothing could be read.
+     */
+    private fun extractKeyInfo(url: String): String? {
+        val info = com.rohanw.kulasatchel.ai.KeyInfo.extract(getApplication(), url, ai.apiKey) ?: return null
+        info.aiError?.let { message = it }
+        return info.markdown
+    }
+
+    /** "Pull key info" on a note that has a link: appends the result to the note. */
+    fun pullKeyInfoForCard() {
+        val session = cardSession ?: return
+        val url = session.url.ifBlank { KeepFormat.urlsIn(session.fullText).firstOrNull().orEmpty() }
+        if (url.isBlank()) { message = "No link in this note"; return }
+        if (SocialExtract.platformOf(url) == "other") {
+            message = "Works for YouTube, Instagram, TikTok and X links"
+            return
+        }
+        message = "Reading the page…"
+        viewModelScope.launch {
+            val info = withContext(Dispatchers.IO) { extractKeyInfo(url) }
+            if (info == null) { message = "Couldn't read that page (Instagram and X often block this)"; return@launch }
+            val ok = withContext(Dispatchers.IO) {
+                val current = vault.readText(session.rel) ?: return@withContext false
+                val body = KeepFormat.parseCard(current).body.trimEnd()
+                val next = KeepFormat.withMarkdownBody(current, body + "\n\n" + info)
+                vault.writeExisting(session.rel, next, reason = "key info", before = current)
+            }
+            if (ok) {
+                message = if (ai.configured) "Key info added" else "Description added — add a free Gemini key in Settings for recipes and places"
+                openCard(session.rel)
+            } else message = "Could not save"
         }
     }
 
@@ -714,13 +797,19 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         refresh()
     }
 
-    fun saveCard(title: String, body: String) {
+    /**
+     * Back from a card: close immediately (smooth), write in the background, then refresh the wall.
+     * Must NOT call openCard() afterwards — that was re-opening the card right after "back".
+     */
+    fun saveAndCloseCard(title: String, body: String) {
         val session = cardSession ?: return
+        openCardRel = null
+        cardSession = null
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                val current = vault.readText(session.rel) ?: return@withContext SafeEdit.Result.ChangedOnOtherDevice
+                val current = vault.readText(session.rel) ?: return@withContext null
                 val applied = SafeEdit.apply(session.snapshot, current) { text ->
-                    KeepFormat.withMarkdownBody(text, body.ifBlank { title })
+                    KeepFormat.withMarkdownBody(text, KeepFormat.withEmbedsKept(KeepFormat.parseCard(text).body, body.ifBlank { title }))
                 }
                 when (applied) {
                     is SafeEdit.Result.Written -> {
@@ -731,7 +820,32 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             when (result) {
-                is SafeEdit.Result.Written -> openCard(session.rel)
+                SafeEdit.Result.ChangedOnOtherDevice -> message = "Changed on another device"
+                SafeEdit.Result.TransformMissed -> message = "Could not save"
+                else -> Unit
+            }
+            refresh()
+        }
+    }
+
+    fun saveCard(title: String, body: String) {
+        val session = cardSession ?: return
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val current = vault.readText(session.rel) ?: return@withContext SafeEdit.Result.ChangedOnOtherDevice
+                val applied = SafeEdit.apply(session.snapshot, current) { text ->
+                    KeepFormat.withMarkdownBody(text, KeepFormat.withEmbedsKept(KeepFormat.parseCard(text).body, body.ifBlank { title }))
+                }
+                when (applied) {
+                    is SafeEdit.Result.Written -> {
+                        if (vault.writeExisting(session.rel, applied.text, reason = "edit card", before = current)) applied
+                        else SafeEdit.Result.ChangedOnOtherDevice
+                    }
+                    else -> applied
+                }
+            }
+            when (result) {
+                is SafeEdit.Result.Written -> if (cardSession?.rel == session.rel) openCard(session.rel)
                 SafeEdit.Result.ChangedOnOtherDevice -> message = "Changed on another device"
                 SafeEdit.Result.TransformMissed -> message = "Could not save"
             }
@@ -827,6 +941,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         saveVideo: Boolean = false,
         labels: List<String> = emptyList(),
         returnRel: Boolean = false,
+        fetchPreview: Boolean = true,
     ): String? {
         val kind = preferredKind ?: when {
             mime.startsWith("image/") || (stream != null && mime.startsWith("image/")) -> "photo"
@@ -840,7 +955,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         }
         val url = CaptureFormat.extractUrl(text)
         val previewMap = mutableMapOf<String, String>()
-        if (kind == "link" && url.isNotEmpty()) {
+        if (kind == "link" && url.isNotEmpty() && fetchPreview) {
             LinkPreview.fetch(url) { }?.let {
                 if (it.title.isNotBlank()) previewMap["title"] = it.title
                 if (it.description.isNotBlank()) previewMap["description"] = it.description
@@ -849,6 +964,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         val body = CaptureFormat.addBody(text.ifBlank { url.ifBlank { "shared file" } }, why, kind)
+        val noteBody = body
         val now = OffsetDateTime.now()
         val rel = CaptureFormat.captureRelPath(body.ifBlank { url }, vault.deviceTag, now)
         val attachId = CaptureFormat.captureSlug(body.ifBlank { url }).ifBlank { "cap" } + "-" +
@@ -898,7 +1014,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         var note = CaptureFormat.captureNoteText(
-            body = body,
+            body = noteBody,
             source = "satchel",
             kind = kind,
             url = url,
@@ -1444,16 +1560,36 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         if (i == j) return
         val moved = list.removeAt(i)
         list.add(j, moved)
-        // Optimistic UI so neighbors don't wait on disk.
-        keepCards = list
-        val prevRank = list.getOrNull(j - 1)?.rank?.takeIf { it.isNotEmpty() }
-        val nextRank = list.getOrNull(j + 1)?.rank?.takeIf { it.isNotEmpty() }
-        val newRank = RankFormat.rankBetween(prevRank, nextRank)
+        // Make the rank order match the new order for this card's pin group. Cards with no rank
+        // (or a rank that clashes) get one; cards already in order are left alone.
+        val group = list.indices.filter { list[it].pinned == moved.pinned }
+        val updates = mutableMapOf<String, String>()
+        var prev: String? = null
+        for ((gi, idx) in group.withIndex()) {
+            val c = list[idx]
+            val ok = c.rank.isNotEmpty() && (prev == null || RankFormat.compare(c.rank, prev) > 0)
+            // The card being moved always gets a fresh rank between its new neighbours.
+            val keep = ok && c.rel != rel
+            if (keep) {
+                prev = c.rank
+            } else {
+                var upper: String? = null
+                for (k in gi + 1 until group.size) {
+                    val r = list[group[k]].rank
+                    if (r.isNotEmpty() && (prev == null || RankFormat.compare(r, prev) > 0)) { upper = r; break }
+                }
+                val nr = RankFormat.rankBetween(prev, upper)
+                updates[c.rel] = nr
+                prev = nr
+            }
+        }
+        keepCards = list.map { c -> updates[c.rel]?.let { c.copy(rank = it) } ?: c }
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
-                val current = vault.readText(rel) ?: return@withContext
-                val next = KeepFormat.withRank(current, newRank)
-                vault.writeExisting(rel, next, reason = "arrange card", before = current)
+                for ((r, nr) in updates) {
+                    val current = vault.readText(r) ?: continue
+                    vault.writeExisting(r, KeepFormat.withRank(current, nr), reason = "arrange card", before = current)
+                }
             }
             // Soft refresh — ranks only; avoid blanking the wall.
             refresh()
@@ -1488,10 +1624,18 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                 val attRel = "Keep/_attachments/$id/$field$ext"
                 if (!vault.writeBytes(attRel, bytes)) return@withContext false
                 val current = vault.readText(session.rel) ?: return@withContext false
-                val fields = mutableMapOf(field to CaptureFormat.yamlValue(attRel))
-                if (mime.isNotBlank()) fields["mime"] = CaptureFormat.yamlValue(mime)
-                fields["size"] = CaptureFormat.yamlValue(formatSize(bytes.size.toLong()))
-                val next = Frontmatter.setFields(current, fields)
+                val card = KeepFormat.parseCard(current)
+                val next = if (card.props[field].orEmpty().isBlank()) {
+                    // First of its kind: store in the card's own field (image / audio / file).
+                    val fields = mutableMapOf(field to CaptureFormat.yamlValue(attRel))
+                    if (mime.isNotBlank()) fields["mime"] = CaptureFormat.yamlValue(mime)
+                    fields["size"] = CaptureFormat.yamlValue(formatSize(bytes.size.toLong()))
+                    Frontmatter.setFields(current, fields)
+                } else {
+                    // Already has one: embed as a wiki link so earlier attachments aren't replaced.
+                    val body = card.body.trimEnd()
+                    KeepFormat.withMarkdownBody(current, (if (body.isEmpty()) "" else body + "\n\n") + "![[$attRel]]")
+                }
                 vault.writeExisting(session.rel, next, reason = "attach file", before = current)
             }
             if (ok) openCard(session.rel) else message = "Could not attach"
@@ -1564,6 +1708,27 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) { routeCaptureToKeep(row.rel) }
             message = if (ok) "Kept it" else "Could not Keep it"
+            refresh()
+        }
+    }
+
+    /** Inbox link -> Saved/ (article text for offline reading); the Inbox item is marked routed. */
+    fun readLaterInbox(row: InboxRow) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                val text = vault.readText(row.rel) ?: return@withContext false
+                val url = CaptureFormat.extractUrl(Frontmatter.split(text).first["url"].orEmpty())
+                    .ifEmpty { CaptureFormat.extractUrl(text) }
+                if (url.isEmpty()) return@withContext false
+                savePageFromLink(url, "")
+                val now = CaptureFormat.localCreatedIso()
+                val next = Frontmatter.setFields(
+                    Frontmatter.appendRouted(text, InboxActions.routedEntry("Saved", "read-later", nowIso = now)),
+                    mapOf("status" to "archived"), // leaves the Inbox list; the trail stays in the file
+                )
+                vault.writeExisting(row.rel, next, reason = "read later trail", before = text)
+            }
+            message = if (ok) "Saved to Read" else "No link to save"
             refresh()
         }
     }

@@ -3,7 +3,7 @@
  * shared motion signature, keyboard moves, a rail of labels. All logic that can be tested is in
  * wallModel.js, layout.js, rank.js and cardModel.js; this file is the screen.
  */
-import { flip, lift } from "../ui/motion.js";
+import { flip } from "../ui/motion.js";
 import { faceLines } from "./cardModel.js";
 import { columnCount, masonry, visibleRange, dropIndex } from "./layout.js";
 import { wallOrder, railLabels, railCounts, planMove, keyboardTarget, neighbour } from "./wallModel.js";
@@ -16,7 +16,11 @@ import { voiceSupported, startVoice } from "../capture/voiceCapture.js";
 import { BACKGROUNDS, SIZES, MIN_COL_BY_SIZE, PAGE_COLORS, pageRel } from "./wallStyle.js";
 
 const MIN_COL = MIN_COL_BY_SIZE.comfortable; // narrowest a column gets before the wall drops a column (the Style panel changes it)
-const DRAG_START = 5;
+const DRAG_START = 4; // mouse: pixels moved before the card is pulled out
+const HOLD_MS = 230; // touch / pen: press and hold this long to pick a card up (a quick swipe still scrolls)
+const HOLD_SLOP = 12; // touch / pen: moving more than this before the hold finishes means "scroll", not "pick up"
+const FINGER_LEAD = 34; // touch: the card rides this far above the fingertip so the finger does not hide it
+const DWELL_MS = 55; // a new drop spot must be held this long before the others slide, so sweeping past does not thrash
 const FACE_LINES = 10;
 
 const fileSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
@@ -902,28 +906,72 @@ export function createWall(deps) {
   }
 
   // ---- drag ----
+  // Mouse: pull the card out after a few pixels. Touch / pen: press and hold, the card lifts out (a dashed
+  // gap stays where it was), then move it anywhere; a quick swipe scrolls as normal.
   scroll.addEventListener("pointerdown", (ev) => {
     if (ev.button !== 0 || opened) return;
     const slot = ev.target.closest?.(".kpSlot");
     if (!slot || ev.target.closest(".kpBox")) return;
-    drag = { id: slot.dataset.id, slot, startX: ev.clientX, startY: ev.clientY, moved: false, pointer: ev.pointerId };
+    cancelPending();
+    drag = { id: slot.dataset.id, slot, startX: ev.clientX, startY: ev.clientY, moved: false, pointer: ev.pointerId, last: ev, want: -1 };
+    if (ev.pointerType !== "mouse") {
+      drag.hold = setTimeout(() => {
+        if (!drag || drag.moved) return;
+        pickUp(drag.last);
+      }, HOLD_MS);
+    }
+  });
+
+  // The browser must not scroll or start its own drag once a card is in the hand.
+  scroll.addEventListener("touchmove", (ev) => ev.cancelable && drag?.moved && ev.preventDefault(), { passive: false });
+  scroll.addEventListener("dragstart", (ev) => ev.preventDefault());
+  scroll.addEventListener("contextmenu", (ev) => {
+    if (drag) ev.preventDefault();
   });
 
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", onUp);
-  window.addEventListener("pointercancel", () => cancelDrag());
+  window.addEventListener("pointercancel", onCancel);
+
+  function cancelPending() {
+    if (!drag) return;
+    clearTimeout(drag.hold);
+    clearTimeout(drag.dwell);
+    if (!drag.moved) drag = null;
+  }
+
+  function onCancel(ev) {
+    if (drag && ev.pointerId === drag.pointer) cancelDrag();
+  }
 
   function spacePoint(ev) {
     const r = space.getBoundingClientRect();
     return { x: ev.clientX - r.left, y: ev.clientY - r.top };
   }
 
+  function follow(ev) {
+    const p = spacePoint(ev);
+    p.y += drag.lead;
+    drag.slot.style.transform = `translate(${p.x - drag.offX}px, ${p.y - drag.offY}px)`;
+    return p;
+  }
+
+  /** Pulls the card out of the wall: it rises under the pointer, a dashed gap holds its place. */
+  function pickUp(ev) {
+    if (!drag || drag.moved) return;
+    clearTimeout(drag.hold);
+    beginDrag(ev);
+    navigator.vibrate?.(10);
+  }
+
   function beginDrag(ev) {
     const e = store.get(drag.id);
     const slot = drag.slot;
-    const rect = slot.firstElementChild.getBoundingClientRect();
+    const inner = slot.firstElementChild;
+    const rect = inner.getBoundingClientRect();
     const sp = space.getBoundingClientRect();
     drag.moved = true;
+    drag.lead = ev.pointerType === "mouse" ? 0 : -FINGER_LEAD;
     drag.entry = e;
     drag.offX = ev.clientX - rect.left;
     drag.offY = ev.clientY - rect.top;
@@ -933,8 +981,9 @@ export function createWall(deps) {
     drag.index = shown.findIndex((x) => x.id === drag.id);
     drag.base = computeLayout(drag.others).items; // where cards sit with no gap; stable, so the drop target does not flicker
     slot.dataset.dragging = "1";
+    layer.classList.add("isDragging");
     try {
-      slot.setPointerCapture?.(drag.pointer);
+      scroll.setPointerCapture?.(drag.pointer);
     } catch {
       /* the pointer is already gone */
     }
@@ -943,8 +992,16 @@ export function createWall(deps) {
     gap.style.width = `${drag.w}px`;
     placeGap();
     slot.style.transform = `translate(${rect.left - sp.left}px, ${rect.top - sp.top}px)`;
-    lift(slot.firstElementChild);
-    slot.firstElementChild.dataset.lifted = "1";
+    if (drag.lead) {
+      const to = `translate(${rect.left - sp.left}px, ${rect.top - sp.top + drag.lead}px)`;
+      slot.animate([{ transform: slot.style.transform }, { transform: to }], { duration: 160, easing: "cubic-bezier(.2,.9,.3,1)" });
+      slot.style.transform = to;
+    }
+    // grow from the point being held so the card stays under the finger / cursor
+    inner.style.transformOrigin = `${drag.offX}px ${drag.offY}px`;
+    inner.dataset.lifted = "1";
+    inner.style.transform = "translateY(-3px) scale(1.04)";
+    inner.animate([{ transform: "none" }, { transform: "translateY(-3px) scale(1.04)" }], { duration: 160, easing: "cubic-bezier(.2,.9,.3,1.3)" });
     layer.querySelector(".kpLive").textContent = "";
     autoscroll();
   }
@@ -966,7 +1023,7 @@ export function createWall(deps) {
 
   function slideOthers() {
     flip(
-      () => [...els.entries()].filter(([id]) => id !== drag.id).map(([, s]) => s.firstElementChild),
+      () => [...[...els.entries()].filter(([id]) => id !== drag.id).map(([, s]) => s.firstElementChild), gap],
       () => {
         const l = placeGap();
         space.style.height = `${l.height}px`;
@@ -977,25 +1034,44 @@ export function createWall(deps) {
 
   function onMove(ev) {
     if (!drag || ev.pointerId !== drag.pointer) return;
-    if (!drag.moved) {
-      if (Math.hypot(ev.clientX - drag.startX, ev.clientY - drag.startY) < DRAG_START) return;
-      beginDrag(ev);
-    }
     drag.last = ev;
-    const p = spacePoint(ev);
-    drag.slot.style.transform = `translate(${p.x - drag.offX}px, ${p.y - drag.offY}px)`;
+    if (!drag.moved) {
+      const dist = Math.hypot(ev.clientX - drag.startX, ev.clientY - drag.startY);
+      if (ev.pointerType === "mouse") {
+        if (dist < DRAG_START) return;
+        pickUp(ev);
+      } else {
+        if (dist > HOLD_SLOP) cancelPending(); // a swipe: let the wall scroll
+        return;
+      }
+    }
+    const p = follow(ev);
     // over a label or the archive in the rail?
     const under = document.elementFromPoint(ev.clientX, ev.clientY)?.closest?.(".kpRailItem");
     const target = under && (under.dataset.label || under.dataset.archive || under.dataset.trash || under.hasAttribute("data-page")) ? under : null;
     railEl.querySelectorAll("[data-drop]").forEach((n) => n !== target && n.removeAttribute("data-drop"));
     if (target) target.dataset.drop = "1";
     drag.rail = target;
-    if (target) return;
-    const index = dropIndex(drag.base, p);
-    if (index !== drag.index) {
+    if (target) return chooseIndex(drag.index);
+    chooseIndex(dropIndex(drag.base, p));
+  }
+
+  /** A new spot has to be held for a moment before the others slide for it; going back cancels it. */
+  function chooseIndex(index) {
+    if (index === drag.index) {
+      clearTimeout(drag.dwell);
+      drag.want = -1;
+      return;
+    }
+    if (drag.want === index) return;
+    clearTimeout(drag.dwell);
+    drag.want = index;
+    drag.dwell = setTimeout(() => {
+      if (!drag?.moved || drag.want !== index) return;
+      drag.want = -1;
       drag.index = index;
       slideOthers();
-    }
+    }, DWELL_MS);
   }
 
   let scrollRaf = 0;
@@ -1012,8 +1088,7 @@ export function createWall(deps) {
         else if (ev.clientY > r.bottom - edge) dy = Math.ceil((ev.clientY - (r.bottom - edge)) / 4);
         if (dy) {
           scroll.scrollTop += dy;
-          const p = spacePoint(ev);
-          drag.slot.style.transform = `translate(${p.x - drag.offX}px, ${p.y - drag.offY}px)`;
+          if (!drag.rail) chooseIndex(dropIndex(drag.base, follow(ev)));
           syncVisible();
         }
       }
@@ -1027,18 +1102,31 @@ export function createWall(deps) {
     cancelAnimationFrame(scrollRaf);
     const slot = d.slot;
     const inner = slot.firstElementChild;
-    flip([inner], () => {
+    layer.classList.remove("isDragging");
+    slot.dataset.settling = "1";
+    const anims = flip([inner], () => {
       delete inner.dataset.lifted;
       inner.style.transform = "";
+      inner.style.transformOrigin = "";
       delete slot.dataset.dragging;
       if (pos) place(slot, pos);
     });
+    const done = () => delete slot.dataset.settling;
+    if (anims.length) Promise.allSettled(anims.map((a) => a.finished)).then(done);
+    else done();
     gap.hidden = true;
     railEl.querySelectorAll("[data-drop]").forEach((n) => n.removeAttribute("data-drop"));
   }
 
   async function onUp(ev) {
     if (!drag || ev.pointerId !== drag.pointer) return;
+    clearTimeout(drag.hold);
+    clearTimeout(drag.dwell);
+    if (drag.moved && !drag.rail && drag.want >= 0) {
+      drag.index = drag.want; // dropped before the dwell finished: honour where the card is now
+      drag.want = -1;
+      placeGap();
+    }
     const d = drag;
     drag = null;
     if (!d.moved) return;
@@ -1100,6 +1188,8 @@ export function createWall(deps) {
 
   function cancelDrag() {
     if (!drag) return;
+    clearTimeout(drag.hold);
+    clearTimeout(drag.dwell);
     const d = drag;
     drag = null;
     if (d.moved) {
@@ -1138,6 +1228,7 @@ export function createWall(deps) {
       resizeObs?.disconnect();
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
       unsub();
       layer.remove();
       deps.onClose?.();
