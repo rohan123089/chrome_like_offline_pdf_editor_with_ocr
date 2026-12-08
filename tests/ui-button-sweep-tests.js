@@ -419,14 +419,17 @@ await test("accountBtn opens Settings (not Drive modal)", async () => {
   assert(openBtn.getAttribute("aria-label") === "Settings" || /settings/i.test(openBtn.title || ""), "accountBtn is Settings");
   d.querySelectorAll(".hkLayer").forEach((n) => n.remove());
   openBtn.click();
-  await waitFor(() => Boolean(d.querySelector(".hkSettings, .stPage")), 3000, "Settings open");
+  await waitFor(() => Boolean(d.querySelector(".hkSettings, .stShell, .stPage")), 3000, "Settings open");
   const layer = d.querySelector(".hkLayer");
-  assert(layer && layer.querySelector(".hkSettings, .stPage"), "Settings dialog visible");
+  assert(layer && layer.querySelector(".hkSettings, .stShell, .stPage"), "Settings dialog visible");
   assert(!isModalOpen(d, "accountModal"), "Drive modal stays closed");
-  const done = layer.querySelector(".hkBtn");
+  const nav = layer.querySelector(".stNav");
+  assert(nav, "Settings left nav");
+  assert([...nav.querySelectorAll(".stNavItem")].some((b) => /general/i.test(b.textContent || "")), "General nav");
+  const done = layer.querySelector(".hkHead .hkBtn");
   assert(done, "Settings Done button");
   done.click();
-  await waitFor(() => !d.querySelector(".hkSettings, .stPage"), 3000, "Settings close");
+  await waitFor(() => !d.querySelector(".hkSettings, .stShell, .stPage"), 3000, "Settings close");
 });
 
 await test("toolbar: zoom / theme / history buttons clickable", () => {

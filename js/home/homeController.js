@@ -1837,11 +1837,15 @@ export function initHome(hooks) {
     // S5 vault paragraph index (Librarian). Queue off the hot path; worker does SQLite.
     onIndexed: (doc) => {
       const handoff = () => {
-        import("../study/librarian/indexBridge.js")
-          .then(({ enqueueVaultIngest }) => {
+        Promise.all([
+          import("../study/librarian/indexBridge.js"),
+          import("../privacyZones.js"),
+        ])
+          .then(async ([{ enqueueVaultIngest }, pz]) => {
             const root = listRoots().find((r) => r.id === doc.rootId);
             const abs = (root && absPathFor(root, doc.rel)) || `${doc.rootId}|${doc.rel}`;
-            const privacy = /personal documents/i.test(abs) ? "ai-ok-local" : "open";
+            const zones = await pz.loadPrivacyZones(typeof window !== "undefined" ? window.electronAPI : null);
+            const privacy = pz.privacyTagForPath(abs, zones);
             return enqueueVaultIngest(
               {
                 path: abs,
@@ -3082,7 +3086,7 @@ export function initHome(hooks) {
   }
 
   function normalizeViewMode(mode) {
-    return mode === "list" || mode === "map" ? mode : mode === "grid" ? "grid" : "";
+    return mode === "list" || mode === "map" || mode === "atlas" ? mode : mode === "grid" ? "grid" : "";
   }
 
   /** Per-folder mode, then this pin's root mode, then last-used default. */
@@ -3162,7 +3166,7 @@ export function initHome(hooks) {
   }
 
   function setViewMode(root, rel, mode) {
-    const next = mode === "list" || mode === "map" ? mode : "grid";
+    const next = mode === "list" || mode === "map" || mode === "atlas" ? mode : "grid";
     ui.views[`${root.id}:${rel}`] = next;
     if (!rel) ui.views[`${root.id}:`] = next;
     ui.views.default = next;
@@ -3309,6 +3313,10 @@ export function initHome(hooks) {
       if (q) parts.push(textSection(root, node, q, null));
       return parts;
     }
+    if (mode === "atlas" && !deep) {
+      parts.push(...renderAtlasContent(root, node, q));
+      return parts;
+    }
 
     const dirs = (q ? matchingFoldersBelow(node, q) : deep ? [] : node.dirs);
     if (dirs.length) {
@@ -3400,8 +3408,8 @@ export function initHome(hooks) {
     const parts = [];
     const metricLabel =
       ui.mapMetric === "recency"
-        ? "Folders sized by recent use · file squares below · scroll for more"
-        : "Folders sized by space · file squares below · scroll for more";
+        ? "Map: larger = used more recently · brighter = touched lately · file squares below. (Atlas is for links and places.)"
+        : "Map: larger = more disk space · brighter = touched lately · file squares below. (Atlas is for links and places.)";
     parts.push(keyed(el("div", { class: "homeMapHint", text: metricLabel }), "map-hint"));
 
     if (folders.length) {
@@ -3463,6 +3471,153 @@ export function initHome(hooks) {
       }
       parts.push(keyed(sectionHead("Files", String(files.length)), "head:map-files"));
       parts.push(keyed(strip, "map-files", { box: true }));
+    }
+    return parts;
+  }
+
+  /** Atlas: readable places + connections (not the Map treemap). */
+  const atlasByRoot = new Map();
+  let atlasLoadToken = 0;
+
+  function renderAtlasContent(root, node, q) {
+    const parts = [];
+    parts.push(
+      keyed(
+        el("div", {
+          class: "homeMapHint",
+          text: "Atlas: where to look — places and links. Type in search to rank notes. Map (Arrange) is for folder size and recent use.",
+        }),
+        "atlas-hint",
+      ),
+    );
+    const cached = atlasByRoot.get(root.id);
+    if (!cached?.notes) {
+      parts.push(keyed(el("p", { class: "mini", text: "Loading places from this vault…" }), "atlas-loading"));
+      const token = ++atlasLoadToken;
+      const probe = absPathFor(root, node.rel || "") || absPathFor(root, "") || root.path;
+      void (async () => {
+        try {
+          const raw = await (typeof window !== "undefined" && window.electronAPI?.atlasVaultNotes
+            ? window.electronAPI.atlasVaultNotes(probe)
+            : null);
+          const mod = await import("../atlas/atlasGraph.js");
+          if (token !== atlasLoadToken) return;
+          atlasByRoot.set(root.id, {
+            notes: mod.buildAtlasNotes(raw || { notes: [] }),
+            at: Date.now(),
+            truncated: Boolean(raw?.truncated),
+            where: mod.atlasWhere,
+            related: mod.atlasRelated,
+          });
+          render();
+        } catch {
+          if (token !== atlasLoadToken) return;
+          atlasByRoot.set(root.id, { notes: [], at: Date.now(), error: true });
+          render();
+        }
+      })();
+      return parts;
+    }
+    if (cached.error) {
+      parts.push(keyed(messageCard("Couldn't load Atlas", "Open a vault folder (with .obsidian) on Home and try again."), "atlas-err"));
+      return parts;
+    }
+
+    const folder = (node.rel || "").replace(/\\/g, "/");
+    const hits = cached.where(cached.notes, q || "", { limit: 24, folder: folder || null });
+    if (!hits.length) {
+      parts.push(
+        keyed(
+          messageCard(q ? `Nothing matches “${q}”` : "No notes here yet", q ? "Try another word or clear search." : "Markdown notes in this vault show up as places."),
+          "atlas-empty",
+        ),
+      );
+      return parts;
+    }
+
+    parts.push(keyed(sectionHead(q ? "Places" : "Places here", String(hits.length)), "head:atlas-places"));
+    const list = el("div", { class: "homeAtlasList", role: "list" });
+    for (const hit of hits) {
+      const file = findFile(trees.get(root.id), hit.path) || { rel: hit.path, name: hit.title };
+      const row = el(
+        "button",
+        {
+          type: "button",
+          class: "homeAtlasRow homeJump",
+          "data-rel": hit.path,
+          role: "listitem",
+          onclick: () => {
+            const f = findFile(trees.get(root.id), hit.path);
+            if (f) openLocal(root, f);
+            else hooks.status?.(hit.path);
+          },
+        },
+        el("span", { class: "homeAtlasTitle", text: hit.title }),
+        el("span", { class: "homeAtlasWhy mini", text: [hit.why, hit.dir].filter(Boolean).join(" · ") }),
+      );
+      list.append(keyed(row, `atlas:${hit.path}`));
+    }
+    parts.push(keyed(list, "atlas-list", { box: true }));
+
+    const focusRel = hits[0]?.path;
+    if (focusRel) {
+      const neigh = cached.related(cached.notes, focusRel, { limit: 16 });
+      const connected = [...(neigh.connected || []), ...(neigh.sharedTags || [])].slice(0, 12);
+      if (connected.length) {
+        parts.push(keyed(sectionHead("Connected", String(connected.length)), "head:atlas-conn"));
+        const clist = el("div", { class: "homeAtlasList", role: "list" });
+        for (const hit of connected) {
+          clist.append(
+            keyed(
+              el(
+                "button",
+                {
+                  type: "button",
+                  class: "homeAtlasRow homeJump",
+                  "data-rel": hit.path,
+                  onclick: () => {
+                    const f = findFile(trees.get(root.id), hit.path);
+                    if (f) openLocal(root, f);
+                  },
+                },
+                el("span", { class: "homeAtlasTitle", text: hit.title }),
+                el("span", { class: "homeAtlasWhy mini", text: hit.why }),
+              ),
+              `atlas-c:${hit.path}`,
+            ),
+          );
+        }
+        parts.push(keyed(clist, "atlas-conn", { box: true }));
+      }
+      if (neigh.alsoHere?.length) {
+        parts.push(keyed(sectionHead("Also here", String(neigh.alsoHere.length)), "head:atlas-here"));
+        const hlist = el("div", { class: "homeAtlasList", role: "list" });
+        for (const hit of neigh.alsoHere.slice(0, 10)) {
+          hlist.append(
+            keyed(
+              el(
+                "button",
+                {
+                  type: "button",
+                  class: "homeAtlasRow homeJump",
+                  "data-rel": hit.path,
+                  onclick: () => {
+                    const f = findFile(trees.get(root.id), hit.path);
+                    if (f) openLocal(root, f);
+                  },
+                },
+                el("span", { class: "homeAtlasTitle", text: hit.title }),
+                el("span", { class: "homeAtlasWhy mini", text: hit.why }),
+              ),
+              `atlas-h:${hit.path}`,
+            ),
+          );
+        }
+        parts.push(keyed(hlist, "atlas-here", { box: true }));
+      }
+    }
+    if (cached.truncated) {
+      parts.push(keyed(el("p", { class: "mini", text: "Vault is large — Atlas shows the first 5 000 notes." }), "atlas-trunc"));
     }
     return parts;
   }

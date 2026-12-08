@@ -417,8 +417,25 @@ export const folderName = (p) => {
   return s.length >= 2 ? s[s.length - 2] : "";
 };
 
+/** Always-shown place views (folder names), even when count is 0. */
+export const FIXED_WHERE_FOLDERS = ["Boards", "Kula", "Clinic", "SDOY", "Life"];
+
+/**
+ * Fixed place rows for the rail: Boards / Kula / Clinic / SDOY / Life.
+ * Match is case-insensitive on the parent folder of the note.
+ * @returns {{ key: string, label: string, count: number }[]}
+ */
+export function fixedWhereViews(tasks) {
+  return FIXED_WHERE_FOLDERS.map((name) => {
+    const key = name.toLowerCase();
+    const count = tasks.filter((t) => folderName(t.path).toLowerCase() === key).length;
+    return { key: name, label: name, count };
+  });
+}
+
 /**
  * The "where it lives" groups on the left: by folder, note or #tag.
+ * Folder mode skips the fixed place names (those have their own always-on rows).
  * @returns {{ key: string, label: string, count: number }[]} biggest first
  */
 export function whereGroups(tasks, mode) {
@@ -428,12 +445,17 @@ export function whereGroups(tasks, mode) {
     cur.count += 1;
     map.set(key, cur);
   };
+  const fixed = new Set(FIXED_WHERE_FOLDERS.map((n) => n.toLowerCase()));
   for (const t of tasks) {
     if (mode === "tag") {
       if (!t.tags.length) bump("", "No tag");
       for (const tag of new Set(t.tags)) bump(tag, `#${tag}`);
     } else if (mode === "note") bump(t.path, noteName(t.path) || "(note)");
-    else bump(folderName(t.path), folderName(t.path) || "(top level)");
+    else {
+      const folder = folderName(t.path);
+      if (fixed.has(folder.toLowerCase())) continue;
+      bump(folder, folder || "(top level)");
+    }
   }
   return [...map.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
 }
@@ -454,7 +476,7 @@ export function inView(task, view, lists = []) {
   }
   if (view.mode === "tag") return view.key ? task.tags.includes(view.key) : !task.tags.length;
   if (view.mode === "note") return task.path === view.key;
-  return folderName(task.path) === view.key;
+  return folderName(task.path).toLowerCase() === String(view.key || "").toLowerCase();
 }
 
 export function listCounts(tasks, lists) {

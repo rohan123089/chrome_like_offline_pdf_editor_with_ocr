@@ -130,6 +130,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
   vaultNotes(pdfPath) {
     return ipcRenderer.invoke("vault-notes", { pdfPath });
   },
+  atlasVaultNotes(pdfPath) {
+    return ipcRenderer.invoke("atlas-vault-notes", { pdfPath });
+  },
   readNoteImage(notePath, src) {
     return ipcRenderer.invoke("read-note-image", { notePath, src });
   },

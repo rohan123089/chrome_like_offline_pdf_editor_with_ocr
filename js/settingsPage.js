@@ -1,19 +1,22 @@
 /**
  * Settings: one place for Kula's settings. Sharing / cloud relay / device sync live together
- * under Sharing & sync; AI Access sits with AI; system defaults stay separate.
+ * under Sync & devices; AI Access sits with AI; History / Changes embeds here; system defaults stay under Vault.
  */
 
 import { LOOKS, MODES, LOOK_LABELS, MODE_LABELS } from "./ui/appearance.js";
 import { getVoiceLimitSec, setVoiceLimitSec } from "./capture/voiceCapture.js";
 import { combinePhonePairing, splitPhonePairing, syncPairingText } from "./phonePairing.js";
+import { createHistoryPanel } from "./journal/historyPanel.js";
+import { buildAmbientOptionsRows } from "./ambient/ambientOptions.js";
 
 const COUNT_KEY = "chromeLikePdf.brokenLinks.count.v1";
 
 const CONNECTION_HINTS = {
   "device-sync": "Files for a phone, tablet or another computer (Syncthing). Not for classmates.",
   "ai-access": "Let Claude, Cursor or ChatGPT read and edit your notes and PDFs, and choose which folders they see.",
-  nook: "Send notes or EPUBs to your Nook over USB (pick files once — no vault hunting). Sleep face is TRMNL on the device.",
+  nook: "Send notes or EPUBs to your Nook over Wi‑Fi (Get from Kula on the device). Sleep face is TRMNL on the device.",
 };
+
 const STALE_MS = 10 * 60 * 1000;
 
 /** Last broken-link count: { at, broken, names, notesScanned } or null. */
@@ -167,13 +170,28 @@ function isMacDesktop() {
  *   openComfort?: () => void,
  *   openAiSettings?: () => void,
  *   openAiAccess?: (() => void) | null,
+ *   aiEngineText?: (() => string) | null,
+ *   comfortSummary?: (() => string) | null,
  *   openAccount?: () => void,
  *   driveSummary?: () => { connected?: boolean, email?: string, available?: boolean } | null,
  *   importBundle?: ((source: "zip"|"folder") => void) | null,
  *   canImportBundles?: (() => boolean) | null,
  *   appearance?: { get: () => { look: string, mode: string }, set: (next: { look?: string, mode?: string }) => unknown } | null,
  *   connections?: () => { id: string, label: string, onClick: () => void }[],
- *   setDefaultPdfApp?: (() => void) | null,
+ *   setDefaultPdfApp?: (() => void | Promise<void>) | null,
+ *   ambient?: {
+ *     get: () => object,
+ *     set: (patch: object) => void,
+ *     addQuestion: () => void,
+ *     summary: () => string,
+ *     clearHistory: () => void,
+ *     reducedMotion?: boolean,
+ *   } | null,
+ *   journal?: {
+ *     api: object,
+ *     getOpenPath?: () => string,
+ *     onOpenPath?: (path: string) => void,
+ *   } | null,
  * }} deps
  */
 export function createSettingsPage(deps) {
@@ -182,8 +200,17 @@ export function createSettingsPage(deps) {
   let checking = null;
   let lastGroup = "";
   let lastSyncTab = "";
+  let paint = null;
+  let historyPanel = null;
+
+  function destroyHistory() {
+    historyPanel?.destroy?.();
+    historyPanel = null;
+  }
 
   function close() {
+    destroyHistory();
+    paint = null;
     layer?.remove();
     layer = null;
     document.removeEventListener("keydown", onEsc, true);
@@ -801,8 +828,23 @@ export function createSettingsPage(deps) {
     return [pair, h("div", { class: "stRow", style: "flex-direction:column;align-items:flex-start;gap:.25rem" }, files.el, online.el, live.el, left), ...fileRows];
   }
 
-  function open() {
-    if (layer) return;
+  function ensureHistoryPanel() {
+    if (historyPanel || !deps.journal?.api) return historyPanel;
+    historyPanel = createHistoryPanel({
+      api: deps.journal.api,
+      getOpenPath: deps.journal.getOpenPath || (() => ""),
+      onOpenPath: deps.journal.onOpenPath || (() => {}),
+    });
+    return historyPanel;
+  }
+
+  /** @param {{ group?: string }} [opts] */
+  function open(opts = {}) {
+    if (opts.group) lastGroup = opts.group;
+    if (layer) {
+      paint?.();
+      return;
+    }
     const count = readBrokenLinksCount();
     const countEl = h("div", { class: "stSub", text: linksText(count) });
     const badge = h("span", { class: `stBadge${count && !count.broken ? " isZero" : ""}`, text: count ? String(count.broken) : "–" });
@@ -821,32 +863,32 @@ export function createSettingsPage(deps) {
     const otherConnections = (deps.connections?.() || []).filter((c) => c.id !== "device-sync" && c.id !== "ai-access");
 
     const sharing = sharingAndSyncRows();
+    if (otherConnections.length) {
+      for (const c of otherConnections) {
+        sharing.advanced.push(row(c.label.replace(/…$/, ""), CONNECTION_HINTS[c.id] || "", button("Open…", go(c.onClick))));
+      }
+    }
     const hasPhone = Boolean(api?.syncEngineStatus || api?.cloudVault || api?.syncKitSettingsGet);
     const cloudSection = cloudRows();
+    const engineText = deps.aiEngineText?.() || "";
+    const comfortText = deps.comfortSummary?.() || "Font, size, spacing and page colour for notes.";
+    const studyRows = deps.ambient
+      ? buildAmbientOptionsRows({
+          get: deps.ambient.get,
+          set: deps.ambient.set,
+          addQuestion: () => {
+            close();
+            deps.ambient.addQuestion();
+          },
+          summary: deps.ambient.summary,
+          clearHistory: deps.ambient.clearHistory,
+          reducedMotion: deps.ambient.reducedMotion,
+        })
+      : deps.openAmbientOptions
+        ? [row("Background motion", "Calm shapes and now and then a term from your notes, drifting over what you read. Off until you turn it on.", button("Options…", go(deps.openAmbientOptions)))]
+        : [];
+
     const sections = [
-      ["Links", [
-        h(
-          "div",
-          { class: "stRow" },
-          h("div", { class: "stText" }, h("div", { class: "stTitle" }, "Broken links ", badge), countEl),
-          h(
-            "div",
-            { class: "stControls" },
-            desktop ? button("Check now", () => void checkLinks(countEl, badge)) : null,
-            desktop ? button("Open report", go(deps.openBrokenLinks), true) : h("span", { class: "stSub", text: "Desktop app only" }),
-          ),
-        ),
-        row("Renames and moves", "Renaming or moving a note in Kula, or outside it (Obsidian, File Explorer, sync), offers to update the links that used its old name or place."),
-      ]],
-      ["Writing", [
-        row("Fix spelling automatically", "Confident fixes only, in text you're editing; words from your lecture PDFs and notes count as correct. Undo with Ctrl+Z or the chip.", h("label", { class: "stSwitch" }, autoFix, h("span", { text: "On" }))),
-      ]],
-      ["Keyboard", [
-        row("Keyboard shortcuts", `${hotkeyCount} custom hotkey${hotkeyCount === 1 ? "" : "s"}. Tip: right-click any button to give it one.`, deps.hotkeys ? button("Open", go(deps.hotkeys.openSettings)) : null),
-      ]],
-      deps.openAmbientOptions
-        ? ["Study", [row("Background motion", "Calm shapes and now and then a term from your notes, drifting over what you read. Off until you turn it on.", button("Options…", go(deps.openAmbientOptions)))]]
-        : null,
       ["Appearance", [
         deps.appearance
           ? row(
@@ -862,10 +904,48 @@ export function createSettingsPage(deps) {
               appearanceSelect("mode", MODES, MODE_LABELS, "Colours"),
             )
           : null,
-        row("Reading comfort", "Font, size, spacing and page colour for notes.", deps.openComfort ? button("Open", go(deps.openComfort)) : null),
+        row("Reading comfort", comfortText, deps.openComfort ? button("Open", go(deps.openComfort)) : null),
       ].filter(Boolean)],
+      ["Writing", [
+        row("Fix spelling automatically", "Confident fixes only, in text you're editing; words from your lecture PDFs and notes count as correct. Undo with Ctrl+Z or the chip.", h("label", { class: "stSwitch" }, autoFix, h("span", { text: "On" }))),
+      ]],
+      ["Keyboard", [
+        row("Keyboard shortcuts", `${hotkeyCount} custom hotkey${hotkeyCount === 1 ? "" : "s"}. Tip: right-click any button to give it one.`, deps.hotkeys ? button("Open", go(deps.hotkeys.openSettings)) : null),
+      ]],
+      ["Capture", [
+        (() => {
+          const mins = h("input", { type: "number", class: "stInput", min: "0", max: "60", step: "0.5", value: String(Math.round((getVoiceLimitSec() / 60) * 10) / 10), "aria-label": "Minutes before a spoken capture moves to the Recorder", style: "width:6rem" });
+          mins.addEventListener("change", () => { setVoiceLimitSec(Number(mins.value) * 60); deps.status(Number(mins.value) > 0 ? `Spoken captures move to the Recorder after ${mins.value} min.` : "Spoken captures never move to the Recorder."); });
+          return row("Long voice notes move to the Recorder", "When a spoken capture runs past this many minutes, Kula stops it, puts what you said into Capture, and starts the Recorder. 0 means never. Change the keys for Capture, Capture by voice, the Recorder and To-do in Keyboard.", mins);
+        })(),
+      ]],
+      studyRows.length ? ["Study", studyRows] : null,
+      ["Links", [
+        h(
+          "div",
+          { class: "stRow" },
+          h("div", { class: "stText" }, h("div", { class: "stTitle" }, "Broken links ", badge), countEl),
+          h(
+            "div",
+            { class: "stControls" },
+            desktop ? button("Check now", () => void checkLinks(countEl, badge)) : null,
+            desktop ? button("Open report", go(deps.openBrokenLinks), true) : h("span", { class: "stSub", text: "Desktop app only" }),
+          ),
+        ),
+        h("div", { class: "stSub stNote", text: "Renaming or moving a note in Kula, or outside it (Obsidian, File Explorer, sync), offers to update the links that used its old name or place." }),
+      ]],
+      deps.keepImport
+        ? ["Notes", [row("Bring in notes from Google Keep", "Read a Google Takeout export of Keep and turn each note into a card. It tries 10 notes first and the whole import is one Undo.", button("Bring in notes…", go(deps.keepImport)))]]
+        : null,
+      deps.setDefaultPdfApp
+        ? ["System", [row("Default PDF app", "Open PDFs from File Explorer and Canvas in Kula (Windows asks you to confirm).", button("Set up…", () => void deps.setDefaultPdfApp()))]]
+        : null,
       ["AI", [
-        row("AI engine", "Which AI answers questions and makes study material.", deps.openAiSettings ? button("Open", go(deps.openAiSettings)) : null),
+        row(
+          "AI engine",
+          engineText ? `Using: ${engineText}` : "Which AI answers questions and makes study material.",
+          deps.openAiSettings ? button("Open", go(deps.openAiSettings)) : null,
+        ),
         aiAccess
           ? row(aiAccess.label.replace(/…$/, ""), CONNECTION_HINTS["ai-access"], button("Open…", go(aiAccess.onClick)))
           : deps.openAiAccess
@@ -876,31 +956,17 @@ export function createSettingsPage(deps) {
       cloudSection.length ? ["Online copy", cloudSection] : null,
       sharing.live.length ? ["Live & sharing", sharing.live] : null,
       sharing.advanced.length ? ["Advanced sync", sharing.advanced] : null,
-      otherConnections.length
-        ? ["More connections", otherConnections.map((c) => row(c.label.replace(/…$/, ""), CONNECTION_HINTS[c.id] || "", button("Open…", go(c.onClick))))]
-        : null,
-      ["Capture", [
-        (() => {
-          const mins = h("input", { type: "number", class: "stInput", min: "0", max: "60", step: "0.5", value: String(Math.round((getVoiceLimitSec() / 60) * 10) / 10), "aria-label": "Minutes before a spoken capture moves to the Recorder", style: "width:6rem" });
-          mins.addEventListener("change", () => { setVoiceLimitSec(Number(mins.value) * 60); deps.status(Number(mins.value) > 0 ? `Spoken captures move to the Recorder after ${mins.value} min.` : "Spoken captures never move to the Recorder."); });
-          return row("Long voice notes move to the Recorder", "When a spoken capture runs past this many minutes, Kula stops it, puts what you said into Capture, and starts the Recorder. 0 means never. Change the keys for Capture, Capture by voice, the Recorder and To-do in Keyboard.", mins);
-        })(),
-      ]],
-      deps.keepImport
-        ? ["Notes", [row("Bring in notes from Google Keep", "Read a Google Takeout export of Keep and turn each note into a card. It tries 10 notes first and the whole import is one Undo.", button("Bring in notes…", go(deps.keepImport)))]]
-        : null,
-      deps.setDefaultPdfApp
-        ? ["System", [row("Default PDF app", "Open PDFs from File Explorer and Canvas in Kula (Windows asks you to confirm).", button("Set up…", go(deps.setDefaultPdfApp)))]]
-        : null,
+      deps.journal?.api ? ["History", []] : null,
     ].filter(Boolean);
 
     // Left menu groups the sections; the right side shows one group at a time. Typing in the search box
     // searches every setting instead.
     const GROUPS = [
-      ["General", ["Links", "Writing", "Keyboard", "Capture", "Study", "Appearance"]],
+      ["General", ["Appearance", "Writing", "Keyboard", "Capture", "Study"]],
+      ["Vault", ["Links", "Notes", "System"]],
       ["AI", ["AI"]],
+      ["History", ["History"]],
       ["Sync & devices", ["Phone & devices", "Online copy", "Live & sharing", "Advanced sync"]],
-      ["Other", ["Notes", "More connections", "System"]],
     ];
     const byTitle = new Map(sections);
     const groups = GROUPS.map(([name, titles]) => [name, titles.filter((t) => byTitle.has(t))]).filter(([, t]) => t.length);
@@ -908,32 +974,49 @@ export function createSettingsPage(deps) {
     const content = h("div", { class: "stContent" });
     const nav = h("nav", { class: "stNav", "aria-label": "Settings sections" });
     const search = h("input", { type: "search", class: "hkSearch", placeholder: "Search settings", "aria-label": "Search settings", oninput: () => paint() });
-    function paint() {
+    paint = function paint() {
       const q = search.value.trim().toLowerCase();
       nav.replaceChildren(...groups.map(([name]) => h("button", { type: "button", class: `stNavItem${!q && name === lastGroup ? " on" : ""}`, text: name, onclick: () => { search.value = ""; lastGroup = name; paint(); } })));
       if (q) {
         const hits = [];
         for (const [title, rows] of sections) {
+          if (title === "History") continue;
           const m = rows.filter((r) => r.textContent.toLowerCase().includes(q) || title.toLowerCase().includes(q));
           if (m.length) hits.push(h("div", { class: "hkSection", text: title }), ...m);
+        }
+        if (deps.journal?.api && /histor|change|approv|undo|journal/.test(q)) {
+          hits.push(
+            h("div", { class: "hkSection", text: "History" }),
+            row("History & changes", "See what changed and undo AI edits.", button("Open", () => { search.value = ""; lastGroup = "History"; paint(); }, true)),
+          );
         }
         content.replaceChildren(...(hits.length ? hits : [h("div", { class: "stSub", text: "No settings match that." })]));
         return;
       }
-      const [, titles] = groups.find(([n]) => n === lastGroup);
+      const [, titles] = groups.find(([n]) => n === lastGroup) || groups[0];
+      if (lastGroup === "History") {
+        const panel = ensureHistoryPanel();
+        if (!panel) {
+          content.replaceChildren(h("div", { class: "stSub", text: "History is available in the desktop app." }));
+          return;
+        }
+        content.replaceChildren(panel.el);
+        void panel.refresh?.();
+        return;
+      }
       if (lastGroup === "Sync & devices") {
         if (!titles.includes(lastSyncTab)) lastSyncTab = titles[0];
         const tabs = h("div", { class: "stTabs", role: "tablist" }, ...titles.map((t) =>
           h("button", { type: "button", role: "tab", class: `stTab${t === lastSyncTab ? " on" : ""}`, "aria-selected": t === lastSyncTab ? "true" : "false", text: t, onclick: () => { lastSyncTab = t; paint(); } })));
-        content.replaceChildren(tabs, ...byTitle.get(lastSyncTab));
+        content.replaceChildren(tabs, ...(byTitle.get(lastSyncTab) || []));
         return;
       }
-      content.replaceChildren(...titles.flatMap((t) => [titles.length > 1 ? h("div", { class: "hkSection", text: t }) : null, ...byTitle.get(t)].filter(Boolean)));
-    }
+      content.replaceChildren(...titles.flatMap((t) => [titles.length > 1 ? h("div", { class: "hkSection", text: t }) : null, ...(byTitle.get(t) || [])].filter(Boolean)));
+    };
     paint();
     const panel = h(
       "div",
-      { class: "hkDialog hkSettings stPage stShell", role: "dialog", "aria-modal": "true", "aria-label": "Settings" },
+      { class: "hkDialog hkSettings stShell", role: "dialog", "aria-modal": "true", "aria-label": "Settings" },
       h("div", { class: "hkHead" }, h("div", { class: "hkTitle", text: "Settings" }), button("Done", close)),
       search,
       h("div", { class: "stBody" }, nav, content),

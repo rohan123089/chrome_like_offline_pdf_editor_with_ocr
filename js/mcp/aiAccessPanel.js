@@ -325,6 +325,81 @@ export function initAiAccess({ status = () => {}, showUndoToast = () => {} } = {
     );
   }
 
+  /** Privacy zones: folder names online AI / MCP must not touch (see js/privacyZones.js). */
+  function renderPrivacyZones() {
+    const defaults = [
+      { name: "Personal Documents", level: "ai-ok-local" },
+      { name: "Records", level: "ai-ok-local" },
+      { name: "Photos", level: "local-only" },
+      { name: "Receipts", level: "local-only" },
+    ];
+    const zones = Array.isArray(data?.privacyZones) && data.privacyZones.length ? data.privacyZones : defaults;
+    const levelLabel = (level) =>
+      level === "local-only" ? "No AI" : level === "ai-ok-local" ? "Local AI only (MCP blocked)" : "Open";
+    return section(
+      "Privacy zones",
+      h(
+        "p",
+        { class: "mini" },
+        "Folder names (anywhere in the path) that online AI and MCP cannot read or write. Local-only also stays out of Ask evidence. Separate from “What AIs can reach” skips.",
+      ),
+      ...zones.map((z, i) =>
+        h(
+          "div",
+          { class: "aiRow", style: "gap:8px;flex-wrap:wrap;align-items:center" },
+          h("input", {
+            type: "text",
+            value: z.name,
+            "aria-label": "Zone folder name",
+            onchange: (ev) => {
+              const next = zones.map((row, j) => (j === i ? { ...row, name: ev.target.value } : row));
+              act(() => api.mcpSetSettings({ privacyZones: next }));
+            },
+          }),
+          h(
+            "select",
+            {
+              "aria-label": "Zone level",
+              onchange: (ev) => {
+                const next = zones.map((row, j) => (j === i ? { ...row, level: ev.target.value } : row));
+                act(() => api.mcpSetSettings({ privacyZones: next }));
+              },
+            },
+            ...["ai-ok-local", "local-only", "open"].map((lv) =>
+              h("option", { value: lv, selected: z.level === lv }, levelLabel(lv)),
+            ),
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              title: "Remove",
+              onclick: () => act(() => api.mcpSetSettings({ privacyZones: zones.filter((_, j) => j !== i) })),
+            },
+            "Remove",
+          ),
+        ),
+      ),
+      h(
+        "button",
+        {
+          type: "button",
+          onclick: () => act(() => api.mcpSetSettings({ privacyZones: [...zones, { name: "New folder", level: "local-only" }] })),
+        },
+        "Add zone…",
+      ),
+      h(
+        "button",
+        {
+          type: "button",
+          class: "linkBtn",
+          onclick: () => act(() => api.mcpSetSettings({ privacyZones: defaults })),
+        },
+        "Reset defaults",
+      ),
+    );
+  }
+
   function connectionSkips(c) {
     const own = c.excluded || [];
     const global = data?.excludedFolders || [];
@@ -584,6 +659,7 @@ export function initAiAccess({ status = () => {}, showUndoToast = () => {} } = {
         ),
         renderFolders(),
         renderReach(),
+        renderPrivacyZones(),
       ].filter((n) => n != null && n !== false),
     );
   }

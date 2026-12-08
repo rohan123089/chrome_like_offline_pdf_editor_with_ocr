@@ -145,6 +145,8 @@ function registerAiAccess(deps) {
       notify,
       snipStage: deps.snipStage || null,
       getAgentTask: typeof deps.getAgentTask === "function" ? deps.getAgentTask : () => ({}),
+      ensureAgentSession: typeof deps.ensureAgentSession === "function" ? deps.ensureAgentSession : null,
+      getPrivacyZones: typeof deps.getPrivacyZones === "function" ? deps.getPrivacyZones : null,
       encrypt: (s) => safeStorage.encryptString(s),
       decrypt: (b) => safeStorage.decryptString(b),
       canEncrypt: () => {
@@ -167,7 +169,16 @@ function registerAiAccess(deps) {
   function settingsView() {
     const h = need();
     const s = h.settings;
-    return { ...h.status(), extraRoots: s.extraRoots, homeRoots: s.homeRoots, excludedFolders: s.excludedFolders || [], approvalPolicy: s.approvalPolicy || "risky", connections: h.store.list(), packaged: app.isPackaged };
+    return {
+      ...h.status(),
+      extraRoots: s.extraRoots,
+      homeRoots: s.homeRoots,
+      excludedFolders: s.excludedFolders || [],
+      privacyZones: s.privacyZones || null,
+      approvalPolicy: s.approvalPolicy || "risky",
+      connections: h.store.list(),
+      packaged: app.isPackaged,
+    };
   }
 
   ipcMain.handle("mcp-settings-get", () => settingsView());

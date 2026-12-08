@@ -5,27 +5,56 @@ Minimal home launcher for the Nook Simple Touch.
 ## Layout
 
 **Home**
-- Pinned apps (big buttons)
-- **Settings** / **Wi‑Fi** (always visible — B&N hides these after Phoenix)
-- **Apps** button at the bottom
+- Pinned strip (default: Pomodoro only)
+- Bottom bar: **Library** | **Apps** | **Settings**
+- Long-press **Settings** → Wi‑Fi
 
-**Apps drawer**
-- **Pinned** section
-- **All apps** section  
-- Tap = open · Long-press = pin/unpin  
-- Long-press a pin on Home = unpin
+**Apps**
+- Allowlist only: Kula, Pomodoro, TRMNL
+- Large e-ink buttons; missing apps show “Not installed”
 
-Default pins: Kula, Pomodoro, TRMNL. Stock B&N Shop is hidden (broken Intent on Phase 4).
+Stock B&N Shop / home are not listed (broken after Phoenix).
 
 ## Build
 
 ```powershell
 cd nook-home
+.\build.ps1
+```
+
+APK: `bin/NookHome-debug.apk`
+
+## Install on device (ADB)
+
+USB **storage must be off** (eject / Turn off USB storage). Mass-storage mode blocks ADB and blocks TRMNL writing `/media/screensavers/TRMNL`.
+
+```powershell
+.\install-on-device.ps1
+```
+
+Or manually:
+
+```powershell
 .\build.ps1 -install
 ```
 
-Then on the Nook, when asked which Home app: pick **Home** → **Always**.
+On the Nook when prompted: **Home → Always**.
 
-## ADB note
+Then (script also tries these):
 
-USB mass-storage mode (PC sees a `NOOK` drive) blocks ADB. On the Nook, turn **USB storage** off / eject, then `adb devices` should list it.
+```text
+adb shell su -c "pm disable com.bn.nook.home"
+adb shell su -c "pm disable com.bn.nook.shop"
+```
+
+### Nook Touch Mod (required)
+
+Apps → **Nook Touch Mod**:
+- Home short-press: **not** TRMNL (default / our Home)
+- Hide screensaver banner: on
+- Disable drag to unlock: on
+
+### Screensaver
+
+Settings → Display → Screensaver → **TRMNL**, ~2 min timeout.  
+Join Wi‑Fi. Unplug USB when testing sleep.

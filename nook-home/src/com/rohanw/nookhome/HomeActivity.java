@@ -14,10 +14,13 @@ import android.widget.Toast;
 import java.util.List;
 
 /**
- * Clean home: pinned apps above, Apps drawer button below.
- * Stock B&N shelf stays available by launching Library from Pins / All apps.
+ * Awake home: pinned extras above; fixed Library | Apps | Settings bar below.
+ * Long-press Settings opens Wi‑Fi.
  */
 public class HomeActivity extends Activity {
+    private static final String KULA_PKG = "com.rohanw.kulanook";
+    private static final String KULA_ACTIVITY = "com.rohanw.kulanook.LibraryActivity";
+
     private PinStore pins;
     private LinearLayout pinRow;
     private TextView noPins;
@@ -29,23 +32,31 @@ public class HomeActivity extends Activity {
         pins = new PinStore(this);
         pinRow = (LinearLayout) findViewById(R.id.pin_row);
         noPins = (TextView) findViewById(R.id.no_pins);
+
+        findViewById(R.id.btn_library).setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                openLibrary();
+            }
+        });
         findViewById(R.id.btn_apps).setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 startActivity(new Intent(HomeActivity.this, AppsDrawerActivity.class));
             }
         });
-        findViewById(R.id.btn_settings).setOnClickListener(new View.OnClickListener() {
+        View settings = findViewById(R.id.btn_settings);
+        settings.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 if (!SystemIntents.openSettings(HomeActivity.this)) {
                     Toast.makeText(HomeActivity.this, R.string.settings_failed, Toast.LENGTH_SHORT).show();
                 }
             }
         });
-        findViewById(R.id.btn_wifi).setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
+        settings.setOnLongClickListener(new View.OnLongClickListener() {
+            public boolean onLongClick(View v) {
                 if (!SystemIntents.openWifi(HomeActivity.this)) {
                     Toast.makeText(HomeActivity.this, R.string.wifi_failed, Toast.LENGTH_SHORT).show();
                 }
+                return true;
             }
         });
     }
@@ -54,6 +65,20 @@ public class HomeActivity extends Activity {
     protected void onResume() {
         super.onResume();
         refreshPins();
+    }
+
+    private void openLibrary() {
+        AppEntry kula = new AppEntry("Kula", KULA_PKG, KULA_ACTIVITY, true);
+        Intent intent = kula.launchIntent(this);
+        if (intent == null) {
+            Toast.makeText(this, R.string.library_failed, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            startActivity(intent);
+        } catch (Exception e) {
+            Toast.makeText(this, R.string.library_failed, Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void refreshPins() {
@@ -100,8 +125,13 @@ public class HomeActivity extends Activity {
     }
 
     private void launch(AppEntry app) {
+        Intent intent = app.launchIntent(this);
+        if (intent == null) {
+            Toast.makeText(this, R.string.launch_failed, Toast.LENGTH_SHORT).show();
+            return;
+        }
         try {
-            startActivity(app.launchIntent());
+            startActivity(intent);
         } catch (Exception e) {
             Toast.makeText(this, R.string.launch_failed, Toast.LENGTH_SHORT).show();
         }

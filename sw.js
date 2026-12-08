@@ -1,5 +1,5 @@
 /* Minimal app-shell service worker. Does not cache user PDFs. */
-const CACHE_NAME = "pdf-editor-shell-v89";
+const CACHE_NAME = "pdf-editor-shell-v93";
 const SHELL_URLS = [
   "./",
   "./chrome_like_offline_pdf_editor.html",
@@ -117,6 +117,7 @@ const SHELL_URLS = [
   "./js/home/renameDetect.js",
   "./js/workers/aiWorker.js",
   "./js/aiPanel.js",
+  "./js/rightDock.js",
   "./js/agent/agentPanel.js",
   "./js/agent/agentModel.js",
   "./js/agent/electronAgentHost.js",
@@ -175,6 +176,7 @@ const SHELL_URLS = [
   "./js/snip.js",
   "./js/mcp/aiAccessPanel.js",
   "./js/mcp/editorTools.js",
+  "./js/privacyZones.js",
   "./js/mcp/rendererInvoke.js",
   "./js/core/quoteRects.js",
   "./js/core/pageImages.js",
@@ -235,6 +237,7 @@ const SHELL_URLS = [
   "./js/workers/saveWorker.js",
   "./js/core/driveSourceTag.js",
   "./js/home/homeController.js",
+  "./js/atlas/atlasGraph.js",
   "./js/home/homeAsk.js",
   "./js/home/newNote.js",
   "./js/capture/captureFormat.js",
@@ -266,6 +269,7 @@ const SHELL_URLS = [
   "./js/home/fileStats.js",
   "./js/home/textIndex.js",
   "./js/core/askSearch.js",
+  "./js/core/askProgress.js",
   "./js/study/librarian/index.js",
   "./js/study/librarian/indexBridge.js",
   "./js/study/librarian/vaultStore.js",

@@ -58,6 +58,8 @@ export function createWall(deps) {
   let opened = null;
   let relayoutQueued = false;
   let syncQueued = false;
+  /** @type {{ phase: "ready" | "loading" | "error", message?: string, onRetry?: () => void }} */
+  let loadState = { phase: "ready" };
 
   // ---- DOM ----
   const live = h("div", { class: "kpLive", "aria-live": "polite", role: "status" });
@@ -357,7 +359,7 @@ export function createWall(deps) {
     }
     if (railToo) renderRail();
     space.querySelectorAll(".kpEmpty,.kpNote").forEach((n) => n.remove());
-    if (!shown.length) {
+    if (loadState.phase === "loading" || loadState.phase === "error" || !shown.length) {
       lay = { items: [], height: 0, colWidth: 0 };
       space.style.height = "auto";
       space.append(emptyState());
@@ -370,6 +372,20 @@ export function createWall(deps) {
   }
 
   function emptyState() {
+    if (loadState.phase === "loading") {
+      return h("div", { class: "kpEmpty", role: "status" }, h("b", { text: "Reading your Keep cards…" }), "One moment.");
+    }
+    if (loadState.phase === "error") {
+      const retry = h("button", { type: "button", class: "kpBtn", text: "Try again" });
+      retry.addEventListener("click", () => loadState.onRetry?.());
+      return h(
+        "div",
+        { class: "kpEmpty", role: "alert" },
+        h("b", { text: "Couldn't open the wall" }),
+        loadState.message || "Something went wrong reading Keep.",
+        h("div", { style: "margin-top:12px" }, retry),
+      );
+    }
     if (query) return h("div", { class: "kpEmpty" }, h("b", { text: "Nothing matches" }), `No card has "${query}" in its words, labels or file name.`);
     if (rail.kind === "trash") return h("div", { class: "kpEmpty" }, h("b", { text: "Trash is empty" }), "Cards you move to Trash wait here until you restore them or delete them for good.");
     if (rail.kind === "archive") return h("div", { class: "kpEmpty" }, h("b", { text: "Nothing archived" }), "Cards you archive wait here. Nothing is ever deleted.");
@@ -1108,6 +1124,15 @@ export function createWall(deps) {
     },
     focusSearch: () => search.focus(),
     refresh: () => refresh(),
+    /** In-wall loading / error pane (honest states). Cards stay hidden until ready. */
+    setLoadState(next = {}) {
+      loadState = {
+        phase: next.phase || "ready",
+        message: next.message || "",
+        onRetry: typeof next.onRetry === "function" ? next.onRetry : undefined,
+      };
+      refresh({ rail: false });
+    },
     close() {
       cancelDrag();
       resizeObs?.disconnect();

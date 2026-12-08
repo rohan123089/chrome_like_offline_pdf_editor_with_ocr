@@ -3,14 +3,15 @@
     android:layout_width="fill_parent"
     android:layout_height="fill_parent"
     android:orientation="vertical"
-    android:background="@color/eink_bg">
+    android:background="@color/eink_bg"
+    android:padding="12dp">
 
     <LinearLayout
         android:layout_width="fill_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
-        android:padding="10dp"
-        android:gravity="center_vertical">
+        android:gravity="center_vertical"
+        android:paddingBottom="10dp">
 
         <TextView
             android:layout_width="0dp"
@@ -39,15 +40,18 @@
         android:layout_height="2dp"
         android:background="@color/eink_line" />
 
-    <ListView
-        android:id="@+id/list"
+    <ScrollView
         android:layout_width="fill_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:cacheColorHint="#00000000"
-        android:divider="@color/eink_line"
-        android:dividerHeight="1dp"
-        android:listSelector="@drawable/eink_row"
-        android:paddingLeft="4dp"
-        android:paddingRight="4dp" />
+        android:fillViewport="true"
+        android:layout_marginTop="12dp">
+
+        <LinearLayout
+            android:id="@+id/app_list"
+            android:layout_width="fill_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:gravity="center_horizontal" />
+    </ScrollView>
 </LinearLayout>

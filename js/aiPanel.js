@@ -14,6 +14,7 @@ import { desktopAiApi } from "./core/aiEngines/transport.js";
 import { createAgentPanel } from "./agent/agentPanel.js";
 import { wireElectronAgentHost } from "./agent/electronAgentHost.js";
 import { getDeviceProfile, isTabletLike, recommendEngine, recommendOllamaModel } from "./core/aiRecommend.js";
+import { mountAskProgress } from "./core/askProgress.js";
 
 const FALLBACK_OLLAMA_MODEL = "qwen3:4b";
 
@@ -639,10 +640,20 @@ export function createAiPanel(deps) {
     status("Running AI…");
     if (action === "questions") $("aiQuestionsDetails")?.setAttribute("open", "");
     if (action === "ask") $("aiAskDetails")?.setAttribute("open", "");
+    const askProgHost = $("aiAskProgress");
+    const askProg = action === "ask" ? mountAskProgress(askProgHost) : null;
+    if (askProgHost) askProgHost.hidden = action !== "ask";
+    askProg?.reset();
+    askProg?.setCancel(() => controller?.abort());
     let streamed = "";
     try {
       const questionCtx = action === "questions" && deps.questionContext ? await deps.questionContext(text).catch(() => null) : null;
-      const result = await runTask(`ai-${action}`, async (update) => {
+      const result = await runTask(`ai-${action}`, async (update, taskSignal) => {
+        if (taskSignal) {
+          const onAbort = () => controller?.abort();
+          if (taskSignal.aborted) controller?.abort();
+          else taskSignal.addEventListener("abort", onAbort, { once: true });
+        }
         update({ progress: 10, message: "Starting AI…" });
         // S5 context-aware Ask: vault retrieve + quote-checked citations when possible.
         if (action === "ask") {
@@ -660,6 +671,7 @@ export function createAiPanel(deps) {
                 onStep: (s) => {
                   const msg = s.detail ? `${s.step}: ${s.detail}` : s.step;
                   setText("aiEngineMsg", msg);
+                  askProg?.step(s);
                   update({ message: msg });
                 },
                 onToken: (_delta, full) => {
@@ -730,6 +742,7 @@ export function createAiPanel(deps) {
         throw err;
       }
     } finally {
+      askProg?.setCancel(null);
       controller = null;
       setBusy(false);
     }

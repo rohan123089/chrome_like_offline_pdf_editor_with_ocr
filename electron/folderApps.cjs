@@ -313,11 +313,43 @@ async function bridgeOp(token, op, args = {}) {
     if (Buffer.byteLength(text, "utf8") > MAX_WRITE) throw new Error("Write too large.");
     const { abs } = resolveUnderRoot(realRoot, args.rel);
     await assertInsideRoot(realRoot, path.dirname(abs));
+    let before = null;
+    let created = false;
+    try {
+      before = await fsp.readFile(abs, "utf8");
+    } catch {
+      created = true;
+    }
     const tmp = abs + ".kula-tmp-" + process.pid;
     await fsp.writeFile(tmp, text, "utf8");
     await fsp.rename(tmp, abs);
+    const vault = findVaultRootSync(realRoot) || findVaultRootSync(path.dirname(abs));
+    let batchId = "";
+    if (vault) {
+      const recorded = await require("./vaultWrite.cjs").journalVaultWrite({
+        vaultRoot: vault,
+        absPath: abs,
+        before,
+        after: text,
+        created,
+        client: "folder-app",
+        tool: "kulaBridge",
+        reason: "folder app write",
+      });
+      if (!recorded) {
+        // Put the previous bytes back when we can so History and disk stay aligned (C3).
+        try {
+          if (created) await fsp.unlink(abs);
+          else if (before != null) await fsp.writeFile(abs, before, "utf8");
+        } catch {
+          throw new Error("Wrote the file, but History couldn't record it and the previous text could not be restored.");
+        }
+        throw new Error("Couldn't record that in History. Nothing was changed.");
+      }
+      batchId = recorded.batchId || "";
+    }
     const st = await fsp.stat(abs);
-    return { ok: true, mtimeMs: st.mtimeMs || 0 };
+    return { ok: true, mtimeMs: st.mtimeMs || 0, batchId };
   }
   if (op === "list") {
     return { entries: await listDir(realRoot, args.rel || "") };
@@ -382,4 +414,13 @@ function registerFolderApps() {
   });
 }
 
-module.exports = { registerFolderAppScheme, registerFolderApps, SCHEME };
+/** Test helper: register a folder root without going through Electron IPC (async realpath matches assertInsideRoot). */
+async function registerTestRoot(folderPath) {
+  const realRoot = await fsp.realpath(path.resolve(String(folderPath || "")));
+  const token = crypto.randomBytes(16).toString("hex");
+  sessions.set(token, { root: realRoot, realRoot });
+  tokenByRoot.set(realRoot, token);
+  return token;
+}
+
+module.exports = { registerFolderAppScheme, registerFolderApps, SCHEME, bridgeOp, registerTestRoot };

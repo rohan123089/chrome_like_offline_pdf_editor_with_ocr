@@ -66,6 +66,10 @@ body.dark #homeMain::before{opacity:.03;mix-blend-mode:screen}
 .homeArrangePreview.map i.b{opacity:.2}
 .homeArrangePreview.map i.c{opacity:.28}
 .homeArrangePreview.map i.d{opacity:.18}
+.homeArrangePreview.atlas{display:flex;flex-direction:column;justify-content:center;gap:4px;padding:2px 0}
+.homeArrangePreview.atlas i{display:block;height:4px;border-radius:2px;background:currentColor;opacity:.22}
+.homeArrangePreview.atlas i.a{width:90%;opacity:.36}
+.homeArrangePreview.atlas i.b{width:70%;opacity:.28}
 .homeArrangeView.on .homeArrangePreview i{opacity:.45}
 .homeArrangeRow{display:flex;flex-wrap:wrap;gap:6px;padding:0 2px 4px}
 .homeArrangeChip{border:1px solid var(--hb-rule);background:transparent;border-radius:999px;padding:5px 11px;font:inherit;font-size:12.5px;font-weight:600;color:var(--muted);cursor:pointer}
@@ -188,9 +192,18 @@ body.dark .homeArrangeView.on{box-shadow:none}
 .hkMsg.bad{color:var(--color-proof-spell)}
 .hkMsg.good{color:var(--color-accent-2-600)}
 .hkRow{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
-.hkBtn{border:1px solid var(--color-divider);background:var(--color-neutral-100);color:inherit;border-radius:8px;padding:6px 11px;font:inherit;font-size:12.5px;cursor:pointer}
-.hkBtn:hover{background:var(--color-neutral-200)}
-.hkBtn.primary{background:var(--color-accent-500);border-color:var(--color-accent-600);color:var(--color-neutral-50)}
+.hkBtn,.hkDialog button.hkBtn,.stPage .hkBtn,.stShell .hkBtn{
+  box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:4px;
+  min-height:30px;margin:0;padding:6px 11px;line-height:1.25;
+  border:1px solid var(--color-divider);border-radius:8px;
+  background:var(--color-neutral-100);color:inherit;
+  font:inherit;font-size:12.5px;cursor:pointer;appearance:none;-webkit-appearance:none
+}
+.hkBtn:hover,.hkDialog button.hkBtn:hover,.stShell .hkBtn:hover{background:var(--color-neutral-200)}
+.hkBtn.primary,.hkDialog button.hkBtn.primary,.stShell .hkBtn.primary{
+  background:var(--color-accent-500);border:1px solid var(--color-accent-600);color:var(--color-neutral-50)
+}
+.hkBtn.primary:hover,.hkDialog button.hkBtn.primary:hover,.stShell .hkBtn.primary:hover{background:var(--color-accent-600)}
 .hkBtnSpace{width:52px}
 .hkCombo{display:inline-flex;gap:3px;flex-wrap:nowrap}
 .hkCombo kbd{font:600 12px var(--font-body);padding:2px 7px;border-radius:6px;border:1px solid var(--color-divider);border-bottom-width:2px;background:var(--color-neutral-100);white-space:nowrap}
@@ -244,7 +257,9 @@ body.dark .blOpen{color:var(--color-accent-300)}
 .stText{min-width:0;display:flex;flex-direction:column;gap:2px}
 .stTitle{font-size:13.5px;font-weight:600;display:flex;align-items:center;gap:8px}
 .stSub{font-size:12px;color:var(--muted);line-height:1.4}
-.stControls{display:flex;gap:6px;flex:none;align-items:center}
+.stNote{padding:4px 2px 10px;border-bottom:1px solid color-mix(in srgb,var(--color-divider) 60%,transparent)}
+.stControls{display:flex;gap:6px;flex:none;align-items:center;flex-wrap:wrap}
+.stControls .hkBtn{flex:none}
 .stBadge{min-width:22px;padding:1px 7px;border-radius:999px;font-size:11.5px;font-weight:700;text-align:center;background:color-mix(in srgb,var(--color-proof-spell) 16%,transparent);color:var(--color-proof-spell)}
 .stBadge.isZero{background:color-mix(in srgb,var(--color-accent-2-500) 20%,transparent);color:var(--color-accent-2-600)}
 .stSwitch{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer}
@@ -260,6 +275,11 @@ body.dark .blOpen{color:var(--color-accent-300)}
 .stAdvancedBody{display:flex;flex-direction:column;gap:8px;padding:8px 0 2px}
 /* ---------- Map mode: squarified treemap ---------- */
 .homeMapHint{font-size:12px;color:var(--muted);margin:-2px 0 10px;padding:0 2px}
+.homeAtlasList{display:flex;flex-direction:column;gap:4px;margin:0 0 14px}
+.homeAtlasRow{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;text-align:left;border:0;background:var(--color-surface,transparent);padding:10px 12px;border-radius:var(--radius-md,8px);cursor:pointer;font:inherit;color:inherit}
+.homeAtlasRow:hover{background:color-mix(in srgb,var(--ink,currentColor) 6%,transparent)}
+.homeAtlasTitle{font-weight:600;font-size:14px}
+.homeAtlasWhy{opacity:.85}
 .homeMap{position:relative;width:100%;aspect-ratio:1000/640;min-height:300px;max-height:min(72vh,760px);border-radius:14px;overflow:hidden;
   background:var(--hb-soft);border:1px solid var(--hb-rule);box-shadow:var(--hb-lift)}
 .homeMapCell{position:absolute;box-sizing:border-box;margin:0;padding:0;border:1px solid color-mix(in srgb,var(--color-text) 14%,transparent);
@@ -302,8 +322,9 @@ body.dark .homeMapName{text-shadow:0 1px 2px rgba(0,0,0,.45)}
 .stNavItem:hover{background:var(--color-neutral-200)}
 .stNavItem.on{background:color-mix(in srgb,var(--color-accent-500) 18%,transparent);font-weight:700}
 .stContent{flex:1;min-width:0;overflow:auto;padding-right:4px}
+.stContent > .kula-journal{padding:0 2px 8px;min-height:0}
 .stTabs{display:flex;gap:4px;border-bottom:1px solid var(--color-divider);margin:4px 0 10px}
-.stTab{border:0;background:transparent;color:var(--muted);font:inherit;font-size:13px;padding:7px 12px;border-bottom:2px solid transparent;cursor:pointer}
+.stTab{border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:var(--muted);font:inherit;font-size:13px;padding:7px 12px;cursor:pointer;min-height:0;line-height:1.25}
 .stTab.on{color:var(--color-text);font-weight:700;border-bottom-color:var(--color-accent-500)}
 .stHead{border-bottom:0}
 .stCard{display:flex;flex-direction:column;align-items:stretch;gap:8px;padding:12px;border:1px solid var(--color-divider);border-radius:10px;margin:6px 0}

@@ -90,10 +90,13 @@ function createMcpHost(opts) {
     extraRoots: [],
     homeRoots: [],
     excludedFolders: [],
+    privacyZones: null,
     approvalPolicy: "risky",
     ...readJson(settingsFile, {}),
   };
   settings.approvalPolicy = normalizePolicy(settings.approvalPolicy);
+  const privacyZones = require("./privacyZones.cjs");
+  settings.privacyZones = privacyZones.normalizeZones(settings.privacyZones);
   const store = createConnectionStore({
     file: path.join(opts.userDataDir, "mcp-connections.json"),
     encrypt: opts.encrypt,
@@ -107,6 +110,8 @@ function createMcpHost(opts) {
     liveNote: opts.liveNote,
     getApprovalPolicy: () => settings.approvalPolicy,
     getAgentTask: typeof opts.getAgentTask === "function" ? opts.getAgentTask : () => ({}),
+    ensureAgentSession: typeof opts.ensureAgentSession === "function" ? opts.ensureAgentSession : null,
+    getPrivacyZones: () => settings.privacyZones,
   });
   /** sessionId → { transport, server, connectionId, clientName, lastAt } */
   const sessions = new Map();
@@ -130,6 +135,7 @@ function createMcpHost(opts) {
       extraRoots: settings.extraRoots,
       homeRoots: settings.homeRoots,
       excludedFolders: settings.excludedFolders,
+      privacyZones: settings.privacyZones,
       approvalPolicy: settings.approvalPolicy,
     });
   }
@@ -363,6 +369,9 @@ function createMcpHost(opts) {
         .filter((p) => typeof p === "string" && path.isAbsolute(p))
         .map((p) => path.resolve(p))
         .filter((p) => !seen.has(p.toLowerCase()) && seen.add(p.toLowerCase()));
+    }
+    if ("privacyZones" in patch) {
+      settings.privacyZones = privacyZones.normalizeZones(patch.privacyZones);
     }
     if ("enabled" in patch) settings.enabled = Boolean(patch.enabled);
     if ("approvalPolicy" in patch) settings.approvalPolicy = normalizePolicy(patch.approvalPolicy);
