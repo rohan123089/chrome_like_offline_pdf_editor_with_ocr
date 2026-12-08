@@ -118,6 +118,11 @@ public final class KulaPaths {
             return 0;
         }
         File internal = internalLibraryRoot(ctx);
+        // Only fold USB in when it is genuinely newer than what we already hold; file
+        // mtimes alone let a stale USB copy overwrite a fresh ADB/Wi-Fi library.
+        if (hasIndex(internal) && indexStamp(media).compareTo(indexStamp(internal)) <= 0) {
+            return 0;
+        }
         int copied = 0;
         File[] kids = media.listFiles();
         if (kids != null) {
