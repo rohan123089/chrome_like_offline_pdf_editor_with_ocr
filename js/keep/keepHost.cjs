@@ -243,8 +243,20 @@ function registerKeep({ ipcMain, getFiles, getRoots, dialog, resize = electronRe
           created: false,
           approval: { state: "auto" },
         });
-      } catch {
-        /* history must not block the move the person asked for */
+      } catch (error) {
+        // C5: put the card back so History and disk stay aligned; surface an honest error.
+        try {
+          await fs.promises.rename(to, abs);
+        } catch {
+          return {
+            ok: false,
+            error: "Moved, but History couldn't record it and the card could not be put back. Check Keep/_archive.",
+          };
+        }
+        return {
+          ok: false,
+          error: "Couldn't record that in History. Nothing was changed." + (error?.message ? ` (${String(error.message).slice(0, 120)})` : ""),
+        };
       }
       return { ok: true, moved: true, path: to, batchId };
     } catch (e) {

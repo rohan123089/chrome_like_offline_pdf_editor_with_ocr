@@ -252,7 +252,8 @@ async function vaultAbove(dir) {
  * destination folder, and writes one journal line per moved file (actor human/inbox, op "move" or
  * "quarantine", the reason) in one batch, so History shows it and journalUndo can reverse it.
  * Quarantine is a move into `_Quarantine/<same folders>`, the layout journalUndo.quarantineTarget uses.
- * No file is ever deleted. Journal trouble never undoes a move the person already made.
+ * No file is ever deleted. If History cannot record the move, files are put back and the call fails
+ * (C5: do not leave a silent History gap).
  */
 async function inboxMoveEntries({ rootPath, items, destDirRel = "", quarantine = false, reason = "" } = {}) {
   if (!isHomeRoot(rootPath)) throw new Error("Only files in folders shown on Home can be moved.");
@@ -265,34 +266,55 @@ async function inboxMoveEntries({ rootPath, items, destDirRel = "", quarantine =
     try {
       const vw = require("./vaultWrite.cjs");
       const vault = await vaultAbove(path.resolve(rootPath));
-      if (vault) {
-        batchId = vw.newBatchId();
-        const j = vw.getJournal();
-        const op = quarantine ? "quarantine" : "move";
-        const entries = moved.flatMap((r) => [{ from: r.rel, to: r.toRel }, ...(r.companions || []).map((c) => ({ from: c.rel, to: c.toRel }))]);
-        for (const e of entries) {
-          const rel = path.relative(vault, path.resolve(rootPath, ...e.from.split("/"))).split(path.sep).join("/");
-          const toRel = path.relative(vault, path.resolve(rootPath, ...e.to.split("/"))).split(path.sep).join("/");
-          await j.append(vault, {
-            v: 1,
-            id: vw.newBatchId(),
-            batch_id: batchId,
-            actor: vw.humanActor("inbox"),
-            kind: "note",
-            tool: "inbox",
-            op,
-            path: rel,
-            path_from: rel,
-            path_to: toRel,
-            moved_to: toRel,
-            created: false,
-            ...(reason ? { reason: String(reason).slice(0, 300) } : {}),
-            approval: { state: "auto" },
-          });
+      if (!vault) {
+        // Not inside an Obsidian vault — nothing to journal; move still stands.
+        return { results, batchId: "" };
+      }
+      batchId = vw.newBatchId();
+      const j = vw.getJournal();
+      const op = quarantine ? "quarantine" : "move";
+      const entries = moved.flatMap((r) => [{ from: r.rel, to: r.toRel }, ...(r.companions || []).map((c) => ({ from: c.rel, to: c.toRel }))]);
+      for (const e of entries) {
+        const rel = path.relative(vault, path.resolve(rootPath, ...e.from.split("/"))).split(path.sep).join("/");
+        const toRel = path.relative(vault, path.resolve(rootPath, ...e.to.split("/"))).split(path.sep).join("/");
+        await j.append(vault, {
+          v: 1,
+          id: vw.newBatchId(),
+          batch_id: batchId,
+          actor: vw.humanActor("inbox"),
+          kind: "note",
+          tool: "inbox",
+          op,
+          path: rel,
+          path_from: rel,
+          path_to: toRel,
+          moved_to: toRel,
+          created: false,
+          ...(reason ? { reason: String(reason).slice(0, 300) } : {}),
+          approval: { state: "auto" },
+        });
+      }
+    } catch (error) {
+      // Put every moved file back so disk and History stay aligned.
+      for (const r of [...moved].reverse()) {
+        try {
+          const companions = [...(r.companions || [])].reverse();
+          for (const c of companions) {
+            const fromAbs = path.resolve(rootPath, ...String(c.toRel).split("/"));
+            const toAbs = path.resolve(rootPath, ...String(c.rel).split("/"));
+            await fs.promises.mkdir(path.dirname(toAbs), { recursive: true });
+            await fs.promises.rename(fromAbs, toAbs);
+          }
+          const fromAbs = path.resolve(rootPath, ...String(r.toRel).split("/"));
+          const toAbs = path.resolve(rootPath, ...String(r.rel).split("/"));
+          await fs.promises.mkdir(path.dirname(toAbs), { recursive: true });
+          await fs.promises.rename(fromAbs, toAbs);
+        } catch {
+          /* best-effort restore */
         }
       }
-    } catch {
-      batchId = "";
+      const msg = "Couldn't record that in History. Nothing was changed.";
+      throw new Error(msg + (error?.message ? ` (${String(error.message).slice(0, 120)})` : ""));
     }
   }
   return { results, batchId };

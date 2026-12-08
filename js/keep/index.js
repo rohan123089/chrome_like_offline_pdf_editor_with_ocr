@@ -32,7 +32,27 @@ async function ensureStore(root) {
   return store;
 }
 
-function wireWatch(root, s) {
+async function reloadStore(s, { status } = {}) {
+  if (!wall) {
+    await s.load();
+    return;
+  }
+  wall.setLoadState?.({ phase: "loading" });
+  try {
+    await s.load();
+    wall.setLoadState?.({ phase: "ready" });
+  } catch (e) {
+    const message = String(e?.message || e || "Couldn't read Keep.");
+    status?.(message);
+    wall.setLoadState?.({
+      phase: "error",
+      message,
+      onRetry: () => void reloadStore(s, { status }),
+    });
+  }
+}
+
+function wireWatch(root, s, { status } = {}) {
   offWatch?.();
   offWatch = null;
   const api = globalThis.electronAPI;
@@ -42,7 +62,7 @@ function wireWatch(root, s) {
     api?.onFolderChanged?.((changedRoot, detail) => {
       if (String(changedRoot).toLowerCase() !== root.toLowerCase()) return;
       clearTimeout(timer);
-      timer = setTimeout(() => s.load().catch(() => {}), 200);
+      timer = setTimeout(() => void reloadStore(s, { status }), 200);
       void detail;
     }) || null;
 }
@@ -65,7 +85,7 @@ export async function openKeep({ status, onOpenTodo, onOpenNote, page = false } 
   const s = await ensureStore(root);
   if (gen !== openGen) return null;
 
-  // Paint the empty wall now; store.subscribe refreshes cards when scan returns.
+  // Paint the wall in a loading state; store.subscribe refreshes cards when scan returns.
   wall = createWall({
     store: s,
     bridge: b,
@@ -81,16 +101,13 @@ export async function openKeep({ status, onOpenTodo, onOpenNote, page = false } 
       offWatch = null;
     },
   }).mount();
+  wall.setLoadState?.({ phase: "loading" });
   if (page) placePage(wall.layer);
   toolOpened("keep");
   wall.focusSearch?.();
-  wireWatch(root, s);
+  wireWatch(root, s, { status });
 
-  try {
-    await s.load();
-  } catch (e) {
-    status?.(String(e?.message || e));
-  }
+  await reloadStore(s, { status });
   if (gen !== openGen) return null;
   return wall;
 }

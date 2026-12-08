@@ -65,5 +65,28 @@ await test("a taken name is numbered, never overwritten; a folder that isn't pin
   assert(threw, "refused");
 });
 
+await test("C5: journal failure puts the file back and fails honestly", async () => {
+  fs.mkdirSync(path.join(vault, "Inbox"), { recursive: true });
+  fs.writeFileSync(path.join(vault, "Inbox", "c5.md"), "c5");
+  const vw = require("../electron/vaultWrite.cjs");
+  const orig = vw.getJournal;
+  vw.getJournal = () => ({
+    append: async () => {
+      throw new Error("forced journal fail");
+    },
+  });
+  let msg = "";
+  try {
+    await ops.inboxMoveEntries({ rootPath: vault, items: [{ rel: "Inbox/c5.md" }], destDirRel: "Keep", reason: "c5" });
+  } catch (e) {
+    msg = String(e?.message || e);
+  } finally {
+    vw.getJournal = orig;
+  }
+  assert(/History/i.test(msg), msg);
+  assert(fs.existsSync(path.join(vault, "Inbox", "c5.md")), "file put back in Inbox");
+  assert(!fs.existsSync(path.join(vault, "Keep", "c5.md")), "not left in Keep");
+});
+
 fs.rmSync(tmp, { recursive: true, force: true });
 finish();

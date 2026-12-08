@@ -10,7 +10,7 @@ import { captureNoteText, captureRelPath, pickCaptureRoot } from "../capture/cap
 import { flip, readDuration } from "../ui/motion.js";
 import { placePage, releasePage, toolClosed, toolOpened } from "../ui/tools.js";
 import {
-  TINTS, addList, buildLists, buildTasks, dayLabel, dayOf, dueEdit, filterTasks, inView, layoutSections, listCounts, listEdit, moveList, newTaskLine, noteName, normalizeStars,
+  TINTS, addList, buildLists, buildTasks, dayLabel, dayOf, dueEdit, filterTasks, fixedWhereViews, inView, layoutSections, listCounts, listEdit, moveList, newTaskLine, noteName, normalizeStars,
   parseListsNote, parseQuickAdd, parseStarsNote, parseWhen, recolorList, removeList, renameList, serializeListsNote, serializeStarsNote, setDefaultList, starterState, stepsLabel, tickEdit, today, toggleStar, untickEdit,
   whereGroups,
 } from "./todoModel.js";
@@ -519,9 +519,22 @@ function renderRail() {
   }
   if (!S.editing) kids.push(railRow({ label: "From my notes", count: S.tasks.length - mineCount, active: S.view.kind === "notes", onclick: () => select({ kind: "notes" }) }));
   kids.push(h("div", { class: "tdLabel", text: "Where it lives" }));
+  for (const g of fixedWhereViews(S.tasks)) {
+    kids.push(railRow({
+      label: g.label,
+      count: g.count,
+      active: S.view.kind === "where" && S.view.mode === "folder" && String(S.view.key || "").toLowerCase() === g.key.toLowerCase(),
+      onclick: () => select({ kind: "where", mode: "folder", key: g.key }),
+    }));
+  }
   kids.push(h("div", { class: "tdSeg", role: "group", "aria-label": "Group by" }, ...[["folder", "Folder"], ["note", "Note"], ["tag", "Tag"]].map(([m, label]) => h("button", { type: "button", "aria-pressed": String(S.where === m), onclick: () => { S.where = m; renderRail(); } }, label))));
   for (const g of whereGroups(S.tasks, S.where).slice(0, 40)) {
-    kids.push(railRow({ label: g.label, count: g.count, active: S.view.kind === "where" && S.view.mode === S.where && S.view.key === g.key, onclick: () => select({ kind: "where", mode: S.where, key: g.key }) }));
+    kids.push(railRow({
+      label: g.label,
+      count: g.count,
+      active: S.view.kind === "where" && S.view.mode === S.where && String(S.view.key || "").toLowerCase() === String(g.key || "").toLowerCase(),
+      onclick: () => select({ kind: "where", mode: S.where, key: g.key }),
+    }));
   }
   rail.replaceChildren(...kids);
   refreshDest();

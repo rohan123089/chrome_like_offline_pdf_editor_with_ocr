@@ -8,7 +8,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { createNodeHarness } from "./node-harness.mjs";
 import {
-  addDays, addList, buildLists, buildTasks, dayLabel, dueEdit, filterTasks, inView, isValidDate, layoutSections, listCounts, listEdit, makeListId, moveList, newTaskLine,
+  addDays, addList, buildLists, buildTasks, dayLabel, dueEdit, filterTasks, fixedWhereViews, FIXED_WHERE_FOLDERS, inView, isValidDate, layoutSections, listCounts, listEdit, makeListId, moveList, newTaskLine,
   normalizeStars, parseListsNote, parseQuickAdd, parseTaskText, parseWhen, recolorList, removeList, renameList, serializeListsNote, starterState, stepsLabel, tickEdit,
   tickedText, toggleStar, untickEdit, untickedText, whereGroups, withDue, withList,
 } from "../js/todo/todoModel.js";
@@ -227,11 +227,14 @@ test("where it lives: by folder, note and tag; the view filters the list", () =>
   ];
   const tasks = buildTasks(raw);
   const s = starterState();
-  assertEq(whereGroups(tasks, "folder").map((g) => [g.label, g.count]), [["Kula", 2], ["Clinic", 1], ["v", 1]]);
+  assertEq(whereGroups(tasks, "folder").map((g) => [g.label, g.count]), [["v", 1]], "fixed places are not duplicated in Folder groups");
+  assertEq(FIXED_WHERE_FOLDERS, ["Boards", "Kula", "Clinic", "SDOY", "Life"]);
+  assertEq(fixedWhereViews(tasks).map((g) => [g.label, g.count]), [["Boards", 0], ["Kula", 2], ["Clinic", 1], ["SDOY", 0], ["Life", 0]]);
   assertEq(whereGroups(tasks, "note").map((g) => g.label).sort(), ["Life", "Log", "Plan"]);
   assertEq(whereGroups(tasks, "tag").map((g) => [g.label, g.count]), [["#boards", 2], ["No tag", 2], ["#life", 1]]);
   assertEq(tasks.filter((t) => inView(t, { kind: "where", mode: "tag", key: "boards" }, s.lists)).length, 2);
   assertEq(tasks.filter((t) => inView(t, { kind: "where", mode: "folder", key: "Kula" }, s.lists)).length, 2);
+  assertEq(tasks.filter((t) => inView(t, { kind: "where", mode: "folder", key: "kula" }, s.lists)).length, 2, "folder match is case-insensitive");
   assertEq(tasks.filter((t) => inView(t, { kind: "list", id: "lt" }, s.lists)).length, 1);
   assertEq(tasks.filter((t) => inView(t, { kind: "list", id: "" }, s.lists)).length, 3, "no list, or a list that no longer exists");
   assertEq(listCounts(tasks, s.lists).get("lt"), 1);

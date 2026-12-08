@@ -98,6 +98,7 @@ const NODE_SUITES = [
   { name: "satchel-contract-fixtures", file: "tests/satchel-contract-fixtures-tests.mjs" },
   { name: "inbox", file: "tests/inbox-tests.mjs" },
   { name: "inbox-move", file: "tests/inbox-move-tests.mjs" },
+  { name: "folder-apps-journal", file: "tests/folder-apps-journal-tests.mjs" },
   { name: "inbox-electron", file: "tests/inbox-electron-tests.mjs" },
   { name: "inbox-seen", file: "tests/inbox-seen-tests.mjs" },
   { name: "workspace", file: "tests/workspace-tests.mjs" },
