@@ -20,6 +20,9 @@ public class PagerWebView extends WebView {
         void onSwipe(int direction);
 
         void onTap(float x, float width);
+
+        /** Finger held down in place: open the options. */
+        void onLongPress();
     }
 
     private static final int SRC_ANCHOR_TYPE = 7;
@@ -32,6 +35,8 @@ public class PagerWebView extends WebView {
     private float downX;
     private float downY;
     private boolean dragged;
+    private boolean longPressed;
+    private Runnable pendingLongPress;
     private final int slop;
 
     public PagerWebView(Context context) {
@@ -49,6 +54,13 @@ public class PagerWebView extends WebView {
         if (pendingTap != null) {
             removeCallbacks(pendingTap);
             pendingTap = null;
+        }
+    }
+
+    private void cancelHoldTimer() {
+        if (pendingLongPress != null) {
+            removeCallbacks(pendingLongPress);
+            pendingLongPress = null;
         }
     }
 
@@ -87,13 +99,31 @@ public class PagerWebView extends WebView {
             downX = ev.getX();
             downY = ev.getY();
             dragged = false;
+            longPressed = false;
             super.onTouchEvent(ev);
+            cancelHoldTimer();
+            pendingLongPress = new Runnable() {
+                public void run() {
+                    pendingLongPress = null;
+                    if (!dragged && listener != null) {
+                        longPressed = true;
+                        // Stop the WebView from starting its own text selection / link menu.
+                        long now = android.os.SystemClock.uptimeMillis();
+                        MotionEvent cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, downX, downY, 0);
+                        PagerWebView.super.onTouchEvent(cancel);
+                        cancel.recycle();
+                        listener.onLongPress();
+                    }
+                }
+            };
+            postDelayed(pendingLongPress, ViewConfiguration.getLongPressTimeout());
             return true;
         }
         if (action == MotionEvent.ACTION_MOVE) {
             if (!dragged
                     && (Math.abs(ev.getX() - downX) > slop || Math.abs(ev.getY() - downY) > slop)) {
                 dragged = true;
+                cancelHoldTimer();
                 MotionEvent cancel = MotionEvent.obtain(ev);
                 cancel.setAction(MotionEvent.ACTION_CANCEL);
                 super.onTouchEvent(cancel);
@@ -102,6 +132,11 @@ public class PagerWebView extends WebView {
             return true;
         }
         if (action == MotionEvent.ACTION_UP) {
+            cancelHoldTimer();
+            if (longPressed) {
+                longPressed = false;
+                return true;
+            }
             if (dragged) {
                 float dx = ev.getX() - downX;
                 float dy = ev.getY() - downY;
@@ -138,7 +173,8 @@ public class PagerWebView extends WebView {
             return true;
         }
         if (action == MotionEvent.ACTION_CANCEL) {
-            if (!dragged) {
+            cancelHoldTimer();
+            if (!dragged && !longPressed) {
                 super.onTouchEvent(ev);
             }
             return true;

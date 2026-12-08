@@ -154,6 +154,10 @@ public class ReaderActivity extends Activity {
                 goPage(direction);
             }
 
+            public void onLongPress() {
+                showChrome();
+            }
+
             public void onTap(float x, float width) {
                 if (chrome.getVisibility() == View.VISIBLE) {
                     hideChrome();
