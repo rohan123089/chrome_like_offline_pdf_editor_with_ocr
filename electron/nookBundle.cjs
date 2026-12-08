@@ -1144,16 +1144,33 @@ function indexVaultImages(root, cap = 40000) {
   return out;
 }
 
-/** Picture → e-ink-sized PNG (max 560px wide) via Electron's nativeImage. Null outside Electron / on failure. */
-function picturePng(file) {
+/**
+ * Picture → e-ink-sized grayscale PNG (max 560px wide). Uses Electron's nativeImage when
+ * available, otherwise `sharp` (so plain-node/CLI builds still get pictures). Null on failure.
+ */
+async function picturePng(file) {
   try {
     const { nativeImage } = require("electron");
-    if (!nativeImage?.createFromPath) return null;
-    let img = nativeImage.createFromPath(file);
-    if (!img || img.isEmpty()) return null;
-    const { width } = img.getSize();
-    if (width > IMG_MAX_W) img = img.resize({ width: IMG_MAX_W, quality: "good" });
-    const png = img.toPNG();
+    if (nativeImage?.createFromPath) {
+      let img = nativeImage.createFromPath(file);
+      if (img && !img.isEmpty()) {
+        const { width } = img.getSize();
+        if (width > IMG_MAX_W) img = img.resize({ width: IMG_MAX_W, quality: "good" });
+        const png = img.toPNG();
+        if (png && png.length) return png;
+      }
+    }
+  } catch {
+    /* not in Electron — try sharp */
+  }
+  try {
+    const sharp = require("sharp");
+    const png = await sharp(file)
+      .flatten({ background: "#ffffff" })
+      .resize({ width: IMG_MAX_W, withoutEnlargement: true })
+      .grayscale()
+      .png()
+      .toBuffer();
     return png && png.length ? png : null;
   } catch {
     return null;
@@ -1240,7 +1257,7 @@ async function buildNoteBundleFromPaths({ rootPath, notePaths } = {}) {
           if (!vaultImages) vaultImages = indexVaultImages(await findImageRoot(rootAbs));
           hit = vaultImages.get((ref.split(/[/\\]/).pop() || ref).toLowerCase()) || "";
         }
-        const png = hit ? picturePng(hit) : null;
+        const png = hit ? await picturePng(hit) : null;
         if (png) imageAssets.push({ file: r.file, data: png });
         else r.failed = true;
       }
