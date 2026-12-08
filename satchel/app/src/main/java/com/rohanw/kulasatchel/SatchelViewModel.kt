@@ -1372,15 +1372,17 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         saveWallStyle(wallStyle.copy(background = background), quiet = true)
     }
 
-    fun nudgeWallSize(dir: Int) {
+    fun nudgeWallSize(dir: Int, quiet: Boolean = false) {
         val i = WallStyleFormat.SIZES.indexOf(wallStyle.size).let { if (it < 0) 1 else it }
         val next = WallStyleFormat.SIZES.getOrNull((i + dir).coerceIn(0, WallStyleFormat.SIZES.lastIndex)) ?: return
         if (next == wallStyle.size) return
         saveWallStyle(wallStyle.copy(size = next), quiet = true)
-        message = when (next) {
-            "compact" -> "Smaller cards"
-            "large" -> "Larger cards"
-            else -> "Medium cards"
+        if (!quiet) {
+            message = when (next) {
+                "compact" -> "Smaller cards"
+                "large" -> "Larger cards"
+                else -> "Medium cards"
+            }
         }
     }
 

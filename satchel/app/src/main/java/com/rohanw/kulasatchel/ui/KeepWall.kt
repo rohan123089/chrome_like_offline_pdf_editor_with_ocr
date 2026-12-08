@@ -1,9 +1,11 @@
 package com.rohanw.kulasatchel.ui
 
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,34 +19,36 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Alarm
-import androidx.compose.material.icons.outlined.AttachFile
-import androidx.compose.material.icons.outlined.CheckBox
-import androidx.compose.material.icons.outlined.CropSquare
-import androidx.compose.material.icons.outlined.Grain
-import androidx.compose.material.icons.outlined.GridOn
-import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.ZoomIn
-import androidx.compose.material.icons.outlined.ZoomOut
+import androidx.compose.material.icons.outlined.Sort
+import androidx.compose.material.icons.outlined.ViewAgenda
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -52,26 +56,39 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rohanw.kulasatchel.SatchelViewModel
 import com.rohanw.kulasatchel.ui.theme.Paper
 import com.rohanw.kulasatchel.vault.KeepFormat
 
+private enum class KeepSort { Rank, Title }
+private enum class KeepLayout { Grid, List }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun KeepWall(vm: SatchelViewModel) {
     var query by remember { mutableStateOf("") }
+    var searchOpen by remember { mutableStateOf(false) }
     var labelFilter by remember { mutableStateOf<String?>(null) }
+    var drawerOpen by remember { mutableStateOf(false) }
+    var sort by remember { mutableStateOf(KeepSort.Rank) }
+    var sortMenu by remember { mutableStateOf(false) }
+    var layout by remember { mutableStateOf(KeepLayout.Grid) }
+    var pinchAccum by remember { mutableFloatStateOf(1f) }
+    var draggingRel by remember { mutableStateOf<String?>(null) }
+    var dragY by remember { mutableFloatStateOf(0f) }
 
     val allLabels = remember(vm.keepCards) {
         vm.keepCards.flatMap { it.labels }.distinct().sorted()
     }
 
-    val filtered = remember(vm.keepCards, vm.keepArchived, vm.keepTrashed, query, labelFilter) {
+    val filtered = remember(vm.keepCards, vm.keepArchived, vm.keepTrashed, query, labelFilter, sort) {
         var list = when (labelFilter) {
             "Archive" -> vm.keepArchived
             "Trash" -> vm.keepTrashed
@@ -86,7 +103,12 @@ fun KeepWall(vm: SatchelViewModel) {
                 it.title.lowercase().contains(q) || it.preview.lowercase().contains(q)
             }
         }
-        list
+        when (sort) {
+            KeepSort.Title -> list.sortedWith(
+                compareByDescending<SatchelViewModel.CardRow> { it.pinned }.thenBy { it.title.lowercase() },
+            )
+            KeepSort.Rank -> list
+        }
     }
 
     val pad = when (vm.wallStyle.size) {
@@ -127,128 +149,143 @@ fun KeepWall(vm: SatchelViewModel) {
 
     val col0 = remember(filtered) { filtered.filterIndexed { i, _ -> i % 2 == 0 } }
     val col1 = remember(filtered) { filtered.filterIndexed { i, _ -> i % 2 == 1 } }
-    val sizeLabel = when (vm.wallStyle.size) {
-        "compact" -> "Small"
-        "large" -> "Large"
-        else -> "Medium"
-    }
+    val canArrange = labelFilter == null || labelFilter == "All"
 
-    Column(Modifier.fillMaxSize().then(deskPattern)) {
-        if (vm.arrangeMode) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+    Column(
+        Modifier
+            .fillMaxSize()
+            .then(deskPattern)
+            .pointerInput(vm.wallStyle.size) {
+                detectTransformGestures { _, _, zoom, _ ->
+                    pinchAccum *= zoom
+                    when {
+                        pinchAccum > 1.18f -> {
+                            vm.nudgeWallSize(1, quiet = true)
+                            pinchAccum = 1f
+                        }
+                        pinchAccum < 0.85f -> {
+                            vm.nudgeWallSize(-1, quiet = true)
+                            pinchAccum = 1f
+                        }
+                    }
+                }
+            },
+    ) {
+        // Keep chrome: [menu] [Take a note… | search bar] [search / view / sort]
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            IconButton(
+                onClick = { drawerOpen = true },
+                modifier = Modifier.size(44.dp),
             ) {
-                Text("Arrange", style = MaterialTheme.typography.titleMedium, color = Paper.colors.ink, modifier = Modifier.weight(1f))
-                TextButton(onClick = { vm.arrangeMode = false }) { Text("Done") }
+                Icon(Icons.Outlined.Menu, contentDescription = "Labels and folders", tint = Paper.colors.ink)
             }
-            Text(
-                "Use the arrows to move a card. Order is saved on the card’s rank.",
-                style = MaterialTheme.typography.bodySmall,
-                color = Paper.colors.muted,
-                modifier = Modifier.padding(horizontal = 12.dp),
-            )
-            Spacer(Modifier.height(8.dp))
-        } else {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
+
+            if (searchOpen) {
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text("Search notes", color = Paper.colors.muted) },
-                    leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, tint = Paper.colors.muted) },
+                    placeholder = { Text("Search Keep", color = Paper.colors.muted) },
                     singleLine = true,
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(22.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Paper.colors.line,
+                        unfocusedBorderColor = Paper.colors.line,
+                        focusedContainerColor = Paper.colors.surface,
+                        unfocusedContainerColor = Paper.colors.surface,
+                    ),
+                    trailingIcon = {
+                        IconButton(onClick = {
+                            query = ""
+                            searchOpen = false
+                        }) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Close search", tint = Paper.colors.muted)
+                        }
+                    },
                 )
-                TextButton(onClick = { vm.arrangeMode = true }) { Text("Arrange") }
+                IconButton(
+                    onClick = { layout = if (layout == KeepLayout.Grid) KeepLayout.List else KeepLayout.Grid },
+                    modifier = Modifier
+                        .size(44.dp)
+                        .border(1.dp, Paper.colors.line, RoundedCornerShape(12.dp)),
+                ) {
+                    Icon(
+                        if (layout == KeepLayout.Grid) Icons.Outlined.ViewAgenda else Icons.Outlined.GridView,
+                        contentDescription = "Toggle list or grid",
+                        tint = Paper.colors.ink,
+                    )
+                }
+                Box {
+                    IconButton(
+                        onClick = { sortMenu = true },
+                        modifier = Modifier
+                            .size(44.dp)
+                            .border(1.dp, Paper.colors.line, RoundedCornerShape(12.dp)),
+                    ) {
+                        Icon(Icons.Outlined.Sort, contentDescription = "Sort", tint = Paper.colors.ink)
+                    }
+                    DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Manual order") },
+                            onClick = { sort = KeepSort.Rank; sortMenu = false },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Title A–Z") },
+                            onClick = { sort = KeepSort.Title; sortMenu = false },
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Paper.colors.surface)
+                        .border(1.dp, Paper.colors.line, RoundedCornerShape(22.dp))
+                        .clickable { vm.createKeepNoteAndOpen() }
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Take a note…", style = MaterialTheme.typography.bodyLarge, color = Paper.colors.muted)
+                }
+                IconButton(
+                    onClick = { searchOpen = true },
+                    modifier = Modifier
+                        .size(44.dp)
+                        .border(1.dp, Paper.colors.line, RoundedCornerShape(12.dp)),
+                ) {
+                    Icon(Icons.Outlined.Search, contentDescription = "Search Keep", tint = Paper.colors.ink)
+                }
             }
+        }
 
-            // Background + zoom live in the Keep view (same idea as desktop toolbar)
+        if (labelFilter != null && labelFilter != "All") {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                BgToggle("plain", "Plain background", Icons.Outlined.CropSquare, vm)
-                BgToggle("dots", "Dotted background", Icons.Outlined.Grain, vm)
-                BgToggle("grid", "Grid background", Icons.Outlined.GridOn, vm)
-                Spacer(Modifier.width(8.dp))
-                IconButton(
-                    onClick = { vm.nudgeWallSize(-1) },
-                    enabled = vm.wallStyle.size != "compact",
-                ) {
-                    Icon(Icons.Outlined.ZoomOut, contentDescription = "Smaller cards", tint = Paper.colors.muted)
-                }
-                Text(sizeLabel, style = MaterialTheme.typography.labelMedium, color = Paper.colors.muted)
-                IconButton(
-                    onClick = { vm.nudgeWallSize(1) },
-                    enabled = vm.wallStyle.size != "large",
-                ) {
-                    Icon(Icons.Outlined.ZoomIn, contentDescription = "Larger cards", tint = Paper.colors.muted)
-                }
+                Text(
+                    when (labelFilter) {
+                        "Archive" -> "Archive"
+                        "Trash" -> "Trash"
+                        else -> labelFilter
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Paper.colors.muted,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { labelFilter = null }) { Text("All notes") }
             }
         }
-
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(Paper.colors.surface)
-                .border(1.dp, Paper.colors.line, RoundedCornerShape(8.dp))
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(
-                "Take a note…",
-                style = MaterialTheme.typography.bodyLarge,
-                color = Paper.colors.muted,
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable { vm.createKeepNoteAndOpen() }
-                    .padding(vertical = 4.dp),
-            )
-            for ((kind, icon) in listOf(
-                "list" to Icons.Outlined.CheckBox,
-                "link" to Icons.Outlined.Link,
-                "photo" to Icons.Outlined.Image,
-                "file" to Icons.Outlined.AttachFile,
-                "voice" to Icons.Outlined.Mic,
-            )) {
-                IconButton(onClick = { vm.createKeepNoteAndOpen(kind = kind) }, modifier = Modifier.size(40.dp)) {
-                    Icon(icon, contentDescription = kind, tint = Paper.colors.muted, modifier = Modifier.size(22.dp))
-                }
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            LabelChip("All", selected = labelFilter == null || labelFilter == "All") { labelFilter = "All" }
-            for (lbl in allLabels) {
-                LabelChip(lbl, selected = labelFilter == lbl) { labelFilter = lbl }
-            }
-            LabelChip("Archive", selected = labelFilter == "Archive") { labelFilter = "Archive" }
-            LabelChip("Trash", selected = labelFilter == "Trash") { labelFilter = "Trash" }
-        }
-
-        Spacer(Modifier.height(8.dp))
 
         PaneState(
             loading = vm.loading,
@@ -261,61 +298,181 @@ fun KeepWall(vm: SatchelViewModel) {
             error = vm.paneError,
             loadingText = "Loading Keep…",
         ) {
-            LazyColumn(
-                Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val rows = maxOf(col0.size, col1.size)
-                items(rows, key = { "row-$it" }) { rowIndex ->
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(Modifier.weight(1f)) {
-                            col0.getOrNull(rowIndex)?.let { KeepWallCard(it, vm, pad) }
+            if (layout == KeepLayout.List) {
+                LazyColumn(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    itemsIndexed(filtered, key = { _, c -> c.rel }) { _, card ->
+                        KeepWallCard(
+                            card = card,
+                            vm = vm,
+                            pad = pad,
+                            dragging = draggingRel == card.rel,
+                            dragOffsetY = if (draggingRel == card.rel) dragY else 0f,
+                            arrangeEnabled = canArrange && sort == KeepSort.Rank,
+                            stepPx = 96f,
+                            onReorderStep = { dir -> vm.moveCard(card.rel, dir) },
+                            onLongDrag = { dy ->
+                                draggingRel = card.rel
+                                dragY = dy
+                            },
+                            onLongDragEnd = {
+                                draggingRel = null
+                                dragY = 0f
+                            },
+                        )
+                    }
+                    item { Spacer(Modifier.height(72.dp)) }
+                }
+            } else {
+                LazyColumn(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val rows = maxOf(col0.size, col1.size)
+                    items(rows, key = { "row-$it" }) { rowIndex ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(Modifier.weight(1f)) {
+                                col0.getOrNull(rowIndex)?.let { card ->
+                                    KeepWallCard(
+                                        card = card,
+                                        vm = vm,
+                                        pad = pad,
+                                        dragging = draggingRel == card.rel,
+                                        dragOffsetY = if (draggingRel == card.rel) dragY else 0f,
+                                        arrangeEnabled = canArrange && sort == KeepSort.Rank,
+                                        stepPx = 110f,
+                                        stepDir = 2,
+                                        onReorderStep = { dir -> vm.moveCard(card.rel, dir) },
+                                        onLongDrag = { dy ->
+                                            draggingRel = card.rel
+                                            dragY = dy
+                                        },
+                                        onLongDragEnd = {
+                                            draggingRel = null
+                                            dragY = 0f
+                                        },
+                                    )
+                                }
+                            }
+                            Box(Modifier.weight(1f)) {
+                                col1.getOrNull(rowIndex)?.let { card ->
+                                    KeepWallCard(
+                                        card = card,
+                                        vm = vm,
+                                        pad = pad,
+                                        dragging = draggingRel == card.rel,
+                                        dragOffsetY = if (draggingRel == card.rel) dragY else 0f,
+                                        arrangeEnabled = canArrange && sort == KeepSort.Rank,
+                                        stepPx = 110f,
+                                        stepDir = 2,
+                                        onReorderStep = { dir -> vm.moveCard(card.rel, dir) },
+                                        onLongDrag = { dy ->
+                                            draggingRel = card.rel
+                                            dragY = dy
+                                        },
+                                        onLongDragEnd = {
+                                            draggingRel = null
+                                            dragY = 0f
+                                        },
+                                    )
+                                }
+                            }
                         }
-                        Box(Modifier.weight(1f)) {
-                            col1.getOrNull(rowIndex)?.let { KeepWallCard(it, vm, pad) }
+                    }
+                    item { Spacer(Modifier.height(72.dp)) }
+                }
+            }
+        }
+    }
+
+    if (drawerOpen) {
+        ModalBottomSheet(
+            onDismissRequest = { drawerOpen = false },
+            containerColor = Paper.colors.surface,
+        ) {
+            Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+                Text("Keep", style = MaterialTheme.typography.titleMedium, color = Paper.colors.ink)
+                Spacer(Modifier.height(12.dp))
+                DrawerRow("All notes", selected = labelFilter == null || labelFilter == "All") {
+                    labelFilter = null
+                    drawerOpen = false
+                }
+                DrawerRow("Archive", selected = labelFilter == "Archive", icon = {
+                    Icon(Icons.Outlined.Archive, null, tint = Paper.colors.muted, modifier = Modifier.size(20.dp))
+                }) {
+                    labelFilter = "Archive"
+                    drawerOpen = false
+                }
+                DrawerRow("Trash", selected = labelFilter == "Trash", icon = {
+                    Icon(Icons.Outlined.Delete, null, tint = Paper.colors.muted, modifier = Modifier.size(20.dp))
+                }) {
+                    labelFilter = "Trash"
+                    drawerOpen = false
+                }
+                if (allLabels.isNotEmpty()) {
+                    HorizontalDivider(Modifier.padding(vertical = 10.dp), color = Paper.colors.line)
+                    Text("Labels", style = MaterialTheme.typography.labelLarge, color = Paper.colors.muted)
+                    Spacer(Modifier.height(6.dp))
+                    for (lbl in allLabels) {
+                        DrawerRow(lbl, selected = labelFilter == lbl) {
+                            labelFilter = lbl
+                            drawerOpen = false
                         }
                     }
                 }
-                item { Spacer(Modifier.height(72.dp)) }
+                Spacer(Modifier.height(24.dp))
             }
         }
     }
 }
 
 @Composable
-private fun BgToggle(
-    id: String,
+private fun DrawerRow(
     label: String,
-    icon: ImageVector,
-    vm: SatchelViewModel,
+    selected: Boolean,
+    icon: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit,
 ) {
-    val selected = vm.wallStyle.background == id
-    IconButton(onClick = { vm.setWallBackground(id) }) {
-        Icon(
-            icon,
-            contentDescription = label,
-            tint = if (selected) Paper.colors.accent else Paper.colors.muted,
-        )
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) Paper.colors.ink.copy(alpha = 0.08f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        icon?.invoke()
+        Text(label, style = MaterialTheme.typography.bodyLarge, color = Paper.colors.ink)
     }
 }
 
 @Composable
-private fun LabelChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    FilterChip(
-        selected = selected,
-        onClick = onClick,
-        label = { Text(label, style = MaterialTheme.typography.labelMedium) },
-    )
-}
-
-@Composable
-private fun KeepWallCard(card: SatchelViewModel.CardRow, vm: SatchelViewModel, pad: androidx.compose.ui.unit.Dp = 10.dp) {
+private fun KeepWallCard(
+    card: SatchelViewModel.CardRow,
+    vm: SatchelViewModel,
+    pad: androidx.compose.ui.unit.Dp = 10.dp,
+    dragging: Boolean = false,
+    dragOffsetY: Float = 0f,
+    arrangeEnabled: Boolean = true,
+    stepPx: Float = 96f,
+    stepDir: Int = 1,
+    onReorderStep: (Int) -> Unit = {},
+    onLongDrag: (Float) -> Unit = {},
+    onLongDragEnd: () -> Unit = {},
+) {
     val shape = RoundedCornerShape(8.dp)
+    val elevation by animateDpAsState(if (dragging) 8.dp else 0.dp, label = "keep-card-elev")
     val previewText = remember(card.preview, card.snapshot) {
         card.preview.ifBlank {
             KeepFormat.bodyWithoutTitle(KeepFormat.parseCard(card.snapshot.text)).take(120)
@@ -337,23 +494,47 @@ private fun KeepWallCard(card: SatchelViewModel.CardRow, vm: SatchelViewModel, p
     Column(
         Modifier
             .fillMaxWidth()
+            .graphicsLayer { translationY = dragOffsetY }
+            .shadow(elevation, shape)
             .clip(shape)
             .background(Paper.tint(card.color))
             .border(1.dp, Paper.colors.line.copy(alpha = 0.6f), shape)
-            .clickable(enabled = !vm.arrangeMode) { vm.openCard(card.rel) }
+            .then(
+                if (arrangeEnabled) {
+                    Modifier.pointerInput(card.rel, stepPx, stepDir) {
+                        var accum = 0f
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { accum = 0f },
+                            onDragEnd = {
+                                accum = 0f
+                                onLongDragEnd()
+                            },
+                            onDragCancel = {
+                                accum = 0f
+                                onLongDragEnd()
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                accum += dragAmount.y
+                                while (accum > stepPx) {
+                                    onReorderStep(stepDir)
+                                    accum -= stepPx
+                                }
+                                while (accum < -stepPx) {
+                                    onReorderStep(-stepDir)
+                                    accum += stepPx
+                                }
+                                onLongDrag(accum)
+                            },
+                        )
+                    }
+                } else {
+                    Modifier
+                },
+            )
+            .clickable(enabled = !dragging) { vm.openCard(card.rel) }
             .padding(pad),
     ) {
-        if (vm.arrangeMode) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                IconButton(onClick = { vm.moveCard(card.rel, -1) }, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "Move up", tint = Paper.colors.muted)
-                }
-                IconButton(onClick = { vm.moveCard(card.rel, 1) }, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Move down", tint = Paper.colors.muted)
-                }
-            }
-        }
-
         when {
             card.kind == "photo" || (imageRel.isNotBlank() && card.kind != "link") -> {
                 if (imageRel.isNotBlank()) {

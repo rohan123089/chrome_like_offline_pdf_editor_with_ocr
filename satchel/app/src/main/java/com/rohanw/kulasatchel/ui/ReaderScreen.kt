@@ -1,5 +1,6 @@
 package com.rohanw.kulasatchel.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -9,7 +10,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -43,10 +46,14 @@ fun ReaderScreen(vm: SatchelViewModel) {
     val highlightNeedle = remember { mutableStateOf("") }
     val noteText = remember { mutableStateOf("") }
 
+    BackHandler { vm.closeReader() }
+
     Column(
         Modifier
             .fillMaxSize()
-            .background(Paper.colors.background),
+            .background(Paper.colors.background)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
     ) {
         Row(
             Modifier
