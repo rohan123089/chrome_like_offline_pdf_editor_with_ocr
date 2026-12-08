@@ -519,7 +519,7 @@ private fun KeepWallCard(
     val elevation by animateDpAsState(if (dragging) 8.dp else 0.dp, label = "keep-card-elev")
     val previewText = remember(card.preview, card.snapshot) {
         card.preview.ifBlank {
-            KeepFormat.bodyWithoutTitle(KeepFormat.parseCard(card.snapshot.text)).take(120)
+            KeepFormat.editableBody(KeepFormat.parseCard(card.snapshot.text)).take(120)
         }
     }
     val checklist = remember(card.kind, card.checklist) {

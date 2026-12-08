@@ -80,6 +80,41 @@ class VaultAccess(private val app: Context) {
         return out.sortedByDescending { it.mtime }
     }
 
+    /** Notes and PDFs anywhere in the vault, for the `[[` link picker. Skips hidden and attachment folders. */
+    fun listLinkable(limit: Int = 4000): List<VaultFile> {
+        val tree = treeUri ?: return emptyList()
+        val out = mutableListOf<VaultFile>()
+        val queue = ArrayDeque<Pair<String, String>>() // rel dir, document id
+        queue.add("" to DocumentsContract.getTreeDocumentId(tree))
+        while (queue.isNotEmpty() && out.size < limit) {
+            val (dirRel, docId) = queue.removeFirst()
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
+            app.contentResolver.query(
+                children,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                ),
+                null, null, null,
+            )?.use { c ->
+                while (c.moveToNext() && out.size < limit) {
+                    val name = c.getString(1) ?: continue
+                    if (name.startsWith(".") || name.startsWith("_") || name.contains(".sync-conflict-")) continue
+                    val id = c.getString(0)
+                    val rel = if (dirRel.isEmpty()) name else "$dirRel/$name"
+                    if (c.getString(3) == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        queue.add(rel to id)
+                    } else if (name.endsWith(".md", true) || name.endsWith(".pdf", true)) {
+                        out += VaultFile(rel, name, c.getLong(2), DocumentsContract.buildDocumentUriUsingTree(tree, id))
+                    }
+                }
+            }
+        }
+        return out.sortedByDescending { it.mtime }
+    }
+
     fun readText(rel: String): String? {
         val uri = uriFor(rel) ?: return null
         return app.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }

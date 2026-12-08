@@ -371,7 +371,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         val checklist = checklistItems(card.body)
         val preview = card.body.lines()
             .map { it.trim() }
-            .filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith("- [") }
+            .filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith("- [") && !it.startsWith("![[") }
             .drop(1)
             .joinToString(" ")
             .take(120)
@@ -726,7 +726,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             val result = withContext(Dispatchers.IO) {
                 val current = vault.readText(session.rel) ?: return@withContext null
                 val applied = SafeEdit.apply(session.snapshot, current) { text ->
-                    KeepFormat.withMarkdownBody(text, body.ifBlank { title })
+                    KeepFormat.withMarkdownBody(text, KeepFormat.withEmbedsKept(KeepFormat.parseCard(text).body, body.ifBlank { title }))
                 }
                 when (applied) {
                     is SafeEdit.Result.Written -> {
@@ -751,7 +751,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             val result = withContext(Dispatchers.IO) {
                 val current = vault.readText(session.rel) ?: return@withContext SafeEdit.Result.ChangedOnOtherDevice
                 val applied = SafeEdit.apply(session.snapshot, current) { text ->
-                    KeepFormat.withMarkdownBody(text, body.ifBlank { title })
+                    KeepFormat.withMarkdownBody(text, KeepFormat.withEmbedsKept(KeepFormat.parseCard(text).body, body.ifBlank { title }))
                 }
                 when (applied) {
                     is SafeEdit.Result.Written -> {

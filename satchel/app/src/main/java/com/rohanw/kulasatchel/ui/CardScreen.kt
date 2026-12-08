@@ -1,6 +1,13 @@
 package com.rohanw.kulasatchel.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.PictureAsPdf
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Pause
 import android.net.Uri
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Badge
@@ -97,11 +104,16 @@ fun CardScreen(
     vm.cardSession?.let { lastSession = it }
     val session = vm.cardSession ?: lastSession ?: return
     var title by remember(session.rel) { mutableStateOf(session.title) }
-    var bodyText by remember(session.rel) { mutableStateOf(KeepFormat.bodyWithoutTitle(KeepFormat.parseCard(session.fullText))) }
+    var bodyField by remember(session.rel) {
+        mutableStateOf(TextFieldValue(KeepFormat.editableBody(KeepFormat.parseCard(session.fullText))))
+    }
+    val bodyText = bodyField.text
+    var linkPickerOpen by remember { mutableStateOf(false) }
+    // Index just after a typed "[[" that opened the picker (-1 = insert at the cursor).
+    var linkAt by remember { mutableStateOf(-1) }
     var menuOpen by remember { mutableStateOf(false) }
     var plusOpen by remember { mutableStateOf(false) }
     var remindOpen by remember { mutableStateOf(false) }
-    var attachmentsOpen by remember { mutableStateOf(false) }
     var recorderOpen by remember { mutableStateOf(false) }
     var colorsOpen by remember { mutableStateOf(false) }
     var labelOpen by remember { mutableStateOf(false) }
@@ -122,7 +134,7 @@ fun CardScreen(
 
     LaunchedEffect(session.title, session.body) {
         title = session.title
-        bodyText = KeepFormat.bodyWithoutTitle(KeepFormat.parseCard(session.fullText))
+        bodyField = TextFieldValue(KeepFormat.editableBody(KeepFormat.parseCard(session.fullText)))
     }
     LaunchedEffect(labelOpen) {
         if (labelOpen) labelFocus.requestFocus()
@@ -249,6 +261,8 @@ fun CardScreen(
                 }
             }
 
+            NoteAttachments(vm, session, urlsInBody = KeepFormat.urlsIn(bodyText))
+
             BasicTextField(
                 value = title,
                 onValueChange = { title = it },
@@ -313,8 +327,17 @@ fun CardScreen(
                 }
             } else {
                 BasicTextField(
-                    value = bodyText,
-                    onValueChange = { bodyText = it },
+                    value = bodyField,
+                    onValueChange = { nv ->
+                        val typedLinkOpen = nv.text.length == bodyField.text.length + 1 &&
+                            nv.selection.collapsed && nv.selection.start >= 2 &&
+                            nv.text.substring(nv.selection.start - 2, nv.selection.start) == "[["
+                        bodyField = nv
+                        if (typedLinkOpen) {
+                            linkAt = nv.selection.start
+                            linkPickerOpen = true
+                        }
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .onFocusChanged { if (!it.isFocused) flush() },
@@ -444,6 +467,15 @@ fun CardScreen(
                         },
                     )
                     DropdownMenuItem(
+                        text = { Text("Link vault file") },
+                        leadingIcon = { Icon(Icons.Outlined.Description, null) },
+                        onClick = {
+                            plusOpen = false
+                            linkAt = -1
+                            linkPickerOpen = true
+                        },
+                    )
+                    DropdownMenuItem(
                         text = { Text("Take photo") },
                         leadingIcon = { Icon(Icons.Outlined.PhotoCamera, null) },
                         onClick = {
@@ -512,22 +544,28 @@ fun CardScreen(
                 }
             }
             Spacer(Modifier.weight(1f))
-            if (session.attachments.isNotEmpty()) {
-                IconButton(onClick = { attachmentsOpen = true }) {
-                    BadgedBox(
-                        badge = {
-                            Badge(containerColor = Paper.colors.accent) { Text("${session.attachments.size}") }
-                        },
-                    ) {
-                        Icon(Icons.Outlined.AttachFile, contentDescription = "Attachments", tint = Paper.colors.ink)
-                    }
-                }
-            }
         }
     }
 
-    if (attachmentsOpen) {
-        AttachmentsSheet(vm, session.attachments) { attachmentsOpen = false }
+    if (linkPickerOpen) {
+        VaultLinkPicker(
+            vm = vm,
+            onDismiss = { linkPickerOpen = false },
+            onPick = { target ->
+                val t = bodyField.text
+                val sel = bodyField.selection.start.coerceIn(0, t.length)
+                val link = "[[$target]]"
+                val next = if (linkAt >= 2 && linkAt <= t.length && t.substring(linkAt - 2, linkAt) == "[[") {
+                    // Replace the typed "[[" so we don't end up with "[[[[x]]".
+                    val before = t.substring(0, linkAt - 2)
+                    TextFieldValue(before + link + t.substring(linkAt), androidx.compose.ui.text.TextRange(before.length + link.length))
+                } else {
+                    TextFieldValue(t.substring(0, sel) + link + t.substring(sel), androidx.compose.ui.text.TextRange(sel + link.length))
+                }
+                bodyField = next
+                linkPickerOpen = false
+            },
+        )
     }
     if (recorderOpen) {
         VoiceRecorderDialog(
@@ -625,49 +663,6 @@ private fun RemindSheet(
 }
 
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun AttachmentsSheet(vm: SatchelViewModel, items: List<KeepFormat.Attachment>, onClose: () -> Unit) {
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    ModalBottomSheet(shape = SheetShape, onDismissRequest = onClose, containerColor = Paper.colors.surface) {
-        Column(
-            Modifier.padding(horizontal = 20.dp).padding(bottom = 16.dp).navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text("Attachments", style = MaterialTheme.typography.titleMedium, color = Paper.colors.ink)
-            for (att in items) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable {
-                            val uri = vm.vault.uriFor(att.rel) ?: return@clickable
-                            runCatching {
-                                ctx.startActivity(
-                                    android.content.Intent(android.content.Intent.ACTION_VIEW)
-                                        .setDataAndType(uri, ctx.contentResolver.getType(uri) ?: "*/*")
-                                        .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-                                )
-                            }
-                        }
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(Modifier.size(56.dp).clip(RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
-                        when (att.kind) {
-                            "photo" -> VaultPhoto(att.rel, vm, Modifier.size(56.dp))
-                            "voice" -> Icon(Icons.Outlined.Mic, null, tint = Paper.colors.accent)
-                            else -> Icon(Icons.Outlined.AttachFile, null, tint = Paper.colors.accent)
-                        }
-                    }
-                    Text(att.label, style = MaterialTheme.typography.bodyMedium, color = Paper.colors.ink, maxLines = 2)
-                }
-            }
-        }
-    }
-}
-
 /** Minimal voice recorder: Record → Stop & attach (or Cancel to discard). */
 @Composable
 private fun VoiceRecorderDialog(onEnsureMic: (() -> Unit) -> Unit, onDone: (Uri?) -> Unit) {
@@ -715,4 +710,284 @@ private fun VoiceRecorderDialog(onEnsureMic: (() -> Unit) -> Unit, onDone: (Uri?
             }) { Text("Cancel") }
         },
     )
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Attachments shown at the top of a note: photos stacked, voice with a player, files and links
+// as small tappable previews.
+// ---------------------------------------------------------------------------------------------
+
+private fun openUri(ctx: android.content.Context, uri: Uri, mime: String? = null) {
+    runCatching {
+        ctx.startActivity(
+            android.content.Intent(android.content.Intent.ACTION_VIEW)
+                .setDataAndType(uri, mime ?: ctx.contentResolver.getType(uri) ?: "*/*")
+                .addFlags(
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK,
+                ),
+        )
+    }
+}
+
+private fun openWeb(ctx: android.content.Context, url: String) {
+    runCatching {
+        ctx.startActivity(
+            android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url))
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    }
+}
+
+@Composable
+private fun NoteAttachments(vm: SatchelViewModel, session: SatchelViewModel.CardSession, urlsInBody: List<String>) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val atts = remember(session.fullText, session.kind, session.image) {
+        KeepFormat.embedsOf(session.fullText).filterNot { session.kind == "link" && it.rel == session.image }
+    }
+    val photos = atts.filter { it.kind == "photo" }
+    val voices = atts.filter { it.kind == "voice" }
+    val files = atts.filter { it.kind == "file" }
+    val links = remember(session.url, urlsInBody) {
+        (listOf(session.url) + urlsInBody).filter { it.isNotBlank() }.distinct()
+    }
+    if (photos.isEmpty() && voices.isEmpty() && files.isEmpty() && links.isEmpty()) return
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (att in photos) {
+            VaultPhoto(
+                att.rel, vm,
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { vm.vault.uriFor(att.rel)?.let { openUri(ctx, it) } },
+            )
+        }
+        for (att in voices) VoicePlayer(att, vm)
+        for (att in files) FilePreview(att, vm)
+        for (url in links) {
+            LinkPreview(
+                url = url,
+                site = if (url == session.url) session.site else "",
+                imageRel = if (url == session.url && session.kind == "link") session.image else "",
+                vm = vm,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PreviewShell(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(Paper.colors.surface.copy(alpha = 0.75f))
+            .border(1.dp, Paper.colors.line.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) { content() }
+}
+
+@Composable
+private fun VoicePlayer(att: KeepFormat.Attachment, vm: SatchelViewModel) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val player by androidx.compose.runtime.produceState<android.media.MediaPlayer?>(null, att.rel) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val uri = vm.vault.uriFor(att.rel) ?: return@withContext null
+            runCatching {
+                android.media.MediaPlayer().apply {
+                    setDataSource(ctx, uri)
+                    prepare()
+                }
+            }.getOrNull()
+        }
+    }
+    var playing by remember(att.rel) { mutableStateOf(false) }
+    var pos by remember(att.rel) { mutableStateOf(0) }
+    val duration = player?.duration ?: 0
+    androidx.compose.runtime.DisposableEffect(player) {
+        val mp = player
+        mp?.setOnCompletionListener { playing = false; pos = 0 }
+        onDispose { runCatching { mp?.release() } }
+    }
+    LaunchedEffect(playing, player) {
+        while (playing) {
+            pos = runCatching { player?.currentPosition ?: 0 }.getOrDefault(0)
+            kotlinx.coroutines.delay(200)
+        }
+    }
+    fun fmt(ms: Int) = "%d:%02d".format(ms / 60000, (ms / 1000) % 60)
+    PreviewShell {
+        IconButton(
+            onClick = {
+                val mp = player ?: return@IconButton
+                if (playing) { mp.pause(); playing = false } else { mp.start(); playing = true }
+            },
+            enabled = player != null,
+            modifier = Modifier.size(40.dp).clip(CircleShape).background(Paper.colors.accent),
+        ) {
+            Icon(
+                if (playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                contentDescription = if (playing) "Pause" else "Play",
+                tint = Paper.colors.background,
+            )
+        }
+        Column(Modifier.weight(1f)) {
+            androidx.compose.material3.Slider(
+                value = if (duration > 0) pos.toFloat() / duration else 0f,
+                onValueChange = { f ->
+                    pos = (f * duration).toInt()
+                    runCatching { player?.seekTo(pos) }
+                },
+                enabled = player != null && duration > 0,
+            )
+            Text(
+                if (player == null) "Recording" else "${fmt(pos)} / ${fmt(duration)}",
+                style = MaterialTheme.typography.labelMedium,
+                color = Paper.colors.muted,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FilePreview(att: KeepFormat.Attachment, vm: SatchelViewModel) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val isPdf = att.rel.endsWith(".pdf", true)
+    val isMd = att.rel.endsWith(".md", true)
+    val thumb by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null, att.rel) {
+        value = if (!isPdf) null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val uri = vm.vault.uriFor(att.rel) ?: return@runCatching null
+                ctx.contentResolver.openFileDescriptor(uri, "r")?.use { fd ->
+                    android.graphics.pdf.PdfRenderer(fd).use { r ->
+                        if (r.pageCount == 0) return@use null
+                        r.openPage(0).use { page ->
+                            val w = 240
+                            val h = (w * page.height.toFloat() / page.width).toInt().coerceAtLeast(1)
+                            val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                            bmp.eraseColor(android.graphics.Color.WHITE)
+                            page.render(bmp, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            bmp
+                        }
+                    }
+                }
+            }.getOrNull()
+        }
+    }
+    val snippet by androidx.compose.runtime.produceState("", att.rel) {
+        value = if (!isMd) "" else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            vm.vault.readText(att.rel)?.let { KeepFormat.editableBody(KeepFormat.parseCard(it)).ifBlank { KeepFormat.parseCard(it).title } }
+                .orEmpty().take(140)
+        }
+    }
+    PreviewShell(onClick = { vm.vault.uriFor(att.rel)?.let { openUri(ctx, it) } }) {
+        val t = thumb
+        if (t != null) {
+            androidx.compose.foundation.Image(
+                bitmap = t.asImageBitmap(),
+                contentDescription = null,
+                modifier = Modifier.size(width = 48.dp, height = 62.dp).clip(RoundedCornerShape(4.dp)),
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                alignment = Alignment.TopCenter,
+            )
+        } else {
+            Icon(
+                if (isPdf) Icons.Outlined.PictureAsPdf else Icons.Outlined.Description,
+                null,
+                tint = Paper.colors.accent,
+                modifier = Modifier.size(40.dp),
+            )
+        }
+        Column(Modifier.weight(1f)) {
+            Text(att.label, style = MaterialTheme.typography.bodyMedium, color = Paper.colors.ink, maxLines = 1)
+            val sub = snippet.ifBlank { att.label.substringAfterLast('.', "file").uppercase() + " file" }
+            Text(sub, style = MaterialTheme.typography.bodySmall, color = Paper.colors.muted, maxLines = 2)
+        }
+    }
+}
+
+@Composable
+private fun LinkPreview(url: String, site: String, imageRel: String, vm: SatchelViewModel) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val host = remember(url) {
+        runCatching { java.net.URI(url).host.orEmpty().removePrefix("www.") }.getOrDefault("")
+    }
+    PreviewShell(onClick = { openWeb(ctx, url) }) {
+        if (imageRel.isNotBlank()) {
+            VaultPhoto(imageRel, vm, Modifier.size(56.dp).clip(RoundedCornerShape(6.dp)))
+        } else {
+            Icon(Icons.Outlined.Link, null, tint = Paper.colors.accent, modifier = Modifier.size(32.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(
+                site.ifBlank { host }.ifBlank { url },
+                style = MaterialTheme.typography.bodyMedium,
+                color = Paper.colors.ink,
+                maxLines = 1,
+            )
+            Text(
+                url.removePrefix("https://").removePrefix("http://"),
+                style = MaterialTheme.typography.bodySmall,
+                color = Paper.colors.muted,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/** Search the whole vault and insert `[[Folder/Note]]` as plain text. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun VaultLinkPicker(vm: SatchelViewModel, onDismiss: () -> Unit, onPick: (String) -> Unit) {
+    var query by remember { mutableStateOf("") }
+    val files by androidx.compose.runtime.produceState<List<com.rohanw.kulasatchel.vault.VaultAccess.VaultFile>?>(null) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { vm.vault.listLinkable() }
+    }
+    val shown = remember(files, query) {
+        val q = query.trim().lowercase()
+        (files ?: emptyList()).filter { q.isEmpty() || it.rel.lowercase().contains(q) }.take(60)
+    }
+    ModalBottomSheet(shape = SheetShape, onDismissRequest = onDismiss, containerColor = Paper.colors.surface) {
+        Column(Modifier.padding(horizontal = 20.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Link a vault file", style = MaterialTheme.typography.titleMedium, color = Paper.colors.ink)
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("Search notes and PDFs") },
+                singleLine = true,
+            )
+            when {
+                files == null -> Text("Loading…", color = Paper.colors.muted, style = MaterialTheme.typography.bodyMedium)
+                shown.isEmpty() -> Text("No matches", color = Paper.colors.muted, style = MaterialTheme.typography.bodyMedium)
+                else -> androidx.compose.foundation.lazy.LazyColumn(Modifier.height(360.dp)) {
+                    items(shown.size) { i ->
+                        val f = shown[i]
+                        val target = if (f.rel.endsWith(".md", true)) f.rel.dropLast(3) else f.rel
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { onPick(target) }
+                                .padding(vertical = 8.dp),
+                        ) {
+                            Text(f.name.removeSuffix(".md"), style = MaterialTheme.typography.bodyMedium, color = Paper.colors.ink, maxLines = 1)
+                            if (f.rel.contains('/')) {
+                                Text(
+                                    f.rel.substringBeforeLast('/'),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Paper.colors.muted,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+    }
 }

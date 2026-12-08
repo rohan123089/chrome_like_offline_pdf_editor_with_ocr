@@ -23,7 +23,7 @@ object KeepFormat {
     fun parseCard(text: String): Card {
         val (fm, body) = Frontmatter.split(text)
         val lines = body.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-        val title = lines.firstOrNull()?.replace(Regex("^#+\\s*"), "").orEmpty()
+        val title = lines.firstOrNull { !EMBED_LINE.matches(it) }?.replace(Regex("^#+\\s*"), "").orEmpty()
         return Card(
             kind = fm["kind"] ?: "note",
             color = fm["color"] ?: "plain",
@@ -210,6 +210,63 @@ object KeepFormat {
         val lines = card.body.lineSequence().toList()
         if (lines.isEmpty()) return ""
         return lines.drop(1).joinToString("\n").trim()
+    }
+
+    /** http(s) URLs typed in note text, in order, without trailing punctuation. */
+    fun urlsIn(text: String): List<String> =
+        Regex("""https?://[^\s<>\])"']+""").findAll(text)
+            .map { it.value.trimEnd('.', ',', ';', ':', '!', '?') }
+            .distinct().toList()
+
+    /** A body line that is only an embed (`![[path]]`): an attachment, never shown as editable text. */
+    private val EMBED_LINE = Regex("""^\s*!\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]\s*$""")
+
+    /** Body text after the title for the editor: embed lines hidden (they live in the file, not the text box). */
+    fun editableBody(card: Card): String {
+        val lines = card.body.lineSequence().toList()
+        val titleIdx = lines.indexOfFirst { it.isNotBlank() && !EMBED_LINE.matches(it) }
+        if (titleIdx < 0) return ""
+        return lines.drop(titleIdx + 1).filterNot { EMBED_LINE.matches(it) }.joinToString("\n").trim()
+    }
+
+    /** Embed lines (`![[path]]`) present in a body, in order. */
+    fun embedLines(body: String): List<String> =
+        body.lineSequence().filter { EMBED_LINE.matches(it) }.map { it.trim() }.toList()
+
+    /**
+     * New body from the editor + the embeds the file already had, so saving never drops attachments
+     * the editor can't see.
+     */
+    fun withEmbedsKept(currentBody: String, newBody: String): String {
+        val have = embedLines(newBody).toSet()
+        val missing = embedLines(currentBody).filter { it !in have }
+        if (missing.isEmpty()) return newBody
+        val base = newBody.trimEnd()
+        return (if (base.isEmpty()) "" else base + "\n\n") + missing.joinToString("\n")
+    }
+
+    /** Attachments shown on a note: frontmatter image/audio/file + `![[embed]]` lines. Typed `[[links]]` are not attachments. */
+    fun embedsOf(text: String): List<Attachment> {
+        val card = parseCard(text)
+        val out = LinkedHashMap<String, Attachment>()
+        fun put(relRaw: String, kindHint: String) {
+            val rel = relRaw.trim().trim('"').removePrefix("./")
+            if (rel.isEmpty() || out.containsKey(rel)) return
+            val kind = when {
+                kindHint.isNotBlank() -> kindHint
+                rel.matches(Regex("""(?i).+\.(png|jpe?g|gif|webp|heic)$""")) -> "photo"
+                rel.matches(Regex("""(?i).+\.(m4a|mp3|wav|ogg|aac)$""")) -> "voice"
+                else -> "file"
+            }
+            out[rel] = Attachment(rel, rel.substringAfterLast('/'), kind)
+        }
+        card.props["image"]?.let { put(it, "photo") }
+        card.props["audio"]?.let { put(it, "voice") }
+        card.props["file"]?.let { put(it, "") }
+        for (line in embedLines(card.body)) {
+            EMBED_LINE.find(line)?.let { put(it.groupValues[1].trim(), "") }
+        }
+        return out.values.toList()
     }
 
     fun composeBody(title: String, afterTitle: String): String {

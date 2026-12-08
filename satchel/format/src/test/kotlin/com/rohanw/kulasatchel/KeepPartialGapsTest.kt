@@ -127,4 +127,37 @@ class KeepPartialGapsTest {
         )
         assertTrue(full.full)
     }
+
+    @Test
+    fun embedsAreHiddenFromEditorButKeptOnSave() {
+        val text = """
+            ---
+            type: keep-card
+            kind: note
+            image: Keep/_attachments/a/image.jpg
+            ---
+
+            Trip
+
+            Packing list [[Medical School/Renal]]
+
+            ![[Keep/_attachments/b/image.png]]
+        """.trimIndent()
+        val card = KeepFormat.parseCard(text)
+        assertEquals("Trip", card.title)
+        val editable = KeepFormat.editableBody(card)
+        assertEquals("Packing list [[Medical School/Renal]]", editable)
+        val saved = KeepFormat.withEmbedsKept(card.body, KeepFormat.composeBody("Trip", "Packing list edited"))
+        assertTrue(saved.contains("![[Keep/_attachments/b/image.png]]"))
+        val atts = KeepFormat.embedsOf(text)
+        assertEquals(2, atts.size)
+        assertTrue(atts.none { it.rel.contains("Renal") })
+    }
+
+    @Test
+    fun embedOnlyBodyHasNoEmbedTitle() {
+        val card = KeepFormat.parseCard("---\nkind: note\n---\n\n![[Keep/_attachments/x/image.png]]\n")
+        assertEquals("", card.title)
+        assertEquals("", KeepFormat.editableBody(card))
+    }
 }
