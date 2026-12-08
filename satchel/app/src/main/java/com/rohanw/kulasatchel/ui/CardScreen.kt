@@ -467,6 +467,17 @@ fun CardScreen(
                             }
                         },
                     )
+                    if (session.url.isNotBlank() || KeepFormat.urlsIn(bodyText).isNotEmpty()) {
+                        DropdownMenuItem(
+                            text = { Text("Pull key info from link") },
+                            leadingIcon = { Icon(Icons.Outlined.Link, null) },
+                            onClick = {
+                                plusOpen = false
+                                flush()
+                                vm.pullKeyInfoForCard()
+                            },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Link vault file") },
                         leadingIcon = { Icon(Icons.Outlined.Description, null) },

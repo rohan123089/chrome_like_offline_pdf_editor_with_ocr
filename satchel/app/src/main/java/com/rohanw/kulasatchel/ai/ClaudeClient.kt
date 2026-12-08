@@ -1,0 +1,58 @@
+package com.rohanw.kulasatchel.ai
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+/** The user's own Claude API key, stored only on this phone. */
+class AiPrefs(app: Context) {
+    private val prefs = app.getSharedPreferences("satchel_ai", Context.MODE_PRIVATE)
+
+    var apiKey: String
+        get() = prefs.getString("api_key", "").orEmpty()
+        set(value) { prefs.edit().putString("api_key", value.trim()).apply() }
+
+    val configured: Boolean get() = apiKey.isNotBlank()
+}
+
+/** Minimal Messages API call (small, cheap model) used to pull recipe / places / summary out of a post. */
+object ClaudeClient {
+    private const val MODEL = "claude-haiku-5-5"
+
+    fun complete(apiKey: String, system: String, user: String, maxTokens: Int = 1200): Result<String> = runCatching {
+        val body = JSONObject()
+            .put("model", MODEL)
+            .put("max_tokens", maxTokens)
+            .put("system", system)
+            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", user)))
+        val conn = (URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 10_000
+            readTimeout = 45_000
+            doOutput = true
+            setRequestProperty("content-type", "application/json")
+            setRequestProperty("x-api-key", apiKey)
+            setRequestProperty("anthropic-version", "2023-06-01")
+        }
+        try {
+            conn.outputStream.use { it.write(body.toString().toByteArray()) }
+            val code = conn.responseCode
+            val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                error(if (code == 401) "Claude API key was rejected" else "Claude request failed ($code)")
+            }
+            val content = JSONObject(text).getJSONArray("content")
+            buildString {
+                for (i in 0 until content.length()) {
+                    val block = content.getJSONObject(i)
+                    if (block.optString("type") == "text") append(block.optString("text"))
+                }
+            }.trim()
+        } finally {
+            conn.disconnect()
+        }
+    }
+}

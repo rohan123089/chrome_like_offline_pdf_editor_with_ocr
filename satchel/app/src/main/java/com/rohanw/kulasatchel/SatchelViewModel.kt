@@ -18,6 +18,7 @@ import com.rohanw.kulasatchel.cloud.PhoneStorage
 import com.rohanw.kulasatchel.cloud.StorageBreakdown
 import com.rohanw.kulasatchel.share.SharePayload
 import com.rohanw.kulasatchel.vault.ArticleExtract
+import com.rohanw.kulasatchel.vault.SocialExtract
 import com.rohanw.kulasatchel.vault.ArticleFetcher
 import com.rohanw.kulasatchel.vault.CaptureFormat
 import com.rohanw.kulasatchel.vault.Frontmatter
@@ -54,6 +55,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
     val live = LivePairing(app)
     val backupPrefs = BackupPrefs(app)
     val bubblePrefs = BubblePrefs(app)
+    val ai = com.rohanw.kulasatchel.ai.AiPrefs(app)
     val setup = com.rohanw.kulasatchel.vault.SetupPrefs(app)
     val todoStars = TodoStarsPrefs(app)
     val clipboardStore = com.rohanw.kulasatchel.clipboard.ClipboardHistoryStore(app)
@@ -665,6 +667,50 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Description + (with an API key) recipe / places / summary for a YouTube, Instagram, TikTok or X link.
+     * Blocking: call off the main thread. Null when the link isn't one of those or nothing could be read.
+     */
+    private fun extractKeyInfo(url: String): String? {
+        if (SocialExtract.platformOf(url) == "other") return null
+        val post = runCatching { SocialExtract.fetch(url) }.getOrNull() ?: return null
+        if (post.title.isBlank() && post.description.isBlank() && post.transcript.isBlank()) return null
+        if (ai.configured) {
+            val r = com.rohanw.kulasatchel.ai.ClaudeClient.complete(
+                ai.apiKey, SocialExtract.SYSTEM_PROMPT, SocialExtract.userPrompt(post),
+            )
+            r.getOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
+            r.exceptionOrNull()?.message?.let { message = it }
+        }
+        return if (post.description.isNotBlank()) "## Description\n\n${post.description.trim()}" else null
+    }
+
+    /** "Pull key info" on a note that has a link: appends the result to the note. */
+    fun pullKeyInfoForCard() {
+        val session = cardSession ?: return
+        val url = session.url.ifBlank { KeepFormat.urlsIn(session.fullText).firstOrNull().orEmpty() }
+        if (url.isBlank()) { message = "No link in this note"; return }
+        if (SocialExtract.platformOf(url) == "other") {
+            message = "Works for YouTube, Instagram, TikTok and X links"
+            return
+        }
+        message = "Reading the page…"
+        viewModelScope.launch {
+            val info = withContext(Dispatchers.IO) { extractKeyInfo(url) }
+            if (info == null) { message = "Couldn't read that page (Instagram and X often block this)"; return@launch }
+            val ok = withContext(Dispatchers.IO) {
+                val current = vault.readText(session.rel) ?: return@withContext false
+                val body = KeepFormat.parseCard(current).body.trimEnd()
+                val next = KeepFormat.withMarkdownBody(current, body + "\n\n" + info)
+                vault.writeExisting(session.rel, next, reason = "key info", before = current)
+            }
+            if (ok) {
+                message = if (ai.configured) "Key info added" else "Description added — add a Claude API key in Settings for recipes and places"
+                openCard(session.rel)
+            } else message = "Could not save"
+        }
+    }
+
     fun openCard(rel: String) {
         openCardRel = rel
         viewModelScope.launch {
@@ -880,6 +926,9 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         val body = CaptureFormat.addBody(text.ifBlank { url.ifBlank { "shared file" } }, why, kind)
+        // Reels / shorts / posts: add the description, recipe, places or summary under the link.
+        val keyInfo = if (kind == "link" && url.isNotEmpty()) extractKeyInfo(url).orEmpty() else ""
+        val noteBody = if (keyInfo.isBlank()) body else body.trimEnd() + "\n\n" + keyInfo
         val now = OffsetDateTime.now()
         val rel = CaptureFormat.captureRelPath(body.ifBlank { url }, vault.deviceTag, now)
         val attachId = CaptureFormat.captureSlug(body.ifBlank { url }).ifBlank { "cap" } + "-" +
@@ -929,7 +978,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         var note = CaptureFormat.captureNoteText(
-            body = body,
+            body = noteBody,
             source = "satchel",
             kind = kind,
             url = url,

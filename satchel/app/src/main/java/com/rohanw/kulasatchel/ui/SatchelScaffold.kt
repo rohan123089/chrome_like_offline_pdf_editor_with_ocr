@@ -605,6 +605,21 @@ private fun SettingsDialog(vm: SatchelViewModel, onClose: () -> Unit) {
                     )
                 }
                 HorizontalDivider(color = Paper.colors.line)
+                val aiKey = remember { androidx.compose.runtime.mutableStateOf(vm.ai.apiKey) }
+                Text("Claude API key", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    "Used only for saved YouTube / Instagram / TikTok / X links: pulls out the recipe, places or a summary. Stays on this phone. A small model costs a fraction of a cent per link.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Paper.colors.muted,
+                )
+                OutlinedTextField(
+                    value = aiKey.value,
+                    onValueChange = { aiKey.value = it; vm.ai.apiKey = it },
+                    singleLine = true,
+                    placeholder = { Text("sk-ant-…") },
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                )
+                HorizontalDivider(color = Paper.colors.line)
                 TextButton(onClick = {
                     runCatching {
                         ctx.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
