@@ -17,7 +17,7 @@ object LinkPreview {
 
     typealias Result = Preview
 
-    fun fetch(url: String, timeoutMs: Long = 4_000, log: (String) -> Unit = {}): Preview? {
+    fun fetch(url: String, timeoutMs: Long = 4_000, log: (String) -> Unit = {}, userAgent: String? = null): Preview? {
         log("link-preview GET $url")
         return runCatching {
             val conn = (URI(url).toURL().openConnection() as HttpURLConnection).apply {
@@ -25,7 +25,7 @@ object LinkPreview {
                 readTimeout = timeoutMs.toInt()
                 instanceFollowRedirects = true
                 requestMethod = "GET"
-                setRequestProperty("User-Agent", "KulaSatchel/0.1")
+                setRequestProperty("User-Agent", userAgent ?: "KulaSatchel/0.1")
             }
             try {
                 if (conn.responseCode !in 200..299) {

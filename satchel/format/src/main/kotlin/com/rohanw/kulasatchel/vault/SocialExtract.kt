@@ -103,15 +103,82 @@ object SocialExtract {
         return parts.joinToString(" ").take(12_000)
     }
 
+    /** WebVTT subtitles (yt-dlp output) -> plain text. Rolling auto-captions repeat lines; adjacent repeats are dropped. */
+    fun parseVtt(vtt: String): String {
+        val out = ArrayList<String>()
+        var last = ""
+        for (raw in vtt.lineSequence()) {
+            val line = raw.trim()
+            if (line.isEmpty() || line == "WEBVTT" || line.contains("-->") ||
+                line.startsWith("Kind:") || line.startsWith("Language:") || line.startsWith("NOTE") ||
+                line.all { it.isDigit() }
+            ) continue
+            val clean = decodeEntities(line.replace(Regex("<[^>]+>"), "")).trim()
+            if (clean.isEmpty() || clean == last) continue
+            out += clean
+            last = clean
+        }
+        return out.joinToString(" ").take(12_000)
+    }
+
     // ---- Instagram / TikTok / X (page meta tags) -----------------------------------------
 
-    private fun fetchMeta(url: String, platform: String, log: (String) -> Unit): Post? {
-        val p = LinkPreview.fetch(url, timeoutMs = 6_000, log = log) ?: return null
+    private fun fetchMeta(url: String, platform: String, log: (String) -> Unit): Post? = when (platform) {
+        "tiktok" -> fetchTiktok(url, log) ?: fetchOg(url, platform, log)
+        "x" -> fetchX(url, log) ?: fetchOg(url, platform, log)
+        else -> fetchInstagram(url, log)
+    }
+
+    /** TikTok's public oEmbed: title is the caption. No key. */
+    private fun fetchTiktok(url: String, log: (String) -> Unit): Post? {
+        val j = httpGet("https://www.tiktok.com/oembed?url=" + java.net.URLEncoder.encode(url, "UTF-8"), log = log) ?: return null
+        val caption = jsonStr(j, "title")
+        if (caption.isBlank()) return null
+        return Post("tiktok", title = caption.lineSequence().first().take(90), author = jsonStr(j, "author_name"),
+            description = caption, imageUrl = jsonStr(j, "thumbnail_url"))
+    }
+
+    /** X / Twitter public oEmbed: the tweet text is the <p> inside the returned blockquote. No key. */
+    private fun fetchX(url: String, log: (String) -> Unit): Post? {
+        val j = httpGet("https://publish.twitter.com/oembed?omit_script=1&url=" + java.net.URLEncoder.encode(url, "UTF-8"), log = log) ?: return null
+        val text = tweetTextFromOembedHtml(jsonStr(j, "html"))
+        if (text.isBlank()) return null
+        return Post("x", title = text.take(90), author = jsonStr(j, "author_name"), description = text)
+    }
+
+    fun tweetTextFromOembedHtml(html: String): String {
+        val p = Regex("""<p[^>]*>(.*?)</p>""", RegexOption.DOT_MATCHES_ALL).find(html)?.groupValues?.get(1).orEmpty()
+        return decodeEntities(p.replace(Regex("""<br\s*/?>"""), "\n").replace(Regex("<[^>]+>"), "")).trim()
+    }
+
+    /**
+     * Instagram has no free logged-out API. Two free tricks, both best effort:
+     * 1) the page's og tags, which Instagram serves to link-preview crawlers;
+     * 2) the public /embed/captioned/ page, which includes the caption.
+     */
+    private fun fetchInstagram(url: String, log: (String) -> Unit): Post? {
+        fetchOg(url, "instagram", log, userAgent = "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)")
+            ?.takeIf { it.description.isNotBlank() }?.let { return it }
+        val base = url.substringBefore('?').trimEnd('/')
+        val html = httpGet("$base/embed/captioned/", maxChars = 600_000, log = log) ?: return null
+        val caption = instagramEmbedCaption(html)
+        if (caption.isBlank()) return null
+        return Post("instagram", title = caption.lineSequence().first().take(90), description = caption)
+    }
+
+    fun instagramEmbedCaption(html: String): String {
+        val block = Regex(""""Caption"[^>]*>(.*?)<div class="CaptionComments""", RegexOption.DOT_MATCHES_ALL)
+            .find(html)?.groupValues?.get(1) ?: return ""
+        val noUser = block.replace(Regex("""(?s)<a class="CaptionUsername".*?</a>"""), "")
+        return decodeEntities(noUser.replace(Regex("""<br\s*/?>"""), "\n").replace(Regex("<[^>]+>"), "")).trim()
+    }
+
+    private fun fetchOg(url: String, platform: String, log: (String) -> Unit, userAgent: String? = null): Post? {
+        val p = LinkPreview.fetch(url, timeoutMs = 6_000, log = log, userAgent = userAgent) ?: return null
         val caption = if (platform == "instagram") instagramCaption(p.description) else p.description.trim()
         val author = if (platform == "instagram") {
             Regex("""- (.+?) on [^:]+:""").find(p.description)?.groupValues?.get(1).orEmpty()
         } else ""
-        // A bare "Instagram" / "X" title with no caption means we were served the login wall.
         if (caption.isBlank() && p.title.isBlank()) return null
         return Post(platform, title = p.title, author = author, description = caption, imageUrl = p.imageUrl)
     }

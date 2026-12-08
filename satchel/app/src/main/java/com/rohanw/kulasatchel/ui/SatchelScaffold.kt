@@ -606,9 +606,9 @@ private fun SettingsDialog(vm: SatchelViewModel, onClose: () -> Unit) {
                 }
                 HorizontalDivider(color = Paper.colors.line)
                 val aiKey = remember { androidx.compose.runtime.mutableStateOf(vm.ai.apiKey) }
-                Text("Claude API key", style = MaterialTheme.typography.labelLarge)
+                Text("AI key (free)", style = MaterialTheme.typography.labelLarge)
                 Text(
-                    "Used only for saved YouTube / Instagram / TikTok / X links: pulls out the recipe, places or a summary. Stays on this phone. A small model costs a fraction of a cent per link.",
+                    "Pulls the recipe, places or a summary out of saved YouTube / Instagram / TikTok / X links. Free: get a Gemini key at aistudio.google.com/apikey (no card). A Claude key (sk-ant-…) also works but is paid. Stays on this phone; Google’s free tier may use what you send to improve its products.",
                     style = MaterialTheme.typography.bodySmall,
                     color = Paper.colors.muted,
                 )
@@ -616,7 +616,7 @@ private fun SettingsDialog(vm: SatchelViewModel, onClose: () -> Unit) {
                     value = aiKey.value,
                     onValueChange = { aiKey.value = it; vm.ai.apiKey = it },
                     singleLine = true,
-                    placeholder = { Text("sk-ant-…") },
+                    placeholder = { Text("Gemini or Claude key") },
                     visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                 )
                 HorizontalDivider(color = Paper.colors.line)
