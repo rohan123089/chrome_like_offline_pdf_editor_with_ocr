@@ -545,6 +545,8 @@ private fun SettingsDialog(vm: SatchelViewModel, onClose: () -> Unit) {
     val ctx = LocalContext.current
     AlertDialog(
         onDismissRequest = onClose,
+        shape = RoundedCornerShape(24.dp),
+        containerColor = Paper.colors.surface,
         title = { Text("Settings") },
         text = {
             Column(

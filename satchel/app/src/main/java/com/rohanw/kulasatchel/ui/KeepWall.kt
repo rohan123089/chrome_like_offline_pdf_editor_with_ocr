@@ -9,7 +9,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridItemInfo
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
@@ -167,6 +168,15 @@ fun KeepWall(vm: SatchelViewModel) {
             },
     ) {
         // Keep chrome: [menu] [Take a note… | search bar] [search / view / sort]
+        androidx.compose.animation.AnimatedContent(
+            targetState = searchOpen,
+            transitionSpec = {
+                (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(520, delayMillis = 120)) +
+                    androidx.compose.animation.scaleIn(androidx.compose.animation.core.tween(520, delayMillis = 120), initialScale = 0.94f)) togetherWith
+                    androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(300))
+            },
+            label = "keep-search",
+        ) { searchShown ->
         Row(
             Modifier
                 .fillMaxWidth()
@@ -181,7 +191,7 @@ fun KeepWall(vm: SatchelViewModel) {
                 Icon(Icons.Outlined.Menu, contentDescription = "Labels and folders", tint = Paper.colors.ink)
             }
 
-            if (searchOpen) {
+            if (searchShown) {
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
@@ -268,6 +278,7 @@ fun KeepWall(vm: SatchelViewModel) {
                     Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = Paper.colors.ink)
                 }
             }
+        }
         }
 
         val activeFilter = labelFilter
@@ -419,31 +430,30 @@ fun KeepWall(vm: SatchelViewModel) {
                         .then(
                             if (arrange) {
                                 Modifier.pointerInput(arrange) {
-                                    awaitEachGesture {
-                                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                        // A swipe is claimed by the scroll and cancels this; a steady press picks the card up.
-                                        awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
-                                        val start = gridState.layoutInfo.visibleItemsInfo.firstOrNull { keepInside(it, down.position) }
-                                            ?: return@awaitEachGesture
-                                        val rel = start.key as? String ?: return@awaitEachGesture
-                                        scope.launch { drag.settle.stop() }
-                                        drag.settleRel = null
-                                        drag.grab = down.position - Offset(start.offset.x.toFloat(), start.offset.y.toFloat())
-                                        drag.pointer = down.position
-                                        dragOrder = latestFiltered.map { it.rel }
-                                        drag.rel = rel
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        // From here the card follows the finger; the grid never sees these moves.
-                                        while (true) {
-                                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                            change.consume()
-                                            if (!change.pressed) break
-                                            drag.pointer = change.position
-                                            reorder()
-                                        }
-                                        drop()
-                                    }
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = { pos ->
+                                            val start = gridState.layoutInfo.visibleItemsInfo.firstOrNull { keepInside(it, pos) }
+                                            val rel = start?.key as? String
+                                            if (start != null && rel != null) {
+                                                scope.launch { drag.settle.stop() }
+                                                drag.settleRel = null
+                                                drag.grab = pos - Offset(start.offset.x.toFloat(), start.offset.y.toFloat())
+                                                drag.pointer = pos
+                                                dragOrder = latestFiltered.map { it.rel }
+                                                drag.rel = rel
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            }
+                                        },
+                                        onDrag = { change, _ ->
+                                            if (drag.rel != null) {
+                                                change.consume()
+                                                drag.pointer = change.position
+                                                reorder()
+                                            }
+                                        },
+                                        onDragEnd = { if (drag.rel != null) drop() },
+                                        onDragCancel = { if (drag.rel != null) drop() },
+                                    )
                                 }
                             } else {
                                 Modifier
