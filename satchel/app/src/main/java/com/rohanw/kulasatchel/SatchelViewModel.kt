@@ -676,13 +676,26 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         val post = runCatching { SocialExtract.fetch(url) }.getOrNull() ?: return null
         if (post.title.isBlank() && post.description.isBlank() && post.transcript.isBlank()) return null
         if (ai.configured) {
-            val r = com.rohanw.kulasatchel.ai.ClaudeClient.complete(
+            val r = com.rohanw.kulasatchel.ai.AiClient.complete(
                 ai.apiKey, SocialExtract.SYSTEM_PROMPT, SocialExtract.userPrompt(post),
             )
             r.getOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
             r.exceptionOrNull()?.message?.let { message = it }
         }
         return if (post.description.isNotBlank()) "## Description\n\n${post.description.trim()}" else null
+    }
+
+    /** Save first, read later: appends key info to an already-saved capture without blocking the share. */
+    private fun enrichCaptureInBackground(rel: String, url: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val info = extractKeyInfo(url) ?: return@launch
+            val current = vault.readText(rel) ?: return@launch
+            if (current.contains(info.take(60))) return@launch
+            val next = current.trimEnd() + "\n\n" + info + "\n"
+            if (vault.writeExisting(rel, next, reason = "key info", before = current)) {
+                withContext(Dispatchers.Main) { refresh() }
+            }
+        }
     }
 
     /** "Pull key info" on a note that has a link: appends the result to the note. */
@@ -705,7 +718,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                 vault.writeExisting(session.rel, next, reason = "key info", before = current)
             }
             if (ok) {
-                message = if (ai.configured) "Key info added" else "Description added — add a Claude API key in Settings for recipes and places"
+                message = if (ai.configured) "Key info added" else "Description added — add a free Gemini key in Settings for recipes and places"
                 openCard(session.rel)
             } else message = "Could not save"
         }
@@ -926,9 +939,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         val body = CaptureFormat.addBody(text.ifBlank { url.ifBlank { "shared file" } }, why, kind)
-        // Reels / shorts / posts: add the description, recipe, places or summary under the link.
-        val keyInfo = if (kind == "link" && url.isNotEmpty()) extractKeyInfo(url).orEmpty() else ""
-        val noteBody = if (keyInfo.isBlank()) body else body.trimEnd() + "\n\n" + keyInfo
+        val noteBody = body
         val now = OffsetDateTime.now()
         val rel = CaptureFormat.captureRelPath(body.ifBlank { url }, vault.deviceTag, now)
         val attachId = CaptureFormat.captureSlug(body.ifBlank { url }).ifBlank { "cap" } + "-" +
@@ -996,6 +1007,10 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (vault.createNew(rel, note, reason = "capture $kind")) {
             flushQueue()
+            // Reels / shorts / posts: fill in description, recipe, places or summary in the background.
+            if (kind == "link" && url.isNotEmpty() && SocialExtract.platformOf(url) != "other") {
+                enrichCaptureInBackground(rel, url)
+            }
             return if (returnRel) rel else "ok"
         }
         queue.enqueue(rel, note, pendingAttName, pendingAttBytes)

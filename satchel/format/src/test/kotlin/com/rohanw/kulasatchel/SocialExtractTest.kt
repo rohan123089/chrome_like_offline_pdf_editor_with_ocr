@@ -40,4 +40,12 @@ class SocialExtractTest {
         assertEquals("Best ramen in Tokyo: Ichiran, Afuri", SocialExtract.instagramCaption(og))
         assertTrue(SocialExtract.userPrompt(SocialExtract.Post("instagram", description = "hi")).contains("hi"))
     }
+
+    @Test
+    fun tweetAndInstagramEmbedText() {
+        val html = "<blockquote class=\"twitter-tweet\"><p lang=\"en\" dir=\"ltr\">Try Joe&#39;s Pizza<br>and Lucali <a href=\"https://t.co/x\">t.co/x</a></p>&mdash; A (@a)</blockquote>"
+        assertEquals("Try Joe's Pizza\nand Lucali t.co/x", SocialExtract.tweetTextFromOembedHtml(html))
+        val ig = "<div class=\"Caption\"><a class=\"CaptionUsername\" href=\"/u/\">u</a><br />Best tacos: Taqueria A, Taqueria B<div class=\"CaptionComments\">"
+        assertEquals("Best tacos: Taqueria A, Taqueria B", SocialExtract.instagramEmbedCaption(ig))
+    }
 }
