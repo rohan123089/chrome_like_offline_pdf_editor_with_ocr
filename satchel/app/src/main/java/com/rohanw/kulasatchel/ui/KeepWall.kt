@@ -266,7 +266,8 @@ fun KeepWall(vm: SatchelViewModel) {
             }
         }
 
-        if (labelFilter != null && labelFilter != "All") {
+        val activeFilter = labelFilter
+        if (activeFilter != null && activeFilter != "All") {
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -274,10 +275,10 @@ fun KeepWall(vm: SatchelViewModel) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    when (labelFilter) {
+                    when (activeFilter) {
                         "Archive" -> "Archive"
                         "Trash" -> "Trash"
-                        else -> labelFilter
+                        else -> activeFilter
                     },
                     style = MaterialTheme.typography.labelLarge,
                     color = Paper.colors.muted,
