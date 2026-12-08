@@ -138,16 +138,8 @@ async function readHead(abs) {
   }
 }
 
-/**
- * Notes that can be linked from a study file: frontmatter type in LINK_TYPES, any note in the
- * PDF's own folder, and any note that mentions the PDF's file name (lecture summaries).
- */
-async function vaultNotes(pdfPath) {
-  const info = await vaultInfo(pdfPath);
-  if (!info) return null;
-  const { vaultRoot, pdfRel } = info;
-  const pdfDir = pdfRel.includes("/") ? pdfRel.slice(0, pdfRel.lastIndexOf("/")) : "";
-  const pdfBase = pdfRel.slice(pdfRel.lastIndexOf("/") + 1).replace(/\.pdf$/i, "").toLowerCase();
+/** Scan vault markdown heads into indexCache; returns { map, truncated }. */
+async function scanVaultHeads(vaultRoot) {
   const prev = indexCache.get(vaultRoot) || new Map();
   const next = new Map();
   const queue = [vaultRoot];
@@ -189,6 +181,20 @@ async function vaultNotes(pdfPath) {
     }
   }
   indexCache.set(vaultRoot, next);
+  return { map: next, truncated };
+}
+
+/**
+ * Notes that can be linked from a study file: frontmatter type in LINK_TYPES, any note in the
+ * PDF's own folder, and any note that mentions the PDF's file name (lecture summaries).
+ */
+async function vaultNotes(pdfPath) {
+  const info = await vaultInfo(pdfPath);
+  if (!info) return null;
+  const { vaultRoot, pdfRel } = info;
+  const pdfDir = pdfRel.includes("/") ? pdfRel.slice(0, pdfRel.lastIndexOf("/")) : "";
+  const pdfBase = pdfRel.slice(pdfRel.lastIndexOf("/") + 1).replace(/\.pdf$/i, "").toLowerCase();
+  const { map: next, truncated } = await scanVaultHeads(vaultRoot);
   const notes = [];
   for (const [rel, e] of next) {
     const dir = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
@@ -196,6 +202,27 @@ async function vaultNotes(pdfPath) {
       LINK_TYPES.has(e.type) || dir === pdfDir || (pdfBase && e.head.toLowerCase().includes(pdfBase));
     if (candidate) notes.push({ rel, mtimeMs: e.mtimeMs, head: e.head });
   }
+  return { vaultRoot, pdfRel, notes, truncated };
+}
+
+/**
+ * Atlas: all note heads in the vault around `pdfPath` (or a vault folder), not only Study candidates.
+ */
+async function atlasVaultNotes(pdfPath) {
+  const info = (await vaultInfo(pdfPath).catch(() => null)) || null;
+  let vaultRoot = info?.vaultRoot || "";
+  let pdfRel = info?.pdfRel || "";
+  if (!vaultRoot && typeof pdfPath === "string" && pdfPath) {
+    const abs = path.resolve(pdfPath);
+    vaultRoot = (await findVaultRoot(abs).catch(() => null)) || "";
+    if (!vaultRoot && (await fs.promises.stat(path.join(abs, ".obsidian")).then((st) => st.isDirectory(), () => false))) {
+      vaultRoot = abs;
+    }
+  }
+  if (!vaultRoot) return null;
+  const { map, truncated } = await scanVaultHeads(vaultRoot);
+  const notes = [];
+  for (const [rel, e] of map) notes.push({ rel, mtimeMs: e.mtimeMs, head: e.head });
   return { vaultRoot, pdfRel, notes, truncated };
 }
 
@@ -270,6 +297,20 @@ function registerStudyFiles() {
   ipcMain.handle("study-note-write", (_event, { pdfPath, text, expectMtime } = {}) => writeStudyNote(pdfPath, text, expectMtime));
   ipcMain.handle("vault-info", (_event, { pdfPath } = {}) => vaultInfo(pdfPath));
   ipcMain.handle("vault-notes", (_event, { pdfPath } = {}) => vaultNotes(pdfPath));
+  ipcMain.handle("atlas-vault-notes", (_event, { pdfPath } = {}) => atlasVaultNotes(pdfPath));
 }
 
-module.exports = { registerStudyFiles, studyPathFor, readStudyNote, writeStudyNote, findVaultRoot, findByName, vaultInfo, vaultNotes, frontmatterType, readNoteImage, readNoteMedia };
+module.exports = {
+  registerStudyFiles,
+  studyPathFor,
+  readStudyNote,
+  writeStudyNote,
+  findVaultRoot,
+  findByName,
+  vaultInfo,
+  vaultNotes,
+  atlasVaultNotes,
+  frontmatterType,
+  readNoteImage,
+  readNoteMedia,
+};

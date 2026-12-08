@@ -20,7 +20,7 @@ const INSTRUCTIONS = `You're connected to **Kula** (MCP server name: kula — no
 - Vault ops: md_rename / md_move (optional link rewrite; Tier 3 — waits for approval under the default policy), quarantine (moves to _Quarantine/, never hard-deletes). dryRun first.
 - Small edits: md_replace_section, md_edit, md_append. Always pass expectMtime when you have it. dryRun: true → batchId; md_apply writes.
 - PDFs: pdf_read_text (ocr auto uses the shared OCR cache when a page's text layer is thin; ocr force prefers cache text; ocr off is the text layer only; format markdown|plain|blocks — use blocks when you need heading/bold/underline/color), pdf_search (one file, same ocr modes), search_pdfs (folder search, OCR cache included by default), pdf_render_page, pdf_coverage (pages with no highlight/note link), pdf_highlight (optional meaning: know|skip|tension|confusable).
-- Vault: vault_check (broken links + orphans), md_links / md_backlinks / md_broken_links. vault_broken_links = how many broken links, grouped by name, where they are, with suggested targets; vault_fix_broken_links { name, linkTo } fixes every link using that name at once (dryRun first). Evidence: find_evidence (ranked paragraph blocks from the S5 vault index — no composed answer).
+- Vault: vault_check (broken links + orphans), md_links / md_backlinks / md_broken_links. vault_broken_links = how many broken links, grouped by name, where they are, with suggested targets; vault_fix_broken_links { name, linkTo } fixes every link using that name at once (dryRun first). **Atlas (where to look):** call \`where\` before vault-wide grep — short path list. \`related\` for neighbors of a path. **Evidence (what to cite):** find_evidence (ranked paragraph blocks — not a map).
 - **Note history (already kept):** every vault note write is snapshotted into \`.journal\` + blobs. Use journal_history(path) for the timeline (metadata + batch_id), journal_version to read a past version's full text, journal_undo(batchId) to revert a batch, journal_list / changes_since for recent activity. Do NOT create side backup notes, copy files, or a parallel backup folder — history is already there.
 - Undo and rules: journal_undo; rules_list / rules_propose (proposals wait for the user in approvals_list).
 - Approvals: most writes apply at once (undoable). Writes into Rules/ (and, if the user chose it, edits to existing notes) return pendingApproval: true with an inboxId: nothing was written; the user decides in Kula.
@@ -364,7 +364,7 @@ function registerTools(server, ctx) {
     {
       title: "Find evidence blocks",
       description:
-        "Ranked paragraph evidence from Kula's vault index (S5 FTS). Returns block ids, path, page, role, and exact text — not a composed answer. Use before Ask/Tutor; same chunk ids as in-app retrieve. Omits local-only privacy zones. Kula must be running with Home folders indexed.",
+        "Ranked paragraph evidence from Kula's vault index (S5 FTS). Returns block ids, path, page, role, and exact text — not a composed answer. Use after `where` when you need quotes. Same chunk ids as in-app retrieve. Omits local-only privacy zones. Kula must be running with Home folders indexed.",
       permission: "read",
       readOnly: true,
       input: {
@@ -380,6 +380,65 @@ function registerTools(server, ctx) {
       } catch (error) {
         if (error?.code === "no-handler" || /can't do/i.test(String(error?.message || ""))) {
           throw new ToolError("Vault index isn't available in this window yet. Open Home so folders can index, then retry.", "editor");
+        }
+        throw error;
+      }
+    },
+  );
+
+  tool(
+    "where",
+    {
+      title: "Atlas: where to look",
+      description:
+        "Short ranked list of vault note paths for a topic (titles, tags, folders, summaries). Use before broad grep or md_search. Returns path, title, why — not paragraph quotes (use find_evidence for citations). Omits privacy zones blocked for online AI.",
+      permission: "read",
+      readOnly: true,
+      input: {
+        query: z.string().min(1),
+        folder: folderArg,
+        limit: z.number().int().min(1).max(30).optional().describe("Most paths (default 12)."),
+        around: z.string().optional().describe("Absolute or vault-relative path used to pick which vault to scan."),
+      },
+    },
+    async ({ query, folder, limit, around }, c) => {
+      try {
+        return text(
+          await rendererCall("vault.atlasWhere", {
+            query,
+            folder: folder || "",
+            limit: limit || 12,
+            around: around || "",
+          }),
+        );
+      } catch (error) {
+        if (error?.code === "no-handler" || /can't do/i.test(String(error?.message || ""))) {
+          throw new ToolError("Atlas isn't available in this window yet. Open Home or a vault note, then retry.", "editor");
+        }
+        throw error;
+      }
+    },
+  );
+
+  tool(
+    "related",
+    {
+      title: "Atlas: related notes",
+      description:
+        "Neighbors of one note: outbound wikilinks, inbound links, same-folder mates, shared tags. Path list only — not evidence quotes.",
+      permission: "read",
+      readOnly: true,
+      input: {
+        path: z.string().min(1).describe("Note path (absolute or vault-relative)."),
+        limit: z.number().int().min(1).max(40).optional().describe("Most neighbors (default 20)."),
+      },
+    },
+    async ({ path: notePath, limit }, c) => {
+      try {
+        return text(await rendererCall("vault.atlasRelated", { path: notePath, limit: limit || 20 }));
+      } catch (error) {
+        if (error?.code === "no-handler" || /can't do/i.test(String(error?.message || ""))) {
+          throw new ToolError("Atlas isn't available in this window yet. Open Home or a vault note, then retry.", "editor");
         }
         throw error;
       }

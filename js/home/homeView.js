@@ -293,6 +293,7 @@ export function showArrangeSheet(anchor, opts) {
         arrangeViewBtn({ mode: "grid", label: "Grid", current: mode, preview: "grid", onClick: () => opts.onMode("grid") }),
         arrangeViewBtn({ mode: "list", label: "List", current: mode, preview: "list", onClick: () => opts.onMode("list") }),
         arrangeViewBtn({ mode: "map", label: "Map", current: mode, preview: "map", onClick: () => opts.onMode("map") }),
+        arrangeViewBtn({ mode: "atlas", label: "Atlas", current: mode, preview: "atlas", onClick: () => opts.onMode("atlas") }),
       ),
     );
 
@@ -381,7 +382,9 @@ function arrangeViewBtn({ mode, label, current, preview, onClick }) {
       ? [el("i"), el("i"), el("i")]
       : preview === "map"
         ? [el("i", { class: "a" }), el("i", { class: "b" }), el("i", { class: "c" }), el("i", { class: "d" })]
-        : [el("i"), el("i"), el("i"), el("i")];
+        : preview === "atlas"
+          ? [el("i", { class: "a" }), el("i", { class: "b" }), el("i"), el("i")]
+          : [el("i"), el("i"), el("i"), el("i")];
   return el(
     "button",
     {

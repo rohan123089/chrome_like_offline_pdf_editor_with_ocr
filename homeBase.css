@@ -66,6 +66,10 @@ body.dark #homeMain::before{opacity:.03;mix-blend-mode:screen}
 .homeArrangePreview.map i.b{opacity:.2}
 .homeArrangePreview.map i.c{opacity:.28}
 .homeArrangePreview.map i.d{opacity:.18}
+.homeArrangePreview.atlas{display:flex;flex-direction:column;justify-content:center;gap:4px;padding:2px 0}
+.homeArrangePreview.atlas i{display:block;height:4px;border-radius:2px;background:currentColor;opacity:.22}
+.homeArrangePreview.atlas i.a{width:90%;opacity:.36}
+.homeArrangePreview.atlas i.b{width:70%;opacity:.28}
 .homeArrangeView.on .homeArrangePreview i{opacity:.45}
 .homeArrangeRow{display:flex;flex-wrap:wrap;gap:6px;padding:0 2px 4px}
 .homeArrangeChip{border:1px solid var(--hb-rule);background:transparent;border-radius:999px;padding:5px 11px;font:inherit;font-size:12.5px;font-weight:600;color:var(--muted);cursor:pointer}
@@ -271,6 +275,11 @@ body.dark .blOpen{color:var(--color-accent-300)}
 .stAdvancedBody{display:flex;flex-direction:column;gap:8px;padding:8px 0 2px}
 /* ---------- Map mode: squarified treemap ---------- */
 .homeMapHint{font-size:12px;color:var(--muted);margin:-2px 0 10px;padding:0 2px}
+.homeAtlasList{display:flex;flex-direction:column;gap:4px;margin:0 0 14px}
+.homeAtlasRow{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;text-align:left;border:0;background:var(--color-surface,transparent);padding:10px 12px;border-radius:var(--radius-md,8px);cursor:pointer;font:inherit;color:inherit}
+.homeAtlasRow:hover{background:color-mix(in srgb,var(--ink,currentColor) 6%,transparent)}
+.homeAtlasTitle{font-weight:600;font-size:14px}
+.homeAtlasWhy{opacity:.85}
 .homeMap{position:relative;width:100%;aspect-ratio:1000/640;min-height:300px;max-height:min(72vh,760px);border-radius:14px;overflow:hidden;
   background:var(--hb-soft);border:1px solid var(--hb-rule);box-shadow:var(--hb-lift)}
 .homeMapCell{position:absolute;box-sizing:border-box;margin:0;padding:0;border:1px solid color-mix(in srgb,var(--color-text) 14%,transparent);

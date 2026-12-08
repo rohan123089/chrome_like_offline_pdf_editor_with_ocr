@@ -125,7 +125,28 @@ function summarizeAnnotation(a) {
  *   isBoardMode: () => boolean,
  * }} ctx
  */
+function atlasOmitPrivacy(path) {
+  const parts = String(path || "")
+    .split(/[/\\]/)
+    .map((p) => p.trim().toLowerCase())
+    .filter(Boolean);
+  if (parts.includes("photos") || parts.includes("receipts")) return true;
+  if (parts.includes("personal documents") || parts.includes("records")) return true;
+  return false;
+}
+
 export function installEditorTools(ctx) {
+  async function loadAtlasRaw(aroundPath) {
+    const api = window.electronAPI || {};
+    const probe =
+      String(aroundPath || "").trim() ||
+      ctx?.state?.pdfSourcePath ||
+      ctx?.state?.notePath ||
+      "";
+    if (!api.atlasVaultNotes || !probe) return null;
+    return api.atlasVaultNotes(probe);
+  }
+
   handleMcp("vault.findEvidence", async ({ query, folder = "", limit = 8, mode = "evidence" }) => {
     const { vaultRetrieve, vaultIndexStats } = await import("../study/librarian/indexBridge.js");
     const stats = await vaultIndexStats();
@@ -151,6 +172,36 @@ export function installEditorTools(ctx) {
       })),
       stats,
     };
+  });
+
+  handleMcp("vault.atlasWhere", async ({ query, folder = "", limit = 12, around = "" }) => {
+    const { buildAtlasNotes, atlasWhere, atlasExplain } = await import("../atlas/atlasGraph.js");
+    const raw = await loadAtlasRaw(around);
+    if (!raw?.notes?.length) {
+      return { paths: [], explain: atlasExplain(), note: "No vault notes loaded. Open a Home folder or a vault note first." };
+    }
+    const notes = buildAtlasNotes(raw);
+    const paths = atlasWhere(notes, String(query || ""), {
+      limit: Math.min(30, Math.max(1, Number(limit) || 12)),
+      folder: folder || null,
+      omitPath: atlasOmitPrivacy,
+    });
+    return { paths, vaultRoot: raw.vaultRoot || "", truncated: Boolean(raw.truncated), explain: atlasExplain() };
+  });
+
+  handleMcp("vault.atlasRelated", async ({ path: notePath = "", limit = 20 }) => {
+    const { buildAtlasNotes, atlasRelated, atlasExplain } = await import("../atlas/atlasGraph.js");
+    const raw = await loadAtlasRaw(notePath);
+    if (!raw?.notes?.length) {
+      return { path: notePath, connected: [], alsoHere: [], sharedTags: [], explain: atlasExplain(), note: "No vault notes loaded." };
+    }
+    const notes = buildAtlasNotes(raw).filter((n) => !atlasOmitPrivacy(n.path));
+    const rel = String(notePath || "");
+    const vaultRel =
+      raw.vaultRoot && rel.toLowerCase().startsWith(String(raw.vaultRoot).replace(/\\/g, "/").toLowerCase())
+        ? rel.slice(String(raw.vaultRoot).length).replace(/^[/\\]/, "").replace(/\\/g, "/")
+        : rel.replace(/\\/g, "/");
+    return { ...atlasRelated(notes, vaultRel, { limit: Math.min(40, Math.max(1, Number(limit) || 20)) }), explain: atlasExplain() };
   });
 
   const api = window.electronAPI || {};
