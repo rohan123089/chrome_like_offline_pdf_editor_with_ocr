@@ -169,7 +169,16 @@ function registerAiAccess(deps) {
   function settingsView() {
     const h = need();
     const s = h.settings;
-    return { ...h.status(), extraRoots: s.extraRoots, homeRoots: s.homeRoots, excludedFolders: s.excludedFolders || [], approvalPolicy: s.approvalPolicy || "risky", connections: h.store.list(), packaged: app.isPackaged };
+    return {
+      ...h.status(),
+      extraRoots: s.extraRoots,
+      homeRoots: s.homeRoots,
+      excludedFolders: s.excludedFolders || [],
+      privacyZones: s.privacyZones || null,
+      approvalPolicy: s.approvalPolicy || "risky",
+      connections: h.store.list(),
+      packaged: app.isPackaged,
+    };
   }
 
   ipcMain.handle("mcp-settings-get", () => settingsView());
