@@ -6,7 +6,6 @@
 
 const { protocol, ipcMain } = require("electron");
 const crypto = require("node:crypto");
-const fs = require("node:fs");
 const fsp = require("node:fs/promises");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
