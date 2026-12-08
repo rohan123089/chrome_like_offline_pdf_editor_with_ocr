@@ -27,6 +27,7 @@ import {
   normalizeColorHex,
 } from "../core/ocrWords.js";
 import { renderPageToCanvas } from "../ocr.js";
+import { loadPrivacyZones, zoneForPath, blocksOnlineAi } from "../privacyZones.js";
 
 const SHADOW_MAX = 2;
 const SHADOW_TTL_MS = 120000;
@@ -125,14 +126,8 @@ function summarizeAnnotation(a) {
  *   isBoardMode: () => boolean,
  * }} ctx
  */
-function atlasOmitPrivacy(path) {
-  const parts = String(path || "")
-    .split(/[/\\]/)
-    .map((p) => p.trim().toLowerCase())
-    .filter(Boolean);
-  if (parts.includes("photos") || parts.includes("receipts")) return true;
-  if (parts.includes("personal documents") || parts.includes("records")) return true;
-  return false;
+function atlasOmitForZones(zones) {
+  return (path) => blocksOnlineAi(zoneForPath(path, zones));
 }
 
 export function installEditorTools(ctx) {
@@ -176,7 +171,7 @@ export function installEditorTools(ctx) {
 
   handleMcp("vault.atlasWhere", async ({ query, folder = "", limit = 12, around = "" }) => {
     const { buildAtlasNotes, atlasWhere, atlasExplain } = await import("../atlas/atlasGraph.js");
-    const raw = await loadAtlasRaw(around);
+    const [raw, zones] = await Promise.all([loadAtlasRaw(around), loadPrivacyZones()]);
     if (!raw?.notes?.length) {
       return { paths: [], explain: atlasExplain(), note: "No vault notes loaded. Open a Home folder or a vault note first." };
     }
@@ -184,18 +179,19 @@ export function installEditorTools(ctx) {
     const paths = atlasWhere(notes, String(query || ""), {
       limit: Math.min(30, Math.max(1, Number(limit) || 12)),
       folder: folder || null,
-      omitPath: atlasOmitPrivacy,
+      omitPath: atlasOmitForZones(zones),
     });
     return { paths, vaultRoot: raw.vaultRoot || "", truncated: Boolean(raw.truncated), explain: atlasExplain() };
   });
 
   handleMcp("vault.atlasRelated", async ({ path: notePath = "", limit = 20 }) => {
     const { buildAtlasNotes, atlasRelated, atlasExplain } = await import("../atlas/atlasGraph.js");
-    const raw = await loadAtlasRaw(notePath);
+    const [raw, zones] = await Promise.all([loadAtlasRaw(notePath), loadPrivacyZones()]);
     if (!raw?.notes?.length) {
       return { path: notePath, connected: [], alsoHere: [], sharedTags: [], explain: atlasExplain(), note: "No vault notes loaded." };
     }
-    const notes = buildAtlasNotes(raw).filter((n) => !atlasOmitPrivacy(n.path));
+    const omit = atlasOmitForZones(zones);
+    const notes = buildAtlasNotes(raw).filter((n) => !omit(n.path));
     const rel = String(notePath || "");
     const vaultRel =
       raw.vaultRoot && rel.toLowerCase().startsWith(String(raw.vaultRoot).replace(/\\/g, "/").toLowerCase())

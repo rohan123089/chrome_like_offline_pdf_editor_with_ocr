@@ -16,6 +16,9 @@ public final class SystemIntents {
 
     public static boolean openSettings(Context ctx) {
         Intent[] tries = new Intent[] {
+                // Phoenix / NST: dedicated Nook Settings (more reliable than B&N)
+                explicit("com.home.nmyshkin.nooksettings", "com.home.nmyshkin.nooksettings.NookSettings"),
+                explicit("com.home.nmyshkin.nooksettings", "com.home.nmyshkin.nooksettings.MainActivity"),
                 new Intent(Settings.ACTION_SETTINGS),
                 explicit("com.android.settings", "com.android.settings.Settings"),
                 explicit("com.android.settings", "com.android.settings.WirelessSettings"),

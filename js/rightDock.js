@@ -136,8 +136,8 @@ export function createRightDock(deps) {
         if (wasAi) deps.closeAi?.();
         await deps.openStudy?.();
         if (!deps.isStudyOpen?.()) {
-          // Study refused (e.g. no PDF) — keep the dock on AI.
-          if (wasAi || !deps.isAiOpen?.()) await deps.openAi?.(opts.ai || {});
+          // Study refused (e.g. no PDF) — restore AI only if it was already open.
+          if (wasAi) await deps.openAi?.(opts.ai || {});
           saveTab("ai");
           onTabChange?.("ai");
           return "ai";

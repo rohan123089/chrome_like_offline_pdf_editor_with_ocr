@@ -156,4 +156,27 @@ await test("Study refuse keeps AI open", async () => {
   assertEq(dock.tab(), "ai");
 });
 
+await test("Study refuse from closed dock does not open AI", async () => {
+  fakeDom();
+  let aiOpen = false;
+  let openAiCalls = 0;
+  const dock = createRightDock({
+    openAi: () => {
+      openAiCalls += 1;
+      aiOpen = true;
+    },
+    closeAi: () => {
+      aiOpen = false;
+    },
+    isAiOpen: () => aiOpen,
+    openStudy: () => {},
+    closeStudy: () => {},
+    isStudyOpen: () => false,
+  }).install();
+  const landed = await dock.open("study");
+  assertEq(landed, "ai");
+  assertEq(openAiCalls, 0);
+  assert(!aiOpen);
+});
+
 finish();

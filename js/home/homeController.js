@@ -1837,15 +1837,15 @@ export function initHome(hooks) {
     // S5 vault paragraph index (Librarian). Queue off the hot path; worker does SQLite.
     onIndexed: (doc) => {
       const handoff = () => {
-        import("../study/librarian/indexBridge.js")
-          .then(({ enqueueVaultIngest }) => {
+        Promise.all([
+          import("../study/librarian/indexBridge.js"),
+          import("../privacyZones.js"),
+        ])
+          .then(async ([{ enqueueVaultIngest }, pz]) => {
             const root = listRoots().find((r) => r.id === doc.rootId);
             const abs = (root && absPathFor(root, doc.rel)) || `${doc.rootId}|${doc.rel}`;
-            const privacy = /personal documents|[/\\]records[/\\]|[/\\]photos[/\\]|[/\\]receipts[/\\]/i.test(abs)
-              ? /[/\\]photos[/\\]|[/\\]receipts[/\\]/i.test(abs)
-                ? "local-only"
-                : "ai-ok-local"
-              : "open";
+            const zones = await pz.loadPrivacyZones(typeof window !== "undefined" ? window.electronAPI : null);
+            const privacy = pz.privacyTagForPath(abs, zones);
             return enqueueVaultIngest(
               {
                 path: abs,

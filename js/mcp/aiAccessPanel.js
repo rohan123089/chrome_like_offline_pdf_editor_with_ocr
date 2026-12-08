@@ -325,7 +325,7 @@ export function initAiAccess({ status = () => {}, showUndoToast = () => {} } = {
     );
   }
 
-  /** Privacy zones: top-level folder names online AI / MCP must not touch. */
+  /** Privacy zones: folder names online AI / MCP must not touch (see js/privacyZones.js). */
   function renderPrivacyZones() {
     const defaults = [
       { name: "Personal Documents", level: "ai-ok-local" },

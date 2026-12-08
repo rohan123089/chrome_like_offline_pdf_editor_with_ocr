@@ -1,5 +1,5 @@
 /* Minimal app-shell service worker. Does not cache user PDFs. */
-const CACHE_NAME = "pdf-editor-shell-v92";
+const CACHE_NAME = "pdf-editor-shell-v93";
 const SHELL_URLS = [
   "./",
   "./chrome_like_offline_pdf_editor.html",
@@ -176,6 +176,7 @@ const SHELL_URLS = [
   "./js/snip.js",
   "./js/mcp/aiAccessPanel.js",
   "./js/mcp/editorTools.js",
+  "./js/privacyZones.js",
   "./js/mcp/rendererInvoke.js",
   "./js/core/quoteRects.js",
   "./js/core/pageImages.js",

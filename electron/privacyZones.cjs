@@ -2,6 +2,7 @@
  * Privacy zones (P2): path deny for online AI / MCP.
  * Levels: open | ai-ok-local (local models OK, MCP blocked) | local-only (no AI).
  * Defaults match Privacy-Zones-Plan + rules-starter privacy-zone-refuse.
+ * Renderer mirror: js/privacyZones.js (keep in sync).
  */
 const DEFAULT_ZONES = Object.freeze([
   { name: "Personal Documents", level: "ai-ok-local" },
