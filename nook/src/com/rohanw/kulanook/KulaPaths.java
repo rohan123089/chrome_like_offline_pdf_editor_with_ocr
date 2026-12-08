@@ -43,9 +43,20 @@ public final class KulaPaths {
         return root != null && root.isDirectory() && indexFile(root).isFile();
     }
 
-    private static long indexMtime(File root) {
+    /**
+     * When the library was last written by Kula ("updated" in index.json, ISO-8601 so it
+     * sorts as text). File mtimes are unreliable across ADB pushes and USB copies.
+     */
+    private static String indexStamp(File root) {
         File idx = indexFile(root);
-        return idx.isFile() ? idx.lastModified() : 0L;
+        if (!idx.isFile()) {
+            return "";
+        }
+        try {
+            return new org.json.JSONObject(ReadingState.readAll(idx)).optString("updated", "");
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     /**
@@ -58,7 +69,8 @@ public final class KulaPaths {
         boolean mediaOk = hasIndex(media);
         boolean internalOk = hasIndex(internal);
         if (mediaOk && internalOk) {
-            return indexMtime(media) >= indexMtime(internal) ? media : internal;
+            // Ties go to internal: it is the copy Kula pushes to directly.
+            return indexStamp(media).compareTo(indexStamp(internal)) > 0 ? media : internal;
         }
         if (mediaOk) {
             return media;
