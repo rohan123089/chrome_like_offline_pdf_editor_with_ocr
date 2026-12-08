@@ -1,5 +1,6 @@
 package com.rohanw.kulasatchel.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
@@ -17,12 +18,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -60,10 +64,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.rohanw.kulasatchel.SatchelViewModel
 import com.rohanw.kulasatchel.ui.theme.Paper
 import com.rohanw.kulasatchel.vault.KeepFormat
@@ -83,6 +90,16 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
     var labelDraft by remember { mutableStateOf("") }
     val clipboard = LocalClipboardManager.current
     val labelFocus = remember { FocusRequester() }
+    val titleFocus = remember { FocusRequester() }
+
+    fun flush() {
+        vm.saveCard(title, KeepFormat.composeBody(title, bodyText))
+    }
+
+    BackHandler {
+        flush()
+        vm.closeCard()
+    }
 
     LaunchedEffect(session.title, session.body) {
         title = session.title
@@ -90,6 +107,12 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
     }
     LaunchedEffect(labelOpen) {
         if (labelOpen) labelFocus.requestFocus()
+    }
+    LaunchedEffect(session.rel) {
+        // New / empty notes: land on the title first (Keep-like).
+        if (session.title.isBlank()) {
+            runCatching { titleFocus.requestFocus() }
+        }
     }
 
     val kind = session.kind.ifBlank {
@@ -119,14 +142,12 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
     val showChecklist = kind == "list" || session.checklist.isNotEmpty()
     var newItem by remember(session.rel) { mutableStateOf("") }
 
-    fun flush() {
-        vm.saveCard(title, KeepFormat.composeBody(title, bodyText))
-    }
-
     Column(
         Modifier
             .fillMaxSize()
-            .background(Paper.tint(session.color)),
+            .background(Paper.tint(session.color))
+            .statusBarsPadding()
+            .navigationBarsPadding(),
     ) {
         Row(
             Modifier
@@ -222,14 +243,27 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
                 VaultImage(session.image, vm, height = 160.dp)
             }
 
-            OutlinedTextField(
+            BasicTextField(
                 value = title,
                 onValueChange = { title = it },
                 modifier = Modifier
                     .fillMaxWidth()
+                    .focusRequester(titleFocus)
                     .onFocusChanged { if (!it.isFocused) flush() },
-                textStyle = MaterialTheme.typography.titleMedium,
-                placeholder = { Text("Title") },
+                textStyle = TextStyle(
+                    color = Paper.colors.ink,
+                    fontSize = 22.sp,
+                    lineHeight = 28.sp,
+                ),
+                cursorBrush = SolidColor(Paper.colors.accent),
+                decorationBox = { inner ->
+                    Box(Modifier.fillMaxWidth()) {
+                        if (title.isEmpty()) {
+                            Text("Title", style = MaterialTheme.typography.titleLarge, color = Paper.colors.muted)
+                        }
+                        inner()
+                    }
+                },
             )
 
             if (showChecklist) {
@@ -279,14 +313,26 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
                     )
                 }
             } else {
-                OutlinedTextField(
+                BasicTextField(
                     value = bodyText,
                     onValueChange = { bodyText = it },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(200.dp)
                         .onFocusChanged { if (!it.isFocused) flush() },
-                    placeholder = { Text("Take a note…") },
+                    textStyle = TextStyle(
+                        color = Paper.colors.ink,
+                        fontSize = 16.sp,
+                        lineHeight = 22.sp,
+                    ),
+                    cursorBrush = SolidColor(Paper.colors.accent),
+                    decorationBox = { inner ->
+                        Box(Modifier.fillMaxWidth().height(220.dp)) {
+                            if (bodyText.isEmpty()) {
+                                Text("Note", style = MaterialTheme.typography.bodyLarge, color = Paper.colors.muted)
+                            }
+                            inner()
+                        }
+                    },
                 )
             }
 

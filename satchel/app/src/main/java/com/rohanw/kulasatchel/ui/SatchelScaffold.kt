@@ -8,6 +8,12 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -157,48 +163,69 @@ fun SatchelScaffold(vm: SatchelViewModel, windowSize: WindowSizeClass) {
     }
 
     val compact = windowSize.widthSizeClass == WindowWidthSizeClass.Compact
+    val layer = when {
+        vm.setupOpen -> "setup"
+        vm.liveSession != null -> "live"
+        vm.reader != null -> "reader"
+        vm.cardSession != null -> "card"
+        else -> "home"
+    }
 
-    when {
-        vm.setupOpen -> SetupScreen(vm, snack, onPickVault = { pickVault.launch(null) })
-        vm.liveSession != null -> LiveHostScreen(vm)
-        vm.reader != null -> ReaderScreen(vm)
-        vm.cardSession != null -> CardScreen(vm, onPickAttachment = { pickCardAttach.launch("*/*") })
-        else -> {
-            Scaffold(
-                snackbarHost = { SnackbarHost(snack) },
-                containerColor = Paper.colors.background,
-                bottomBar = { if (compact) BottomBar(vm) },
-            ) { padding ->
-                Column(
-                    Modifier
-                        .padding(padding)
-                        .fillMaxSize()
-                        .navigationBarsPadding(),
-                ) {
-                    SlimChrome(
-                        vm = vm,
-                        showTitle = !vm.vault.hasVault() || vm.tab == SatchelTab.Inbox || vm.tab == SatchelTab.Read,
-                        onSettings = { vm.settingsOpen = true },
-                        onPickVault = { pickVault.launch(null) },
-                    )
-                    if (!vm.vault.hasVault()) {
-                        EmptyVault(onPick = { pickVault.launch(null) })
-                    } else if (compact) {
-                        Box(Modifier.weight(1f).fillMaxWidth()) { TabBody(vm) }
-                    } else {
-                        Row(Modifier.weight(1f).fillMaxWidth()) {
-                            SideRail(vm, Modifier.width(88.dp).fillMaxHeight())
-                            VerticalDivider(color = Paper.colors.line)
-                            Box(Modifier.weight(1f).fillMaxHeight()) {
-                                when (vm.tab) {
-                                    SatchelTab.Keep, SatchelTab.Todo -> {
-                                        Row(Modifier.fillMaxSize()) {
-                                            Box(Modifier.weight(1f)) { KeepWall(vm) }
-                                            VerticalDivider(color = Paper.colors.line)
-                                            Box(Modifier.weight(1f)) { TodoScreen(vm) }
+    AnimatedContent(
+        targetState = layer,
+        transitionSpec = {
+            if (targetState == "card" || targetState == "reader") {
+                (fadeIn() + slideInVertically { it / 12 }) togetherWith (fadeOut() + slideOutVertically { -it / 20 })
+            } else if (initialState == "card" || initialState == "reader") {
+                (fadeIn() + slideInVertically { -it / 20 }) togetherWith (fadeOut() + slideOutVertically { it / 12 })
+            } else {
+                fadeIn() togetherWith fadeOut()
+            }
+        },
+        label = "satchel-layer",
+    ) { which ->
+        when (which) {
+            "setup" -> SetupScreen(vm, snack, onPickVault = { pickVault.launch(null) })
+            "live" -> LiveHostScreen(vm)
+            "reader" -> ReaderScreen(vm)
+            "card" -> CardScreen(vm, onPickAttachment = { pickCardAttach.launch("*/*") })
+            else -> {
+                Scaffold(
+                    snackbarHost = { SnackbarHost(snack) },
+                    containerColor = Paper.colors.background,
+                    bottomBar = { if (compact) BottomBar(vm) },
+                ) { padding ->
+                    Column(
+                        Modifier
+                            .padding(padding)
+                            .fillMaxSize()
+                            .navigationBarsPadding(),
+                    ) {
+                        SlimChrome(
+                            vm = vm,
+                            showTitle = !vm.vault.hasVault() || vm.tab == SatchelTab.Inbox || vm.tab == SatchelTab.Read,
+                            onSettings = { vm.settingsOpen = true },
+                            onPickVault = { pickVault.launch(null) },
+                        )
+                        if (!vm.vault.hasVault()) {
+                            EmptyVault(onPick = { pickVault.launch(null) })
+                        } else if (compact) {
+                            Box(Modifier.weight(1f).fillMaxWidth()) { TabBody(vm) }
+                        } else {
+                            Row(Modifier.weight(1f).fillMaxWidth()) {
+                                SideRail(vm, Modifier.width(88.dp).fillMaxHeight())
+                                VerticalDivider(color = Paper.colors.line)
+                                Box(Modifier.weight(1f).fillMaxHeight()) {
+                                    when (vm.tab) {
+                                        SatchelTab.Keep, SatchelTab.Todo -> {
+                                            Row(Modifier.fillMaxSize()) {
+                                                Box(Modifier.weight(1f)) { KeepWall(vm) }
+                                                VerticalDivider(color = Paper.colors.line)
+                                                Box(Modifier.weight(1f)) { TodoScreen(vm) }
+                                            }
                                         }
+                                        else -> TabBody(vm)
                                     }
-                                    else -> TabBody(vm)
                                 }
                             }
                         }
