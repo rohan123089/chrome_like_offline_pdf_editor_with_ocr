@@ -480,6 +480,7 @@ export function filterTasks(tasks, query, lists = []) {
 
 // Stars: a short list of up to three things for today, kept on this computer and dated so they clear themselves.
 export const MAX_STARS = 3;
+export const STARS_PATH = "Todo/_stars.md";
 export function normalizeStars(stored, todayStr) {
   return stored && stored.date === todayStr && Array.isArray(stored.keys) ? { date: todayStr, keys: stored.keys.slice(0, MAX_STARS) } : { date: todayStr, keys: [] };
 }
@@ -489,6 +490,37 @@ export function toggleStar(stars, key, todayStr) {
   if (cur.keys.includes(key)) return { stars: { ...cur, keys: cur.keys.filter((k) => k !== key) }, full: false };
   if (cur.keys.length >= MAX_STARS) return { stars: cur, full: true };
   return { stars: { ...cur, keys: [...cur.keys, key] }, full: false };
+}
+
+/** Read Top-3 stars from `Todo/_stars.md` (Satchel writes this). */
+export function parseStarsNote(text, todayStr) {
+  const raw = String(text || "");
+  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(raw);
+  if (!m) return normalizeStars(null, todayStr);
+  const props = {};
+  for (const line of m[1].split(/\r?\n/)) {
+    const i = line.indexOf(":");
+    if (i <= 0) continue;
+    props[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+  }
+  if (props.type && props.type !== "todo-stars") return normalizeStars(null, todayStr);
+  const date = (props.date || "").replace(/^["']|["']$/g, "");
+  if (date !== todayStr) return normalizeStars(null, todayStr);
+  let keys = [];
+  const kr = (props.keys || "").trim();
+  if (kr.startsWith("[") && kr.endsWith("]")) {
+    keys = kr.slice(1, -1).split(",").map((x) => x.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
+  }
+  return normalizeStars({ date, keys }, todayStr);
+}
+
+export function serializeStarsNote(stars, todayStr) {
+  const s = normalizeStars(stars, todayStr);
+  const joined = s.keys.map((k) => {
+    const needs = /[\s:#\[\]{}|>*&!%@`'"]/.test(k) || k === "true" || k === "false";
+    return needs ? `"${String(k).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : k;
+  }).join(", ");
+  return `---\ntype: todo-stars\ndate: ${s.date}\nkeys: [${joined}]\n---\n\nTop-3 to-dos for ${s.date}. Shared with Satchel.\n`;
 }
 
 export const SECTION_LABELS = { starred: "For today", overdue: "Overdue", today: "Today", soon: "Next 7 days", later: "Later", undated: "No day yet" };

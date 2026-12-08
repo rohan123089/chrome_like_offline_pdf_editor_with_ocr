@@ -33,6 +33,7 @@ import com.rohanw.kulasatchel.ui.theme.Paper
 fun ShareSheet(vm: SatchelViewModel, draft: SatchelViewModel.ShareDraft) {
     var text by remember(draft.text) { mutableStateOf(draft.text) }
     var why by remember(draft.why) { mutableStateOf(draft.why) }
+    var labels by remember { mutableStateOf("") }
     var dest by remember(draft.destination) { mutableStateOf(draft.destination) }
     var saveVideo by remember { mutableStateOf(false) }
     val isVideo = draft.mime.startsWith("video/")
@@ -64,17 +65,29 @@ fun ShareSheet(vm: SatchelViewModel, draft: SatchelViewModel.ShareDraft) {
                 minLines = 1,
             )
 
+            if (dest.equals("Inbox", true) || dest.equals("Keep", true)) {
+                OutlinedTextField(
+                    value = labels,
+                    onValueChange = { labels = it },
+                    label = { Text("Labels (#tag or commas)") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 1,
+                )
+            }
+
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = dest.equals("Inbox", ignoreCase = true),
-                    onClick = { dest = "Inbox" },
-                    label = { Text("Inbox") },
-                )
-                FilterChip(
-                    selected = dest.equals("Saved", ignoreCase = true),
-                    onClick = { dest = "Saved" },
-                    label = { Text("Save page") },
-                )
+                for ((id, label) in listOf(
+                    "Inbox" to "Inbox",
+                    "To-do" to "To-do",
+                    "Keep" to "Keep",
+                    "Saved" to "Save page",
+                )) {
+                    FilterChip(
+                        selected = dest.equals(id, ignoreCase = true),
+                        onClick = { dest = id },
+                        label = { Text(label) },
+                    )
+                }
             }
 
             if (isVideo) {
@@ -92,8 +105,12 @@ fun ShareSheet(vm: SatchelViewModel, draft: SatchelViewModel.ShareDraft) {
             }
 
             Text(
-                if (dest.equals("Saved", ignoreCase = true)) "Fetches the article for offline reading"
-                else "Goes to Inbox — sort it later from the Inbox tab",
+                when {
+                    dest.equals("Saved", ignoreCase = true) -> "Fetches the article for offline reading"
+                    dest.equals("Keep", ignoreCase = true) -> "Makes a Keep card on the wall"
+                    dest.equals("To-do", ignoreCase = true) -> "Adds checklist lines (or the title) to your to-do list"
+                    else -> "Goes to Inbox — sort it later from the Inbox tab"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = Paper.colors.muted,
             )
@@ -105,7 +122,7 @@ fun ShareSheet(vm: SatchelViewModel, draft: SatchelViewModel.ShareDraft) {
                 Button(
                     onClick = {
                         vm.shareDraft = draft.copy(text = text, why = why, destination = dest)
-                        vm.saveShare(why, saveVideo = saveVideo)
+                        vm.saveShare(why, saveVideo = saveVideo, labelsRaw = labels)
                     },
                     modifier = Modifier.weight(1f).height(48.dp),
                 ) { Text("Keep") }

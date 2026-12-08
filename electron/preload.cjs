@@ -480,6 +480,12 @@ contextBridge.exposeInMainWorld("electronAPI", {
   todoListsSave(payload) {
     return ipcRenderer.invoke("todo-lists-save", payload || {});
   },
+  todoStarsLoad() {
+    return ipcRenderer.invoke("todo-stars-load");
+  },
+  todoStarsSave(payload) {
+    return ipcRenderer.invoke("todo-stars-save", payload || {});
+  },
   todoAdd(payload) {
     return ipcRenderer.invoke("todo-add", payload || {});
   },

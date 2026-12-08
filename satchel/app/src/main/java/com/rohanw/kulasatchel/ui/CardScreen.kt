@@ -31,11 +31,13 @@ import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -164,6 +166,19 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
             ) {
                 Icon(Icons.Outlined.Archive, contentDescription = "Archive", tint = Paper.colors.muted)
             }
+            val inTrash = vm.keepTrashed.any { it.rel == session.rel }
+            IconButton(
+                onClick = {
+                    flush()
+                    if (inTrash) vm.restoreFromTrash(session.rel) else vm.trashCard(session.rel)
+                },
+            ) {
+                Icon(
+                    if (inTrash) Icons.Outlined.RestoreFromTrash else Icons.Outlined.Delete,
+                    contentDescription = if (inTrash) "Restore" else "Trash",
+                    tint = Paper.colors.muted,
+                )
+            }
             Box {
                 IconButton(onClick = { menuOpen = true }) {
                     Icon(Icons.Outlined.MoreVert, contentDescription = "More", tint = Paper.colors.ink)
@@ -174,6 +189,14 @@ fun CardScreen(vm: SatchelViewModel, onPickAttachment: () -> Unit = {}) {
                         onClick = {
                             menuOpen = false
                             vm.openLiveForCard()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (inTrash) "Restore from Trash" else "Move to Trash") },
+                        onClick = {
+                            menuOpen = false
+                            flush()
+                            if (inTrash) vm.restoreFromTrash(session.rel) else vm.trashCard(session.rel)
                         },
                     )
                 }

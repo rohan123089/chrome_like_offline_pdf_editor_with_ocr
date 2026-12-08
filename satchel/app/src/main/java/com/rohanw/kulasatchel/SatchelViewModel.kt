@@ -21,6 +21,7 @@ import com.rohanw.kulasatchel.vault.ArticleExtract
 import com.rohanw.kulasatchel.vault.ArticleFetcher
 import com.rohanw.kulasatchel.vault.CaptureFormat
 import com.rohanw.kulasatchel.vault.Frontmatter
+import com.rohanw.kulasatchel.vault.InboxActions
 import com.rohanw.kulasatchel.vault.KeepFormat
 import com.rohanw.kulasatchel.vault.LinkPreview
 import com.rohanw.kulasatchel.vault.OfflineQueue
@@ -60,7 +61,31 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
 
     fun syncClipboardToVault() {
         viewModelScope.launch(Dispatchers.IO) {
-            com.rohanw.kulasatchel.clipboard.ClipboardVaultSync.push(vault, clipboardStore)
+            val images = File(getApplication<Application>().filesDir, "clipboard-images")
+            com.rohanw.kulasatchel.clipboard.ClipboardVaultSync.sync(vault, clipboardStore, images)
+        }
+    }
+
+    /** Open Live on the shared clipboard note when Live is paired (same room as desktop). */
+    fun openClipboardLive() {
+        if (!live.isPaired) {
+            livePairOpen = true
+            message = "Pair for live editing first (Settings)"
+            return
+        }
+        viewModelScope.launch {
+            val seed = withContext(Dispatchers.IO) {
+                vault.readText(com.rohanw.kulasatchel.clipboard.ClipboardVaultSync.REL)
+                    ?: """{"v":1,"items":[]}"""
+            }
+            liveSession = buildLiveSession(
+                com.rohanw.kulasatchel.clipboard.ClipboardVaultSync.REL,
+                "note",
+                seed,
+                "[]",
+            )
+            liveStatus = "catching-up"
+            message = "Clipboard Live…"
         }
     }
 
@@ -70,6 +95,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
     var paneError by mutableStateOf<String?>(null)
     var keepCards by mutableStateOf<List<CardRow>>(emptyList())
     var keepArchived by mutableStateOf<List<CardRow>>(emptyList())
+    var keepTrashed by mutableStateOf<List<CardRow>>(emptyList())
     var todos by mutableStateOf<List<TodoRow>>(emptyList())
     var todoLists by mutableStateOf<List<TodoFormat.ListDef>>(TodoFormat.parseListsNote(""))
     var selectedListId by mutableStateOf("st")
@@ -78,6 +104,8 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
     var shareDraft by mutableStateOf<ShareDraft?>(null)
     var plusOpen by mutableStateOf(false)
     var plusKind by mutableStateOf("note")
+    /** Add destination: inbox | todo | keep (matches desktop quickCapture DESTS). */
+    var plusDest by mutableStateOf("inbox")
     var linkPreview by mutableStateOf<LinkPreview.Preview?>(null)
     var settingsOpen by mutableStateOf(false)
     /** First run (no vault and setup never finished) opens the setup screen. Existing installs skip it. */
@@ -164,7 +192,17 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         val lineIndex: Int,
         val snapshot: SafeEdit.Snapshot,
     )
-    data class InboxRow(val rel: String, val title: String, val preview: String, val kind: String, val source: String, val why: String = "")
+    data class InboxRow(
+        val rel: String,
+        val title: String,
+        val preview: String,
+        val kind: String,
+        val source: String,
+        val why: String = "",
+        val labels: List<String> = emptyList(),
+        val body: String = "",
+        val snapshot: SafeEdit.Snapshot = SafeEdit.Snapshot(""),
+    )
     data class SavedRow(val rel: String, val title: String, val isPdf: Boolean, val uri: Uri?)
     data class ShareDraft(
         val text: String,
@@ -204,6 +242,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         if (!vault.hasVault()) {
             keepCards = emptyList()
             keepArchived = emptyList()
+            keepTrashed = emptyList()
             todos = emptyList()
             inbox = emptyList()
             saved = emptyList()
@@ -216,18 +255,24 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 withContext(Dispatchers.IO) {
                     flushQueue()
+                    runCatching {
+                        val images = File(getApplication<Application>().filesDir, "clipboard-images")
+                        com.rohanw.kulasatchel.clipboard.ClipboardVaultSync.sync(vault, clipboardStore, images)
+                    }
                     val allCards = vault.listMarkdown("Keep").mapNotNull { f ->
                         val text = vault.readText(f.rel) ?: return@mapNotNull null
                         toCardRow(f.rel, f.name, text)
                     }
-                    val active = allCards.filter { !KeepFormat.parseCard(it.snapshot.text).archived }
+                    val parsed = allCards.map { it to KeepFormat.parseCard(it.snapshot.text) }
+                    val active = parsed.filter { !it.second.archived && !it.second.trashed }.map { it.first }
                         .sortedWith(
                             compareByDescending<CardRow> { it.pinned }
                                 .thenBy { it.rank.isEmpty() } // unranked first (new Keep style)
                                 .thenComparator { a, b -> RankFormat.compare(a.rank, b.rank) }
                                 .thenByDescending { it.title },
                         )
-                    val archived = allCards.filter { KeepFormat.parseCard(it.snapshot.text).archived }
+                    val archived = parsed.filter { it.second.archived && !it.second.trashed }.map { it.first }
+                    val trashed = parsed.filter { it.second.trashed }.map { it.first }
                     val wallText = vault.readText(WallStyleFormat.PATH).orEmpty()
                     val style = WallStyleFormat.parse(wallText)
                     val listsText = vault.readText(TodoFormat.LISTS_PATH).orEmpty()
@@ -263,7 +308,17 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                         val text = vault.readText(f.rel) ?: return@mapNotNull null
                         val item = CaptureFormat.parseCaptureItem(text, f.rel)
                         if (item.status == "archived") return@mapNotNull null
-                        InboxRow(f.rel, item.title, item.preview, item.kind, item.source, item.why)
+                        InboxRow(
+                            rel = f.rel,
+                            title = item.title,
+                            preview = item.preview,
+                            kind = item.kind,
+                            source = item.source,
+                            why = item.why,
+                            labels = item.labels,
+                            body = item.body,
+                            snapshot = SafeEdit.Snapshot(text),
+                        )
                     }
                     val savedRows = listSaved()
                     val starsText = vault.readText(TodoStarsFormat.PATH).orEmpty()
@@ -287,6 +342,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                     withContext(Dispatchers.Main) {
                         keepCards = active
                         keepArchived = archived
+                        keepTrashed = trashed
                         wallStyle = style
                         todoLists = lists
                         if (lists.none { it.id == selectedListId }) {
@@ -452,32 +508,46 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         shareDraft = null
     }
 
-    fun createFromPlus(kind: String, text: String, why: String = "") {
+    fun createFromPlus(kind: String, text: String, why: String = "", labelsRaw: String = "", dest: String = plusDest) {
         plusOpen = false
+        val labels = InboxActions.parseLabelsField(labelsRaw)
         viewModelScope.launch {
-            val ok = withContext(Dispatchers.IO) {
+            val msg = withContext(Dispatchers.IO) {
                 when (kind) {
-                    "save-page", "saved", "page" -> savePageFromLink(text, why)
-                    "list" -> createCapture(text.ifBlank { "- [ ] " }, why, null, "text/plain", preferredKind = "list")
-                    "link" -> createCapture(text, why, null, "text/plain", preferredKind = "link")
-                    else -> createCapture(text, why, null, "text/plain", preferredKind = kind)
+                    "save-page", "saved", "page" ->
+                        if (savePageFromLink(text, why)) "Saved for offline reading" else "Queued offline"
+                    else -> {
+                        val preferred = when (kind) {
+                            "list" -> "list"
+                            "link" -> "link"
+                            else -> kind
+                        }
+                        val body = if (kind == "list" && text.isBlank()) "- [ ] " else text
+                        routeNewCapture(body, why, null, "text/plain", preferred, labels, dest)
+                    }
                 }
             }
-            message = if (ok) "Added" else "Queued offline"
+            message = msg
             refresh()
         }
     }
 
-    /** New Keep card on the wall, then open it (Enter / tap Take a note). */
-    fun createKeepNoteAndOpen(body: String = "") {
+    /** New Keep card on the wall, then open it (Enter / tap Take a note / kind icons). */
+    fun createKeepNoteAndOpen(body: String = "", kind: String = "note") {
         viewModelScope.launch {
+            val k = if (kind in listOf("note", "list", "link", "photo", "file", "voice")) kind else "note"
+            val seedBody = when {
+                body.isNotBlank() -> body
+                k == "list" -> "- [ ] "
+                else -> ""
+            }
             val rel = withContext(Dispatchers.IO) {
                 if (!vault.hasVault()) return@withContext null
                 val ranks = vault.listMarkdown("Keep").mapNotNull { vault.readText(it.rel)?.let { t -> KeepFormat.parseCard(t).rank } }
                 val rank = nextRank(ranks)
                 val now = OffsetDateTime.now()
                 val stamp = CaptureFormat.captureStamp(now)
-                val slug = CaptureFormat.captureSlug(body.ifBlank { "note" }, 24)
+                val slug = CaptureFormat.captureSlug(seedBody.ifBlank { k }, 24)
                 var name = "$stamp-$slug"
                 var n = 2
                 while (vault.readText("Keep/$name.md") != null) {
@@ -485,13 +555,14 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                     n++
                 }
                 val relPath = "Keep/$name.md"
-                val text = KeepFormat.newCardText(
-                    kind = "note",
-                    body = body,
+                var text = KeepFormat.newCardText(
+                    kind = k,
+                    body = seedBody,
                     rank = rank,
                     created = CaptureFormat.localCreatedIso(now),
                 )
-                if (vault.createNew(relPath, text, reason = "new keep note")) relPath else null
+                if (k == "list") text = KeepFormat.asChecklist(text)
+                if (vault.createNew(relPath, text, reason = "new keep $k")) relPath else null
             }
             if (rel == null) {
                 message = "Could not make a note"
@@ -502,14 +573,57 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun createFromPlusWithUri(kind: String, text: String, uri: Uri?, mime: String, why: String = "") {
+    fun createFromPlusWithUri(
+        kind: String,
+        text: String,
+        uri: Uri?,
+        mime: String,
+        why: String = "",
+        labelsRaw: String = "",
+        dest: String = plusDest,
+    ) {
         plusOpen = false
+        val labels = InboxActions.parseLabelsField(labelsRaw)
         viewModelScope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                createCapture(text, why, uri, mime, preferredKind = kind)
+            val msg = withContext(Dispatchers.IO) {
+                routeNewCapture(text, why, uri, mime, kind, labels, dest)
             }
-            message = if (ok) "Added" else "Queued offline"
+            message = msg
             refresh()
+        }
+    }
+
+    /**
+     * Write an Inbox capture, then optionally route to Keep or To-do (desktop sendOn).
+     * Always creates the Inbox file first so the routing trail has a source.
+     */
+    private fun routeNewCapture(
+        text: String,
+        why: String,
+        stream: Uri?,
+        mime: String,
+        preferredKind: String?,
+        labels: List<String>,
+        dest: String,
+    ): String {
+        val created = createCapture(
+            text, why, stream, mime,
+            preferredKind = preferredKind,
+            labels = labels,
+            returnRel = true,
+        )
+        if (created == null) return "Queued offline"
+        val d = dest.lowercase(Locale.ROOT)
+        return when {
+            d == "keep" -> {
+                if (routeCaptureToKeep(created)) "Kept as a card" else "In Inbox (Keep failed)"
+            }
+            d == "todo" || d == "to-do" -> {
+                val listId = selectedListId.ifBlank { todoLists.firstOrNull()?.id ?: "st" }
+                val n = routeCaptureToTodo(created, labels, listId)
+                if (n > 0) "$n to-do${if (n == 1) "" else "s"} added" else "In Inbox (to-do failed)"
+            }
+            else -> "Kept in Inbox"
         }
     }
 
@@ -625,7 +739,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 val current = vault.readText(rel) ?: return@withContext
-                val next = Frontmatter.setFields(current, mapOf("archived" to "true"))
+                val next = Frontmatter.setFields(current, mapOf("archived" to "true", "trashed" to "false"))
                 vault.writeExisting(rel, next, reason = "archive card", before = current)
             }
             openCardRel = null
@@ -635,12 +749,38 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun trashCard(rel: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val current = vault.readText(rel) ?: return@withContext
+                val next = KeepFormat.withTrashed(current, true)
+                vault.writeExisting(rel, next, reason = "trash card", before = current)
+            }
+            openCardRel = null
+            cardSession = null
+            message = "Moved to Trash"
+            refresh()
+        }
+    }
+
+    fun restoreFromTrash(rel: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val current = vault.readText(rel) ?: return@withContext
+                val next = KeepFormat.withTrashed(current, false)
+                vault.writeExisting(rel, next, reason = "restore from trash", before = current)
+            }
+            message = "Restored"
+            refresh()
+        }
+    }
+
     private fun savePageFromLink(text: String, why: String): Boolean {
         val url = CaptureFormat.extractUrl(text.trim()).ifEmpty {
             CaptureFormat.extractUrl(text.lineSequence().map { it.trim() }.firstOrNull { CaptureFormat.extractUrl(it).isNotEmpty() }.orEmpty())
         }
         if (url.isEmpty()) {
-            return createCapture(text, why, null, "text/plain", preferredKind = "link")
+            return createCaptureOk(text, why, null, "text/plain", preferredKind = "link")
         }
         val html = ArticleFetcher.fetchHtml(url)
         val article = if (html != null) ArticleExtract.fromHtml(html, url) else null
@@ -671,6 +811,10 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         return false
     }
 
+    /**
+     * @param returnRel when true, returns the Inbox rel on success (or null if queued/failed);
+     *   when false, returns "ok" / null for boolean-style callers via [createCaptureOk].
+     */
     private fun createCapture(
         text: String,
         why: String,
@@ -678,7 +822,9 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         mime: String,
         preferredKind: String? = null,
         saveVideo: Boolean = false,
-    ): Boolean {
+        labels: List<String> = emptyList(),
+        returnRel: Boolean = false,
+    ): String? {
         val kind = preferredKind ?: when {
             mime.startsWith("image/") || (stream != null && mime.startsWith("image/")) -> "photo"
             mime.startsWith("video/") && !saveVideo ->
@@ -754,6 +900,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             kind = kind,
             url = url,
             why = why,
+            labels = labels,
             preview = previewMap.filterKeys { it != "imageUrl" },
             now = now,
         )
@@ -762,14 +909,76 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (!vault.hasVault()) {
             queue.enqueue(rel, note, pendingAttName, pendingAttBytes)
-            return false
+            return null
         }
         if (vault.createNew(rel, note, reason = "capture $kind")) {
             flushQueue()
-            return true
+            return if (returnRel) rel else "ok"
         }
         queue.enqueue(rel, note, pendingAttName, pendingAttBytes)
-        return false
+        return null
+    }
+
+    private fun createCaptureOk(
+        text: String,
+        why: String,
+        stream: Uri?,
+        mime: String,
+        preferredKind: String? = null,
+        saveVideo: Boolean = false,
+        labels: List<String> = emptyList(),
+    ): Boolean = createCapture(text, why, stream, mime, preferredKind, saveVideo, labels, returnRel = false) != null
+
+    /** Move an Inbox capture onto the Keep wall (same as Keep it). */
+    private fun routeCaptureToKeep(rel: String): Boolean {
+        val text = vault.readText(rel) ?: return false
+        val ranks = vault.listMarkdown("Keep").mapNotNull { vault.readText(it.rel)?.let { t -> KeepFormat.parseCard(t).rank } }
+        val rank = nextRank(ranks)
+        val now = CaptureFormat.localCreatedIso()
+        val card = KeepFormat.keepCardFromCapture(text, rank, now)
+        val name = rel.substringAfterLast('/')
+        val dest = "Keep/$name"
+        // Rewrite attachment paths Inbox/ → Keep/ when present
+        val rewritten = card.replace("Inbox/_attachments/", "Keep/_attachments/")
+        if (!vault.createNew(dest, rewritten, reason = "keep it")) return false
+        // Best-effort copy of attachment bytes
+        val item = CaptureFormat.parseCaptureItem(text, rel)
+        for (field in listOf(item.image, item.let { Frontmatter.split(text).first["audio"].orEmpty() }, Frontmatter.split(text).first["file"].orEmpty())) {
+            val from = field.trim().trim('"')
+            if (from.startsWith("Inbox/_attachments/")) {
+                val to = from.replaceFirst("Inbox/_attachments/", "Keep/_attachments/")
+                vault.readBytes(from)?.let { vault.writeBytes(to, it) }
+            }
+        }
+        vault.delete(rel, reason = "keep it move")
+        return true
+    }
+
+    /** Append to-do lines from a capture; leave the capture in place with a routed trail. */
+    private fun routeCaptureToTodo(
+        rel: String,
+        extraLabels: List<String> = emptyList(),
+        listId: String = selectedListId.ifBlank { todoLists.firstOrNull()?.id ?: "st" },
+    ): Int {
+        val text = vault.readText(rel) ?: return 0
+        val lines = InboxActions.todoLinesFor(text, rel, listId = listId, labels = extraLabels)
+        if (lines.isEmpty()) return 0
+        val noteRel = TodoFormat.NEW_TODO_PATH
+        val existing = vault.readText(noteRel)
+        val block = lines.joinToString("\n")
+        val ok = if (existing == null) {
+            vault.createNew(noteRel, "---\ntype: todo\n---\n\n$block\n", reason = "make to-dos")
+        } else {
+            vault.writeExisting(noteRel, InboxActions.appendBlock(existing, block), reason = "make to-dos", before = existing)
+        }
+        if (!ok) return 0
+        val now = CaptureFormat.localCreatedIso()
+        val next = Frontmatter.setFields(
+            Frontmatter.appendRouted(text, InboxActions.routedEntry(noteRel, "task", nowIso = now)),
+            mapOf("status" to "routed"),
+        )
+        vault.writeExisting(rel, next, reason = "make to-dos trail", before = text)
+        return lines.size
     }
 
     private fun extensionFor(mime: String, uri: Uri): String {
@@ -888,6 +1097,138 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                 SafeEdit.Result.TransformMissed -> message = "Could not apply that edit"
             }
         }
+    }
+
+    fun setTodoDue(row: TodoRow, whenText: String) {
+        viewModelScope.launch {
+            val todayStr = TodoFormat.today()
+            val due = TodoFormat.parseWhen(whenText, todayStr)
+            val result = withContext(Dispatchers.IO) {
+                val current = vault.readText(row.noteRel) ?: return@withContext SafeEdit.Result.ChangedOnOtherDevice
+                val applied = SafeEdit.apply(row.snapshot, current) { text ->
+                    TodoFormat.setDueByText(text, row.text, due)
+                }
+                when (applied) {
+                    is SafeEdit.Result.Written -> {
+                        if (vault.writeExisting(row.noteRel, applied.text, reason = "set to-do day", before = current)) applied
+                        else SafeEdit.Result.ChangedOnOtherDevice
+                    }
+                    else -> applied
+                }
+            }
+            message = when (result) {
+                is SafeEdit.Result.Written -> if (due.isEmpty()) "Day cleared" else "Day set"
+                SafeEdit.Result.ChangedOnOtherDevice -> "Changed on another device"
+                SafeEdit.Result.TransformMissed -> "Could not change the day"
+            }
+            refresh()
+        }
+    }
+
+    fun tickTodoStep(row: TodoRow, stepTitle: String) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val current = vault.readText(row.noteRel) ?: return@withContext SafeEdit.Result.ChangedOnOtherDevice
+                val applied = SafeEdit.apply(row.snapshot, current) { text ->
+                    TodoFormat.tickStepByText(text, row.text, stepTitle)
+                }
+                when (applied) {
+                    is SafeEdit.Result.Written -> {
+                        if (vault.writeExisting(row.noteRel, applied.text, reason = "tick step", before = current)) applied
+                        else SafeEdit.Result.ChangedOnOtherDevice
+                    }
+                    else -> applied
+                }
+            }
+            message = when (result) {
+                is SafeEdit.Result.Written -> "Step done"
+                SafeEdit.Result.ChangedOnOtherDevice -> "Changed on another device"
+                SafeEdit.Result.TransformMissed -> "Could not tick that step"
+            }
+            refresh()
+        }
+    }
+
+    fun stepsFor(row: TodoRow): List<TodoFormat.TaskLine> {
+        val text = row.snapshot.text
+        return TodoFormat.listSteps(text, row.lineIndex)
+    }
+
+    fun saveTodoLists(state: TodoFormat.ListsState) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                val existing = vault.readText(TodoFormat.LISTS_PATH).orEmpty()
+                val next = TodoFormat.serializeListsNote(state, existing)
+                if (vault.uriFor(TodoFormat.LISTS_PATH) == null) {
+                    vault.createNew(TodoFormat.LISTS_PATH, next, reason = "save lists")
+                } else {
+                    vault.writeExisting(TodoFormat.LISTS_PATH, next, reason = "save lists", before = existing)
+                }
+            }
+            message = if (ok) "Lists saved" else "Could not save lists"
+            refresh()
+        }
+    }
+
+    fun addTodoList(name: String, color: String = "plain") {
+        val clean = name.replace(Regex("""\s+"""), " ").trim().take(60)
+        if (clean.isEmpty()) {
+            message = "Give the list a name"
+            return
+        }
+        if (todoLists.any { it.name.equals(clean, ignoreCase = true) }) {
+            message = "You already have a list with that name"
+            return
+        }
+        val id = TodoFormat.makeListId(clean, todoLists.map { it.id })
+        val state = TodoFormat.ListsState(
+            defaultList = selectedListId.ifBlank { todoLists.firstOrNull()?.id ?: id },
+            lists = todoLists + TodoFormat.ListDef(id, clean, color),
+        )
+        saveTodoLists(state)
+        selectedListId = id
+    }
+
+    fun renameTodoList(id: String, name: String) {
+        val clean = name.replace(Regex("""\s+"""), " ").trim().take(60)
+        if (clean.isEmpty()) {
+            message = "Give the list a name"
+            return
+        }
+        if (todoLists.any { it.id != id && it.name.equals(clean, ignoreCase = true) }) {
+            message = "You already have a list with that name"
+            return
+        }
+        val state = TodoFormat.ListsState(
+            defaultList = selectedListId,
+            lists = todoLists.map { if (it.id == id) it.copy(name = clean) else it },
+        )
+        saveTodoLists(state)
+    }
+
+    fun recolorTodoList(id: String, color: String) {
+        val state = TodoFormat.ListsState(
+            defaultList = selectedListId,
+            lists = todoLists.map { if (it.id == id) it.copy(color = color) else it },
+        )
+        saveTodoLists(state)
+    }
+
+    fun setDefaultTodoList(id: String) {
+        if (todoLists.none { it.id == id }) return
+        selectedListId = id
+        saveTodoLists(TodoFormat.ListsState(defaultList = id, lists = todoLists))
+    }
+
+    fun removeTodoList(id: String, moveTo: String = "") {
+        if (todoLists.size <= 1) {
+            message = "Keep at least one list"
+            return
+        }
+        val lists = todoLists.filter { it.id != id }
+        val defaultList = if (selectedListId == id) (moveTo.ifBlank { lists.first().id }) else selectedListId
+        saveTodoLists(TodoFormat.ListsState(defaultList = defaultList, lists = lists))
+        selectedListId = defaultList
     }
 
     fun tickTodo(row: TodoRow) {
@@ -1206,25 +1547,86 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
 
     fun keepInbox(row: InboxRow) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                val text = vault.readText(row.rel) ?: return@withContext
-                val ranks = vault.listMarkdown("Keep").mapNotNull { vault.readText(it.rel)?.let { t -> KeepFormat.parseCard(t).rank } }
-                val rank = nextRank(ranks)
-                val now = CaptureFormat.localCreatedIso()
-                val card = KeepFormat.keepCardFromCapture(text, rank, now)
-                val name = row.rel.substringAfterLast('/')
-                val dest = "Keep/$name"
-                if (vault.createNew(dest, card, reason = "keep it")) {
-                    vault.delete(row.rel, reason = "keep it move")
-                }
-            }
+            val ok = withContext(Dispatchers.IO) { routeCaptureToKeep(row.rel) }
+            message = if (ok) "Kept it" else "Could not Keep it"
             refresh()
         }
     }
 
     fun throwInbox(row: InboxRow) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { vault.quarantine(row.rel) }
+            withContext(Dispatchers.IO) {
+                val text = vault.readText(row.rel)
+                if (text != null) {
+                    val now = CaptureFormat.localCreatedIso()
+                    val next = Frontmatter.setFields(
+                        Frontmatter.appendRouted(text, InboxActions.routedEntry("Quarantine", "discard", nowIso = now)),
+                        mapOf("status" to "archived"),
+                    )
+                    vault.writeExisting(row.rel, next, reason = "throw away trail", before = text)
+                }
+                vault.quarantine(row.rel)
+            }
+            message = "Thrown away (kept 30 days)"
+            refresh()
+        }
+    }
+
+    /** Make to-dos from an Inbox capture into the selected / default list. */
+    fun makeTodosInbox(row: InboxRow, listId: String = selectedListId) {
+        val lid = listId.ifBlank { selectedListId.ifBlank { "st" } }
+        viewModelScope.launch {
+            val n = withContext(Dispatchers.IO) { routeCaptureToTodo(row.rel, row.labels, lid) }
+            message = if (n > 0) "$n to-do${if (n == 1) "" else "s"} added" else "Could not make to-dos"
+            refresh()
+        }
+    }
+
+    /** File the capture into another vault folder (trail + move). */
+    fun fileInbox(row: InboxRow, destDirRel: String) {
+        val destDir = destDirRel.trim().trim('/')
+        if (destDir.isEmpty() || destDir.equals("Inbox", true)) {
+            message = "Pick a folder other than Inbox"
+            return
+        }
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                val text = vault.readText(row.rel) ?: return@withContext false
+                val now = CaptureFormat.localCreatedIso()
+                val next = Frontmatter.setFields(
+                    Frontmatter.appendRouted(text, InboxActions.routedEntry(destDir, "file", nowIso = now)),
+                    mapOf("status" to "routed"),
+                )
+                if (!vault.writeExisting(row.rel, next, reason = "file in folder trail", before = text)) return@withContext false
+                vault.moveTo(row.rel, destDir, reason = "file in folder") != null
+            }
+            message = if (ok) "Filed in $destDir" else "Could not file it"
+            refresh()
+        }
+    }
+
+    /** Append the capture as a section into an existing note. */
+    fun addToNoteInbox(row: InboxRow, noteRel: String) {
+        val target = noteRel.trim().replace('\\', '/')
+        if (!target.endsWith(".md", ignoreCase = true)) {
+            message = "Pick a note ending in .md"
+            return
+        }
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                val capture = vault.readText(row.rel) ?: return@withContext false
+                val before = vault.readText(target) ?: return@withContext false
+                val block = InboxActions.captureBlock(capture, row.rel)
+                val after = InboxActions.appendBlock(before, block)
+                if (!vault.writeExisting(target, after, reason = "add to note", before = before)) return@withContext false
+                val now = CaptureFormat.localCreatedIso()
+                val next = Frontmatter.setFields(
+                    Frontmatter.appendRouted(capture, InboxActions.routedEntry(target, "note", nowIso = now)),
+                    mapOf("status" to "routed"),
+                )
+                vault.writeExisting(row.rel, next, reason = "add to note trail", before = capture)
+            }
+            message = if (ok) "Added to ${target.removeSuffix(".md")}" else "Could not add to that note"
             refresh()
         }
     }
@@ -1439,23 +1841,37 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun saveShare(why: String, saveVideo: Boolean = false) {
+    fun saveShare(why: String, saveVideo: Boolean = false, labelsRaw: String = "") {
         val draft = shareDraft ?: return
+        val labels = InboxActions.parseLabelsField(labelsRaw)
         viewModelScope.launch {
             val dest = draft.destination
-            val ok = withContext(Dispatchers.IO) {
-                if (dest.equals("Saved", ignoreCase = true)) {
-                    savePageFromLink(draft.text, why)
-                } else {
-                    createCapture(draft.text, why, draft.streamUri, draft.mime, saveVideo = saveVideo)
+            val msg = withContext(Dispatchers.IO) {
+                when {
+                    dest.equals("Saved", ignoreCase = true) ->
+                        if (savePageFromLink(draft.text, why)) "Saved for offline reading"
+                        else "Saved offline — will send when the vault is ready"
+                    dest.equals("Keep", ignoreCase = true) ||
+                        dest.equals("To-do", ignoreCase = true) ||
+                        dest.equals("Todo", ignoreCase = true) ||
+                        dest.equals("Inbox", ignoreCase = true) ->
+                        routeNewCapture(
+                            draft.text, why, draft.streamUri, draft.mime,
+                            preferredKind = null, labels = labels,
+                            dest = when {
+                                dest.equals("Keep", true) -> "keep"
+                                dest.equals("To-do", true) || dest.equals("Todo", true) -> "todo"
+                                else -> "inbox"
+                            },
+                        )
+                    else -> routeNewCapture(
+                        draft.text, why, draft.streamUri, draft.mime,
+                        preferredKind = null, labels = labels, dest = "inbox",
+                    )
                 }
             }
             shareDraft = null
-            message = when {
-                ok && dest.equals("Saved", ignoreCase = true) -> "Saved for offline reading"
-                ok -> "Kept in Inbox"
-                else -> "Saved offline — will send when the vault is ready"
-            }
+            message = msg
             refresh()
         }
     }

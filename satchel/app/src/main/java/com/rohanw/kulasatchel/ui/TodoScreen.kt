@@ -53,10 +53,14 @@ fun TodoScreen(vm: SatchelViewModel) {
     var addTitle by remember { mutableStateOf("") }
     var addWhen by remember { mutableStateOf("") }
     var whenSheetOpen by remember { mutableStateOf(false) }
+    var dueRow by remember { mutableStateOf<SatchelViewModel.TodoRow?>(null) }
+    var listsSheetOpen by remember { mutableStateOf(false) }
+    var listNameDraft by remember { mutableStateOf("") }
     var showAllToday by remember { mutableStateOf(false) }
     var soonOpen by remember { mutableStateOf(false) }
     var laterOpen by remember { mutableStateOf(false) }
     var undatedOpen by remember { mutableStateOf(false) }
+    var expandedSteps by remember { mutableStateOf<Set<String>>(emptySet()) }
     val context = LocalContext.current
 
     val listId = vm.selectedListId
@@ -91,9 +95,30 @@ fun TodoScreen(vm: SatchelViewModel) {
             .ifBlank { addWhen }
     }
 
+    fun openDuePicker(row: SatchelViewModel.TodoRow) {
+        dueRow = row
+    }
+
+    fun applyWhen(value: String) {
+        val row = dueRow
+        if (row != null) {
+            vm.setTodoDue(row, value)
+            dueRow = null
+        } else {
+            addWhen = value
+            whenSheetOpen = false
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-            Text("To-do", style = MaterialTheme.typography.titleLarge, color = Paper.colors.ink)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("To-do", style = MaterialTheme.typography.titleLarge, color = Paper.colors.ink, modifier = Modifier.weight(1f))
+                TextButton(onClick = {
+                    listNameDraft = ""
+                    listsSheetOpen = true
+                }) { Text("Lists") }
+            }
             Text(
                 "${overdue.size} overdue · ${today.size} today · $weekCount this week",
                 style = MaterialTheme.typography.bodyMedium,
@@ -131,7 +156,10 @@ fun TodoScreen(vm: SatchelViewModel) {
                 modifier = Modifier.weight(1f),
                 singleLine = true,
             )
-            TextButton(onClick = { whenSheetOpen = true }) {
+            TextButton(onClick = {
+                dueRow = null
+                whenSheetOpen = true
+            }) {
                 Text(whenLabel, color = Paper.colors.accent)
             }
             TextButton(
@@ -159,14 +187,30 @@ fun TodoScreen(vm: SatchelViewModel) {
                 if (starred.isNotEmpty()) {
                     item { SectionHeader("FOR TODAY") }
                     items(starred, key = { "st-${it.noteRel}-${it.lineIndex}" }) { row ->
-                        TodoRow(vm, row, todayStr, starred = true)
+                        TodoRow(
+                            vm, row, todayStr, starred = true,
+                            expanded = "${row.noteRel}:${row.lineIndex}" in expandedSteps,
+                            onToggleSteps = {
+                                val k = "${row.noteRel}:${row.lineIndex}"
+                                expandedSteps = if (k in expandedSteps) expandedSteps - k else expandedSteps + k
+                            },
+                            onChangeDay = { openDuePicker(row) },
+                        )
                     }
                 }
 
                 if (overdue.isNotEmpty()) {
                     item { SectionHeader("OVERDUE") }
                     items(overdue, key = { "od-${it.noteRel}-${it.lineIndex}" }) { row ->
-                        TodoRow(vm, row, todayStr, overdue = true)
+                        TodoRow(
+                            vm, row, todayStr, overdue = true,
+                            expanded = "${row.noteRel}:${row.lineIndex}" in expandedSteps,
+                            onToggleSteps = {
+                                val k = "${row.noteRel}:${row.lineIndex}"
+                                expandedSteps = if (k in expandedSteps) expandedSteps - k else expandedSteps + k
+                            },
+                            onChangeDay = { openDuePicker(row) },
+                        )
                     }
                 }
 
@@ -174,7 +218,15 @@ fun TodoScreen(vm: SatchelViewModel) {
                     item { SectionHeader("TODAY") }
                     val visible = if (showAllToday) today else today.take(7)
                     items(visible, key = { "td-${it.noteRel}-${it.lineIndex}" }) { row ->
-                        TodoRow(vm, row, todayStr)
+                        TodoRow(
+                            vm, row, todayStr,
+                            expanded = "${row.noteRel}:${row.lineIndex}" in expandedSteps,
+                            onToggleSteps = {
+                                val k = "${row.noteRel}:${row.lineIndex}"
+                                expandedSteps = if (k in expandedSteps) expandedSteps - k else expandedSteps + k
+                            },
+                            onChangeDay = { openDuePicker(row) },
+                        )
                     }
                     if (!showAllToday && today.size > 7) {
                         item {
@@ -197,7 +249,15 @@ fun TodoScreen(vm: SatchelViewModel) {
                     }
                     if (soonOpen) {
                         items(soon, key = { "sn-${it.noteRel}-${it.lineIndex}" }) { row ->
-                            TodoRow(vm, row, todayStr)
+                            TodoRow(
+                                vm, row, todayStr,
+                                expanded = "${row.noteRel}:${row.lineIndex}" in expandedSteps,
+                                onToggleSteps = {
+                                    val k = "${row.noteRel}:${row.lineIndex}"
+                                    expandedSteps = if (k in expandedSteps) expandedSteps - k else expandedSteps + k
+                                },
+                                onChangeDay = { openDuePicker(row) },
+                            )
                         }
                     }
                 }
@@ -213,7 +273,15 @@ fun TodoScreen(vm: SatchelViewModel) {
                     }
                     if (laterOpen) {
                         items(later, key = { "lt-${it.noteRel}-${it.lineIndex}" }) { row ->
-                            TodoRow(vm, row, todayStr)
+                            TodoRow(
+                                vm, row, todayStr,
+                                expanded = "${row.noteRel}:${row.lineIndex}" in expandedSteps,
+                                onToggleSteps = {
+                                    val k = "${row.noteRel}:${row.lineIndex}"
+                                    expandedSteps = if (k in expandedSteps) expandedSteps - k else expandedSteps + k
+                                },
+                                onChangeDay = { openDuePicker(row) },
+                            )
                         }
                     }
                 }
@@ -229,7 +297,15 @@ fun TodoScreen(vm: SatchelViewModel) {
                     }
                     if (undatedOpen) {
                         items(undated, key = { "ud-${it.noteRel}-${it.lineIndex}" }) { row ->
-                            TodoRow(vm, row, todayStr)
+                            TodoRow(
+                                vm, row, todayStr,
+                                expanded = "${row.noteRel}:${row.lineIndex}" in expandedSteps,
+                                onToggleSteps = {
+                                    val k = "${row.noteRel}:${row.lineIndex}"
+                                    expandedSteps = if (k in expandedSteps) expandedSteps - k else expandedSteps + k
+                                },
+                                onChangeDay = { openDuePicker(row) },
+                            )
                         }
                     }
                 }
@@ -239,9 +315,12 @@ fun TodoScreen(vm: SatchelViewModel) {
         }
     }
 
-    if (whenSheetOpen) {
+    if (whenSheetOpen || dueRow != null) {
         ModalBottomSheet(
-            onDismissRequest = { whenSheetOpen = false },
+            onDismissRequest = {
+                whenSheetOpen = false
+                dueRow = null
+            },
             containerColor = Paper.colors.surface,
         ) {
             Column(
@@ -251,29 +330,24 @@ fun TodoScreen(vm: SatchelViewModel) {
                     .padding(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text("When?", style = MaterialTheme.typography.titleMedium, color = Paper.colors.ink)
-                TextButton(
-                    onClick = {
-                        addWhen = "today"
-                        whenSheetOpen = false
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Today", modifier = Modifier.fillMaxWidth()) }
-                TextButton(
-                    onClick = {
-                        addWhen = "tomorrow"
-                        whenSheetOpen = false
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Tomorrow", modifier = Modifier.fillMaxWidth()) }
+                Text(
+                    if (dueRow != null) "Change day" else "When?",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Paper.colors.ink,
+                )
+                TextButton(onClick = { applyWhen("today") }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Today", modifier = Modifier.fillMaxWidth())
+                }
+                TextButton(onClick = { applyWhen("tomorrow") }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Tomorrow", modifier = Modifier.fillMaxWidth())
+                }
                 TextButton(
                     onClick = {
                         val base = LocalDate.now()
                         DatePickerDialog(
                             context,
                             { _, y, m, d ->
-                                addWhen = "%04d-%02d-%02d".format(y, m + 1, d)
-                                whenSheetOpen = false
+                                applyWhen("%04d-%02d-%02d".format(y, m + 1, d))
                             },
                             base.year,
                             base.monthValue - 1,
@@ -282,13 +356,71 @@ fun TodoScreen(vm: SatchelViewModel) {
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Pick a date", modifier = Modifier.fillMaxWidth()) }
+                TextButton(onClick = { applyWhen("") }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Clear", modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+    }
+
+    if (listsSheetOpen) {
+        ModalBottomSheet(
+            onDismissRequest = { listsSheetOpen = false },
+            containerColor = Paper.colors.surface,
+        ) {
+            Column(
+                Modifier
+                    .padding(horizontal = 20.dp)
+                    .navigationBarsPadding()
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Lists", style = MaterialTheme.typography.titleMedium)
+                for (list in vm.todoLists) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(list.name, modifier = Modifier.weight(1f), color = Paper.colors.ink)
+                        TextButton(onClick = { vm.setDefaultTodoList(list.id) }) {
+                            Text(if (list.id == listId) "Default" else "Use")
+                        }
+                        TextButton(onClick = {
+                            listNameDraft = list.name
+                            // rename via prompt field below: store id in draft prefix
+                            listNameDraft = "rename:${list.id}:${list.name}"
+                        }) { Text("Rename") }
+                        TextButton(onClick = { vm.removeTodoList(list.id) }) { Text("Remove") }
+                    }
+                }
+                val rename = listNameDraft.startsWith("rename:")
+                OutlinedTextField(
+                    value = if (rename) listNameDraft.substringAfterLast(':') else listNameDraft,
+                    onValueChange = {
+                        listNameDraft = if (rename) {
+                            val id = listNameDraft.removePrefix("rename:").substringBefore(':')
+                            "rename:$id:$it"
+                        } else it
+                    },
+                    label = { Text(if (rename) "New name" else "New list name") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
                 TextButton(
                     onClick = {
-                        addWhen = ""
-                        whenSheetOpen = false
+                        if (rename) {
+                            val id = listNameDraft.removePrefix("rename:").substringBefore(':')
+                            val name = listNameDraft.substringAfterLast(':')
+                            vm.renameTodoList(id, name)
+                            listNameDraft = ""
+                        } else {
+                            vm.addTodoList(listNameDraft)
+                            listNameDraft = ""
+                        }
                     },
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("Clear", modifier = Modifier.fillMaxWidth()) }
+                ) { Text(if (rename) "Save name" else "Add list") }
             }
         }
     }
@@ -332,69 +464,96 @@ private fun TodoRow(
     todayStr: String,
     overdue: Boolean = false,
     starred: Boolean = false,
+    expanded: Boolean = false,
+    onToggleSteps: () -> Unit = {},
+    onChangeDay: () -> Unit = {},
 ) {
     val noteName = row.noteRel.substringAfterLast('/').removeSuffix(".md")
     val day = TodoFormat.dayLabel(row.due, todayStr)
     val isStarred = starred || vm.isTodoStarred(row)
+    val steps = if (expanded && row.stepsTotal > 0) vm.stepsFor(row) else emptyList()
 
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Box(
+    Column(Modifier.fillMaxWidth()) {
+        Row(
             Modifier
-                .size(22.dp)
-                .clip(CircleShape)
-                .border(2.dp, if (overdue) Paper.colors.accent else Paper.colors.muted, CircleShape)
-                .clickable { vm.tickTodo(row) },
-            contentAlignment = Alignment.Center,
-        ) {}
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f).clickable { vm.tickTodo(row) }) {
-            Text(
-                row.title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = Paper.colors.ink,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Row(
-                Modifier.padding(top = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                if (day.isNotEmpty()) {
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Box(
+                Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .border(2.dp, if (overdue) Paper.colors.accent else Paper.colors.muted, CircleShape)
+                    .clickable { vm.tickTodo(row) },
+                contentAlignment = Alignment.Center,
+            ) {}
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    row.title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = Paper.colors.ink,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clickable { vm.tickTodo(row) },
+                )
+                Row(
+                    Modifier.padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                     Text(
-                        day,
+                        day.ifEmpty { "When?" },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (overdue) Paper.colors.accent else Paper.colors.muted,
                         textDecoration = TextDecoration.Underline,
+                        modifier = Modifier.clickable(onClick = onChangeDay),
                     )
-                }
-                Text(
-                    noteName,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Paper.colors.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (row.stepsTotal > 0) {
                     Text(
-                        "${row.stepsDone} of ${row.stepsTotal}",
+                        noteName,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Paper.colors.ink,
+                        color = Paper.colors.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    if (row.stepsTotal > 0) {
+                        Text(
+                            (if (expanded) "▼ " else "▶ ") + "${row.stepsDone} of ${row.stepsTotal}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Paper.colors.ink,
+                            modifier = Modifier.clickable(onClick = onToggleSteps),
+                        )
+                    }
                 }
             }
+            Text(
+                if (isStarred) "★" else "☆",
+                style = MaterialTheme.typography.titleMedium,
+                color = if (isStarred) Paper.colors.accent else Paper.colors.muted,
+                modifier = Modifier
+                    .padding(start = 4.dp)
+                    .clickable { vm.toggleTodoStar(row) },
+            )
         }
-        Text(
-            if (isStarred) "★" else "☆",
-            style = MaterialTheme.typography.titleMedium,
-            color = if (isStarred) Paper.colors.accent else Paper.colors.muted,
-            modifier = Modifier
-                .padding(start = 4.dp)
-                .clickable { vm.toggleTodoStar(row) },
-        )
+        for (step in steps) {
+            if (step.done) continue
+            val stepTitle = TodoFormat.parseTaskText(step.text).title.ifBlank { step.text }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 42.dp, end = 8.dp, bottom = 6.dp)
+                    .clickable { vm.tickTodoStep(row, stepTitle) },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .border(1.5.dp, Paper.colors.muted, CircleShape),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(stepTitle, style = MaterialTheme.typography.bodyMedium, color = Paper.colors.ink)
+            }
+        }
     }
 }

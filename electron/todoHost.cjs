@@ -6,6 +6,8 @@
  *   todo-edit        one line edit (tick, re-date, list), journaled
  *   todo-lists-load  Todo/_lists.md (text + mtime), or "not there yet"
  *   todo-lists-save  write Todo/_lists.md, and optionally move the open to-dos of one list to another, as one Undo step
+ *   todo-stars-load  Todo/_stars.md (Top-3 for today; Satchel writes this)
+ *   todo-stars-save  write Todo/_stars.md
  *   todo-add         add a line straight into Todo/To-do.md
  */
 const fs = require("node:fs");
@@ -65,6 +67,7 @@ function registerTodo({ ipcMain, getFiles }) {
     return roots.find((r) => /^organized$/i.test(path.basename(r))) || roots[0];
   }
   const listsPath = (root) => path.join(root, "Todo", "_lists.md");
+  const starsPath = (root) => path.join(root, "Todo", "_stars.md");
 
   const fail = (e) => {
     const msg = String(e?.message || e);
@@ -148,6 +151,45 @@ function registerTodo({ ipcMain, getFiles }) {
         if (more?.batchId) batches.push(more.batchId);
       }
       return { ok: true, batchIds: batches, moved };
+    } catch (e) {
+      return fail(e);
+    }
+  });
+
+  ipcMain.handle("todo-stars-load", async () => {
+    try {
+      const files = need();
+      const root = await vaultRoot(files);
+      const p = starsPath(root);
+      try {
+        const note = await files.mdRead(p, user);
+        return { ok: true, exists: true, path: p, root, text: note.text, mtimeMs: note.mtimeMs };
+      } catch (e) {
+        if (e?.code === "not_found" || /not found|ENOENT|no such/i.test(String(e?.message))) {
+          return { ok: true, exists: false, path: p, root, text: "", mtimeMs: 0 };
+        }
+        throw e;
+      }
+    } catch (e) {
+      return fail(e);
+    }
+  });
+
+  ipcMain.handle("todo-stars-save", async (_e, { text, expectMtime = null } = {}) => {
+    try {
+      if (typeof text !== "string" || !/^---\r?\n[\s\S]*type:\s*todo-stars/.test(text)) {
+        throw new Error("That isn't a stars note.");
+      }
+      const files = need();
+      const root = await vaultRoot(files);
+      const p = starsPath(root);
+      const r = await files.mdBatch(
+        [{ op: "write", path: p, content: text, expectMtime: expectMtime || null }],
+        user,
+        { actor: ACTOR, tool: "todo_stars", reason: "todo: save stars" },
+      );
+      if (r?.pendingApproval) return { ok: true, pendingApproval: true };
+      return { ok: true, batchId: r?.batchId || "" };
     } catch (e) {
       return fail(e);
     }

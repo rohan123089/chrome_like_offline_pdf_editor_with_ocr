@@ -21,9 +21,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CropSquare
 import androidx.compose.material.icons.outlined.Grain
 import androidx.compose.material.icons.outlined.GridOn
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Link
@@ -68,9 +71,13 @@ fun KeepWall(vm: SatchelViewModel) {
         vm.keepCards.flatMap { it.labels }.distinct().sorted()
     }
 
-    val filtered = remember(vm.keepCards, vm.keepArchived, query, labelFilter) {
-        var list = if (labelFilter == "Archive") vm.keepArchived else vm.keepCards
-        if (labelFilter != null && labelFilter != "All" && labelFilter != "Archive") {
+    val filtered = remember(vm.keepCards, vm.keepArchived, vm.keepTrashed, query, labelFilter) {
+        var list = when (labelFilter) {
+            "Archive" -> vm.keepArchived
+            "Trash" -> vm.keepTrashed
+            else -> vm.keepCards
+        }
+        if (labelFilter != null && labelFilter != "All" && labelFilter != "Archive" && labelFilter != "Trash") {
             list = list.filter { labelFilter in it.labels }
         }
         val q = query.trim().lowercase()
@@ -198,11 +205,30 @@ fun KeepWall(vm: SatchelViewModel) {
                 .clip(RoundedCornerShape(8.dp))
                 .background(Paper.colors.surface)
                 .border(1.dp, Paper.colors.line, RoundedCornerShape(8.dp))
-                .clickable { vm.createKeepNoteAndOpen() }
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text("Take a note…", style = MaterialTheme.typography.bodyLarge, color = Paper.colors.muted)
+            Text(
+                "Take a note…",
+                style = MaterialTheme.typography.bodyLarge,
+                color = Paper.colors.muted,
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable { vm.createKeepNoteAndOpen() }
+                    .padding(vertical = 4.dp),
+            )
+            for ((kind, icon) in listOf(
+                "list" to Icons.Outlined.CheckBox,
+                "link" to Icons.Outlined.Link,
+                "photo" to Icons.Outlined.Image,
+                "file" to Icons.Outlined.AttachFile,
+                "voice" to Icons.Outlined.Mic,
+            )) {
+                IconButton(onClick = { vm.createKeepNoteAndOpen(kind = kind) }, modifier = Modifier.size(40.dp)) {
+                    Icon(icon, contentDescription = kind, tint = Paper.colors.muted, modifier = Modifier.size(22.dp))
+                }
+            }
         }
 
         Spacer(Modifier.height(10.dp))
@@ -219,6 +245,7 @@ fun KeepWall(vm: SatchelViewModel) {
                 LabelChip(lbl, selected = labelFilter == lbl) { labelFilter = lbl }
             }
             LabelChip("Archive", selected = labelFilter == "Archive") { labelFilter = "Archive" }
+            LabelChip("Trash", selected = labelFilter == "Trash") { labelFilter = "Trash" }
         }
 
         Spacer(Modifier.height(8.dp))
@@ -226,7 +253,11 @@ fun KeepWall(vm: SatchelViewModel) {
         PaneState(
             loading = vm.loading,
             empty = filtered.isEmpty(),
-            emptyText = if (labelFilter == "Archive") "No archived cards here yet" else "No Keep cards yet",
+            emptyText = when (labelFilter) {
+                "Archive" -> "No archived cards here yet"
+                "Trash" -> "Trash is empty"
+                else -> "No Keep cards yet"
+            },
             error = vm.paneError,
             loadingText = "Loading Keep…",
         ) {

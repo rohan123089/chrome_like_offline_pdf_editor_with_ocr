@@ -11,7 +11,7 @@ import { flip, readDuration } from "../ui/motion.js";
 import { placePage, releasePage, toolClosed, toolOpened } from "../ui/tools.js";
 import {
   TINTS, addList, buildLists, buildTasks, dayLabel, dayOf, dueEdit, filterTasks, inView, layoutSections, listCounts, listEdit, moveList, newTaskLine, noteName, normalizeStars,
-  parseListsNote, parseQuickAdd, parseWhen, recolorList, removeList, renameList, serializeListsNote, setDefaultList, starterState, stepsLabel, tickEdit, today, toggleStar, untickEdit,
+  parseListsNote, parseQuickAdd, parseStarsNote, parseWhen, recolorList, removeList, renameList, serializeListsNote, serializeStarsNote, setDefaultList, starterState, stepsLabel, tickEdit, today, toggleStar, untickEdit,
   whereGroups,
 } from "./todoModel.js";
 
@@ -127,6 +127,7 @@ const jset = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } cat
 
 const S = {
   raw: [], truncated: false, tasks: [], lists: starterState(), listsText: "", listsMtime: 0, listsExists: false,
+  stars: normalizeStars(jget(STARS_KEY), today()), starsMtime: 0, starsExists: false,
   view: { kind: "mine" }, where: "folder", query: "", showAll: false, open: new Set(), pages: {}, openSteps: new Set(),
   sel: "", undo: [], toInbox: Boolean(jget(PREFS_KEY)?.toInbox), editing: false, deleting: "", loading: false, error: "",
 };
@@ -144,7 +145,7 @@ let opts = {};
 let returnTo = null;
 let closeTimer = 0;
 
-const stars = () => normalizeStars(jget(STARS_KEY), today());
+const stars = () => normalizeStars(S.stars, today());
 const defaultList = () => S.lists.defaultList || S.lists.lists[0]?.id || "";
 const listName = (id) => S.lists.lists.find((l) => l.id === id)?.name || "";
 
@@ -161,7 +162,11 @@ async function load({ keepMessage = false } = {}) {
   S.loading = true;
   S.error = "";
   try {
-    const [scan, lists] = await Promise.all([api().todoScan(), api().todoListsLoad ? api().todoListsLoad() : Promise.resolve(null)]);
+    const [scan, lists, vaultStars] = await Promise.all([
+      api().todoScan(),
+      api().todoListsLoad ? api().todoListsLoad() : Promise.resolve(null),
+      api().todoStarsLoad ? api().todoStarsLoad() : Promise.resolve(null),
+    ]);
     if (!scan?.ok) throw new Error(scan?.error || "Couldn't read your notes.");
     S.raw = scan.todos || [];
     S.truncated = Boolean(scan.truncated);
@@ -172,6 +177,19 @@ async function load({ keepMessage = false } = {}) {
       const parsed = lists.exists ? parseListsNote(lists.text) : starterState();
       S.lists = parsed.lists.length ? { ...parsed, defaultList: parsed.defaultList || parsed.lists[0].id } : starterState();
     } else if (lists && !lists.ok) say(lists.error || "Couldn't read your lists. Showing the starter lists.");
+    // Vault stars (Satchel) win when present for today; otherwise keep localStorage.
+    const local = normalizeStars(jget(STARS_KEY), today());
+    if (vaultStars?.ok && vaultStars.exists) {
+      S.starsExists = true;
+      S.starsMtime = vaultStars.mtimeMs || 0;
+      const fromVault = parseStarsNote(vaultStars.text || "", today());
+      S.stars = fromVault.keys.length ? fromVault : local;
+      jset(STARS_KEY, S.stars);
+    } else {
+      S.starsExists = false;
+      S.starsMtime = 0;
+      S.stars = local;
+    }
   } catch (e) {
     S.error = e?.message || "Couldn't read your notes.";
   } finally {
@@ -340,12 +358,24 @@ async function undoLast() {
   else S.undo.push(u);
 }
 
-function starTask(t) {
-  const r = toggleStar(jget(STARS_KEY), t.starKey, today());
+async function starTask(t) {
+  const r = toggleStar(stars(), t.starKey, today());
   if (r.full) return say("Three stars for today is the limit. Unstar one first.");
+  S.stars = r.stars;
   jset(STARS_KEY, r.stars);
   renderMain();
   setSel(t.key);
+  try {
+    if (api().todoStarsSave) {
+      const text = serializeStarsNote(r.stars, today());
+      const saved = await api().todoStarsSave({ text, expectMtime: S.starsExists ? S.starsMtime : null });
+      if (saved?.ok && !saved.pendingApproval) {
+        S.starsExists = true;
+        // mtime unknown until next load; clear expect so a quick second star still writes
+        S.starsMtime = 0;
+      }
+    }
+  } catch { /* local star still applies */ }
 }
 
 function openNote(t) {

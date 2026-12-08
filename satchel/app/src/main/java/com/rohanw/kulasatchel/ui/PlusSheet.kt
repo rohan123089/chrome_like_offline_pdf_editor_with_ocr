@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.StickyNote2
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -83,6 +84,8 @@ fun PlusSheet(
 ) {
     var text by remember(vm.plusOpen) { mutableStateOf("") }
     var why by remember(vm.plusOpen) { mutableStateOf("") }
+    var labels by remember(vm.plusOpen) { mutableStateOf("") }
+    var dest by remember(vm.plusOpen) { mutableStateOf(vm.plusDest) }
     val context = LocalContext.current
     val recorder = remember { LiveCapture.Recorder(context) }
     var recording by remember { mutableStateOf(false) }
@@ -109,10 +112,14 @@ fun PlusSheet(
         if (!vm.plusOpen) {
             text = ""
             why = ""
+            labels = ""
+            dest = vm.plusDest
             vm.linkPreview = null
             recording = false
             recorder.stop()
             onClearPick()
+        } else {
+            dest = vm.plusDest
         }
     }
 
@@ -241,11 +248,38 @@ fun PlusSheet(
                 minLines = 1,
             )
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Destination", style = MaterialTheme.typography.labelLarge, color = Paper.colors.muted)
-                Spacer(Modifier.weight(1f))
-                Text("Inbox", style = MaterialTheme.typography.bodyMedium, color = Paper.colors.ink)
+            if (dest == "inbox" || dest == "keep") {
+                OutlinedTextField(
+                    value = labels,
+                    onValueChange = { labels = it },
+                    label = { Text("Labels (#tag or commas)") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 1,
+                )
             }
+
+            Text("Destination", style = MaterialTheme.typography.labelLarge, color = Paper.colors.muted)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                for ((id, label) in listOf("inbox" to "Inbox", "todo" to "To-do", "keep" to "Keep")) {
+                    FilterChip(
+                        selected = dest == id,
+                        onClick = {
+                            dest = id
+                            vm.plusDest = id
+                        },
+                        label = { Text(label) },
+                    )
+                }
+            }
+            Text(
+                when (dest) {
+                    "todo" -> "Adds checklist lines (or the title) to your to-do list"
+                    "keep" -> "Makes a Keep card on the wall"
+                    else -> "Goes to Inbox — sort it later from the Inbox tab"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = Paper.colors.muted,
+            )
 
             if ((vm.plusKind == "link" || vm.plusKind == "save-page") && vm.linkPreview != null) {
                 val preview = vm.linkPreview!!
@@ -337,10 +371,11 @@ fun PlusSheet(
                 Button(
                     onClick = {
                         val kind = vm.plusKind
+                        vm.plusDest = dest
                         if (pickedUri != null) {
-                            vm.createFromPlusWithUri(kind, text, pickedUri, pickedMime, why)
+                            vm.createFromPlusWithUri(kind, text, pickedUri, pickedMime, why, labels, dest)
                         } else {
-                            vm.createFromPlus(kind, text, why)
+                            vm.createFromPlus(kind, text, why, labels, dest)
                         }
                     },
                     modifier = Modifier.weight(1f).height(48.dp),

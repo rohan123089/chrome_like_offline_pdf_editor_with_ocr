@@ -11,6 +11,7 @@ object KeepFormat {
         val color: String,
         val pinned: Boolean,
         val archived: Boolean,
+        val trashed: Boolean,
         val labels: List<String>,
         val rank: String,
         val created: String,
@@ -28,6 +29,7 @@ object KeepFormat {
             color = fm["color"] ?: "plain",
             pinned = fm["pinned"] == "true",
             archived = fm["archived"] == "true",
+            trashed = fm["trashed"] == "true",
             labels = Frontmatter.parseList(fm["labels"]),
             rank = fm["rank"].orEmpty().trim('"'),
             created = fm["created"].orEmpty(),
@@ -36,6 +38,9 @@ object KeepFormat {
             props = fm,
         )
     }
+
+    fun withTrashed(text: String, trashed: Boolean): String =
+        Frontmatter.setFields(text, mapOf("trashed" to if (trashed) "true" else "false"))
 
     fun withPinned(text: String, pinned: Boolean): String =
         Frontmatter.setFields(text, mapOf("pinned" to if (pinned) "true" else "false"))
