@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Sort
 import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material3.DropdownMenu
@@ -55,9 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -116,45 +115,31 @@ fun KeepWall(vm: SatchelViewModel) {
         "large" -> 14.dp
         else -> 10.dp
     }
-    val deskPattern = when (vm.wallStyle.background) {
-        "dots" -> Modifier.drawBehind {
-            val step = 20.dp.toPx()
-            val ink = Color(0x2E000000)
-            var y = 0f
-            while (y < size.height) {
-                var x = 0f
-                while (x < size.width) {
-                    drawCircle(ink, radius = 1.2f, center = Offset(x, y))
-                    x += step
-                }
-                y += step
-            }
-        }
-        "grid" -> Modifier.drawBehind {
-            val step = 24.dp.toPx()
-            val ink = Color(0x18000000)
-            var x = 0f
-            while (x < size.width) {
-                drawLine(ink, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
-                x += step
-            }
-            var y = 0f
-            while (y < size.height) {
-                drawLine(ink, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
-                y += step
-            }
-        }
-        else -> Modifier
-    }
 
-    val col0 = remember(filtered) { filtered.filterIndexed { i, _ -> i % 2 == 0 } }
-    val col1 = remember(filtered) { filtered.filterIndexed { i, _ -> i % 2 == 1 } }
-    val canArrange = labelFilter == null || labelFilter == "All"
+    // Shortest-column masonry (estimate height from content).
+    val (col0, col1) = remember(filtered) {
+        val left = mutableListOf<SatchelViewModel.CardRow>()
+        val right = mutableListOf<SatchelViewModel.CardRow>()
+        var h0 = 0
+        var h1 = 0
+        for (card in filtered) {
+            val est = keepCardHeightEstimate(card)
+            if (h0 <= h1) {
+                left += card
+                h0 += est
+            } else {
+                right += card
+                h1 += est
+            }
+        }
+        left to right
+    }
+    val canArrange = (labelFilter == null || labelFilter == "All") && query.isBlank()
 
     Column(
         Modifier
             .fillMaxSize()
-            .then(deskPattern)
+            .background(Paper.colors.background)
             .pointerInput(vm.wallStyle.size) {
                 detectTransformGestures { _, _, zoom, _ ->
                     pinchAccum *= zoom
@@ -241,6 +226,9 @@ fun KeepWall(vm: SatchelViewModel) {
                         )
                     }
                 }
+                IconButton(onClick = { vm.settingsOpen = true }, modifier = Modifier.size(44.dp)) {
+                    Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = Paper.colors.ink)
+                }
             } else {
                 Row(
                     Modifier
@@ -262,6 +250,12 @@ fun KeepWall(vm: SatchelViewModel) {
                         .border(1.dp, Paper.colors.line, RoundedCornerShape(12.dp)),
                 ) {
                     Icon(Icons.Outlined.Search, contentDescription = "Search Keep", tint = Paper.colors.ink)
+                }
+                IconButton(
+                    onClick = { vm.settingsOpen = true },
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = Paper.colors.ink)
                 }
             }
         }
@@ -288,15 +282,40 @@ fun KeepWall(vm: SatchelViewModel) {
             }
         }
 
+        val searching = query.isNotBlank()
         PaneState(
             loading = vm.loading,
             empty = filtered.isEmpty(),
-            emptyText = when (labelFilter) {
-                "Archive" -> "No archived cards here yet"
-                "Trash" -> "Trash is empty"
+            emptyText = when {
+                searching -> "No matches"
+                labelFilter == "Archive" -> "No archived cards here yet"
+                labelFilter == "Trash" -> "Trash is empty"
+                labelFilter != null && labelFilter != "All" -> "Nothing with this label"
                 else -> "No Keep cards yet"
             },
+            emptySupporting = when {
+                searching -> "Try a different word, or clear search."
+                labelFilter == "Archive" || labelFilter == "Trash" -> null
+                else -> "Tap Take a note to start."
+            },
+            emptyActionLabel = when {
+                searching -> "Clear search"
+                labelFilter != null && labelFilter != "All" -> "All notes"
+                else -> "Take a note"
+            },
+            onEmptyAction = {
+                when {
+                    searching -> {
+                        query = ""
+                        searchOpen = false
+                    }
+                    labelFilter != null && labelFilter != "All" -> labelFilter = null
+                    else -> vm.createKeepNoteAndOpen()
+                }
+            },
             error = vm.paneError,
+            onRetry = { vm.refresh() },
+            hasContent = vm.keepCards.isNotEmpty() || vm.keepArchived.isNotEmpty(),
             loadingText = "Loading Keep…",
         ) {
             if (layout == KeepLayout.List) {
@@ -315,7 +334,10 @@ fun KeepWall(vm: SatchelViewModel) {
                             dragOffsetY = if (draggingRel == card.rel) dragY else 0f,
                             arrangeEnabled = canArrange && sort == KeepSort.Rank,
                             stepPx = 96f,
-                            onReorderStep = { dir -> vm.moveCard(card.rel, dir) },
+                            onReorderStep = { dir ->
+                                val i = filtered.indexOfFirst { it.rel == card.rel }
+                                if (i >= 0) vm.moveCardToIndex(card.rel, i + dir)
+                            },
                             onLongDrag = { dy ->
                                 draggingRel = card.rel
                                 dragY = dy
@@ -351,8 +373,11 @@ fun KeepWall(vm: SatchelViewModel) {
                                         dragOffsetY = if (draggingRel == card.rel) dragY else 0f,
                                         arrangeEnabled = canArrange && sort == KeepSort.Rank,
                                         stepPx = 110f,
-                                        stepDir = 2,
-                                        onReorderStep = { dir -> vm.moveCard(card.rel, dir) },
+                                        stepDir = 1,
+                                        onReorderStep = { dir ->
+                                            val i = filtered.indexOfFirst { it.rel == card.rel }
+                                            if (i >= 0) vm.moveCardToIndex(card.rel, i + dir)
+                                        },
                                         onLongDrag = { dy ->
                                             draggingRel = card.rel
                                             dragY = dy
@@ -374,8 +399,11 @@ fun KeepWall(vm: SatchelViewModel) {
                                         dragOffsetY = if (draggingRel == card.rel) dragY else 0f,
                                         arrangeEnabled = canArrange && sort == KeepSort.Rank,
                                         stepPx = 110f,
-                                        stepDir = 2,
-                                        onReorderStep = { dir -> vm.moveCard(card.rel, dir) },
+                                        stepDir = 1,
+                                        onReorderStep = { dir ->
+                                            val i = filtered.indexOfFirst { it.rel == card.rel }
+                                            if (i >= 0) vm.moveCardToIndex(card.rel, i + dir)
+                                        },
                                         onLongDrag = { dy ->
                                             draggingRel = card.rel
                                             dragY = dy
@@ -434,6 +462,16 @@ fun KeepWall(vm: SatchelViewModel) {
             }
         }
     }
+}
+
+private fun keepCardHeightEstimate(card: SatchelViewModel.CardRow): Int {
+    var h = 48
+    if (card.title.isNotBlank()) h += 28
+    if (card.preview.isNotBlank() || card.kind == "list") h += 56
+    if (card.image.isNotBlank() || card.kind == "photo") h += 88
+    if (card.labels.isNotEmpty()) h += 24
+    if (card.remind.isNotBlank()) h += 20
+    return h
 }
 
 @Composable
@@ -495,11 +533,19 @@ private fun KeepWallCard(
     Column(
         Modifier
             .fillMaxWidth()
-            .graphicsLayer { translationY = dragOffsetY }
+            .graphicsLayer {
+                translationY = dragOffsetY
+                scaleX = if (dragging) 1.03f else 1f
+                scaleY = if (dragging) 1.03f else 1f
+            }
             .shadow(elevation, shape)
             .clip(shape)
             .background(Paper.tint(card.color))
-            .border(1.dp, Paper.colors.line.copy(alpha = 0.6f), shape)
+            .border(
+                width = if (dragging) 2.dp else 1.dp,
+                color = if (dragging) Paper.colors.accent.copy(alpha = 0.45f) else Paper.colors.line.copy(alpha = 0.6f),
+                shape = shape,
+            )
             .then(
                 if (arrangeEnabled) {
                     Modifier.pointerInput(card.rel, stepPx, stepDir) {
@@ -611,7 +657,7 @@ private fun KeepWallCard(
             Text(
                 previewText.take(120),
                 style = MaterialTheme.typography.bodySmall,
-                color = Paper.colors.ink.copy(alpha = 0.85f),
+                color = Paper.colors.onTintMuted,
                 maxLines = 4,
                 overflow = TextOverflow.Ellipsis,
             )

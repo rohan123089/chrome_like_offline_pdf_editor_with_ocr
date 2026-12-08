@@ -29,6 +29,8 @@ data class PaperColors(
     val surface: Color,
     val ink: Color,
     val muted: Color,
+    /** Secondary text on Keep card tints (readable on butter/blush/etc.). */
+    val onTintMuted: Color,
     val line: Color,
     val accent: Color,
     val dark: Boolean,
@@ -39,6 +41,7 @@ val PaperLight = PaperColors(
     surface = Color(0xFFFBF8F1),
     ink = Color(0xFF1F1B16),
     muted = Color(0xFF6B6358),
+    onTintMuted = Color(0xFF4A433A),
     line = Color(0xFFDDD5C6),
     accent = Color(0xFFC8441B),
     dark = false,
@@ -49,6 +52,7 @@ val PaperDark = PaperColors(
     surface = Color(0xFF211D17),
     ink = Color(0xFFF1EADB),
     muted = Color(0xFFA89F8F),
+    onTintMuted = Color(0xFFC9C0B0),
     line = Color(0xFF38332B),
     accent = Color(0xFFE8643A),
     dark = true,
@@ -113,11 +117,13 @@ val PlexMono = FontFamily(
     Font(R.font.ibm_plex_mono_bold, FontWeight.Bold),
 )
 
+/** Fully rounded chips; cards stay 8dp. */
 private val PaperShapes = Shapes(
     extraSmall = RoundedCornerShape(4.dp),
     small = RoundedCornerShape(8.dp),
     medium = RoundedCornerShape(8.dp),
     large = RoundedCornerShape(8.dp),
+    extraLarge = RoundedCornerShape(999.dp),
 )
 
 private fun paperTypography(): Typography {
@@ -129,7 +135,8 @@ private fun paperTypography(): Typography {
         copy(fontFamily = Newsreader, fontWeight = weight, fontSize = size.sp, lineHeight = (size * 1.5f).sp)
 
     return Typography(
-        bodyLarge = base.bodyLarge.reading(16),
+        // UI chrome uses Plex; note/reader bodies opt into Newsreader via PaperReading.
+        bodyLarge = base.bodyLarge.ui(16),
         bodyMedium = base.bodyMedium.ui(14),
         bodySmall = base.bodySmall.ui(12),
         titleLarge = base.titleLarge.ui(28, FontWeight.SemiBold),
@@ -137,7 +144,28 @@ private fun paperTypography(): Typography {
         titleSmall = base.titleSmall.ui(16, FontWeight.Medium),
         labelLarge = base.labelLarge.ui(12, FontWeight.Medium).copy(letterSpacing = 0.6.sp),
         labelMedium = base.labelMedium.ui(12, FontWeight.Medium).copy(letterSpacing = 0.6.sp),
+        headlineSmall = base.headlineSmall.reading(22, FontWeight.SemiBold),
     )
+}
+
+/** Newsreader styles for note title/body and Reader. */
+object PaperReading {
+    val title: TextStyle
+        @Composable get() = TextStyle(
+            fontFamily = Newsreader,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 22.sp,
+            lineHeight = 28.sp,
+            color = Paper.colors.ink,
+        )
+    val body: TextStyle
+        @Composable get() = TextStyle(
+            fontFamily = Newsreader,
+            fontWeight = FontWeight.Normal,
+            fontSize = 16.sp,
+            lineHeight = 24.sp,
+            color = Paper.colors.ink,
+        )
 }
 
 @Composable

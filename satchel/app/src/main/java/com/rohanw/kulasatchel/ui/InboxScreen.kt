@@ -4,8 +4,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -14,8 +16,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -26,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,7 +83,15 @@ fun InboxScreen(vm: SatchelViewModel) {
             }
         }
 
-        PaneState(loading = vm.loading, empty = filtered.isEmpty(), emptyText = "Inbox is clear") {
+        PaneState(
+            loading = vm.loading,
+            empty = filtered.isEmpty(),
+            emptyText = "Inbox is clear",
+            emptySupporting = "New captures from + or Share land here.",
+            error = vm.paneError,
+            onRetry = { vm.refresh() },
+            hasContent = vm.inbox.isNotEmpty(),
+        ) {
             LazyColumn(
                 Modifier
                     .fillMaxSize()
@@ -81,6 +99,7 @@ fun InboxScreen(vm: SatchelViewModel) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(filtered, key = { it.rel }) { row ->
+                    var moreOpen by remember(row.rel) { mutableStateOf(false) }
                     Column(
                         Modifier
                             .fillMaxWidth()
@@ -89,10 +108,16 @@ fun InboxScreen(vm: SatchelViewModel) {
                             .border(1.dp, Paper.colors.line, RoundedCornerShape(8.dp))
                             .padding(14.dp),
                     ) {
+                        when {
+                            row.image.isNotBlank() -> VaultImage(row.image, vm, height = 96.dp)
+                            row.kind == "voice" || row.kind == "file" ->
+                                FileKindBanner(row.kind, row.title, row.source, Modifier.padding(bottom = 8.dp))
+                        }
                         Text(
                             row.kind.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() },
                             style = MaterialTheme.typography.labelLarge,
-                            color = Paper.colors.accent,
+                            color = Paper.colors.muted,
+                            modifier = Modifier.padding(top = if (row.image.isNotBlank()) 8.dp else 0.dp),
                         )
                         Text(
                             row.title.ifBlank { "Capture" },
@@ -118,28 +143,51 @@ fun InboxScreen(vm: SatchelViewModel) {
                             modifier = Modifier.padding(top = 4.dp),
                         )
                         Row(
-                            modifier = Modifier
-                                .padding(top = 4.dp)
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            TextButton(onClick = { vm.keepInbox(row) }) { Text("Keep it") }
-                            TextButton(onClick = {
-                                triageRow = row
-                                triageMode = "todo"
-                                todoListId = vm.selectedListId
-                            }) { Text("Make to-dos") }
-                            TextButton(onClick = {
-                                triageRow = row
-                                triageMode = "file"
-                                pathInput = ""
-                            }) { Text("File") }
-                            TextButton(onClick = {
-                                triageRow = row
-                                triageMode = "note"
-                                pathInput = ""
-                            }) { Text("Add to note") }
-                            TextButton(onClick = { vm.throwInbox(row) }) { Text("Throw away") }
+                            Button(onClick = { vm.keepInbox(row) }) { Text("Keep it") }
+                            TextButton(onClick = { vm.throwInbox(row) }) {
+                                Text("Throw away", color = Paper.colors.ink)
+                            }
+                            Spacer(Modifier.weight(1f))
+                            Box {
+                                IconButton(onClick = { moreOpen = true }) {
+                                    Icon(Icons.Outlined.MoreVert, contentDescription = "More actions", tint = Paper.colors.muted)
+                                }
+                                DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text("Make to-dos") },
+                                        onClick = {
+                                            moreOpen = false
+                                            triageRow = row
+                                            triageMode = "todo"
+                                            todoListId = vm.selectedListId
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("File…") },
+                                        onClick = {
+                                            moreOpen = false
+                                            triageRow = row
+                                            triageMode = "file"
+                                            pathInput = ""
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Add to note…") },
+                                        onClick = {
+                                            moreOpen = false
+                                            triageRow = row
+                                            triageMode = "note"
+                                            pathInput = ""
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
                 }

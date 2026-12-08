@@ -11,12 +11,16 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +40,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Settings
@@ -60,6 +65,7 @@ import androidx.compose.material3.windowsizeclass.WindowSizeClass
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -170,16 +176,21 @@ fun SatchelScaffold(vm: SatchelViewModel, windowSize: WindowSizeClass) {
         vm.cardSession != null -> "card"
         else -> "home"
     }
+    val layerMs = motionDurationMs(240)
 
     AnimatedContent(
         targetState = layer,
         transitionSpec = {
+            val enterFade = fadeIn(animationSpec = androidx.compose.animation.core.tween(layerMs))
+            val exitFade = fadeOut(animationSpec = androidx.compose.animation.core.tween(layerMs))
             if (targetState == "card" || targetState == "reader") {
-                (fadeIn() + slideInVertically { it / 12 }) togetherWith (fadeOut() + slideOutVertically { -it / 20 })
+                (enterFade + slideInVertically(animationSpec = androidx.compose.animation.core.tween(layerMs)) { it / 5 }) togetherWith
+                    (exitFade + slideOutVertically(animationSpec = androidx.compose.animation.core.tween(layerMs)) { -it / 16 })
             } else if (initialState == "card" || initialState == "reader") {
-                (fadeIn() + slideInVertically { -it / 20 }) togetherWith (fadeOut() + slideOutVertically { it / 12 })
+                (enterFade + slideInVertically(animationSpec = androidx.compose.animation.core.tween(layerMs)) { -it / 16 }) togetherWith
+                    (exitFade + slideOutVertically(animationSpec = androidx.compose.animation.core.tween(layerMs)) { it / 5 })
             } else {
-                fadeIn() togetherWith fadeOut()
+                enterFade togetherWith exitFade
             }
         },
         label = "satchel-layer",
@@ -203,9 +214,7 @@ fun SatchelScaffold(vm: SatchelViewModel, windowSize: WindowSizeClass) {
                     ) {
                         SlimChrome(
                             vm = vm,
-                            showTitle = !vm.vault.hasVault() || vm.tab == SatchelTab.Inbox || vm.tab == SatchelTab.Read,
                             onSettings = { vm.settingsOpen = true },
-                            onPickVault = { pickVault.launch(null) },
                         )
                         if (!vm.vault.hasVault()) {
                             EmptyVault(onPick = { pickVault.launch(null) })
@@ -274,36 +283,29 @@ fun SatchelScaffold(vm: SatchelViewModel, windowSize: WindowSizeClass) {
 @Composable
 private fun SlimChrome(
     vm: SatchelViewModel,
-    showTitle: Boolean,
     onSettings: () -> Unit,
-    onPickVault: () -> Unit,
 ) {
+    // Keep owns its chrome (take-a-note / search). Other tabs get a real title row.
+    val title = when {
+        !vm.vault.hasVault() -> "Kula Satchel"
+        vm.tab == SatchelTab.Keep -> null
+        vm.tab == SatchelTab.Todo -> "To-do"
+        vm.tab == SatchelTab.Inbox -> "Inbox"
+        vm.tab == SatchelTab.Read -> "Read"
+        else -> "Kula Satchel"
+    }
+    if (title == null) return
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (showTitle) {
-            Column(Modifier.weight(1f).padding(start = 8.dp)) {
-                Text(
-                    when (vm.tab) {
-                        SatchelTab.Inbox -> "Inbox"
-                        SatchelTab.Read -> "Read"
-                        else -> "Kula Satchel"
-                    },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Paper.colors.ink,
-                )
-                if (!vm.vault.hasVault()) {
-                    Text("Pick your vault folder", style = MaterialTheme.typography.bodySmall, color = Paper.colors.muted)
-                }
+        Column(Modifier.weight(1f).padding(start = 8.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = Paper.colors.ink)
+            if (!vm.vault.hasVault()) {
+                Text("Pick your vault folder", style = MaterialTheme.typography.bodySmall, color = Paper.colors.muted)
             }
-        } else {
-            Spacer(Modifier.weight(1f))
-        }
-        IconButton(onClick = onPickVault, modifier = Modifier.size(48.dp)) {
-            Text("Folder", style = MaterialTheme.typography.labelMedium, color = Paper.colors.accent)
         }
         IconButton(onClick = onSettings, modifier = Modifier.size(48.dp).semantics { contentDescription = "Settings" }) {
             Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = Paper.colors.ink)
@@ -332,11 +334,25 @@ private fun EmptyVault(onPick: () -> Unit) {
 
 @Composable
 private fun TabBody(vm: SatchelViewModel) {
-    when (vm.tab) {
-        SatchelTab.Keep -> KeepWall(vm)
-        SatchelTab.Todo -> TodoScreen(vm)
-        SatchelTab.Inbox -> InboxScreen(vm)
-        SatchelTab.Read -> ReadScreen(vm)
+    val tabMs = motionDurationMs(200)
+    AnimatedContent(
+        targetState = vm.tab,
+        transitionSpec = {
+            val enter = fadeIn(animationSpec = androidx.compose.animation.core.tween(tabMs)) +
+                slideInHorizontally(animationSpec = androidx.compose.animation.core.tween(tabMs)) { it / 24 }
+            val exit = fadeOut(animationSpec = androidx.compose.animation.core.tween(tabMs)) +
+                slideOutHorizontally(animationSpec = androidx.compose.animation.core.tween(tabMs)) { -it / 24 }
+            enter togetherWith exit
+        },
+        label = "satchel-tab",
+        modifier = Modifier.fillMaxSize(),
+    ) { tab ->
+        when (tab) {
+            SatchelTab.Keep -> KeepWall(vm)
+            SatchelTab.Todo -> TodoScreen(vm)
+            SatchelTab.Inbox -> InboxScreen(vm)
+            SatchelTab.Read -> ReadScreen(vm)
+        }
     }
 }
 
@@ -396,20 +412,38 @@ private fun SideRail(vm: SatchelViewModel, modifier: Modifier) {
 
 @Composable
 private fun NavItem(label: String, icon: ImageVector, selected: Boolean, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val tint = when {
+        selected -> Paper.colors.ink
+        pressed -> Paper.colors.ink.copy(alpha = 0.9f)
+        else -> Paper.colors.ink.copy(alpha = 0.65f)
+    }
     Column(
         Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .padding(8.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 4.dp)
             .semantics { contentDescription = label },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Icon(icon, label, tint = if (selected) Paper.colors.accent else Paper.colors.ink.copy(alpha = 0.75f), modifier = Modifier.size(24.dp))
-        Text(
-            label,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (selected) Paper.colors.accent else Paper.colors.ink.copy(alpha = 0.75f),
+        Box(
+            Modifier
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (selected) Paper.colors.ink.copy(alpha = 0.08f) else androidx.compose.ui.graphics.Color.Transparent)
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, label, tint = tint, modifier = Modifier.size(24.dp))
+        }
+        Text(label, style = MaterialTheme.typography.labelMedium, color = tint)
+        Box(
+            Modifier
+                .width(18.dp)
+                .height(3.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(if (selected) Paper.colors.accent else androidx.compose.ui.graphics.Color.Transparent),
         )
     }
 }
@@ -419,13 +453,14 @@ private fun RailItem(label: String, icon: ImageVector, selected: Boolean, onClic
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .then(if (selected) Modifier.border(2.dp, Paper.colors.accent, RoundedCornerShape(8.dp)) else Modifier)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) Paper.colors.ink.copy(alpha = 0.08f) else androidx.compose.ui.graphics.Color.Transparent)
+            .then(if (selected) Modifier.border(1.dp, Paper.colors.line, RoundedCornerShape(12.dp)) else Modifier)
             .clickable(onClick = onClick)
             .padding(10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Icon(icon, label, tint = if (selected) Paper.colors.accent else Paper.colors.muted)
+        Icon(icon, label, tint = if (selected) Paper.colors.ink else Paper.colors.muted)
         Text(label, style = MaterialTheme.typography.labelMedium, color = Paper.colors.ink)
     }
 }
@@ -450,6 +485,15 @@ private fun SettingsDialog(vm: SatchelViewModel, onClose: () -> Unit) {
                     color = Paper.colors.muted,
                 )
                 OutlinedTextField(value = tag.value, onValueChange = { tag.value = it }, singleLine = true)
+                HorizontalDivider(color = Paper.colors.line)
+                TextButton(onClick = {
+                    onClose()
+                    vm.openSetup()
+                }) {
+                    Icon(Icons.Outlined.FolderOpen, null, tint = Paper.colors.ink, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Vault folder / run setup")
+                }
                 HorizontalDivider(color = Paper.colors.line)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {

@@ -24,7 +24,15 @@ import com.rohanw.kulasatchel.ui.theme.Paper
 fun ReadScreen(vm: SatchelViewModel) {
     val ctx = LocalContext.current
 
-    PaneState(loading = vm.loading, empty = vm.saved.isEmpty(), emptyText = "Nothing in Saved/ yet") {
+    PaneState(
+        loading = vm.loading,
+        empty = vm.saved.isEmpty(),
+        emptyText = "Nothing in Saved/ yet",
+        emptySupporting = "Save a page from + or Share to read offline.",
+        error = vm.paneError,
+        onRetry = { vm.refresh() },
+        hasContent = vm.saved.isNotEmpty(),
+    ) {
         LazyColumn(
             Modifier
                 .fillMaxSize()
