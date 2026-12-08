@@ -71,11 +71,11 @@ Findings ordered by risk. **Data loss and bypassed journal first.**
 
 **Risk:** Older packaged builds / incomplete preload → triage Keep/File/Throw with no History.
 
-### C7. Home file ops move/rename/duplicate/trash bypass journal
+### C7. Home file ops move/rename/trash journal — **closed 2026-12-07**
 
-**Where:** `electron/homeFileOps.cjs` — `moveEntries`, `renameEntry`, `duplicateEntry`, `makeFolder`, `trashEntries`; renderer `js/home/folderSources.js` `moveRootEntries` → `home-move-entries`.
+**Where:** `electron/homeFileOps.cjs` — `moveEntries`, `renameEntry`, `trashEntries` call `journalHomeBatch` (vault with `.obsidian`). Duplicate / makeFolder still unjournaled (create-only).
 
-**What:** Ordinary Home drag-drop / rename / Recycle Bin. MCP `md_move` / approvals may journal *around* some of these; the Home UI path itself does not.
+**What:** Ordinary Home drag-drop / rename / Recycle Bin now stamp History. Trash stamps delete (Recycle Bin not undone by journalUndo). Move/rename undo via batch when journal present.
 
 **Risk:** Dual move paths — Inbox triage journals; general Home moves do not. Undo/History blind for everyday filing outside Inbox/Keep quarantine.
 
@@ -118,7 +118,7 @@ Fuller path inventory from the vault-write pass (2026-12-06). **Almost all human
 | Link rewrite / fix broken | `linkRewrite.cjs`, `brokenLinks.cjs` | Yes | human / tool | **Missing** |
 | Rules propose/status | `electron/rulesStore.cjs` | Yes | proposer | **Missing** on journal (approval inbox may hold why) |
 | Binary / sheet save-as | `electron/binaryWrite.cjs` | Yes (kind `file`) | human | **Missing** |
-| Home move/rename/trash | see C7 | **No** | — | — |
+| Home move/rename/trash | see C7 | **Yes** (2026-12-07) | human / home | delete stamp; undo for move/rename |
 | Satchel / `kulaBridge` | C1 / C3 | **No** | — | — |
 
 ---

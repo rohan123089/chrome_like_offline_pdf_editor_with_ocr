@@ -76,6 +76,7 @@ const NODE_SUITES = [
   { name: "save-controller", file: "tests/save-controller-tests.mjs" },
   { name: "file-save", file: "tests/file-save-tests.mjs" },
   { name: "home-file-ops", file: "tests/home-file-ops-tests.mjs" },
+  { name: "home-journal-c7", file: "tests/home-journal-c7-tests.mjs" },
   { name: "doc-identity", file: "tests/doc-identity-tests.mjs" },
   { name: "page-plan", file: "tests/page-plan-tests.mjs" },
   { name: "syncthing-client", file: "tests/syncthing-client-tests.mjs" },
