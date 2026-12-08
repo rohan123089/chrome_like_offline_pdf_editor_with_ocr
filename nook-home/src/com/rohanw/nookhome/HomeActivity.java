@@ -34,6 +34,20 @@ public class HomeActivity extends Activity {
                 startActivity(new Intent(HomeActivity.this, AppsDrawerActivity.class));
             }
         });
+        findViewById(R.id.btn_settings).setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (!SystemIntents.openSettings(HomeActivity.this)) {
+                    Toast.makeText(HomeActivity.this, R.string.settings_failed, Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        findViewById(R.id.btn_wifi).setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (!SystemIntents.openWifi(HomeActivity.this)) {
+                    Toast.makeText(HomeActivity.this, R.string.wifi_failed, Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
     }
 
     @Override

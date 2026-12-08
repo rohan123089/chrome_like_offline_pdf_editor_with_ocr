@@ -29,6 +29,10 @@ public class AppCatalog {
         DENY.add("com.bn.nook.thumbnailservice");
         DENY.add("com.bn.nook.affiledownloadservice");
         DENY.add("com.bn.nook.accessories");
+        // Shop / storefront intents are broken after Phoenix Phase 4 — hide them.
+        DENY.add("com.bn.nook.shop");
+        DENY.add("com.bn.shop");
+        DENY.add("com.bn.nook.reader.ui.shop");
     }
 
     public static List<AppEntry> loadAll(Context ctx) {

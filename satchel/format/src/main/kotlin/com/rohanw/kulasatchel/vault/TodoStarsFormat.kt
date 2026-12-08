@@ -2,7 +2,7 @@ package com.rohanw.kulasatchel.vault
 
 /**
  * Vault-backed Top-3 stars for today (`Todo/_stars.md`).
- * Synced like any note; desktop still uses localStorage until it reads this file.
+ * Synced like any note; desktop reads/writes this file via todo-stars-load/save.
  */
 object TodoStarsFormat {
     const val PATH = "Todo/_stars.md"
