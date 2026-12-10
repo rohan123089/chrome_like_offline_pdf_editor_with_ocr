@@ -153,6 +153,9 @@ async function runSync(o) {
   if (dirty) await F.saveManifest(client, keys, manifest);
   for (let i = 0; i < orphanChunks.length; i += 500) await client.deleteBlobs(orphanChunks.slice(i, i + 500));
   saveState();
+  // Heartbeat: the Worker's "last push" time only moves when records are pushed, so a healthy run that found nothing
+  // new used to look like a stall (status showed days-old "last push"). An empty push just stamps the time.
+  if (!r.readableSent && !removeIds.length) { try { await client.pushRecords([], []); } catch (e) { log(`Heartbeat failed: ${e.message || e}`); } }
   onProgress({ phase: "done", done: total, total, bytesUp: r.storedBytes });
   return r;
 }
