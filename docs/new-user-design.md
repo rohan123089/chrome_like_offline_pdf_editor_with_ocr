@@ -2,6 +2,8 @@
 
 Written 2026-12-10 from reading the code and docs. Nothing here was run. **[GUESS]** marks inference, **[DECIDE]** marks a choice only Rohan can make. The step-by-step setup text is in `first-run-guide.md`; this file is about *what Kula should be* for a new person.
 
+**Update after Rohan's answers (2026-12-10):** new users are friends for now. Kula is a general PDF and notes app that can be a med-study tool, and more broadly **a vault of information that helps run your digital life**. The first-run flow in section 4 is the right direction. The new problem is that the friends use Macs and Rohan can't test one; see section 7.
+
 ## 1. The core problem
 
 Kula grew inside one vault, built around one person's life. Right now a new user gets an app that assumes that vault. Three things are tangled together and need pulling apart:
@@ -76,7 +78,8 @@ So "make your own things" today means: write Markdown with conventions, add rule
 
 Ordered by how early the user hits it:
 
-1. **Can't download**: releases are in a private repo.
+0. **Mac is untested and has a hole.** See below.
+1. **Can't download**: releases are in a private repo (friends can be added as collaborators as a stopgap, **[GUESS]** a private repo's release assets need that access).
 2. **No first-run experience**: nothing creates or explains the folders.
 3. **Unsigned installer** warning.
 4. **Defaults aimed at one person**: rules text, privacy list, medical examples.
@@ -101,3 +104,22 @@ None of these are design problems except 7 and 8; the rest are work.
 2. Build the first-run "create or pick a folder" screen and the starter folders and welcome note.
 3. Walk `first-run-guide.md` on a clean Windows profile and fix what breaks (Rohan's own `online-copy-clean-install.md` checklist already does half of this).
 4. Decide 1 to 4 above, then rewrite the README top section for a stranger.
+
+## 10. Macs, when you can't test one
+
+What exists: a CI job on `macos-latest` builds an Apple-silicon `Kula-mac-arm64.zip`, ad-hoc signs it, and publishes it as `desktop-mac-latest`. The code has some Mac handling (kula:// links, a note about Finder file associations). That's all. It never launches the app or runs a test on macOS, and the README doesn't link the Mac download.
+
+Known Mac gaps from the code and workflow:
+- **No Syncthing, whisper or shared OCR hub** in the Mac build. Satchel's file sync therefore has no Mac counterpart, which breaks the "phone captures reach your folder" story for the very users you're targeting. Without a fix, the Mac phone path has to be the Cloudflare online copy alone, so Satchel would need to write captures through it. **[DECIDE]** this is the most important design question for friends. Options: ship a Mac Syncthing build (the Syncthing project publishes one), or make the online copy carry phone captures.
+- **Apple silicon only.** Older Intel Macs get nothing. Check what friends have.
+- **Unnotarized.** Right-click Open the first time. Notarizing needs a $99/year Apple developer account. Fine for a few friends.
+- **Windows-only helpers**: `Open Kula.bat`, registry file-association, `%APPDATA%` paths in docs and messages.
+- **No iPhone app.** Satchel is Android only. If the friends use iPhones, phone capture doesn't exist for them. Worth asking them.
+
+Ways to verify Mac without owning one, cheapest first:
+1. **Add a macOS CI test job**: run `npm ci` and `npm test` (the node tests) on `macos-latest`. Catches path, shell and platform bugs. Free for private repos within limits **[GUESS: macOS minutes cost more than Linux on private repos]**.
+2. **Add a launch smoke test on macOS CI**: start the built `Kula.app` with Playwright's Electron support, assert the window opens and the Home screen renders, and save a screenshot as a build artifact. You can look at the picture. There's already an e2e set (`npm run test:e2e`) to reuse.
+3. **Ask one friend to be the Mac tester** with a short checklist (install, open a PDF, highlight, quit, reopen, quick capture), reporting back a screenshot or the error text. First-run guide steps are already written as that checklist.
+4. **A cloud Mac** (for example a rented Mac mini by the hour) if you want to see it yourself. Most expensive and not needed at first.
+
+Recommendation: do 1 and 2 first (small, no cost to you), then 3 with one friend. Only then spend effort on the Syncthing-on-Mac question, since it changes what Satchel pairing means for them.
