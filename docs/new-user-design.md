@@ -123,3 +123,15 @@ Ways to verify Mac without owning one, cheapest first:
 4. **A cloud Mac** (for example a rented Mac mini by the hour) if you want to see it yourself. Most expensive and not needed at first.
 
 Recommendation: do 1 and 2 first (small, no cost to you), then 3 with one friend. Only then spend effort on the Syncthing-on-Mac question, since it changes what Satchel pairing means for them.
+
+## 11. Sync channels (decided by Rohan 2026-12-10, with my reading)
+
+**Syncthing is the main vault sync**, on Windows, Android and Mac. The online copy is the encrypted backup, what Claude reads, and the fallback route for phone captures when Syncthing can't connect. Google Drive is optional. Neither of the two is "whichever is faster": one owner for the vault's files avoids conflict copies.
+
+**The shared clipboard is a separate, fast channel**, not part of vault sync. From `docs/shared-clipboard.md` and the code: Kula polls the laptop clipboard while open and the Satchel keyboard (Android only, it needs to be the default keyboard) reads the phone's. Items go through the **live-editing relay** (`js/syncKit/clipboardSession.js`, `ClipboardVaultSync.kt`) into `{vault}/.kula/shared-clipboard.md`, and images into `{vault}/.kula/clipboard-blobs/`, kept 7 days. So it's near real time and small, and it depends on path C (the Cloudflare or same-Wi-Fi relay), not on Syncthing.
+
+Things this raises **[GUESS, from reading, not tested]**:
+- The clipboard files live inside the vault, so Syncthing may also copy them. That's two channels writing one file. `.kula/shared-clipboard.md` and `.kula/clipboard-blobs/` should probably be ignored by Syncthing so only the relay carries them. The default ignore list only covers `.kula/collab-docs/`, and I didn't find a Syncthing ignore file.
+- The clipboard needs the live relay, which means a second Cloudflare setup (second Worker and token) unless it's folded into the online-copy Worker. That's decision 8 in section 7 and gets heavier for a friend.
+- Satchel is Android only, so there's no clipboard sharing with an iPhone.
+- Privacy: clipboards hold passwords and private text. Something encrypted end to end and ignored by Claude by default is needed. I haven't checked whether the relay encrypts it.
