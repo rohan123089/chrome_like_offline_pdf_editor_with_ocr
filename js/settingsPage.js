@@ -690,7 +690,7 @@ export function createSettingsPage(deps) {
         if (cache.sug) sug = cache.sug; else { try { sug = await cv.suggestions(); } catch {} cache.sug = sug; }
         if (sug.length) {
           kids.push(h("div", { class: "hkSection", text: "Changes Claude suggested" }));
-          for (const s of sug) kids.push(row(s.path, `${s.op === "append" ? "Add to the end" : s.op === "create" ? "New note" : "Replace a section"}`,
+          for (const s of sug) kids.push(row(s.path, `${s.op === "append" ? "Add to the end" : s.op === "create" ? "New note" : s.op === "delete" ? "Move to _Quarantine (not erased)" : s.op === "move" ? `Move to ${s.to || "a new place"}` : "Replace a section"}`,
             button("Skip", async () => { await cv.decide(s.id, false); render(); }), button("Apply", async () => { try { const x = await cv.decide(s.id, true); deps.status(x.applied ? "Applied. Your old version is kept next to it." : "Couldn't apply that change."); } catch (e) { deps.status(String(e?.message || e)); } render(); }, true)));
         }
         kids.push(note("When you save a file, it's saved on this computer first. If its folder has a private copy, it goes online within about 10 minutes. The Saved badge says which."));

@@ -49,17 +49,18 @@ export const TOOLS = [
   },
   {
     name: "kula_propose_change",
-    description: "Propose an edit to a note. Nothing changes immediately: the change is queued, and Kula applies it (with undo and history) once its owner accepts it in the suggestions list in Kula on a device that is online. Sending the same change twice returns the first one (duplicate: true) instead of queuing it again. op: 'append' adds to the end, 'create' makes a new note, 'replace_section' swaps the body under a heading. Check kula_change_status afterwards.",
+    description: "Propose an edit to a note. Nothing changes immediately: the change is queued, and Kula applies it (with undo and history) once its owner accepts it in the suggestions list in Kula on a device that is online. Sending the same change twice returns the first one (duplicate: true) instead of queuing it again. op: 'append' adds to the end, 'create' makes a new note, 'replace_section' swaps the body under a heading, 'delete' moves a note to _Quarantine (never erased, Undo brings it back), 'move' renames or moves a note to `to` and fixes [[links]] to it. Check kula_change_status afterwards.",
     inputSchema: {
       type: "object",
       properties: {
-        op: { type: "string", enum: ["append", "create", "replace_section"] },
+        op: { type: "string", enum: ["append", "create", "replace_section", "delete", "move"] },
         path: { type: "string", description: "Relative .md path inside the vault." },
-        content: { type: "string" },
+        content: { type: "string", description: "The text. Not needed for delete or move." },
+        to: { type: "string", description: "New relative .md path. Required for move." },
         heading: { type: "string", description: "Required for replace_section." },
         note: { type: "string", description: "Why, shown to the user when they review." },
       },
-      required: ["op", "path", "content"],
+      required: ["op", "path"],
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
