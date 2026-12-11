@@ -36,6 +36,14 @@ contextBridge.exposeInMainWorld("electronAPI", {
   notifyReady() {
     return ipcRenderer.invoke("renderer-ready");
   },
+  studyInNewWindow(paths, replace) {
+    return ipcRenderer.invoke("study-in-new-window", { paths, replace: Boolean(replace) });
+  },
+  onOpenStudyNotes(callback) {
+    const handler = (_event, paths, replace) => callback(paths, Boolean(replace));
+    ipcRenderer.on("open-study-notes", handler);
+    return () => ipcRenderer.removeListener("open-study-notes", handler);
+  },
   openFileInNewWindow(filePath) {
     return ipcRenderer.invoke("open-file-in-new-window", filePath);
   },

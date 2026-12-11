@@ -200,8 +200,16 @@ export function createSettingsPage(deps) {
   let checking = null;
   let lastGroup = "";
   let lastSyncTab = "";
+  let lastAiTab = "AI engine";
+  let aiMounted = null;
   let paint = null;
   let historyPanel = null;
+
+  function unmountAi() {
+    if (aiMounted === "engine") deps.aiEngine?.()?.unmountSettings?.();
+    else if (aiMounted === "access") deps.aiAccess?.()?.unmount?.();
+    aiMounted = null;
+  }
 
   function destroyHistory() {
     historyPanel?.destroy?.();
@@ -209,6 +217,7 @@ export function createSettingsPage(deps) {
   }
 
   function close() {
+    unmountAi();
     destroyHistory();
     paint = null;
     layer?.remove();
@@ -943,14 +952,16 @@ export function createSettingsPage(deps) {
       ["AI", [
         row(
           "AI engine",
-          engineText ? `Using: ${engineText}` : "Which AI answers questions and makes study material.",
-          deps.openAiSettings ? button("Open", go(deps.openAiSettings)) : null,
+          engineText ? `Using: ${engineText} (Ollama, built-in model, Online AI, Gemini, OpenAI, Claude)` : "Which AI answers questions and makes study material (Ollama, built-in model, Online AI, Gemini, OpenAI, Claude).",
+          button("Open", () => { search.value = ""; lastGroup = "AI"; lastAiTab = "AI engine"; paint(); }),
         ),
-        aiAccess
-          ? row(aiAccess.label.replace(/…$/, ""), CONNECTION_HINTS["ai-access"], button("Open…", go(aiAccess.onClick)))
-          : deps.openAiAccess
-            ? row("AI Access", CONNECTION_HINTS["ai-access"], button("Open…", go(deps.openAiAccess)))
-            : null,
+        (deps.aiAccess?.() || aiAccess || deps.openAiAccess)
+          ? row(
+              "AI Access (connect Claude, ChatGPT…)",
+              CONNECTION_HINTS["ai-access"],
+              button("Open", () => { search.value = ""; lastGroup = "AI"; lastAiTab = "AI Access"; paint(); }),
+            )
+          : null,
       ].filter(Boolean)],
       hasPhone ? ["Phone & devices", phoneRows(sharing.files)] : null,
       cloudSection.length ? ["Online copy", cloudSection] : null,
@@ -974,7 +985,14 @@ export function createSettingsPage(deps) {
     const content = h("div", { class: "stContent" });
     const nav = h("nav", { class: "stNav", "aria-label": "Settings sections" });
     const search = h("input", { type: "search", class: "hkSearch", placeholder: "Search settings", "aria-label": "Search settings", oninput: () => paint() });
+    if (!document.getElementById("stAiEmbedStyle")) {
+      document.head.append(h("style", {
+        id: "stAiEmbedStyle",
+        text: `.stEmbeddedAi{border:0!important;padding:0!important;margin:0!important;background:transparent!important}.stEmbeddedAi>summary{display:none}.stAiHost,.stAiAccessHost{padding-top:4px}.stAiAccessIntro{margin-bottom:8px}`,
+      }));
+    }
     paint = function paint() {
+      unmountAi();
       const q = search.value.trim().toLowerCase();
       nav.replaceChildren(...groups.map(([name]) => h("button", { type: "button", class: `stNavItem${!q && name === lastGroup ? " on" : ""}`, text: name, onclick: () => { search.value = ""; lastGroup = name; paint(); } })));
       if (q) {
@@ -994,6 +1012,40 @@ export function createSettingsPage(deps) {
         return;
       }
       const [, titles] = groups.find(([n]) => n === lastGroup) || groups[0];
+      if (lastGroup === "AI") {
+        const engineCtrl = deps.aiEngine?.();
+        const accessCtrl = deps.aiAccess?.();
+        const aiTabs = [
+          engineCtrl?.mountSettings ? "AI engine" : null,
+          accessCtrl?.mount ? "AI Access" : null,
+        ].filter(Boolean);
+        if (aiTabs.length) {
+          if (!aiTabs.includes(lastAiTab)) lastAiTab = aiTabs[0];
+          const tabs = aiTabs.length > 1
+            ? h("div", { class: "stTabs", role: "tablist" }, ...aiTabs.map((t) =>
+              h("button", { type: "button", role: "tab", class: `stTab${t === lastAiTab ? " on" : ""}`, "aria-selected": t === lastAiTab ? "true" : "false", text: t, onclick: () => { lastAiTab = t; paint(); } })))
+            : null;
+          if (lastAiTab === "AI engine" && engineCtrl?.mountSettings) {
+            const host = h("div", { class: "stAiHost" });
+            content.replaceChildren(...[tabs, host].filter(Boolean));
+            engineCtrl.mountSettings(host, {
+              onRerunSetup: () => {
+                close();
+                deps.openAiSetup?.();
+              },
+            });
+            aiMounted = "engine";
+            return;
+          }
+          if (lastAiTab === "AI Access" && accessCtrl?.mount) {
+            const host = h("div", { class: "stAiAccessHost" });
+            content.replaceChildren(...[tabs, host].filter(Boolean));
+            accessCtrl.mount(host);
+            aiMounted = "access";
+            return;
+          }
+        }
+      }
       if (lastGroup === "History") {
         const panel = ensureHistoryPanel();
         if (!panel) {

@@ -153,7 +153,7 @@ await test("#aiPanel: side chat keeps Door B ids; settings stay separate from ch
   for (const id of [
     "aiSummarizeBtn", "aiExplainBtn", "aiTranslateBtn", "aiAskBtn", "aiGenerateQuestionsBtn", "aiQuestionInput",
     "aiScope", "aiOutput", "aiStopBtn", "aiStudyTheseBtn", "aiEngineMsg", "aiSettings", "aiEngineSelect", "aiChangeEngineBtn",
-    "aiSettingsToggleBtn", "aiCloseBtn",
+    "aiCloseBtn",
   ]) {
     assert(panel.includes(`id="${id}"`), `${id} still exists`);
   }

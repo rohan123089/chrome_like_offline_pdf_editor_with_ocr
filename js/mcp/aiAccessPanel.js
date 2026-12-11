@@ -57,11 +57,14 @@ function expiryText(c) {
   return `Expires in ${days} day${days === 1 ? "" : "s"}`;
 }
 
-export function initAiAccess({ status = () => {}, showUndoToast = () => {} } = {}) {
+export function initAiAccess({ status = () => {}, showUndoToast = () => {}, openAiSidebar = null } = {}) {
   const api = window.electronAPI;
   if (!api?.mcpSettings) return null;
 
   let modal = null;
+  let modalCard = null;
+  let modalFooter = null;
+  let embeddedHost = null;
   let body = null;
   let data = null;
   let error = "";
@@ -75,8 +78,12 @@ export function initAiAccess({ status = () => {}, showUndoToast = () => {} } = {
   let dot = null;
   let dotMenu = null;
 
+  function isShown() {
+    return Boolean(embeddedHost) || Boolean(modal && modal.style.display === "flex");
+  }
+
   async function load() {
-    const shown = modal && modal.style.display === "flex";
+    const shown = isShown();
     try {
       data = await api.mcpSettings();
       if (shown && api.mcpReach) reach = await api.mcpReach();
@@ -157,19 +164,21 @@ export function initAiAccess({ status = () => {}, showUndoToast = () => {} } = {
         },
         data?.paused ? "Resume AI access" : "Pause all AI access",
       ),
-      h(
-        "button",
-        {
-          type: "button",
-          class: "menu-row",
-          role: "menuitem",
-          onclick: () => {
-            hideDotMenu();
-            open();
-          },
-        },
-        "AI Access settings…",
-      ),
+      openAiSidebar
+        ? h(
+            "button",
+            {
+              type: "button",
+              class: "menu-row",
+              role: "menuitem",
+              onclick: () => {
+                hideDotMenu();
+                openAiSidebar();
+              },
+            },
+            "AI sidebar",
+          )
+        : null,
     );
     const r = dot.getBoundingClientRect();
     dotMenu.style.position = "fixed";
@@ -929,24 +938,51 @@ export function initAiAccess({ status = () => {}, showUndoToast = () => {} } = {
     );
   }
 
+  function mount(host) {
+    if (!host || !body) return;
+    embeddedHost = host;
+    const intro = h(
+      "div",
+      { class: "stAiAccessIntro" },
+      h("div", { class: "aiRow" }, h("span", { class: "capabilityTag local" }, "On this computer only")),
+      h(
+        "p",
+        { class: "mini" },
+        "Let Claude, ChatGPT, Cursor or another AI app read your PDFs and notes, highlight and comment, and put pictures from PDFs into notes. Every change can be undone; notes are backed up before an AI edits them.",
+      ),
+    );
+    host.replaceChildren(intro, body);
+    load();
+  }
+
+  function unmount() {
+    if (!embeddedHost) return;
+    embeddedHost = null;
+    if (modalCard && modalFooter && body && body.parentElement !== modalCard) {
+      modalCard.insertBefore(body, modalFooter);
+    }
+  }
+
   function init() {
     injectStyles();
     body = h("div", { class: "aiBody" });
+    modalFooter = h("div", { class: "panelRow", style: "margin-top:12px" }, h("button", { type: "button", onclick: close }, "Close"));
+    modalCard = h(
+      "div",
+      { class: "panelCard aiCard" },
+      h("h2", { id: "aiAccessTitle" }, "AI Access ", h("span", { class: "capabilityTag local" }, "On this computer only")),
+      h(
+        "p",
+        { class: "mini" },
+        "Let Claude, ChatGPT, Cursor or another AI app read your PDFs and notes, highlight and comment, and put pictures from PDFs into notes. Every change can be undone; notes are backed up before an AI edits them.",
+      ),
+      body,
+      modalFooter,
+    );
     modal = h(
       "div",
       { id: "aiAccessModal", class: "panelModal", role: "dialog", "aria-modal": "true", "aria-labelledby": "aiAccessTitle" },
-      h(
-        "div",
-        { class: "panelCard aiCard" },
-        h("h2", { id: "aiAccessTitle" }, "AI Access ", h("span", { class: "capabilityTag local" }, "On this computer only")),
-        h(
-          "p",
-          { class: "mini" },
-          "Let Claude, ChatGPT, Cursor or another AI app read your PDFs and notes, highlight and comment, and put pictures from PDFs into notes. Every change can be undone; notes are backed up before an AI edits them.",
-        ),
-        body,
-        h("div", { class: "panelRow", style: "margin-top:12px" }, h("button", { type: "button", onclick: close }, "Close")),
-      ),
+      modalCard,
     );
     modal.addEventListener("click", (e) => e.target === modal && close());
     document.addEventListener("keydown", (e) => e.key === "Escape" && modal.style.display === "flex" && close());
@@ -975,7 +1011,7 @@ export function initAiAccess({ status = () => {}, showUndoToast = () => {} } = {
         });
       }
       if (event?.type === "status" || event?.type === "activity") {
-        if (modal.style.display === "flex") load();
+        if (isShown()) load();
       }
     });
     import("../home/folderSources.js").then((m) => m.shareRootsWithAiAccess?.()).catch(() => {});
@@ -988,5 +1024,5 @@ export function initAiAccess({ status = () => {}, showUndoToast = () => {} } = {
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init, { once: true });
   else init();
 
-  return { open };
+  return { open, mount, unmount };
 }

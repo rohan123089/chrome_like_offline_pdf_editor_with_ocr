@@ -19,7 +19,7 @@ const SIDE_MIN = 300;
  * Drag / arrow-key resizing for a pane on the right of the viewer. The width lives in the
  * pane's --side-w and is remembered under storageKey.
  */
-export function wireSidePaneResizer(pane, handle, storageKey) {
+export function wireSidePaneResizer(pane, handle, storageKey, { isFlipped = () => false } = {}) {
   const max = () => Math.max(SIDE_MIN, Math.min(900, Math.round(window.innerWidth * 0.6)));
   const setWidth = (px, persist = false) => {
     const w = Math.round(Math.min(max(), Math.max(SIDE_MIN, px)));
@@ -36,11 +36,13 @@ export function wireSidePaneResizer(pane, handle, storageKey) {
     if (event.button !== 0) return;
     event.preventDefault();
     handle.setPointerCapture(event.pointerId);
-    drag = { x: event.clientX, w: pane.getBoundingClientRect().width };
+    drag = { x: event.clientX, w: pane.getBoundingClientRect().width, flipped: Boolean(isFlipped()) };
     pane.classList.add("resizing");
   });
   handle.addEventListener("pointermove", (event) => {
-    if (drag) setWidth(drag.w - (event.clientX - drag.x));
+    if (!drag) return;
+    const dx = event.clientX - drag.x;
+    setWidth(drag.flipped ? drag.w + dx : drag.w - dx);
   });
   const end = () => {
     if (!drag) return;
@@ -55,7 +57,8 @@ export function wireSidePaneResizer(pane, handle, storageKey) {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
     const w = pane.getBoundingClientRect().width;
-    setWidth(event.key === "ArrowLeft" ? w + step : w - step, true);
+    const grow = isFlipped() ? event.key === "ArrowRight" : event.key === "ArrowLeft";
+    setWidth(grow ? w + step : w - step, true);
   });
   try {
     const saved = Number(localStorage.getItem(storageKey));

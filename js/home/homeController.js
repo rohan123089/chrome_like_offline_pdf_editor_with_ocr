@@ -1723,6 +1723,13 @@ export function initHome(hooks) {
       const file = findFile(trees.get(root.id), rel) || { name: model.baseName(rel), rel, size: 0 };
       openLocal(root, file);
     },
+    studyResult: hooks.studyNotes
+      ? async (rootId, rel) => {
+          const root = getRoot(rootId);
+          if (root) await ensureTree(root, { force: true }).catch(() => {});
+          await hooks.studyNotes([{ kind: "note", entry: { rootId, rel }, label: model.baseName(rel).replace(/\.md$/i, "") }]);
+        }
+      : null,
     showInFolder: canShowInFolder() ? (rootId, rel) => {
       const root = getRoot(rootId);
       if (root) showInFolder(root, rel);
@@ -2672,7 +2679,8 @@ export function initHome(hooks) {
       items.push(placeButton({ id: "continue", label: "Continue", sub: cont.title, icon: "play", onClick: () => runContinue() }));
     }
     items.push(placeButton({ id: "recent", label: "Recent", icon: "clock", active: ui.place === "recent", onClick: () => goPlace("recent") }));
-    items.push(placeButton({ id: "boards", label: "Boards", icon: "board", active: ui.place === "boards", onClick: () => goPlace("boards") }));
+
+    items.push(el("div", { class: "homePlacesHeading", text: "Tools" }));
     {
       const n = inboxNewCount();
       items.push(
@@ -2695,18 +2703,7 @@ export function initHome(hooks) {
       active: activeTool() === "clipboard",
       onClick: () => openTool("clipboard"),
     }));
-    syncDriveCopies();
-    const drive = hooks.getDriveState();
-    items.push(
-      placeButton({
-        id: "drive",
-        label: "Other Drive files",
-        icon: "cloud",
-        count: drive.connected && otherDriveDocs.length ? otherDriveDocs.length : null,
-        active: ui.place === "drive",
-        onClick: () => goPlace("drive"),
-      }),
-    );
+
     const workspaceRoots = listWorkspaceRoots();
     const folderRoots = listFolderRoots();
     if (workspaceRoots.length || canUseWorkspaces()) {
@@ -2727,7 +2724,10 @@ export function initHome(hooks) {
         );
       }
     }
-    if (folderRoots.length || canPickFolders()) items.push(el("div", { class: "homePlacesHeading", text: "Folders" }));
+    syncDriveCopies();
+    const drive = hooks.getDriveState();
+    const showDrive = drive.connected || otherDriveDocs.length > 0;
+    if (folderRoots.length || showDrive || canPickFolders()) items.push(el("div", { class: "homePlacesHeading", text: "Folders" }));
     for (const root of folderRoots) {
       const entry = trees.get(root.id);
       items.push(
@@ -2740,6 +2740,18 @@ export function initHome(hooks) {
           active: ui.place === `root:${root.id}`,
           onClick: () => goPlace(`root:${root.id}`),
           onMenu: (anchor) => rootMenu(root, anchor),
+        }),
+      );
+    }
+    if (showDrive) {
+      items.push(
+        placeButton({
+          id: "drive",
+          label: "Other Drive files",
+          icon: "cloud",
+          count: drive.connected && otherDriveDocs.length ? otherDriveDocs.length : null,
+          active: ui.place === "drive",
+          onClick: () => goPlace("drive"),
         }),
       );
     }
@@ -3425,12 +3437,6 @@ export function initHome(hooks) {
       return [messageCard("Nothing here", "This folder is empty.")];
     }
     const parts = [];
-    const metricLabel =
-      ui.mapMetric === "recency"
-        ? "Map: larger = used more recently · brighter = touched lately · file squares below. (Atlas is for links and places.)"
-        : "Map: larger = more disk space · brighter = touched lately · file squares below. (Atlas is for links and places.)";
-    parts.push(keyed(el("div", { class: "homeMapHint", text: metricLabel }), "map-hint"));
-
     if (folders.length) {
       const touches = folders.map((it) => it.lastTouch).filter(Boolean);
       const minTouch = touches.length ? Math.min(...touches) : 0;
@@ -5204,8 +5210,8 @@ export function initHome(hooks) {
       isNote && obsidianFor(root, file)
         ? { label: "Open in Obsidian", icon: "external", hint: canViewInApp(root) ? "" : "Enter", onClick: () => openNoteInObsidian(root, file) }
         : null,
-      isDocx && canOpenWithDefaultApp(root)
-        ? { label: "Open with Word", icon: "external", onClick: () => openOther(root, file) }
+      canOpenWithDefaultApp(root)
+        ? { label: "Open in default viewer", icon: "external", onClick: () => openOther(root, file) }
         : null,
       { label: "Quick Look", icon: "eye", hint: "Space", onClick: () => openQuickLook(root, file, card) },
       isNote || isOther ? null : { label: "Add to board", icon: "boardAdd", hint: "Ctrl+Enter", onClick: () => addToBoard(root, file) },
@@ -5314,27 +5320,7 @@ export function initHome(hooks) {
   addFolderBtn.addEventListener("click", () => addFolder());
   placesToggle?.addEventListener("click", () => setPlacesOpen(!rootEl.classList.contains("placesOpen")));
   // Connections / Drive / bundles live in Settings (gear) — no header Connections button.
-  // Study button: question-making and quizzing, out of the New menu.
-  if (hooks.ai || hooks.studyNotes) {
-    const studyBtn = el("button", {
-      type: "button",
-      id: "homeStudyBtn",
-      class: "homeAskToggle homeStudyBtn",
-      "aria-haspopup": "menu",
-      title: "Make questions from files, or quiz yourself from your notes",
-      text: "Study",
-    });
-    studyBtn.addEventListener("click", (event) => {
-      event.stopPropagation();
-      showMenu(event.currentTarget, [
-        hooks.ai ? { label: "Make questions from files…", icon: "sparkle", onClick: () => openQuestionMaker([]) } : null,
-        hooks.studyNotes
-          ? { label: "Study from notes…", icon: "sparkle", title: "Quiz yourself on practice questions that are already in your notes", onClick: () => hooks.studyNotes([]) }
-          : null,
-      ].filter(Boolean));
-    });
-    newBtn?.after(studyBtn);
-  }
+  // Study lives in the global top-right toolbar (next to AI) so it is reachable from every screen.
   // New: only things that create a file. (Open a file = File menu; Add a folder = the rail; boards = the Boards page.)
   newBtn?.addEventListener("click", (event) => {
     event.stopPropagation();

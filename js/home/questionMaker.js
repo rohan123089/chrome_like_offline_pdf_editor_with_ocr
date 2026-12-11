@@ -46,7 +46,7 @@ export function createQuestionMaker(deps) {
   let ui = {};
 
   const keyOf = (item) => `${item.rootId}|${item.rel}`;
-  const kindOf = (name) => (model.isPdfName(name) ? "pdf" : model.isNoteName(name) ? "md" : null);
+  const kindOf = (name) => (model.isPdfName(name) ? "pdf" : /\.(md|markdown|txt)$/i.test(String(name || "")) ? "md" : null);
   const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
   const folderText = (item) => {
     const dir = model.parentRel(item.rel);
@@ -300,6 +300,12 @@ export function createQuestionMaker(deps) {
       ].filter(Boolean);
       say(bits.join(" "), "ok");
       ui.done.hidden = false;
+      if (ui.study) {
+        ui.study.onclick = () => {
+          close();
+          deps.studyResult?.(saved.rootId, saved.file.rel);
+        };
+      }
       ui.open.onclick = () => {
         close();
         deps.openResult(saved.rootId, saved.file.rel);
@@ -351,9 +357,10 @@ export function createQuestionMaker(deps) {
     const go = el("button", { type: "button", class: "qmGo", text: "✨ Make questions" });
     const stop = el("button", { type: "button", class: "qmStop", text: "Stop", hidden: true });
     const cancel = el("button", { type: "button", class: "qmCancel", text: "Close" });
-    const open = el("button", { type: "button", class: "qmGo small", text: "Open it" });
+    const study = deps.studyResult ? el("button", { type: "button", class: "qmGo small", text: "Study now" }) : null;
+    const open = el("button", { type: "button", class: study ? "qmCancel" : "qmGo small", text: "Open note" });
     const reveal = deps.showInFolder ? el("button", { type: "button", class: "qmCancel", text: "Show in folder" }) : null;
-    const done = el("div", { class: "qmDone", hidden: true }, open, reveal);
+    const done = el("div", { class: "qmDone", hidden: true }, study, open, reveal);
     const msg = el("p", { class: "qmMsg", "aria-live": "polite" });
     const engine = el("span", { class: "qmEngine" });
     const chips = el("div", { class: "qmChips" });
@@ -396,7 +403,7 @@ export function createQuestionMaker(deps) {
       ),
     );
     overlay = el("div", { class: "homeQO qmOverlay" }, panel);
-    ui = { panel, search, chips, results, resultsHead, countText: countEl, clear, where, count: count.s, order: order.s, types: types.s, answers: answers.s, instructions, title, consent, consentRow, go, stop, cancel, open, reveal, done, msg, engine };
+    ui = { panel, search, chips, results, resultsHead, countText: countEl, clear, where, count: count.s, order: order.s, types: types.s, answers: answers.s, instructions, title, consent, consentRow, go, stop, cancel, study, open, reveal, done, msg, engine };
 
     search.addEventListener("input", () => renderResults());
     search.addEventListener("keydown", (e) => {

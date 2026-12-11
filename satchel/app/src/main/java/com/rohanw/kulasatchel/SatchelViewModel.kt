@@ -1517,12 +1517,17 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         moveCardToIndex(rel, (i + direction).coerceIn(0, keepCards.lastIndex))
     }
 
+    private val rankWriteMutex = kotlinx.coroutines.sync.Mutex()
+
     /** Place card at target index in the active Keep list (long-press reorder). */
     fun moveCardToIndex(rel: String, targetIndex: Int) {
         val list = keepCards.toMutableList()
         val i = list.indexOfFirst { it.rel == rel }
         if (i < 0) return
-        val j = targetIndex.coerceIn(0, list.lastIndex)
+        val movedPinned = list[i].pinned
+        val groupFirst = list.indexOfFirst { it.pinned == movedPinned }.coerceAtLeast(0)
+        val groupLast = list.indexOfLast { it.pinned == movedPinned }.coerceAtLeast(groupFirst)
+        val j = targetIndex.coerceIn(groupFirst, groupLast)
         if (i == j) return
         val moved = list.removeAt(i)
         list.add(j, moved)
@@ -1551,14 +1556,17 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         }
         keepCards = list.map { c -> updates[c.rel]?.let { c.copy(rank = it) } ?: c }
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                for ((r, nr) in updates) {
-                    val current = vault.readText(r) ?: continue
-                    vault.writeExisting(r, KeepFormat.withRank(current, nr), reason = "arrange card", before = current)
+            rankWriteMutex.lock()
+            try {
+                withContext(Dispatchers.IO) {
+                    for ((r, nr) in updates) {
+                        val current = vault.readText(r) ?: continue
+                        vault.writeExisting(r, KeepFormat.withRank(current, nr), reason = "arrange card", before = current)
+                    }
                 }
+            } finally {
+                rankWriteMutex.unlock()
             }
-            // Soft refresh — ranks only; avoid blanking the wall.
-            refresh()
         }
     }
 

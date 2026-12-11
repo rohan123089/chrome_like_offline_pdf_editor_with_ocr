@@ -373,9 +373,12 @@ fun KeepWall(vm: SatchelViewModel) {
                 // Only swap once the finger has left the card's own slot, so cards never ping-pong.
                 if (keepInside(me, p)) return
                 val target = items.firstOrNull { it.key != rel && keepInside(it, p) } ?: return
+                val targetKey = target.key as? String ?: return
+                val byRel = latestFiltered.associateBy { it.rel }
+                if (byRel[rel]?.pinned != byRel[targetKey]?.pinned) return
                 val now = System.currentTimeMillis()
                 if (now - drag.lastSwap < 140L) return
-                val to = order.indexOf(target.key as? String ?: return)
+                val to = order.indexOf(targetKey)
                 if (to < 0) return
                 drag.lastSwap = now
                 dragOrder = order.toMutableList().also { it.remove(rel); it.add(to, rel) }

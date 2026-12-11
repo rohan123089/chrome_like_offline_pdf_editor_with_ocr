@@ -596,7 +596,7 @@ export function createQuizPanel(deps) {
     }
     let added = false;
     for (const q of cards) {
-      if (q.from !== "note" || !q.noteEntry?.path || !/practice questions/i.test(q.noteEntry.path)) continue;
+      if (q.from !== "note" || !q.noteEntry) continue; // the main process keeps only sets under Practice Questions
       if (!(q.right > 0 || q.wrong > 0) || seen.has(q.uid)) continue;
       const base = Date.parse(q.last) || Date.now();
       const rights = Math.min(q.right | 0, 5);
