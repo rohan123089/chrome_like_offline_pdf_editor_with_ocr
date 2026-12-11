@@ -94,7 +94,6 @@ const REQUIRED_IDS = [
   "batesApplyBtn",
   "aiPanel",
   "aiCloseBtn",
-  "aiSettingsToggleBtn",
   "aiSummarizeBtn",
   "aiExplainBtn",
   "aiTranslateBtn",
