@@ -1,4 +1,4 @@
-# Builds the Windows installer and an unsigned Mac arm64 zip for the desktop (Electron) app.
+# Builds the Windows installer and unsigned Mac zips (Apple silicon + Intel) for the desktop (Electron) app.
 # Dev PC keeps using `npm run build:app` (dist/win-unpacked). Mac classmates use desktop-mac-latest.
 
 name: Build desktop app
@@ -97,13 +97,22 @@ jobs:
           gh release edit desktop-latest --title "Desktop app (Windows)" --notes-file notes.md
 
   build-mac:
-    runs-on: macos-latest
+    name: build-mac (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-latest
+          - arch: x64
+            runner: macos-15-intel
     defaults:
       run:
         shell: bash
     env:
       GH_TOKEN: ${{ github.token }}
-      ZIP_NAME: Kula-mac-arm64.zip
+      ZIP_NAME: Kula-mac-${{ matrix.arch }}.zip
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
     steps:
@@ -121,7 +130,7 @@ jobs:
 
       - name: Build Mac zip
         run: |
-          npx electron-builder --mac zip --publish never \
+          npx electron-builder --mac zip --${{ matrix.arch }} --publish never \
             "-c.extraMetadata.version=1.0.${{ github.run_number }}"
           ZIP=$(ls dist/*.zip 2>/dev/null | head -n1 || true)
           if [ -z "$ZIP" ]; then
@@ -143,12 +152,12 @@ jobs:
           BUILT=$(date -u +"%Y-%m-%d %H:%M UTC")
           COMMIT=$(git rev-parse --short HEAD)
           cat > notes-mac.md <<EOF
-          ## Desktop app (Mac, unsigned arm64)
+          ## Desktop app (Mac, unsigned)
 
           Version $VERSION, built $BUILT from commit $COMMIT.
 
           ### Install
-          1. Download **$ZIP_NAME**, unzip, drag **Kula.app** to Applications (or run in place).
+          1. Download **Kula-mac-arm64.zip** (Apple silicon: M1 and newer) or **Kula-mac-x64.zip** (Intel Macs), unzip, drag **Kula.app** to Applications (or run in place).
           2. First launch: right-click → **Open** → **Open** (the build is not notarized yet — that warning is OK). If it only offers Cancel, go to System Settings → Privacy & Security and click **Open Anyway**.
           3. Open Settings (gear, top right, or Ctrl+,). Sharing & sync is there.
           4. Join a share via \`kula://…\` invite link, or Home → + New → Join workspace invite… / Join from share pack….
@@ -156,8 +165,10 @@ jobs:
           Device sync (Syncthing), whisper speech-to-text, and the shared OCR hub stay Windows/Android-only.
           Share with classmates uses the built-in cloud path automatically when available; Advanced relay options are only if something fails.
           EOF
+          # Both arch jobs run this; whichever loses the create race just uses the release the other made.
           if ! gh release view desktop-mac-latest > /dev/null 2>&1; then
-            gh release create desktop-mac-latest --title "Desktop app (Mac)" --target "$GITHUB_SHA" --notes-file notes-mac.md --latest=false
+            gh release create desktop-mac-latest --title "Desktop app (Mac)" --target "$GITHUB_SHA" --notes-file notes-mac.md --latest=false \
+              || gh release view desktop-mac-latest > /dev/null
           fi
           gh release upload desktop-mac-latest "$ZIP_NAME" --clobber
           gh release edit desktop-mac-latest --title "Desktop app (Mac)" --notes-file notes-mac.md
