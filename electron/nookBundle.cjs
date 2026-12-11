@@ -1763,20 +1763,11 @@ async function ensureLanServing(userDataDir) {
   }
 }
 
-/**
- * Copy changed items from the Wi-Fi mirror onto a plugged-in USB Kula root.
- * Preserves Nook-written state.json files.
- */
-function syncMirrorToUsb(usbRoot, userDataDir) {
-  const mirror = localLibraryRoot(userDataDir);
-  const dest = path.resolve(String(usbRoot || ""));
-  if (!dest || !fs.existsSync(dest)) return { copied: 0 };
+/** Items whose content on the USB root differs from (or is missing from) the Wi-Fi mirror. */
+function planMirrorSync(mirror, dest) {
   const mirrorIndex = readJsonSafe(path.join(mirror, INDEX_FILE), { version: 1, items: [] });
   const items = Array.isArray(mirrorIndex.items) ? mirrorIndex.items : [];
-  let copied = 0;
-  const newItems = [];
-  const updatedItems = [];
-  const errors = [];
+  const todo = [];
   for (const it of items) {
     const folder = it?.folder || it?.id;
     if (!folder) continue;
@@ -1793,29 +1784,18 @@ function syncMirrorToUsb(usbRoot, userDataDir) {
         /* rewrite */
       }
     }
-    const title = it?.title || folder;
-    const existed = fs.existsSync(dstMeta);
-    try {
-      fs.mkdirSync(dstDir, { recursive: true });
-      for (const name of fs.readdirSync(srcDir)) {
-        if (name === "state.json") continue;
-        const from = path.join(srcDir, name);
-        const to = path.join(dstDir, name);
-        if (!fs.statSync(from).isFile()) continue;
-        fs.copyFileSync(from, to);
-      }
-    } catch (error) {
-      errors.push({ title, message: error?.code === "EROFS" || error?.code === "EACCES" || error?.code === "EPERM" ? "the Nook drive isn’t writable" : error?.message || "copy failed" });
-      continue;
-    }
-    copied += 1;
-    (existed ? updatedItems : newItems).push(title);
+    todo.push({ title: it?.title || folder, srcDir, dstDir, existed: fs.existsSync(dstMeta) });
   }
-  try {
-    writeJson(path.join(dest, INDEX_FILE), mirrorIndex);
-  } catch (error) {
-    errors.push({ title: "", message: error?.message || "could not write the Nook index" });
-  }
+  return { mirrorIndex, todo };
+}
+
+function friendlyCopyError(error) {
+  return error?.code === "EROFS" || error?.code === "EACCES" || error?.code === "EPERM"
+    ? "the Nook drive isn’t writable"
+    : error?.message || "copy failed";
+}
+
+function copyExtrasSync(mirror, dest) {
   for (const extra of ["sleep.png", "sleep-info.json", LAN_TOKEN_FILE]) {
     const from = path.join(mirror, extra);
     if (fs.existsSync(from)) {
@@ -1826,6 +1806,88 @@ function syncMirrorToUsb(usbRoot, userDataDir) {
       }
     }
   }
+}
+
+/**
+ * Copy changed items from the Wi-Fi mirror onto a plugged-in USB Kula root.
+ * Preserves Nook-written state.json files. Blocks the thread: the background watcher uses the async
+ * version below; this one is for the “Copy to Nook now” button and tests.
+ */
+function syncMirrorToUsb(usbRoot, userDataDir) {
+  const mirror = localLibraryRoot(userDataDir);
+  const dest = path.resolve(String(usbRoot || ""));
+  if (!dest || !fs.existsSync(dest)) return { copied: 0 };
+  const { mirrorIndex, todo } = planMirrorSync(mirror, dest);
+  let copied = 0;
+  const newItems = [];
+  const updatedItems = [];
+  const errors = [];
+  for (const t of todo) {
+    try {
+      fs.mkdirSync(t.dstDir, { recursive: true });
+      for (const name of fs.readdirSync(t.srcDir)) {
+        if (name === "state.json") continue;
+        const from = path.join(t.srcDir, name);
+        if (!fs.statSync(from).isFile()) continue;
+        fs.copyFileSync(from, path.join(t.dstDir, name));
+      }
+    } catch (error) {
+      errors.push({ title: t.title, message: friendlyCopyError(error) });
+      continue;
+    }
+    copied += 1;
+    (t.existed ? updatedItems : newItems).push(t.title);
+  }
+  try {
+    writeJson(path.join(dest, INDEX_FILE), mirrorIndex);
+  } catch (error) {
+    errors.push({ title: "", message: error?.message || "could not write the Nook index" });
+  }
+  copyExtrasSync(mirror, dest);
+  return { copied, kulaRoot: dest, newItems, updatedItems, errors };
+}
+
+const yieldToUi = () => new Promise((resolve) => setImmediate(resolve));
+
+/**
+ * Same result as syncMirrorToUsb, but copies with async fs calls and yields between files so the
+ * window stays responsive even when the Nook's drive is slow. onProgress({ done, total, title }).
+ */
+async function syncMirrorToUsbAsync(usbRoot, userDataDir, { onProgress } = {}) {
+  const mirror = localLibraryRoot(userDataDir);
+  const dest = path.resolve(String(usbRoot || ""));
+  if (!dest || !fs.existsSync(dest)) return { copied: 0 };
+  const { mirrorIndex, todo } = planMirrorSync(mirror, dest);
+  let copied = 0;
+  const newItems = [];
+  const updatedItems = [];
+  const errors = [];
+  const fsp = fs.promises;
+  for (let i = 0; i < todo.length; i++) {
+    const t = todo[i];
+    onProgress?.({ done: i, total: todo.length, title: t.title });
+    try {
+      await fsp.mkdir(t.dstDir, { recursive: true });
+      for (const name of await fsp.readdir(t.srcDir)) {
+        if (name === "state.json") continue;
+        const from = path.join(t.srcDir, name);
+        if (!(await fsp.stat(from)).isFile()) continue;
+        await fsp.copyFile(from, path.join(t.dstDir, name));
+      }
+    } catch (error) {
+      errors.push({ title: t.title, message: friendlyCopyError(error) });
+      continue;
+    }
+    copied += 1;
+    (t.existed ? updatedItems : newItems).push(t.title);
+    await yieldToUi();
+  }
+  try {
+    writeJson(path.join(dest, INDEX_FILE), mirrorIndex);
+  } catch (error) {
+    errors.push({ title: "", message: error?.message || "could not write the Nook index" });
+  }
+  copyExtrasSync(mirror, dest);
   return { copied, kulaRoot: dest, newItems, updatedItems, errors };
 }
 
@@ -2099,9 +2161,26 @@ function resolveUsbRoot({ getWindow, forcePick } = {}) {
   return Promise.resolve("");
 }
 
-async function publishBundle(bundle, { getWindow, forcePick } = {}) {
-  const mirror = localLibraryRoot();
+async function publishBundle(bundle, { getWindow, forcePick, mirrorOnly = false, userDataDir } = {}) {
+  const mirror = localLibraryRoot(userDataDir);
   const written = writeBundleToKulaRoot(mirror, bundle);
+  if (mirrorOnly) {
+    // Background re-send: only the local mirror. The watcher copies to the USB drive in small async
+    // steps and pushes over ADB once, so nothing here blocks the window.
+    return {
+      title: written.title,
+      folder: written.folder,
+      path: written.path,
+      kulaRoot: mirror,
+      mirrorRoot: mirror,
+      hash: written.hash,
+      unchanged: written.unchanged,
+      queued: false,
+      via: "mirror",
+      dest: "nook",
+      type: bundle.meta?.type || "note",
+    };
+  }
 
   let usbRoot = await resolveUsbRoot({ getWindow, forcePick });
   let via = "wifi";
@@ -2150,19 +2229,19 @@ async function publishBundle(bundle, { getWindow, forcePick } = {}) {
  * allowQueue is kept for callers but Nook sends no longer queue — Wi-Fi mirror is enough.
  * forcePick prompts for the USB Library folder and dual-writes there.
  */
-async function sendToNook(filePath, { getWindow, forcePick, allowQueue = false, userDataDir } = {}) {
+async function sendToNook(filePath, { getWindow, forcePick, allowQueue = false, userDataDir, mirrorOnly = false } = {}) {
   const abs = path.resolve(String(filePath || ""));
   if (!abs) throw new Error("No file path.");
   const bundle = await buildBundleFromPath(abs);
-  const result = await publishBundle(bundle, { getWindow, forcePick });
+  const result = await publishBundle(bundle, { getWindow, forcePick, mirrorOnly, userDataDir });
   trackAutoResend(abs, 0, userDataDir, bundle.meta?.includedNotes || []);
   return result;
 }
 
 /** Send a multi-note pack (from the linked-files dialog) as one Library item. */
-async function sendToNookFromPaths({ rootPath, notePaths, getWindow, forcePick, userDataDir } = {}) {
+async function sendToNookFromPaths({ rootPath, notePaths, getWindow, forcePick, userDataDir, mirrorOnly = false } = {}) {
   const bundle = await buildNoteBundleFromPaths({ rootPath, notePaths });
-  const result = await publishBundle(bundle, { getWindow, forcePick });
+  const result = await publishBundle(bundle, { getWindow, forcePick, mirrorOnly, userDataDir });
   trackAutoResend(path.resolve(String(rootPath || "")), 0, userDataDir, bundle.meta?.includedNotes || []);
   return result;
 }
@@ -2448,9 +2527,9 @@ function seedAutoResendFromMirror(userDataDir) {
 
 async function resendTracked(abs, { getWindow, userDataDir, entry } = {}) {
   if (/\.md$/i.test(abs) && entry?.paths?.length) {
-    return sendToNookFromPaths({ rootPath: abs, notePaths: entry.paths, getWindow, userDataDir });
+    return sendToNookFromPaths({ rootPath: abs, notePaths: entry.paths, getWindow, userDataDir, mirrorOnly: true });
   }
-  return sendToNook(abs, { getWindow, userDataDir });
+  return sendToNook(abs, { getWindow, userDataDir, mirrorOnly: true });
 }
 
 /**
@@ -2458,7 +2537,7 @@ async function resendTracked(abs, { getWindow, userDataDir, entry } = {}) {
  * within the settle window, e.g. mid Syncthing copy) waits for the next tick. Deleted files are untracked.
  * @returns {Promise<{ resent: string[], titles: string[], failed: string[] }>}
  */
-async function checkAutoResends({ getWindow, userDataDir, now = Date.now(), send = resendTracked } = {}) {
+async function checkAutoResends({ getWindow, userDataDir, now = Date.now(), send = resendTracked, onProgress } = {}) {
   const resent = [];
   const titles = [];
   const failed = [];
@@ -2469,6 +2548,8 @@ async function checkAutoResends({ getWindow, userDataDir, now = Date.now(), send
     /* seeding is best-effort */
   }
   const items = readAutoResend(userDataDir);
+  // Cheap pass first (stat only): which items actually changed. Rebuilding is the expensive part.
+  const due = [];
   for (const abs of Object.keys(items)) {
     const entry = items[abs];
     const mtime = sourcesMtime(abs, entry.paths);
@@ -2480,6 +2561,13 @@ async function checkAutoResends({ getWindow, userDataDir, now = Date.now(), send
     // (an older mtime, e.g. a synced copy, also means different content).
     if (entry.seeded ? mtime <= entry.mtimeMs : mtime === entry.mtimeMs) continue;
     if (now - mtime < AUTO_RESEND_SETTLE_MS) continue;
+    if (entry.retryAt && now < entry.retryAt) continue;
+    due.push({ abs, entry, mtime });
+  }
+  for (let i = 0; i < due.length; i++) {
+    const { abs, entry, mtime } = due[i];
+    onProgress?.({ done: i, total: due.length, title: path.basename(abs) });
+    await new Promise((resolve) => setImmediate(resolve));
     try {
       const result = await send(abs, { getWindow, userDataDir, entry });
       // Re-track at the mtime we just sent, even if the build skipped writing (identical content).
@@ -2487,8 +2575,18 @@ async function checkAutoResends({ getWindow, userDataDir, now = Date.now(), send
       if (result?.unchanged) continue;
       resent.push(abs);
       titles.push(result?.title || path.basename(abs));
-    } catch {
+    } catch (error) {
       failed.push(abs);
+      // Back off for a minute instead of rebuilding a failing note every few seconds.
+      const cur = readAutoResend(userDataDir);
+      if (cur[abs]) {
+        cur[abs] = { ...cur[abs], retryAt: now + 60000, lastError: error?.message || String(error) };
+        try {
+          writeJson(autoResendPath(userDataDir), { version: 1, items: cur });
+        } catch {
+          /* best-effort */
+        }
+      }
     }
   }
   return { resent, titles, failed };
@@ -2707,32 +2805,69 @@ function registerNookBundle({ getWindow } = {}) {
     }
   };
 
-  const tickQueue = async () => {
-    let resentTitles = [];
+  const emitProgress = (text) => {
     try {
-      resentTitles = (await checkAutoResends({ getWindow })).titles;
+      const { BrowserWindow } = require("electron");
+      for (const win of BrowserWindow.getAllWindows()) {
+        try {
+          win.webContents.send("nook-connect-event", { type: "progress", at: Date.now(), text });
+        } catch {
+          /* ignore */
+        }
+      }
     } catch {
-      /* keep watching */
+      /* ignore */
     }
+  };
+
+  let ticking = false;
+  let pendingFailed = [];
+
+  const tickQueue = async () => {
+    // Never overlap: a slow pass (big rebuild, slow USB) must not stack up more passes behind it.
+    if (ticking) return;
+    ticking = true;
+    let root = "";
     try {
+      // 1) Detect the Nook first, so "Nook connected" shows at once, before any slow work.
       const now = Date.now();
       const due = now - lastUsbSyncAt > 8000;
-      let sync = null;
-      let root = "";
       if (due) {
         lastUsbSyncAt = now;
         root = isNookConnected() ? getSettings().kulaRoot : findMountedNookKulaRoot();
-        if (root) {
-          try {
-            sync = syncMirrorToUsb(root);
-          } catch (error) {
-            sync = { copied: 0, newItems: [], updatedItems: [], errors: [{ title: "", message: error?.message || "copy failed" }] };
-          }
+        emitConnectEvents(connectMonitor.step({ root, sync: null }));
+        if (root) emitProgress("Nook connected. Checking what needs copying…");
+      }
+      // 2) Rebuild items whose source changed (mirror only, one at a time, yielding between items).
+      let resentAny = false;
+      try {
+        const r = await checkAutoResends({
+          getWindow,
+          onProgress: ({ done, total, title }) => emitProgress(`Updating ${done + 1} of ${total}: ${title}…`),
+        });
+        resentAny = r.titles.length > 0;
+        pendingFailed.push(...r.failed.map((f) => path.basename(f, path.extname(f))));
+      } catch {
+        /* keep watching */
+      }
+      // 3) Copy to the Nook in small async steps and always record what happened.
+      let sync = null;
+      if (due && root) {
+        try {
+          sync = await syncMirrorToUsbAsync(root, undefined, {
+            onProgress: ({ done, total, title }) => emitProgress(`Copying ${done + 1} of ${total} to the Nook: ${title}…`),
+          });
+        } catch (error) {
+          sync = { copied: 0, newItems: [], updatedItems: [], errors: [{ title: "", message: error?.message || "copy failed" }] };
+        }
+        if (pendingFailed.length) {
+          sync.errors = [...(sync.errors || []), ...pendingFailed.map((title) => ({ title, message: "couldn’t rebuild it from the changed note; will retry" }))];
+          pendingFailed = [];
         }
       }
-      if (sync && resentTitles.length) {
-        // Re-exported because the source changed; the USB copy already happened inside the send.
-        sync.updatedItems = [...new Set([...(sync.updatedItems || []), ...resentTitles])];
+      if (resentAny || sync?.copied) {
+        // One push over ADB for the whole library (instead of one per item), off the UI thread.
+        void adbPushLibrary(root && fs.existsSync(root) ? root : localLibraryRoot()).catch(() => {});
       }
       const before = listQueue().length;
       if (before) {
@@ -2743,8 +2878,13 @@ function registerNookBundle({ getWindow } = {}) {
         if (result.sent.length || result.stillWaiting !== before) broadcastQueue();
       }
       if (due) emitConnectEvents(connectMonitor.step({ root, sync }));
-    } catch {
-      /* keep watching */
+    } catch (error) {
+      // Never swallow a failed pass silently: it goes in the history and shows as an error.
+      if (root) {
+        emitConnectEvents([{ type: "result", at: Date.now(), kind: "error", text: `Nook: Error: ${error?.message || "the check failed"}.`, detail: { newItems: [], updatedItems: [], errors: [{ title: "", message: error?.message || "the check failed" }] } }]);
+      }
+    } finally {
+      ticking = false;
     }
   };
 
@@ -2962,6 +3102,7 @@ module.exports = {
   localLibraryRoot,
   ensureLanServing,
   syncMirrorToUsb,
+  syncMirrorToUsbAsync,
   setSleepPicture,
   setSleepInfoBoard,
   registerNookBundle,

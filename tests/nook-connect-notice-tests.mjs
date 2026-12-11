@@ -79,4 +79,42 @@ test("syncMirrorToUsb reports new vs updated", () => {
   const r3 = nb.syncMirrorToUsb(usb, ud);
   assertEq(r3.updatedItems.join(), "Note One");
 });
+test("async USB sync matches the sync one and reports progress", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "nook-async-"));
+  const ud = path.join(tmp, "ud");
+  const usb = path.join(tmp, "usb");
+  fs.mkdirSync(usb, { recursive: true });
+  const mirror = nb.localLibraryRoot(ud);
+  const items = ["a", "b", "c"].map((id) => ({ id, folder: id, title: `Note ${id}`, hash: `h-${id}` }));
+  for (const it of items) {
+    fs.mkdirSync(path.join(mirror, it.id), { recursive: true });
+    fs.writeFileSync(path.join(mirror, it.id, "meta.json"), JSON.stringify({ hash: it.hash }));
+    fs.writeFileSync(path.join(mirror, it.id, "ch1.html"), "x");
+  }
+  fs.writeFileSync(path.join(mirror, "index.json"), JSON.stringify({ version: 1, items }));
+  const seen = [];
+  const r1 = await nb.syncMirrorToUsbAsync(usb, ud, { onProgress: (p) => seen.push(`${p.done + 1}/${p.total}`) });
+  assertEq(r1.newItems.length, 3);
+  assertEq(seen.join(), "1/3,2/3,3/3");
+  assert(fs.existsSync(path.join(usb, "b", "ch1.html")));
+  const r2 = await nb.syncMirrorToUsbAsync(usb, ud);
+  assertEq(r2.copied, 0, "second pass copies nothing");
+});
+test("a failing re-send backs off instead of retrying every tick", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "nook-retry-"));
+  const ud = path.join(tmp, "ud");
+  fs.mkdirSync(ud, { recursive: true });
+  const note = path.join(tmp, "N.md");
+  fs.writeFileSync(note, "# N\n");
+  nb.trackAutoResend(note, 1, ud);
+  let calls = 0;
+  const send = async () => { calls++; throw new Error("boom"); };
+  const t0 = Date.now() + 10000;
+  let r = await nb.checkAutoResends({ userDataDir: ud, send, now: t0 });
+  assertEq(r.failed.length, 1);
+  r = await nb.checkAutoResends({ userDataDir: ud, send, now: t0 + 4000 });
+  assertEq(calls, 1, "no retry within a minute");
+  r = await nb.checkAutoResends({ userDataDir: ud, send, now: t0 + 61000 });
+  assertEq(calls, 2, "retries after the back-off");
+});
 finish();

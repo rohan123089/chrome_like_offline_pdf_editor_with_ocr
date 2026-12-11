@@ -272,6 +272,15 @@ function watchConnect() {
   const api = host();
   if (unsubConnect || !api?.onNookConnectEvent) return;
   unsubConnect = api.onNookConnectEvent((ev) => {
+    if (ev?.type === "progress") {
+      // Live "Updating 2 of 3…" in the panel; no bubble for these.
+      const line = modal?.querySelector(".nookStatusLine");
+      if (line && modal.style.display === "flex") {
+        line.className = "nookStatusLine is-idle";
+        line.textContent = ev.text;
+      }
+      return;
+    }
     if (ev?.text) showNookToast(ev.text, ev.kind);
     if (modal?.style.display === "flex") void refresh();
   });
