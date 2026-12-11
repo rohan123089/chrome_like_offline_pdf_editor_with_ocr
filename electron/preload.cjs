@@ -205,6 +205,29 @@ contextBridge.exposeInMainWorld("electronAPI", {
   clipboardReadBlob(payload) {
     return ipcRenderer.invoke("clipboard-read-blob", payload || {});
   },
+  clipsyncState() {
+    return ipcRenderer.invoke("clipsync-state");
+  },
+  clipsyncSet(patch) {
+    return ipcRenderer.invoke("clipsync-set", patch || {});
+  },
+  clipsyncReconnect() {
+    return ipcRenderer.invoke("clipsync-reconnect");
+  },
+  clipsyncRemove(id) {
+    return ipcRenderer.invoke("clipsync-remove", { id });
+  },
+  clipsyncKeep(id, kept) {
+    return ipcRenderer.invoke("clipsync-keep", { id, kept });
+  },
+  clipsyncCopy(id) {
+    return ipcRenderer.invoke("clipsync-copy", { id });
+  },
+  onClipsyncChanged(handler) {
+    const fn = (_e, payload) => handler?.(payload);
+    ipcRenderer.on("clipsync-changed", fn);
+    return () => ipcRenderer.removeListener("clipsync-changed", fn);
+  },
   onClipboardChanged(handler) {
     const fn = (_e, payload) => handler?.(payload);
     ipcRenderer.on("clipboard-changed", fn);

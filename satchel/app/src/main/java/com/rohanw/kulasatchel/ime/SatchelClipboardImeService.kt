@@ -19,7 +19,10 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import com.rohanw.kulasatchel.clipboard.ClipChannel
 import com.rohanw.kulasatchel.clipboard.ClipItem
+import com.rohanw.kulasatchel.clipboard.ClipSyncPrefs
+import com.rohanw.kulasatchel.cloud.LivePairing
 import com.rohanw.kulasatchel.clipboard.ClipboardHistoryStore
 import com.rohanw.kulasatchel.clipboard.ClipboardImages
 import java.util.UUID
@@ -32,6 +35,11 @@ class SatchelClipboardImeService : InputMethodService() {
     private lateinit var store: ClipboardHistoryStore
     private var clipboard: ClipboardManager? = null
     private var strip: LinearLayout? = null
+    private lateinit var syncPrefs: ClipSyncPrefs
+    private var channel: ClipChannel? = null
+
+    /** Ignore the clipboard change we just caused by applying another device's copy. */
+    @Volatile private var suppressUntil = 0L
 
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { ingestPrimaryClip() }
 
@@ -52,6 +60,12 @@ class SatchelClipboardImeService : InputMethodService() {
         store = ClipboardHistoryStore(applicationContext)
         clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
         clipboard?.addPrimaryClipChangedListener(clipListener)
+        syncPrefs = ClipSyncPrefs(applicationContext)
+        if (syncPrefs.enabled) {
+            channel = ClipChannel(applicationContext, store, LivePairing(applicationContext)) { item ->
+                if (syncPrefs.autoApply) android.os.Handler(mainLooper).post { applyRemote(item) }
+            }.also { it.start() }
+        }
         val filter = IntentFilter(ACTION_INSERT)
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(insertReceiver, filter, RECEIVER_NOT_EXPORTED)
@@ -63,6 +77,7 @@ class SatchelClipboardImeService : InputMethodService() {
 
     override fun onDestroy() {
         clipboard?.removePrimaryClipChangedListener(clipListener)
+        channel?.stop()
         runCatching { unregisterReceiver(insertReceiver) }
         super.onDestroy()
     }
@@ -164,7 +179,20 @@ class SatchelClipboardImeService : InputMethodService() {
         }
     }
 
+    private fun applyRemote(item: ClipItem) {
+        val cm = clipboard ?: return
+        suppressUntil = System.currentTimeMillis() + 1_500
+        if (item.kind == "text") {
+            cm.setPrimaryClip(ClipData.newPlainText("kula-clipboard", item.text))
+            return
+        }
+        val file = java.io.File(item.localPath).takeIf { it.isFile } ?: return
+        val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.files", file)
+        cm.setPrimaryClip(ClipData.newUri(contentResolver, "kula-clipboard", uri))
+    }
+
     private fun ingestPrimaryClip() {
+        if (System.currentTimeMillis() < suppressUntil) return
         val cm = clipboard ?: return
         val clip = cm.primaryClip ?: return
         if (clip.itemCount < 1) return
@@ -178,21 +206,21 @@ class SatchelClipboardImeService : InputMethodService() {
             val uri = item.uri ?: findImageUri(clip)
             val saved = uri?.let { ClipboardImages.saveFromUri(this, it) }
             if (saved != null) {
-                store.upsert(
-                    ClipItem(
-                        id = saved.id,
-                        t = System.currentTimeMillis(),
-                        kind = "image",
-                        text = "",
-                        device = "phone",
-                        imagePlaceholder = false,
-                        localPath = saved.path,
-                        mime = saved.mime,
-                        hash = saved.hash,
-                        w = saved.w,
-                        h = saved.h,
-                    ),
+                val photo = ClipItem(
+                    id = saved.id,
+                    t = System.currentTimeMillis(),
+                    kind = "image",
+                    text = "",
+                    device = "phone",
+                    imagePlaceholder = false,
+                    localPath = saved.path,
+                    mime = saved.mime,
+                    hash = saved.hash,
+                    w = saved.w,
+                    h = saved.h,
                 )
+                store.upsert(photo)
+                channel?.publish(photo, runCatching { java.io.File(saved.path).readBytes() }.getOrNull())
                 refreshStrip()
                 notifyHistoryChanged()
                 return
@@ -201,15 +229,15 @@ class SatchelClipboardImeService : InputMethodService() {
 
         val text = item.coerceToText(this)?.toString()?.trim().orEmpty()
         if (text.isNotEmpty()) {
-            store.upsert(
-                ClipItem(
-                    id = UUID.randomUUID().toString(),
-                    t = System.currentTimeMillis(),
-                    kind = "text",
-                    text = text,
-                    device = "phone",
-                ),
+            val note = ClipItem(
+                id = UUID.randomUUID().toString(),
+                t = System.currentTimeMillis(),
+                kind = "text",
+                text = text,
+                device = "phone",
             )
+            store.upsert(note)
+            channel?.publish(note)
             refreshStrip()
             notifyHistoryChanged()
         }

@@ -1,28 +1,16 @@
 /**
- * Home Clipboard panel — 7-day shared history (Live when paired; mock fallback).
+ * Home Clipboard panel — 7-day history from the always-on clipboard channel
+ * (electron/clipChannel.cjs). Independent of vault sync.
  */
 import { captureNoteText, captureRelPath, pickCaptureRoot } from "../capture/captureFormat.js";
 import { placePage, releasePage, toolClosed, toolOpened } from "../ui/tools.js";
-import { openClipboardSession } from "../syncKit/clipboardSession.js";
 
 let layer = null;
-let live = null;
-let stopWatch = null;
 let offChanged = null;
+let prefs = { enabled: true, autoApply: true };
 let items = [];
 let statusFn = null;
 let vaultRoot = "";
-
-const MOCK = [
-  { id: "m1", t: Date.now() - 2 * 60_000, kind: "text", text: "podocyte foot process effacement", device: "phone" },
-  { id: "m2", t: Date.now() - 18 * 60_000, kind: "image", text: "", device: "laptop" },
-  { id: "m3", t: Date.now() - 3_600_000, kind: "text", text: "https://pubmed.ncbi.nlm.nih.gov/example", device: "laptop" },
-  { id: "m4", t: Date.now() - 3 * 3_600_000, kind: "text", text: "Remember: ACE inhibitors ↑ creatinine transiently — recheck in a week", device: "phone" },
-  { id: "m5", t: Date.now() - 8 * 3_600_000, kind: "image", text: "", device: "phone" },
-  { id: "m6", t: Date.now() - 86_400_000, kind: "text", text: "Meeting notes: ask about clerkship schedule", device: "laptop" },
-  { id: "m7", t: Date.now() - 2 * 86_400_000, kind: "text", text: "Type IV hypersensitivity — delayed, T-cell mediated", device: "phone" },
-  { id: "m8", t: Date.now() - 3 * 86_400_000, kind: "text", text: "grocery: oat milk, eggs, spinach", device: "phone" },
-];
 
 const STYLE = `
 .cbLayer{display:flex;flex-direction:column;min-height:0;height:100%;background:var(--bg);color:var(--ink)}
@@ -45,6 +33,8 @@ const STYLE = `
 .cbActions button{border:0;background:transparent;color:var(--muted);cursor:pointer;padding:4px 8px;border-radius:999px;font-size:.8rem}
 .cbActions button:hover{background:color-mix(in srgb,var(--ink) 7%,transparent);color:var(--ink)}
 .cbEmpty{color:var(--muted);padding:28px 8px}
+.cbToggles{display:flex;gap:18px;flex-wrap:wrap;padding:2px 22px 8px;font-size:.85rem;color:var(--muted)}
+.cbToggles input{vertical-align:-2px}
 .cbBanner{font-size:.85rem;color:var(--muted);padding:0 22px 4px}
 `;
 
@@ -100,25 +90,12 @@ function rootPath(root) {
 async function copyClip(clip) {
   const a = api();
   try {
-    if (clip.kind === "image") {
-      let b64 = clip.bytes;
-      if (!b64 && clip.blobRel && vaultRoot && a.clipboardReadBlob) {
-        const r = await a.clipboardReadBlob({ vaultRoot, blobRel: clip.blobRel });
-        b64 = r?.bytesB64;
-      }
-      if (!b64) {
-        statusFn?.("Photo isn’t on this device yet.");
-        return;
-      }
-      await a.clipboardSuppress?.(1500);
-      await a.clipboardWriteImageB64?.(b64);
-      statusFn?.("Photo copied.");
+    const r = await a.clipsyncCopy?.(clip.id);
+    if (!r?.ok) {
+      statusFn?.(clip.kind === "image" ? "Photo isn’t on this device yet." : "Couldn’t copy.");
       return;
     }
-    await a.clipboardSuppress?.(1500);
-    if (a.clipboardWriteText) await a.clipboardWriteText(clip.text);
-    else await navigator.clipboard?.writeText?.(clip.text);
-    statusFn?.("Copied.");
+    statusFn?.(clip.kind === "image" ? "Photo copied." : "Copied.");
   } catch (err) {
     statusFn?.(String(err?.message || err).slice(0, 80));
   }
@@ -133,11 +110,7 @@ async function keepCapture(clip) {
   }
   try {
     if (clip.kind === "image") {
-      let b64 = clip.bytes;
-      if (!b64 && clip.blobRel) {
-        const r = await a.clipboardReadBlob?.({ vaultRoot: root, blobRel: clip.blobRel });
-        b64 = r?.bytesB64;
-      }
+      const b64 = clip.bytes;
       if (!b64) {
         statusFn?.("Photo isn’t available to keep yet.");
         return;
@@ -230,13 +203,9 @@ function renderBody(body) {
         text: "Delete",
         onClick: (e) => {
           e.stopPropagation();
-          if (live) {
-            items = live.remove(clip.id);
-            renderBody(body);
-          } else {
-            items = items.filter((x) => x.id !== clip.id);
-            renderBody(body);
-          }
+          items = items.filter((x) => x.id !== clip.id);
+          renderBody(body);
+          void api().clipsyncRemove?.(clip.id);
         },
       }),
     );
@@ -245,41 +214,9 @@ function renderBody(body) {
   }
 }
 
-async function onSystemClip(payload) {
-  if (!payload || !live) return;
-  if (payload.kind === "text") {
-    const text = String(payload.text || "").trim();
-    if (!text) return;
-    if (live.lastPushHash === `t:${text.slice(0, 80)}`) return;
-    items = live.upsert({ kind: "text", text, device: "laptop", t: payload.t, hash: `t:${text.slice(0, 80)}` });
-  } else if (payload.kind === "image") {
-    if (payload.hash && live.lastPushHash === `i:${payload.hash}`) return;
-    items = live.upsert({
-      id: payload.id,
-      kind: "image",
-      device: "laptop",
-      t: payload.t,
-      mime: payload.mime,
-      w: payload.w,
-      h: payload.h,
-      bytes: payload.bytesB64 || undefined,
-      blobRel: payload.blobRel || undefined,
-      hash: payload.hash,
-    });
-  }
-  const body = layer?.querySelector(".cbBody");
-  if (body) renderBody(body);
-}
-
 export function closeClipboardScreen() {
   offChanged?.();
   offChanged = null;
-  void api().clipboardWatchStop?.();
-  stopWatch = null;
-  if (live) {
-    void live.destroy();
-    live = null;
-  }
   if (!layer) {
     toolClosed("clipboard");
     return;
@@ -308,7 +245,7 @@ export async function openClipboardScreen({ status, page = true, roots } = {}) {
   );
   const banner = h("p", {
     class: "cbBanner",
-    text: "Copies from this PC and your phone (when Live-paired). Older than a week drop unless you Keep.",
+    text: "Everything you copy here and on your phone, sent straight between your devices. Older than a week drops.",
   });
   const body = h("div", { class: "cbBody" });
   layer.append(head, banner, body);
@@ -316,45 +253,52 @@ export async function openClipboardScreen({ status, page = true, roots } = {}) {
   if (page) placePage(layer);
   toolOpened("clipboard");
 
-  items = MOCK.slice();
   renderBody(body);
 
   const a = api();
-  try {
-    if (vaultRoot && a.syncKitCollabSession) {
-      await a.ensureClipboardBacking?.({ vaultRoot });
-      await a.clipboardSetVault?.({ vaultRoot });
-      live = await openClipboardSession({
-        api: a,
-        vaultRoot,
-        deviceLabel: "laptop",
-        onChange: (next) => {
-          items = next?.length ? next : items;
-          if (!next?.length && !live) items = MOCK.slice();
-          else if (next) items = next;
-          renderBody(body);
-        },
-        onStatus: (st) => {
-          sub.textContent = st === "live" ? "Live · last 7 days" : st === "catching-up" ? "Catching up…" : "Offline · local only";
-        },
-      });
-      items = live.getItems();
-      if (!items.length) {
-        // keep mock only when empty for first-run feel; clear once user copies
-        items = [];
-      }
-      renderBody(body);
-      sub.textContent = "Live · last 7 days";
-      offChanged = a.onClipboardChanged?.(onSystemClip) || null;
-      await a.clipboardWatchStart?.({ vaultRoot });
-    } else {
-      sub.textContent = "Mock data · pin vault + pair Live for sync";
+  const statusText = (st) =>
+    st.status === "live"
+      ? "Connected · last 7 days"
+      : st.status === "connecting"
+        ? "Connecting…"
+        : st.status === "off"
+          ? prefs.enabled
+            ? "Waiting for Live pairing (Settings → Sync & devices)"
+            : "Clipboard sync is off"
+          : "Offline · copies will send when you’re back online";
+  const refresh = async () => {
+    if (!a.clipsyncState) {
+      sub.textContent = "Clipboard sync needs the desktop app.";
+      return;
     }
-  } catch (err) {
-    sub.textContent = "Mock data · Live not ready";
-    statusFn?.(String(err?.message || err).slice(0, 100));
-    items = MOCK.slice();
+    const st = await a.clipsyncState();
+    prefs = { enabled: st.enabled, autoApply: st.autoApply };
+    items = st.items || [];
+    sub.textContent = statusText(st);
+    renderToggles();
     renderBody(body);
+  };
+  const toggles = h("div", { class: "cbToggles" });
+  const renderToggles = () => {
+    toggles.replaceChildren(
+      h("label", {}, h("input", { type: "checkbox", ...(prefs.enabled ? { checked: "" } : {}), onChange: async (e) => {
+        await a.clipsyncSet?.({ enabled: e.target.checked });
+        await refresh();
+      } }), document.createTextNode(" Sync clipboard")),
+      h("label", {}, h("input", { type: "checkbox", ...(prefs.autoApply ? { checked: "" } : {}), onChange: async (e) => {
+        await a.clipsyncSet?.({ autoApply: e.target.checked });
+        await refresh();
+      } }), document.createTextNode(" Auto-paste copies from my other devices")),
+    );
+  };
+  banner.after(toggles);
+  items = [];
+  try {
+    await refresh();
+    offChanged = a.onClipsyncChanged?.(() => void refresh()) || null;
+  } catch (err) {
+    sub.textContent = "Clipboard channel not ready";
+    statusFn?.(String(err?.message || err).slice(0, 100));
   }
 
   return layer;

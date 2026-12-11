@@ -1,6 +1,6 @@
 # Shared clipboard (phone ↔ laptop)
 
-Updated 2026-12-06.
+Updated 2026-12-11.
 
 ## What it is
 
@@ -37,16 +37,18 @@ Interactive mock: [`docs/mocks/clipboard-bubble.html`](mocks/clipboard-bubble.ht
 
 Android 10+ only lets the **default IME** read clipboard changes in the background. Satchel’s IME is that license. Settings → **Clipboard keyboard** → set as default.
 
-## Desktop (Kula)
+## How it travels (clipboard channel)
 
-- Home rail → **Clipboard**
-- Electron polls Windows clipboard while open (text + screenshot/image via `clipboard.readImage`); Live room `.kula/shared-clipboard.md`
-- Image blobs under `{vault}/.kula/clipboard-blobs/`
+The clipboard is its own constant, fast lane. It is **not** part of vault sync: no vault file, no Yjs, no Syncthing.
 
-## Sync
-
-- Personal Live on `{vault}/.kula/shared-clipboard.md`
-- Image blobs under `{vault}/.kula/clipboard-blobs/`
+- Every copy is one small AES-256-GCM message sent over a WebSocket on the Cloudflare relay (room `clip-ring`). The relay only sees ciphertext. It reuses the existing Live pairing (workspace id + key + relay), so there is nothing new to set up.
+- Catch-up: the relay keeps an encrypted snapshot of the last 40 clips (`clip-ring-snap`) so a device that was offline fills in its history on reconnect. Catch-up never overwrites your live clipboard.
+- Photos: compressed JPEG, encrypted, stored as a relay blob `clip-<hash>`; the message just points at it.
+- **Auto-apply** (default on, per-device switch): a copy on the other device lands on this device's clipboard right away. Off = history only, tap to copy.
+- Desktop: `electron/clipChannel.cjs` (protocol) + `electron/clipboardSync.cjs` (always-on watcher, IPC). Runs from app start, not only while the Clipboard panel is open. Same code on Windows and macOS. History is stored in the app data folder, not the vault.
+- Phone: `clipboard/ClipChannel.kt`, owned by the clipboard keyboard service (the only thing Android lets hear background copies). Reconnects on network change.
+- Vault sync (Syncthing) and the online copy no longer carry the clipboard.
+- Test: `node tests/clip-channel-tests.mjs` (two devices over a real local relay).
 
 ## Smoke
 
@@ -54,4 +56,6 @@ Android 10+ only lets the **default IME** read clipboard changes in the backgrou
 - [ ] Open: arc of cards, dial + pointer, no edge slicing
 - [ ] Drag / scrub / keyboard move focus; time pill appears
 - [ ] Tap copies; long-press sheet works
-- [ ] Cross-device: phone copy → Kula panel; laptop copy → phone history
+- [ ] Cross-device: phone copy → laptop clipboard within ~1s; laptop copy → phone clipboard
+- [ ] Auto-apply off on one side: copies arrive in history only
+- [ ] Airplane mode on phone, copy on laptop, reconnect → clip appears in phone history (not on its clipboard)

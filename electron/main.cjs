@@ -766,7 +766,7 @@ const workspaceApi = registerWorkspaces({
     }
   },
 });
-registerSyncKit({
+const syncKitHost = registerSyncKit({
   app,
   ipcMain,
   workspaceApi,
@@ -808,7 +808,13 @@ const noteFiles = registerNoteFiles({
   backgroundThrottling: !E2E_PROFILE,
 });
 const { registerClipboardHost } = require("./clipboardHost.cjs");
-registerClipboardHost({ getMainWindow: () => getEditorWindow() });
+const clipboardHost = registerClipboardHost({ getMainWindow: () => getEditorWindow() });
+require("./clipboardSync.cjs").registerClipboardSync({
+  app,
+  ipcMain,
+  clipboardHost,
+  getCreds: () => syncKitHost.personalCreds(),
+});
 registerRecorderBridge({ getMainWindow: () => getEditorWindow(), getNoteWindows: () => noteFiles.windows });
 
 const { createSnipStage } = require("./snipStage.cjs");

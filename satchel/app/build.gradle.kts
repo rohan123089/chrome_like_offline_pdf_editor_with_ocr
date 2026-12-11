@@ -85,6 +85,7 @@ dependencies {
     implementation(libs.androidx.security.crypto)
     implementation(libs.play.code.scanner)
     implementation(libs.zxing.embedded)
+    implementation(libs.okhttp)
     implementation(libs.youtubedl.android)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

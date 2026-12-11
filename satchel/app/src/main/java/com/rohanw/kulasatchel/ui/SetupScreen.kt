@@ -498,6 +498,18 @@ private fun ExtrasStep(vm: SatchelViewModel) {
             runCatching { ctx.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
         },
     )
+    val clipPrefs = remember { com.rohanw.kulasatchel.clipboard.ClipSyncPrefs(ctx.applicationContext) }
+    var clipAuto by remember { mutableStateOf(clipPrefs.autoApply) }
+    ExtraRow(
+        title = "Auto-paste from your computer",
+        detail = "Things you copy on your computer land on this phone's clipboard right away. Off keeps them in history only.",
+        status = if (clipAuto) "On" else "Off",
+        action = if (clipAuto) "Turn off" else "Turn on",
+        onAction = {
+            clipAuto = !clipAuto
+            clipPrefs.autoApply = clipAuto
+        },
+    )
     Spacer(Modifier.height(14.dp))
     Text(
         "You can skip all of this. Everything here is also in Settings, and the floating capture bubble stays off until you turn it on there.",
