@@ -43,3 +43,26 @@ const sp = splitRecords([{ id: "a", dirs: [H1, "aaaaaaaaaaaaaaaa"] }, { id: "b",
 assert.deepEqual(sp.keep.map((r) => r.id), ["b", "c"]); assert.deepEqual(sp.refused.map((r) => r.id), ["a"]);
 assert.equal(proposalBlocked(H1, [H1, H2]), true); assert.equal(proposalBlocked("aaaaaaaaaaaaaaaa", [H1]), false); assert.equal(proposalBlocked(H1, []), false);
 console.log("excluded folders ok");
+
+// freshness warnings, outline, path cleaning
+import { staleWarning, statusExtras, outline, frontmatter, cleanPath, ageMinutes } from "../src/helpers.js";
+const now = 10_000_000_000;
+assert.equal(staleWarning(now - 5 * 60000, now), null, "fresh copy: no warning");
+assert.match(staleWarning(now - 9000 * 60000, now), /6 days ago/);
+assert.match(staleWarning(null, now), /never pushed/);
+assert.equal(statusExtras({ lastPush: now - 60000, pendingChanges: 0 }, now).stale, false);
+const se = statusExtras({ lastPush: now - 9000 * 60000, pendingChanges: 3, oldestPending: now - 3000 * 60000 }, now);
+assert.equal(se.stale, true); assert.match(se.pendingNote, /3 proposed/); assert.equal(ageMinutes(null), null);
+const note = "---\ntags: [a]\nstatus: active\n---\n# One\n```\n# not a heading\n```\n## Two ##\ntext\n";
+assert.deepEqual(outline(note).map((h) => [h.level, h.heading, h.line]), [[1, "One", 5], [2, "Two", 9]]);
+assert.equal(note.slice(outline(note)[1].offset, outline(note)[1].offset + 6), "## Two");
+assert.equal(frontmatter(note).status, "active");
+assert.equal(cleanPath("\\Topics\\Micro\\a.md"), "Topics/Micro/a.md"); assert.equal(cleanPath("./x.md"), "x.md");
+// a stale mirror puts a warning line in front of read results, and only read results
+const old = new Proxy({}, { get: (_, k) => async () => (k === "status" ? { notes: 1, pdfs: 0, lastPush: Date.now() - 9000 * 60000, pendingChanges: 0 } : k === "read" ? { path: "a.md", text: "hi" } : []) });
+let rr = await callTool("kula_read", { path: "a.md" }, old);
+assert.equal(rr.content.length, 2); assert.match(rr.content[0].text, /ago/);
+rr = await callTool("kula_status", {}, old); assert.equal(rr.content.length, 1);
+rr = await callTool("kula_read_many", { paths: ["a.md", "b.md"] }, old); assert.match(rr.content[1].text, /a\.md/);
+rr = await callTool("kula_read_many", { paths: [] }, old); assert.equal(rr.isError, true);
+console.log("freshness, outline and read_many ok");
