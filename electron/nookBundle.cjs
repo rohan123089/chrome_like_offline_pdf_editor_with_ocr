@@ -2153,17 +2153,18 @@ async function publishBundle(bundle, { getWindow, forcePick } = {}) {
 async function sendToNook(filePath, { getWindow, forcePick, allowQueue = false, userDataDir } = {}) {
   const abs = path.resolve(String(filePath || ""));
   if (!abs) throw new Error("No file path.");
-  const mtimeMs = statMtime(abs);
   const bundle = await buildBundleFromPath(abs);
   const result = await publishBundle(bundle, { getWindow, forcePick });
-  if (isAutoResendPath(abs)) trackAutoResend(abs, mtimeMs, userDataDir);
+  trackAutoResend(abs, 0, userDataDir, bundle.meta?.includedNotes || []);
   return result;
 }
 
 /** Send a multi-note pack (from the linked-files dialog) as one Library item. */
-async function sendToNookFromPaths({ rootPath, notePaths, getWindow, forcePick } = {}) {
+async function sendToNookFromPaths({ rootPath, notePaths, getWindow, forcePick, userDataDir } = {}) {
   const bundle = await buildNoteBundleFromPaths({ rootPath, notePaths });
-  return publishBundle(bundle, { getWindow, forcePick });
+  const result = await publishBundle(bundle, { getWindow, forcePick });
+  trackAutoResend(path.resolve(String(rootPath || "")), 0, userDataDir, bundle.meta?.includedNotes || []);
+  return result;
 }
 
 function rmTree(dir) {
@@ -2319,7 +2320,7 @@ function readSyncLog(userDataDir) {
 
 function appendSyncLog(entries, userDataDir) {
   if (!entries?.length) return;
-  const items = [...entries.map((e) => ({ at: e.at, kind: e.kind, text: e.text })), ...readSyncLog(userDataDir)].slice(0, SYNC_LOG_MAX);
+  const items = [...entries.map((e) => ({ at: e.at, kind: e.kind, text: e.text, detail: e.detail || null })), ...readSyncLog(userDataDir)].slice(0, SYNC_LOG_MAX);
   try {
     writeJson(syncLogPath(userDataDir), { version: 1, items });
   } catch {
@@ -2365,12 +2366,14 @@ function removeQueueItem(id, userDataDir) {
 }
 
 /**
- * Auto re-send: a Study Journey that was sent to the Nook once is rebuilt and re-sent whenever the .md is
- * saved again (same path, so same Library item; the hash check skips unchanged content). Only .md files
- * named like a journey are tracked. Off via the `autoResendJourneys: false` Nook setting.
+ * Auto re-send: anything sent to the Nook (any .md note pack or EPUB) is tracked by its source file(s).
+ * When a source changes after the send (mtime newer than what we last sent), it is rebuilt and re-sent
+ * (same path, so same Library item; the hash check skips unchanged content). Items sent before tracking
+ * existed are seeded from the mirror's meta.json (compared with its build time). Off via the
+ * `autoResendJourneys: false` Nook setting (name kept for older settings files).
  */
 function isAutoResendPath(abs) {
-  return /\.md$/i.test(abs) && /journey/i.test(path.basename(abs));
+  return /\.(md|epub)$/i.test(abs);
 }
 
 function statMtime(abs) {
@@ -2390,9 +2393,25 @@ function readAutoResend(userDataDir) {
   return data && data.items && typeof data.items === "object" ? data.items : {};
 }
 
-function trackAutoResend(abs, mtimeMs, userDataDir) {
+/** Newest mtime among the root file and any linked notes that went into the item (0 if the root is gone). */
+function sourcesMtime(root, paths) {
+  if (!statMtime(root)) return 0;
+  let max = 0;
+  for (const p of [root, ...(paths || [])]) max = Math.max(max, statMtime(p));
+  return max;
+}
+
+/**
+ * @param {string} abs root source path
+ * @param {number} [mtimeMs] mtime at send (defaults to the newest source mtime now)
+ * @param {string|undefined} userDataDir
+ * @param {string[]} [paths] extra linked-note paths bundled into the same item
+ */
+function trackAutoResend(abs, mtimeMs, userDataDir, paths) {
+  if (!isAutoResendPath(abs)) return;
   const items = readAutoResend(userDataDir);
-  items[abs] = { mtimeMs: mtimeMs || statMtime(abs), sentAt: new Date().toISOString() };
+  const extra = Array.isArray(paths) ? paths.filter((p) => p && path.resolve(p) !== path.resolve(abs)) : items[abs]?.paths || [];
+  items[abs] = { mtimeMs: mtimeMs || sourcesMtime(abs, extra), paths: extra, sentAt: new Date().toISOString() };
   writeJson(autoResendPath(userDataDir), { version: 1, items });
 }
 
@@ -2407,32 +2426,72 @@ function listAutoResend(userDataDir) {
   return Object.keys(readAutoResend(userDataDir));
 }
 
+/** Track items that are already in the mirror but were sent before tracking existed. */
+function seedAutoResendFromMirror(userDataDir) {
+  const mirror = localLibraryRoot(userDataDir);
+  const index = readJsonSafe(path.join(mirror, INDEX_FILE), { items: [] });
+  const tracked = readAutoResend(userDataDir);
+  let changed = false;
+  for (const it of Array.isArray(index.items) ? index.items : []) {
+    const folder = it?.folder || it?.id;
+    if (!folder) continue;
+    const meta = readJsonSafe(path.join(mirror, folder, "meta.json"), null);
+    const src = meta?.sourcePath && path.resolve(String(meta.sourcePath));
+    if (!src || !isAutoResendPath(src) || tracked[src] || !fs.existsSync(src)) continue;
+    const builtAt = Date.parse(meta.updated || "") || 0;
+    const paths = Array.isArray(meta.includedNotes) ? meta.includedNotes : [];
+    tracked[src] = { mtimeMs: builtAt, paths: paths.filter((p) => path.resolve(p) !== src), sentAt: meta.updated || "", seeded: true };
+    changed = true;
+  }
+  if (changed) writeJson(autoResendPath(userDataDir), { version: 1, items: tracked });
+}
+
+async function resendTracked(abs, { getWindow, userDataDir, entry } = {}) {
+  if (/\.md$/i.test(abs) && entry?.paths?.length) {
+    return sendToNookFromPaths({ rootPath: abs, notePaths: entry.paths, getWindow, userDataDir });
+  }
+  return sendToNook(abs, { getWindow, userDataDir });
+}
+
 /**
- * Re-send tracked journeys whose file changed since the last send. A file still being written (mtime
+ * Re-send tracked items whose source changed since the last send. A file still being written (mtime
  * within the settle window, e.g. mid Syncthing copy) waits for the next tick. Deleted files are untracked.
- * @returns {Promise<{ resent: string[], failed: string[] }>}
+ * @returns {Promise<{ resent: string[], titles: string[], failed: string[] }>}
  */
-async function checkAutoResends({ getWindow, userDataDir, now = Date.now(), send = sendToNook } = {}) {
+async function checkAutoResends({ getWindow, userDataDir, now = Date.now(), send = resendTracked } = {}) {
   const resent = [];
+  const titles = [];
   const failed = [];
-  if (getSettings(userDataDir).autoResendJourneys === false) return { resent, failed };
+  if (getSettings(userDataDir).autoResendJourneys === false) return { resent, titles, failed };
+  try {
+    seedAutoResendFromMirror(userDataDir);
+  } catch {
+    /* seeding is best-effort */
+  }
   const items = readAutoResend(userDataDir);
   for (const abs of Object.keys(items)) {
-    const mtime = statMtime(abs);
+    const entry = items[abs];
+    const mtime = sourcesMtime(abs, entry.paths);
     if (!mtime) {
       untrackAutoResend(abs, userDataDir);
       continue;
     }
-    if (mtime === items[abs].mtimeMs) continue;
+    // Seeded from an old send: only a source newer than the build counts. Tracked sends: any change
+    // (an older mtime, e.g. a synced copy, also means different content).
+    if (entry.seeded ? mtime <= entry.mtimeMs : mtime === entry.mtimeMs) continue;
     if (now - mtime < AUTO_RESEND_SETTLE_MS) continue;
     try {
-      await send(abs, { getWindow, userDataDir });
+      const result = await send(abs, { getWindow, userDataDir, entry });
+      // Re-track at the mtime we just sent, even if the build skipped writing (identical content).
+      trackAutoResend(abs, mtime, userDataDir, entry.paths);
+      if (result?.unchanged) continue;
       resent.push(abs);
+      titles.push(result?.title || path.basename(abs));
     } catch {
       failed.push(abs);
     }
   }
-  return { resent, failed };
+  return { resent, titles, failed };
 }
 
 /**
@@ -2649,8 +2708,9 @@ function registerNookBundle({ getWindow } = {}) {
   };
 
   const tickQueue = async () => {
+    let resentTitles = [];
     try {
-      await checkAutoResends({ getWindow });
+      resentTitles = (await checkAutoResends({ getWindow })).titles;
     } catch {
       /* keep watching */
     }
@@ -2669,6 +2729,10 @@ function registerNookBundle({ getWindow } = {}) {
             sync = { copied: 0, newItems: [], updatedItems: [], errors: [{ title: "", message: error?.message || "copy failed" }] };
           }
         }
+      }
+      if (sync && resentTitles.length) {
+        // Re-exported because the source changed; the USB copy already happened inside the send.
+        sync.updatedItems = [...new Set([...(sync.updatedItems || []), ...resentTitles])];
       }
       const before = listQueue().length;
       if (before) {

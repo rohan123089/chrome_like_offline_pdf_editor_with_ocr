@@ -886,13 +886,23 @@ export function createSettingsPage(deps) {
     });
 
     const aiAccess = connectionById("ai-access");
-    const otherConnections = (deps.connections?.() || []).filter((c) => c.id !== "device-sync" && c.id !== "ai-access");
+    const otherConnections = (deps.connections?.() || []).filter((c) => c.id !== "device-sync" && c.id !== "ai-access" && c.id !== "nook");
 
     const sharing = sharingAndSyncRows();
     if (otherConnections.length) {
       for (const c of otherConnections) {
         sharing.advanced.push(row(c.label.replace(/…$/, ""), CONNECTION_HINTS[c.id] || "", button("Open…", go(c.onClick))));
       }
+    }
+    const nookConn = connectionById("nook");
+    if (nookConn) {
+      const nookRow = row("Nook (e-reader)", "Plug in your Nook and Kula copies new and edited notes. Shows what it did.", button("Open…", go(nookConn.onClick), true));
+      const nookSub = nookRow.querySelector(".stSub");
+      void api?.nookSyncLog?.().then((log) => {
+        const last = log?.[0];
+        if (last?.text && nookSub) nookSub.textContent = `Last plug-in ${new Date(last.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}: ${last.text.replace(/^Nook: /, "")}`;
+      }).catch(() => {});
+      sharing.files.push(nookRow);
     }
     const hasPhone = Boolean(api?.syncEngineStatus || api?.cloudVault || api?.syncKitSettingsGet);
     const cloudSection = cloudRows();
