@@ -533,7 +533,7 @@ export function openInboxScreen(opts) {
     try {
       const res = await doIt(rel);
       stack.push(res.label, res.undo, { rel });
-      const stays = kind === "note" || kind === "todo";
+      const stays = false; // every action takes the capture out of the Inbox
       await slideAway(rel, kind);
       const rows = visible();
       const at = rows.findIndex((r) => r.rel === rel);
