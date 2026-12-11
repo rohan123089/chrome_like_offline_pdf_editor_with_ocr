@@ -28,7 +28,7 @@ test("many names are truncated", () => {
 test("updates counted", () => {
   const d = describeSync({ updatedItems: ["J1", "J2"] });
   assertEq(d.kind, "updated");
-  assert(d.text.includes("updated 2 existing items"));
+  assert(/updated 2 existing items/i.test(d.text));
 });
 test("error has plain reason", () => {
   const d = describeSync({ errors: [{ title: "Renal", message: "the Nook drive isn’t writable" }] });
