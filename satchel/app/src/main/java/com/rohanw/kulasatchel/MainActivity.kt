@@ -23,9 +23,8 @@ class MainActivity : ComponentActivity() {
 
     private val clipboardHistoryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == SatchelClipboardImeService.ACTION_HISTORY_CHANGED) {
-                vm.syncClipboardToVault()
-            }
+            // History now rides the clipboard channel, not the vault; the ring reads the store directly.
+            if (intent?.action == SatchelClipboardImeService.ACTION_HISTORY_CHANGED) Unit
         }
     }
 

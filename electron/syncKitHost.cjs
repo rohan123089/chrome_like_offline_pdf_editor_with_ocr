@@ -558,7 +558,8 @@ function createSyncKitHost({
     return liveLocks.quarantineLiveConflicts(vaultRoot, absPath || vaultRoot);
   }
 
-  async function personalLivePairingPayload() {
+  /** Personal-vault credentials shared by Live pairing and the clipboard channel. */
+  async function personalCreds() {
     requireKeyStore();
     const roots = (typeof getPinnedRoots === "function" ? getPinnedRoots() : []) || [];
     const root = roots.map((r) => path.resolve(r)).find((r) => fs.existsSync(r));
@@ -568,14 +569,25 @@ function createSyncKitHost({
     let key = loadWorkspaceKey(meta.id);
     if (!key) key = await keyForPersonalVault(meta.id, vaultRoot);
     const relay = await resolveRelay({ startLocal: false });
-    // An empty relay line would be dropped by the phone's parser and shift the token and label up a line.
-    if (!relay?.relayUrl) throw new Error("Live editing needs the online relay. Set up Cloudflare first (Settings, Sync & devices, Online copy).");
-    return vaultPersonal.livePairingPayload({
-      collabId: meta.id,
+    return {
+      workspaceId: meta.id,
       keyB64: keyToB64url(key),
       relayUrl: relay?.relayUrl || "",
       relayToken: relay?.token || "",
       deviceLabel: String(readSettings().displayName || "").trim() || osUserName(),
+    };
+  }
+
+  async function personalLivePairingPayload() {
+    const c = await personalCreds();
+    // An empty relay line would be dropped by the phone's parser and shift the token and label up a line.
+    if (!c.relayUrl) throw new Error("Live editing needs the online relay. Set up Cloudflare first (Settings, Sync & devices, Online copy).");
+    return vaultPersonal.livePairingPayload({
+      collabId: c.workspaceId,
+      keyB64: c.keyB64,
+      relayUrl: c.relayUrl,
+      relayToken: c.relayToken,
+      deviceLabel: c.deviceLabel,
     });
   }
 
@@ -729,6 +741,7 @@ function createSyncKitHost({
     listLiveLocks,
     quarantineLiveConflicts,
     personalLivePairingPayload,
+    personalCreds,
     acceptLivePairingPayload,
     probeRelay,
     decodeInvite: (raw) => decodeInvite(raw, { allowLoopback: loopbackAllowed() }),
