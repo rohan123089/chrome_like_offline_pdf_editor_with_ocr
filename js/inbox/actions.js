@@ -12,7 +12,7 @@
  *   keepRanks() → string[]                              `rank` of every card already in Keep/
  *
  * Rules: the original capture is never rewritten except for its frontmatter (`status`, `routed:`,
- * and for Keep the card fields); every action appends one `routed:` entry; if a step fails the
+ * and for Keep the card fields); every action appends one `routed:` entry; every action takes the capture out of Inbox/ (Make to-dos and Add to a note file it in Sorted/); if a step fails the
  * earlier ones are put back.
  */
 import { parseCaptureItem, parseHints, extractUrl } from "../capture/captureFormat.js";
@@ -21,6 +21,8 @@ import { nextRank } from "./rank.js";
 import { routedEntry } from "./trail.js";
 
 export const KEEP_DIR = "Keep";
+/** Where a capture goes once its to-dos or note section are made: out of the Inbox, still findable and linked. */
+export const SORTED_DIR = "Sorted";
 const KEEP_KINDS = new Set(["note", "list", "link", "photo", "file", "voice"]);
 const INBOX_ATT = /^Inbox\/_attachments\/([^/]+)\/([^/]+)$/i;
 
@@ -216,47 +218,72 @@ export async function throwAway(ops, rel, { now = new Date(), by = "human" } = {
   return result("Thrown away (kept 30 days)", () => undoMove(ops, rel, moved, original, reason), { to: moved.toRel });
 }
 
-/** Add to a note: append the capture as a section (with a link back), then record the trail. */
+/** Add to a note: append the capture as a section (with a link back), record the trail, then move the capture out of the Inbox. */
 export async function addToNote(ops, rel, noteRel, { now = new Date(), by = "human" } = {}) {
   const reason = `inbox triage: add to ${noteRel}`;
   const capture = await ops.readText(rel);
   const noteBefore = await ops.readText(noteRel);
-  const noteAfter = appendToNote(noteBefore, captureBlock(capture, rel));
-  await ops.writeText(noteRel, noteAfter, { reason });
   let original;
   try {
     ({ original } = await editCapture(ops, rel, (t) => appendRouted(t, routedEntry({ to: noteRel, as: "note", by, now })), reason));
   } catch (error) {
-    await rollback([() => ops.writeText(noteRel, noteBefore, { reason: `${reason} (put back)` })]);
+    await rollback([() => ops.writeText(rel, capture, { reason: `${reason} (put back)` })]);
+    throw error;
+  }
+  let moved;
+  try {
+    moved = await ops.move(rel, SORTED_DIR, { reason, companions: await companionsOf(ops, rel) });
+  } catch (error) {
+    await rollback([() => ops.writeText(rel, original, { reason: `${reason} (put back)` })]);
+    throw error;
+  }
+  // The link back points at where the capture lives now.
+  const noteAfter = appendToNote(noteBefore, captureBlock(capture, moved.toRel));
+  try {
+    await ops.writeText(noteRel, noteAfter, { reason });
+  } catch (error) {
+    await rollback([() => undoMove(ops, rel, moved, original, `${reason} (put back)`)]);
     throw error;
   }
   return result(`Added to ${noteRel.replace(/\.md$/i, "")}`, async () => {
     const note = await ops.readText(noteRel);
     if (note !== noteAfter) return { ok: false, error: "The note changed since, so nothing was taken out of it." };
     await ops.writeText(noteRel, noteBefore, { reason: `${reason} (undo)` });
-    await ops.writeText(rel, original, { reason: `${reason} (undo)` });
-    return { ok: true };
-  }, { to: noteRel });
+    return undoMove(ops, rel, moved, original, reason);
+  }, { to: noteRel, movedTo: moved.toRel });
 }
 
 /**
- * Make to-dos: add `- [ ]` lines to a to-do note (created when missing), then record the trail.
+ * Make to-dos: record the trail, move the capture out of the Inbox, then add `- [ ]` lines to a to-do note
+ * (created when missing), each linking to where the capture now lives.
  * @param {{ noteRel: string, listId?: string, listName?: string }} dest
  */
 export async function makeTodos(ops, rel, dest, { now = new Date(), by = "human" } = {}) {
   const reason = `inbox triage: make to-dos in ${dest.noteRel}`;
   const capture = await ops.readText(rel);
-  const lines = todoLinesFor(capture, rel, { listId: dest.listId || "st", now });
   const existed = await ops.exists(dest.noteRel);
   const before = existed ? await ops.readText(dest.noteRel) : "";
-  const after = existed ? appendToNote(before, lines.join("\n")) : `${lines.join("\n")}\n`;
-  if (existed) await ops.writeText(dest.noteRel, after, { reason });
-  else await ops.createFile(dest.noteRel, after, { reason });
   let original;
   try {
     ({ original } = await editCapture(ops, rel, (t) => appendRouted(t, routedEntry({ to: dest.noteRel, as: "task", by, now })), reason));
   } catch (error) {
-    await rollback([() => (existed ? ops.writeText(dest.noteRel, before, { reason: `${reason} (put back)` }) : ops.quarantine(dest.noteRel, { reason: `${reason} (put back)` }))]);
+    await rollback([() => ops.writeText(rel, capture, { reason: `${reason} (put back)` })]);
+    throw error;
+  }
+  let moved;
+  try {
+    moved = await ops.move(rel, SORTED_DIR, { reason, companions: await companionsOf(ops, rel) });
+  } catch (error) {
+    await rollback([() => ops.writeText(rel, original, { reason: `${reason} (put back)` })]);
+    throw error;
+  }
+  const lines = todoLinesFor(capture, moved.toRel, { listId: dest.listId || "st", now });
+  const after = existed ? appendToNote(before, lines.join("\n")) : `${lines.join("\n")}\n`;
+  try {
+    if (existed) await ops.writeText(dest.noteRel, after, { reason });
+    else await ops.createFile(dest.noteRel, after, { reason });
+  } catch (error) {
+    await rollback([() => undoMove(ops, rel, moved, original, `${reason} (put back)`)]);
     throw error;
   }
   const count = lines.length;
@@ -268,9 +295,8 @@ export async function makeTodos(ops, rel, dest, { now = new Date(), by = "human"
     } else {
       await ops.quarantine(dest.noteRel, { reason: `${reason} (undo)` });
     }
-    await ops.writeText(rel, original, { reason: `${reason} (undo)` });
-    return { ok: true };
-  }, { to: dest.noteRel, lines });
+    return undoMove(ops, rel, moved, original, reason);
+  }, { to: dest.noteRel, lines, movedTo: moved.toRel });
 }
 
 /** Same-stem files that travel with a capture (a PDF beside its note). */

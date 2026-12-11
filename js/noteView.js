@@ -330,6 +330,40 @@ function applyScrollRatio(node, ratio) {
  *   status?: (message: string) => void,
  * }} opts
  */
+/** Appended to an HTML file's preview: reports link clicks to Kula instead of navigating the frame. */
+const HTML_LINK_SHIM =
+  '<script>document.addEventListener("click",function(e){var a=e.target&&e.target.closest&&e.target.closest("a[href]");if(!a)return;var h=a.getAttribute("href")||"";if(!h||h.charAt(0)==="#"||/^javascript:/i.test(h))return;e.preventDefault();parent.postMessage({kulaHtmlLink:h},"*");},true);</script>';
+
+/** An href inside an HTML file → absolute local path (null for web links and anchors). */
+export function resolveHtmlLinkPath(basePath, href) {
+  let h = String(href || "").split("#")[0].split("?")[0];
+  if (!h) return null;
+  if (/^file:\/\//i.test(h)) {
+    try {
+      h = decodeURIComponent(new URL(h).pathname).replace(/^\/(?=[A-Za-z]:)/, "");
+    } catch {
+      return null;
+    }
+    return h;
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(h) && !/^[A-Za-z]:[\\/]/.test(h)) return null;
+  try {
+    h = decodeURIComponent(h);
+  } catch {
+    /* keep as written */
+  }
+  if (/^([A-Za-z]:[\\/]|\/|\\\\)/.test(h)) return h;
+  if (!basePath) return null;
+  const sep = basePath.includes("\\") ? "\\" : "/";
+  const parts = basePath.split(/[\\/]/);
+  parts.pop();
+  for (const seg of h.split(/[\\/]/)) {
+    if (seg === "..") parts.pop();
+    else if (seg && seg !== ".") parts.push(seg);
+  }
+  return parts.join(sep);
+}
+
 export function createNoteView(opts) {
   const api = opts.api || (typeof window !== "undefined" ? window.electronAPI : null) || {};
   const status = opts.status || (() => {});
@@ -1192,6 +1226,17 @@ export function createNoteView(opts) {
     return api.readTextFile(hit.path);
   }
 
+  if (typeof window !== "undefined") {
+    window.addEventListener("message", (event) => {
+      const href = event.data?.kulaHtmlLink;
+      const frame = body.querySelector("iframe.noteHtmlPreview");
+      if (typeof href !== "string" || !frame || event.source !== frame.contentWindow || current.kind !== "html") return;
+      const target = resolveHtmlLinkPath(current.path, href);
+      if (target && api.openFileInNewWindow) api.openFileInNewWindow(target).catch(() => {});
+      else if (/^https?:/i.test(href)) opts.openExternal?.(href);
+    });
+  }
+
   async function render(text, { subpath = "", keepScroll = false } = {}) {
     const my = ++token;
     const top = scroller.scrollTop;
@@ -1228,7 +1273,7 @@ export function createNoteView(opts) {
         );
       } else {
         await releaseFolderApp();
-        body.replaceChildren(el("iframe", { class: "noteHtmlPreview", sandbox: "allow-scripts allow-forms", srcdoc: text }));
+        body.replaceChildren(el("iframe", { class: "noteHtmlPreview", sandbox: "allow-scripts allow-forms", srcdoc: text + HTML_LINK_SHIM }));
       }
       opts.onContentChange?.();
       return;

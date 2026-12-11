@@ -106,6 +106,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       APK_NAME: Kula-Satchel-Android.apk
+      # SHA-256 of the debug cert every Satchel build has been signed with (lowercase hex, no colons).
+      EXPECTED_CERT_SHA256: 13594cb0ce689317f36cf4d897370efa45dc96c2979b868397be12f7851cee19
     steps:
       - uses: actions/checkout@v4
         with:
@@ -147,7 +149,15 @@ jobs:
             exit 1
           fi
           TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$TOOLS/apksigner" verify --print-certs "$APK"
+          "$TOOLS/apksigner" verify --print-certs "$APK" | tee certs.txt
+          # Phones only accept an update signed with the same key as the installed copy.
+          # Fail the build loudly if the KEYSTORE secret ever changes.
+          ACTUAL=$(grep -m1 'certificate SHA-256 digest' certs.txt | awk '{print $NF}')
+          if [ "$ACTUAL" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::Signing key changed (got $ACTUAL, expected $EXPECTED_CERT_SHA256). Phones with the old key would show 'App not installed'. Fix the KEYSTORE secret, or update EXPECTED_CERT_SHA256 on purpose."
+            exit 1
+          fi
+          echo "CERT_SHA256=$ACTUAL" >> "$GITHUB_ENV"
           cp "$APK" "$APK_NAME"
           rm -f "$RUNNER_TEMP/release.keystore"
 
@@ -168,6 +178,8 @@ jobs:
           1. Open this page on the phone while signed into GitHub.
           2. Tap **$APK_NAME** under Assets.
           3. Allow installs from this source if Android asks, then tap Install.
+
+          Signing key SHA-256: \`$CERT_SHA256\`. If Android says "App not installed", the copy on the phone was signed with a different key: uninstall it once (re-pair afterwards), then install this one. Updates after that install cleanly.
 
           Install over the app you already have. Do not uninstall first: that erases the pairing and settings stored on the phone. Your vault files are not affected either way.
 

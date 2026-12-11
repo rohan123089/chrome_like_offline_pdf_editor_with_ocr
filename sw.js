@@ -156,7 +156,6 @@ const SHELL_URLS = [
   "./js/syncKit/yTextReplace.js",
   "./js/syncKit/yDocSession.js",
   "./js/syncKit/cryptoBrowser.js",
-  "./js/syncKit/clipboardSession.js",
   "./js/syncKit/phoneLiveEntry.js",
   "./js/syncKit/yjsShim.js",
   "./js/syncKit/annotSession.js",

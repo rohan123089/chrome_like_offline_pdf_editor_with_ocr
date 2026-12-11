@@ -6680,6 +6680,8 @@ function hideDriveLibraryView() {
 
 async function continueFromLibrary() {
   if (state.pdfDoc) {
+    // A note open over the PDF would otherwise stay on screen while only the sidebar switched.
+    if (noteSurfaces.isDocOpen()) noteSurfaces.closeDoc();
     hideDriveLibraryView();
     showSidebarTab("thumbs");
     status(`Continuing ${state.pdfName || "document"}.`);
@@ -14865,6 +14867,9 @@ async function handleDocChromeNavAction(action) {
     docChromeNav?.refresh();
     return;
   }
+  if ((action.type === "openRecent" && action.item) || (action.type === "openPath" && action.path)) {
+    status(`Opening ${action.item?.pdfName || action.name || String(action.path || "").split(/[\\/]/).pop()}…`);
+  }
   if (action.type === "openRecent" && action.item) {
     await openRecentPdf(action.item);
     docChromeNav?.refresh();
@@ -14938,6 +14943,24 @@ async function handleDocChromeNavAction(action) {
       paintItemPreview: paintDocChromeItemPreview,
       dropRoot: $("app") || document.body,
       getFileActions: (path, opts) => homeBrowser?.fileActionsForPath?.(path, opts) || null,
+      prefetch: (sourcePath) => prefetchTabFile({ sourcePath }),
+      getLinks: async () => {
+        const target = backlinksTargetPath();
+        if (!target) return { from: [], to: [] };
+        const rootPaths = listRoots().filter((r) => r.kind === "electron" && r.path).map((r) => r.path);
+        const [back, out] = await Promise.all([
+          fetchBacklinks(target).catch(() => null),
+          /\.md$/i.test(target) && window.electronAPI?.vaultOutlinks ? window.electronAPI.vaultOutlinks({ rootPaths, sourcePath: target }).catch(() => null) : null,
+        ]);
+        const from = (back?.notes || []).map((n) => ({
+          path: n.note,
+          name: n.note.replace(/\\/g, "/").split("/").pop().replace(/\.md$/i, ""),
+          line: n.links[0]?.line || 0,
+          page: n.links[0]?.page || 0,
+          context: n.links[0]?.context || "",
+        }));
+        return { from, to: out?.ok === false ? [] : out?.links || [] };
+      },
     });
   }
 }

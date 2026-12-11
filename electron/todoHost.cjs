@@ -77,8 +77,21 @@ function registerTodo({ ipcMain, getFiles }) {
   ipcMain.handle("todo-scan", async () => {
     try {
       // Same shape as MCP get_open_todos: top-level open lines with steps nested (not listed twice).
-      const r = await need().getOpenTodos(user, { limit: 500 });
-      return { ok: true, truncated: Boolean(r.truncated), todos: r.todos || [] };
+      // The folder walk stops at 500, and big folders (Projects, Medical School) used up the cap before
+      // Todo/ was reached, so to-dos made from the Inbox never showed. Read the Todo/ folder first.
+      const files = need();
+      let first = [];
+      try {
+        const root = await vaultRoot(files);
+        first = (await files.getOpenTodos(user, { folder: path.join(root, "Todo"), limit: 500 })).todos || [];
+      } catch {
+        /* no Todo folder yet: the full scan below still runs */
+      }
+      const r = await files.getOpenTodos(user, { limit: 500 });
+      const seen = new Set(first.map((t) => `${t.path}:${t.line}`));
+      const rest = (r.todos || []).filter((t) => !seen.has(`${t.path}:${t.line}`));
+      const todos = [...first, ...rest].slice(0, 500);
+      return { ok: true, truncated: Boolean(r.truncated) || first.length + rest.length > 500, todos };
     } catch (e) {
       return { ok: false, error: String(e?.message || e) };
     }

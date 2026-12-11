@@ -53,6 +53,17 @@ function registerClipboardHost({ getMainWindow } = {}) {
   let suppressUntil = 0;
   let watching = false;
   let vaultRootForBlobs = "";
+  const localListeners = new Set();
+
+  function notifyLocal(payload) {
+    for (const fn of localListeners) {
+      try {
+        fn(payload);
+      } catch {
+        /* a listener must never break the poll */
+      }
+    }
+  }
 
   function broadcast(channel, payload) {
     for (const win of BrowserWindow.getAllWindows()) {
@@ -89,6 +100,15 @@ function registerClipboardHost({ getMainWindow } = {}) {
               /* best-effort */
             }
           }
+          notifyLocal({
+            kind: "image",
+            buffer: packed.buffer,
+            mime: packed.mime,
+            w: packed.w,
+            h: packed.h,
+            hash: packed.hash,
+            t: Date.now(),
+          });
           broadcast("clipboard-changed", {
             kind: "image",
             id,
@@ -108,6 +128,7 @@ function registerClipboardHost({ getMainWindow } = {}) {
       if (text && text !== lastText) {
         lastText = text;
         lastImageHash = "";
+        notifyLocal({ kind: "text", text, t: Date.now() });
         broadcast("clipboard-changed", {
           kind: "text",
           text,
@@ -202,7 +223,32 @@ function registerClipboardHost({ getMainWindow } = {}) {
     return { ok: true, bytesB64: buf.toString("base64") };
   });
 
-  return { startWatch, stopWatch };
+  /** Put a clip that arrived from another device on this machine's clipboard (no echo). */
+  function applyRemote({ kind, text, bytes }) {
+    suppressUntil = Date.now() + 1200;
+    if (kind === "image") {
+      const image = nativeImage.createFromBuffer(Buffer.from(bytes));
+      if (image.isEmpty()) return false;
+      clipboard.writeImage(image);
+      lastImageHash = compressImage(image)?.hash || "";
+      return true;
+    }
+    clipboard.writeText(String(text || ""));
+    lastText = String(text || "");
+    lastImageHash = "";
+    return true;
+  }
+
+  return {
+    startWatch,
+    stopWatch,
+    applyRemote,
+    isWatching: () => watching,
+    onLocalCopy(fn) {
+      localListeners.add(fn);
+      return () => localListeners.delete(fn);
+    },
+  };
 }
 
 module.exports = { registerClipboardHost, CLIP_REL, BLOB_DIR };

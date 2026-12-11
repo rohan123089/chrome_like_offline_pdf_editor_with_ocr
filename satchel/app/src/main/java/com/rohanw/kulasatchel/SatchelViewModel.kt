@@ -61,36 +61,6 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
     val clipboardStore = com.rohanw.kulasatchel.clipboard.ClipboardHistoryStore(app)
     private val queue = OfflineQueue(File(app.filesDir, "outbox"))
 
-    fun syncClipboardToVault() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val images = File(getApplication<Application>().filesDir, "clipboard-images")
-            com.rohanw.kulasatchel.clipboard.ClipboardVaultSync.sync(vault, clipboardStore, images)
-        }
-    }
-
-    /** Open Live on the shared clipboard note when Live is paired (same room as desktop). */
-    fun openClipboardLive() {
-        if (!live.isPaired) {
-            livePairOpen = true
-            message = "Pair for live editing first (Settings)"
-            return
-        }
-        viewModelScope.launch {
-            val seed = withContext(Dispatchers.IO) {
-                vault.readText(com.rohanw.kulasatchel.clipboard.ClipboardVaultSync.REL)
-                    ?: """{"v":1,"items":[]}"""
-            }
-            liveSession = buildLiveSession(
-                com.rohanw.kulasatchel.clipboard.ClipboardVaultSync.REL,
-                "note",
-                seed,
-                "[]",
-            )
-            liveStatus = "catching-up"
-            message = "Clipboard Live…"
-        }
-    }
-
     var tab by mutableStateOf(SatchelTab.Keep)
     var message by mutableStateOf<String?>(null)
     var loading by mutableStateOf(false)
@@ -259,10 +229,6 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 withContext(Dispatchers.IO) {
                     flushQueue()
-                    runCatching {
-                        val images = File(getApplication<Application>().filesDir, "clipboard-images")
-                        com.rohanw.kulasatchel.clipboard.ClipboardVaultSync.sync(vault, clipboardStore, images)
-                    }
                     val allCards = vault.listMarkdown("Keep").mapNotNull { f ->
                         val text = vault.readText(f.rel) ?: return@mapNotNull null
                         toCardRow(f.rel, f.name, text)

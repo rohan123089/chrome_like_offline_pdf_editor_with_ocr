@@ -217,6 +217,15 @@ function sendOpenPdfPath(filePath, opts = {}) {
   pendingOpenOpts = opts;
 }
 
+/** A file opened from outside the app (file association, second launch): it gets its own window. */
+function openInNewWindow(filePath) {
+  if (!filePath || !isOpenableDocPath(filePath)) return;
+  pendingOpenPath = filePath;
+  pendingOpenOpts = {};
+  warmRead(filePath);
+  createWindow();
+}
+
 function focusMainWindow() {
   const win = getEditorWindow();
   if (!win) return;
@@ -632,7 +641,10 @@ if (!singleLock) {
     const pack = extractKulaShareArg(argv);
     if (pack) sendSyncKitPack(pack);
     const filePath = extractPdfArg(argv);
-    if (filePath) sendOpenPdfPath(filePath);
+    if (filePath) {
+      openInNewWindow(filePath);
+      return;
+    }
     if (mainWindow) {
       if (!mainWindow.isVisible()) mainWindow.show();
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -684,6 +696,7 @@ app.whenReady().then(() => {
   registerLoopbackCapture();
   const fromArgv = extractPdfArg(process.argv);
   if (fromArgv && !pendingOpenPath) pendingOpenPath = fromArgv;
+  if (pendingOpenPath) warmRead(pendingOpenPath);
   const inviteArg = extractKulaInviteArg(process.argv);
   if (inviteArg) pendingInviteUrl = inviteArg;
   const packArg = extractKulaShareArg(process.argv);
@@ -710,7 +723,8 @@ app.on("open-file", (event, filePath) => {
     return;
   }
   if (!isOpenableDocPath(filePath)) return;
-  sendOpenPdfPath(filePath);
+  if (!app.isReady() || editorWindows.size === 0) sendOpenPdfPath(filePath);
+  else openInNewWindow(filePath);
 });
 
 registerAiBridge();
@@ -752,7 +766,7 @@ const workspaceApi = registerWorkspaces({
     }
   },
 });
-registerSyncKit({
+const syncKitHost = registerSyncKit({
   app,
   ipcMain,
   workspaceApi,
@@ -794,7 +808,13 @@ const noteFiles = registerNoteFiles({
   backgroundThrottling: !E2E_PROFILE,
 });
 const { registerClipboardHost } = require("./clipboardHost.cjs");
-registerClipboardHost({ getMainWindow: () => getEditorWindow() });
+const clipboardHost = registerClipboardHost({ getMainWindow: () => getEditorWindow() });
+require("./clipboardSync.cjs").registerClipboardSync({
+  app,
+  ipcMain,
+  clipboardHost,
+  getCreds: () => syncKitHost.personalCreds(),
+});
 registerRecorderBridge({ getMainWindow: () => getEditorWindow(), getNoteWindows: () => noteFiles.windows });
 
 const { createSnipStage } = require("./snipStage.cjs");
@@ -897,6 +917,12 @@ ipcMain.handle("renderer-ready", (event) => {
   return true;
 });
 
+ipcMain.handle("open-file-in-new-window", (_event, filePath) => {
+  if (!isOpenableDocPath(filePath)) return false;
+  openInNewWindow(filePath);
+  return true;
+});
+
 ipcMain.handle("new-editor-window", () => {
   createWindow();
   return true;
@@ -912,10 +938,8 @@ ipcMain.handle("study-in-new-window", (_event, payload) => {
   return true;
 });
 
-ipcMain.handle("read-pdf-file", async (_event, filePath) => {
-  if (!isOpenableDocPath(filePath)) {
-    throw new Error("That file type isn't opened in Kula. Use Home → Open with the default app, or pick a supported type.");
-  }
+async function readDocFile(filePath) {
+  if (!isOpenableDocPath(filePath)) throw new Error("That file type isn't opened in Kula. Use Home → Open with the default app, or pick a supported type.");
   const abs = path.resolve(filePath);
   const st = await statFile(abs);
   const fileName = path.basename(abs);
@@ -941,6 +965,37 @@ ipcMain.handle("read-pdf-file", async (_event, filePath) => {
     size: st.size,
     readOnly: st.readOnly,
   };
+}
+
+/**
+ * A file opened from outside (Explorer, "Open with") starts reading now, while the window is
+ * still loading its page; the renderer's read-pdf-file then takes the finished read.
+ */
+const warmReads = new Map();
+const WARM_READ_MS = 30000;
+function warmRead(filePath) {
+  if (!isOpenableDocPath(filePath) || isTextDocPath(filePath)) return;
+  const abs = path.resolve(filePath);
+  const promise = readDocFile(abs);
+  promise.catch(() => {});
+  const entry = { promise, at: Date.now() };
+  warmReads.set(abs, entry);
+  setTimeout(() => {
+    if (warmReads.get(abs) === entry) warmReads.delete(abs);
+  }, WARM_READ_MS);
+}
+
+ipcMain.handle("read-pdf-file", async (_event, filePath) => {
+  if (!isOpenableDocPath(filePath)) throw new Error("Only PDF, HTML, Markdown, text, JSON, YAML or TOML files are supported.");
+  const abs = path.resolve(filePath);
+  const warm = warmReads.get(abs);
+  if (warm) {
+    warmReads.delete(abs);
+    const read = await warm.promise.catch(() => null);
+    const st = read ? await statFile(abs).catch(() => null) : null;
+    if (read && st && Math.abs(read.mtimeMs - st.mtimeMs) <= 1 && read.size === st.size) return read;
+  }
+  return readDocFile(abs);
 });
 
 ipcMain.handle("pick-pdf-file", async () => {
