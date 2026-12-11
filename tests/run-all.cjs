@@ -96,6 +96,7 @@ const NODE_SUITES = [
   { name: "claude-engine", file: "tests/claude-engine-tests.mjs" },
   { name: "export-bundle", file: "tests/export-bundle-tests.mjs" },
   { name: "nook-bundle", file: "tests/nook-bundle-tests.mjs" },
+  { name: "nook-connect-notice", file: "tests/nook-connect-notice-tests.mjs" },
   { name: "capture-format", file: "tests/capture-format-tests.mjs" },
   { name: "satchel-contract-fixtures", file: "tests/satchel-contract-fixtures-tests.mjs" },
   { name: "inbox", file: "tests/inbox-tests.mjs" },

@@ -2,6 +2,7 @@
  * Settings → Nook: send notes/EPUBs; Wi‑Fi library is automatic.
  */
 import { registerHomeConnection } from "./connections.js";
+import { flashStatus } from "../topBar.js";
 
 const host = () => (typeof window !== "undefined" ? window.electronAPI : null);
 
@@ -175,6 +176,7 @@ async function loadDelivery(sectionEl) {
       note(d.usb.connected ? `On the Nook’s USB drive: ${d.usb.count}` : "Nook USB drive: not plugged in"),
       note(d.app.adb ? `Inside the Nook app (checked over the cable): ${d.app.count}` : "Inside the Nook app: can’t check without the cable"),
       note(d.ack ? `Nook last confirmed over Wi‑Fi: ${ago(d.ack.at)} (${d.ack.count} items)` : "Nook has not confirmed over Wi‑Fi yet"),
+      ...(await syncLogNotes(api, note)),
       h(
         "ul",
         { class: "nookItemList" },
@@ -201,6 +203,20 @@ async function loadDelivery(sectionEl) {
     );
   } catch (error) {
     render(note(error?.message || "Could not check."));
+  }
+}
+
+async function syncLogNotes(api, note) {
+  if (!api?.nookSyncLog) return [];
+  try {
+    const log = (await api.nookSyncLog()).slice(0, 5);
+    if (!log.length) return [note("Plug-in checks: none yet this install.")];
+    return [
+      note("Recent plug-in checks:"),
+      h("ul", { class: "nookItemList" }, ...log.map((e) => h("li", { text: `${ago(new Date(e.at).toISOString())} · ${e.text}` }))),
+    ];
+  } catch {
+    return [];
   }
 }
 
@@ -338,7 +354,18 @@ async function open() {
   await refresh();
 }
 
+let unsubConnect;
+function watchConnect() {
+  const api = host();
+  if (unsubConnect || !api?.onNookConnectEvent) return;
+  unsubConnect = api.onNookConnectEvent((ev) => {
+    if (ev?.text) flashStatus(ev.text);
+    if (modal?.style.display === "flex") void refresh();
+  });
+}
+
 function init() {
+  watchConnect();
   registerHomeConnection({
     id: "nook",
     label: "Nook…",
