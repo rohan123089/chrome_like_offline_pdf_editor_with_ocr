@@ -775,12 +775,12 @@ function registerTools(server, ctx) {
     {
       title: "Check notes before handing them over",
       description:
-        "Reads notes (paths, up to 30, or a folder, newest 60) and reports what would break when you open them: ```mermaid blocks that look broken (unknown diagram type, unclosed subgraph, unbalanced brackets or quotes; a fast structural scan, not Mermaid's own parser) and question sets Study mode would parse badly (no answer key, answers and questions out of step, letters outside A-F, one letter overused). Use it after writing notes instead of asking the person to open them. Links: use md_broken_links.",
+        "Reads notes (paths, up to 30, or a folder, newest 60) and reports what would break when you open them: ```mermaid blocks that look broken (unknown diagram type, unclosed subgraph, unbalanced brackets or quotes; a fast structural scan, not Mermaid's own parser), question sets Study mode would parse badly (no answer key, answers and questions out of step, letters outside A-F, one letter overused), missing front matter, headings you require (requireHeadings), notes over maxChars, and (advice only) notes that name no source. Use it after writing notes instead of asking the person to open them. Links: use md_broken_links.",
       permission: "read",
       readOnly: true,
-      input: { paths: z.array(z.string()).max(30).optional(), folder: folderArg },
+      input: { paths: z.array(z.string()).max(30).optional(), folder: folderArg, requireHeadings: z.array(z.string()).max(10).optional().describe("Headings every note must have, e.g. [\"Picture it\"]."), maxChars: z.number().int().min(1000).optional().describe("Flag notes longer than this many characters.") },
     },
-    async ({ paths, folder }, c) => {
+    async ({ paths, folder, requireHeadings, maxChars }, c) => {
       const { validateNote } = require("./noteValidate.cjs");
       let list = (paths || []).slice(0, 30);
       let truncated = false;
@@ -790,10 +790,10 @@ function registerTools(server, ctx) {
       }
       const results = [];
       for (const p of list) {
-        try { const n = await ctx.files.mdRead(p, c); const v = validateNote(n.text); results.push({ path: n.path || p, ...v }); }
+        try { const n = await ctx.files.mdRead(p, c); const v = validateNote(n.text, { requireHeadings, maxChars }); results.push({ path: n.path || p, ...v }); }
         catch (e) { results.push({ path: p, error: String(e?.message || e) }); }
       }
-      const bad = results.filter((r) => r.error || r.problems);
+      const bad = results.filter((r) => r.error || r.problems || (r.advice && r.advice.length));
       return { result: text({ checked: results.length, withProblems: bad.length, truncated, results: bad.length ? bad : undefined, note: bad.length ? undefined : "No problems found." }), summary: `validated ${results.length} note${results.length === 1 ? "" : "s"}` };
     },
   );

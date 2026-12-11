@@ -149,6 +149,33 @@ function diskApplier(vaultRoot, readableFolders, opts = {}) {
   };
 }
 
+/**
+ * Apply a group of proposals (one kula_propose_batch) all-or-nothing, in order. If one fails, the ones already
+ * applied are undone and every item in the group is rejected with the reason, so a half-built stop is never left.
+ * `undo(batchId)` reverses one applied item (History's Undo); returns { applied, rejected, error? }.
+ */
+async function applyGroup(items, applyChange, undo, ack, log = () => {}) {
+  const done = [];
+  for (const it of items) {
+    try {
+      const res = await applyChange(it);
+      done.push({ it, res: typeof res === "string" ? { message: res } : res });
+    } catch (e) {
+      const why = `${it.path}: ${String(e.message || e)}`;
+      let undone = 0, stuck = 0;
+      for (const d of [...done].reverse()) {
+        try { const u = await undo(d.res.batchId); (u && u.ok === false ? stuck++ : undone++); } catch { stuck++; }
+      }
+      const tail = done.length ? ` ${undone} earlier change${undone === 1 ? "" : "s"} undone${stuck ? `, ${stuck} could not be undone (check History)` : ""}.` : "";
+      for (const x of items) await ack(x.id, "rejected", `Group not applied. ${why}.${tail}`.slice(0, 480));
+      log(`group rejected: ${why}`);
+      return { applied: 0, rejected: items.length, error: why };
+    }
+  }
+  for (const d of done) await ack(d.it.id, "applied", `${d.res.message} (part of a group of ${items.length})`.slice(0, 480));
+  return { applied: items.length, rejected: 0 };
+}
+
 async function applyPending(client, applyChange, log = () => {}) {
   const items = await client.pending();
   let applied = 0, rejected = 0;
@@ -159,4 +186,4 @@ async function applyPending(client, applyChange, log = () => {}) {
   return { applied, rejected };
 }
 
-module.exports = { applyPending, diskApplier, nextText, isProtectedPath, rewriteWikilinks };
+module.exports = { applyGroup, applyPending, diskApplier, nextText, isProtectedPath, rewriteWikilinks };

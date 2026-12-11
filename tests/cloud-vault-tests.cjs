@@ -173,6 +173,23 @@ function fakeClient() {
       await assert.rejects(() => apply({ id: 54, op: "delete", path: "Med/missing.md" }), /doesn't exist/);
       assert.deepEqual(require("../electron/cloudVault/apply.cjs").rewriteWikilinks("[[a b]] [[A B|x]] [[a bc]]", "a b", "z"), "[[z]] [[z|x]] [[a bc]]");
     }
+    { // a group (kula_propose_batch) applies all-or-nothing: a failure undoes what already went in
+      const { applyGroup } = require("../electron/cloudVault/apply.cjs");
+      const acks = []; const ack = async (i, st, m) => acks.push([i, st, m]);
+      const undo = (batchId) => undoBatch(root, batchId, { journal });
+      const g1 = [{ id: 60, op: "create", path: "Med/G1.md", content: "# G1\n" }, { id: 61, op: "create", path: "Med/G2.md", content: "# G2\n" }];
+      const ok = await applyGroup(g1, apply, undo, ack);
+      assert.equal(ok.applied, 2); assert.ok(fs.existsSync(path.join(root, "Med", "G1.md")) && fs.existsSync(path.join(root, "Med", "G2.md")));
+      assert.deepEqual(acks.map((a) => a[1]), ["applied", "applied"]); assert.match(acks[0][2], /group of 2/);
+      acks.length = 0;
+      const g2 = [{ id: 62, op: "create", path: "Med/G3.md", content: "# G3\n" }, { id: 63, op: "append", path: "Med/a.md", content: "added by group" }, { id: 64, op: "create", path: "Med/G1.md", content: "exists already" }];
+      const before = fs.readFileSync(note, "utf8");
+      const bad = await applyGroup(g2, apply, undo, ack);
+      assert.equal(bad.applied, 0); assert.equal(bad.rejected, 3); assert.match(bad.error, /already exists/);
+      assert.ok(!fs.existsSync(path.join(root, "Med", "G3.md")), "the first change was undone");
+      assert.equal(fs.readFileSync(note, "utf8"), before, "the second change was undone");
+      assert.deepEqual(acks.map((a) => a[1]), ["rejected", "rejected", "rejected"]); assert.match(acks[0][2], /2 earlier changes undone/);
+    }
     // no history entry, no edit: if the journal can't write, the note is untouched
     const broken = dApply(root, ["Med"], { journal: { device: "x", append: async () => null } });
     await assert.rejects(() => broken({ id: 44, op: "append", path: "Med/a.md", content: "lost" }), /History/);

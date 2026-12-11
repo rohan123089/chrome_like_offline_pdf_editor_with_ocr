@@ -25,8 +25,8 @@ export const TOOLS = [
   },
   {
     name: "kula_read",
-    description: "Read a note or a PDF's extracted text by path (as returned by kula_list/kula_search). Long files come in pages: pass offset=nextOffset to continue. PDF pages are separated by a form-feed character. Pass outline=true to get only the headings (with line numbers and offsets) and frontmatter, without the text.",
-    inputSchema: { type: "object", properties: { path: { type: "string" }, offset: { type: "integer", minimum: 0 }, limit: { type: "integer", minimum: 1, maximum: 200000 }, outline: { type: "boolean" } }, required: ["path"] },
+    description: "Read a note or a PDF's extracted text by path (as returned by kula_list/kula_search). Long files come in pages: pass offset=nextOffset to continue. PDF pages are separated by a form-feed character. Pass outline=true to get only the headings (with line numbers and offsets) and frontmatter, without the text. For a PDF, pass pages (e.g. \"3-5, 9\") to get just those pages with their numbers.",
+    inputSchema: { type: "object", properties: { path: { type: "string" }, offset: { type: "integer", minimum: 0 }, limit: { type: "integer", minimum: 1, maximum: 200000 }, outline: { type: "boolean" }, pages: { type: "string" } }, required: ["path"] },
     annotations: READ,
   },
   {
@@ -43,8 +43,8 @@ export const TOOLS = [
   },
   {
     name: "kula_backlinks",
-    description: "Notes that link to a given note ([[wiki links]] or markdown links).",
-    inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+    description: "Notes that link to a given note ([[wiki links]] or markdown links), including links through the note's front matter aliases. Pass heading to keep only links to that heading ([[Note#Heading]]), e.g. before renaming it. Says how many notes were searched.",
+    inputSchema: { type: "object", properties: { path: { type: "string" }, heading: { type: "string" } }, required: ["path"] },
     annotations: READ,
   },
   {
@@ -65,6 +65,52 @@ export const TOOLS = [
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
   {
+    name: "kula_propose_batch",
+    description: "Propose 1 to 15 changes that belong together (for example a note, its question set, its hub link and a Journey link). Each change has the same fields as kula_propose_change. Every change is checked first: if any is refused, nothing is queued. Kula applies the whole group all-or-nothing (if one fails, the ones already applied are undone), shows it as one row to accept, and one Undo reverses it. Sending the same group twice returns the first.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        changes: { type: "array", minItems: 1, maxItems: 15, items: { type: "object", properties: {
+          op: { type: "string", enum: ["append", "create", "replace_section", "delete", "move"] },
+          path: { type: "string" }, content: { type: "string" }, heading: { type: "string" }, to: { type: "string" },
+        }, required: ["op", "path"] } },
+        note: { type: "string", description: "Why, shown to the user when they review." },
+      },
+      required: ["changes"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: "kula_diff",
+    description: "What a waiting change would do, set against the note as the mirror holds it: the new text for an append or create, the old and new section for replace_section, and any reason it would be rejected (note missing, heading not found, note already exists). Give the change id from kula_propose_change or kula_change_status.",
+    inputSchema: { type: "object", properties: { id: { type: "integer" } }, required: ["id"] },
+    annotations: READ,
+  },
+  {
+    name: "kula_find_notes",
+    description: "Find notes by tag (front matter or inline, e.g. exam/6 also matches exam/6/x) and/or front matter property (e.g. property status, value active). Use instead of grepping for tags. Says whether every note in scope was checked.",
+    inputSchema: { type: "object", properties: { tag: { type: "string" }, property: { type: "string" }, value: { type: "string" }, folder: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 200 } } },
+    annotations: READ,
+  },
+  {
+    name: "kula_folders",
+    description: "Count notes and PDFs by sub-folder (and files directly inside) for a folder, or the vault root. A quick way to check what exists without listing hundreds of paths.",
+    inputSchema: { type: "object", properties: { folder: { type: "string" } } },
+    annotations: READ,
+  },
+  {
+    name: "kula_orphans",
+    description: "Notes that no other note links to (by name or alias), newest first, so new notes that no hub or Journey picked up are found at once. Narrow with folder.",
+    inputSchema: { type: "object", properties: { folder: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 500 } } },
+    annotations: READ,
+  },
+  {
+    name: "kula_duplicates",
+    description: "Notes or PDFs that share a title once case, punctuation and dashes are ignored, plus anything inside _duplicates folders. Catches the em-dash twin folder and copied PDFs.",
+    inputSchema: { type: "object", properties: { limit: { type: "integer", minimum: 1, maximum: 500 } } },
+    annotations: READ,
+  },
+  {
     name: "kula_change_status",
     description: "Whether a proposed change has been applied by Kula yet. Give an id for one change, or no id to list the 30 most recent changes (newest first) with their status.",
     inputSchema: { type: "object", properties: { id: { type: "integer" } } },
@@ -75,7 +121,7 @@ export const TOOLS = [
 const text = (obj) => ({ content: [{ type: "text", text: typeof obj === "string" ? obj : JSON.stringify(obj, null, 1) }] });
 const fail = (msg) => ({ isError: true, content: [{ type: "text", text: msg }] });
 
-const READ_TOOLS = new Set(["kula_search", "kula_list", "kula_read", "kula_read_many", "kula_grep", "kula_backlinks"]);
+const READ_TOOLS = new Set(["kula_search", "kula_list", "kula_read", "kula_read_many", "kula_grep", "kula_backlinks", "kula_find_notes", "kula_folders", "kula_orphans", "kula_duplicates", "kula_diff"]);
 
 /** Read results carry a warning line when the mirror is old, so an old copy is never mistaken for the live vault. */
 export async function callTool(name, a, mirror) {
@@ -113,7 +159,13 @@ async function run(name, a, mirror) {
         return text({ files });
       }
       case "kula_grep": return text(await mirror.grep(a.pattern, a));
-      case "kula_backlinks": return text(await mirror.backlinks(a.path));
+      case "kula_backlinks": return text(await mirror.backlinks(a.path, a));
+      case "kula_propose_batch": return text(await mirror.proposeBatch(a));
+      case "kula_diff": { const r = await mirror.diff(a.id); return r ? text(r) : fail("No such change."); }
+      case "kula_find_notes": return text(await mirror.findNotes(a));
+      case "kula_folders": return text(await mirror.folders(a));
+      case "kula_orphans": return text(await mirror.orphans(a));
+      case "kula_duplicates": return text(await mirror.duplicates(a));
       case "kula_propose_change": return text(await mirror.propose(a));
       case "kula_change_status": {
         if (a.id === undefined || a.id === null) return text(await mirror.recentChanges());
