@@ -74,7 +74,13 @@ function createConnectMonitor({ now = () => Date.now() } = {}) {
         const changed = d.signature !== lastSignature;
         const interesting = d.kind !== "nothing";
         if (!announced || (changed && interesting)) {
-          events.push({ type: "result", at: now(), kind: d.kind, text: d.text });
+          events.push({
+            type: "result",
+            at: now(),
+            kind: d.kind,
+            text: d.text,
+            detail: { newItems: sync.newItems || [], updatedItems: sync.updatedItems || [], errors: sync.errors || [] },
+          });
         }
         announced = true;
         lastSignature = d.signature;

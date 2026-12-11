@@ -291,8 +291,10 @@ test("auto re-send: tracked journey re-sends after a save, settles first, skips 
   const j = path.join(tmp, "Exam 3 Study Journey.md");
   write(j, "# Journey\n\nStop 1\n");
   assert(nb.isAutoResendPath(j), "journey .md qualifies");
-  assert(!nb.isAutoResendPath(path.join(tmp, "Penicillins.md")), "plain note does not");
-  assert(!nb.isAutoResendPath(path.join(tmp, "Journey.pdf")), "non-md does not");
+  assert(nb.isAutoResendPath(path.join(tmp, "Penicillins.md")), "plain note qualifies too");
+  assert(nb.isAutoResendPath(path.join(tmp, "Book.epub")), "epub qualifies");
+  assert(!nb.isAutoResendPath(path.join(tmp, "Notes.txt")), "other files do not");
+  assert(!nb.isAutoResendPath(path.join(tmp, "Journey.pdf")), "pdf does not");
 
   nb.trackAutoResend(j, fs.statSync(j).mtimeMs, ud);
   const calls = [];
@@ -312,6 +314,35 @@ test("auto re-send: tracked journey re-sends after a save, settles first, skips 
   fs.unlinkSync(j);
   await nb.checkAutoResends({ userDataDir: ud, send });
   assertEq(nb.listAutoResend(ud).length, 0, "deleted file untracked");
+});
+
+test("source edited after send: any sent note re-sends, including old sends seeded from the mirror", async () => {
+  const ud = path.join(tmp, "stale-ud");
+  fs.mkdirSync(ud, { recursive: true });
+  const note = path.join(tmp, "Penicillins.md");
+  const linked = path.join(tmp, "Linked.md");
+  write(note, "# Pen\n");
+  write(linked, "# Linked\n");
+  // Pretend a previous Kula sent it: mirror item with meta.sourcePath, no tracker file.
+  const mirror = nb.localLibraryRoot(ud);
+  write(path.join(mirror, "pen", "meta.json"), JSON.stringify({ id: "pen", title: "Penicillins", sourcePath: note, includedNotes: [note, linked], updated: new Date(Date.now() - 3600_000).toISOString() }));
+  write(path.join(mirror, "index.json"), JSON.stringify({ version: 1, items: [{ id: "pen", folder: "pen", title: "Penicillins", hash: "h" }] }));
+  const old = new Date(Date.now() - 7200_000);
+  fs.utimesSync(note, old, old);
+  fs.utimesSync(linked, old, old);
+  const calls = [];
+  const send = async (p, o) => { calls.push([p, o.entry?.paths || []]); return { title: "Penicillins" }; };
+  let r = await nb.checkAutoResends({ userDataDir: ud, send });
+  assertEq(r.resent.length, 0, "not edited since it was sent: nothing to do");
+  // Edit only the linked note, long enough ago to be settled.
+  const edited = new Date(Date.now() - 60_000);
+  fs.utimesSync(linked, edited, edited);
+  r = await nb.checkAutoResends({ userDataDir: ud, send });
+  assertEq(r.resent.length, 1, "edited linked note triggers a re-send");
+  assertEq(r.titles.join(), "Penicillins");
+  assertEq(calls[0][1].length, 1, "pack keeps its linked notes");
+  r = await nb.checkAutoResends({ userDataDir: ud, send });
+  assertEq(r.resent.length, 0, "no repeat once re-sent");
 });
 
 finish();

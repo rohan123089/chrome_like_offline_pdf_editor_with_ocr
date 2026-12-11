@@ -2,7 +2,7 @@
  * Settings → Nook: send notes/EPUBs; Wi‑Fi library is automatic.
  */
 import { registerHomeConnection } from "./connections.js";
-import { flashStatus } from "../topBar.js";
+import { statusLine, itemStates } from "./nookPanelModel.js";
 
 const host = () => (typeof window !== "undefined" ? window.electronAPI : null);
 
@@ -46,178 +46,64 @@ async function refresh() {
   if (!api?.nookGetSettings || !bodyEl) return;
   statusEl.textContent = "";
   const settings = await api.nookGetSettings();
-  const lib = await api.nookListLibrary(settings.kulaRoot || "");
   const lan = api.nookLanStatus ? await api.nookLanStatus() : null;
-  const queueState = api.deviceSendQueueList
-    ? await api.deviceSendQueueList()
-    : { queue: [], nookConnected: lib.connected, tabletConnected: false };
-  const items = lib.items || [];
-  const waiting = (queueState.queue || []).filter((q) => q.dest === "nook" || q.dest === "tablet");
-  const lanHost = lan?.hosts?.[0] || "10.0.0.32";
-  const deliveryEl = h("section", {}, h("h3", { text: "Did it reach the Nook?" }), h("p", { class: "mini", text: "Checking…" }));
-  void loadDelivery(deliveryEl);
+  const queueState = api.deviceSendQueueList ? await api.deviceSendQueueList() : { queue: [], nookConnected: false };
+  const log = api.nookSyncLog ? await api.nookSyncLog().catch(() => []) : [];
+  const delivery = api.nookDeliveryStatus ? await api.nookDeliveryStatus().catch(() => null) : null;
+  const lib = delivery ? null : await api.nookListLibrary(settings.kulaRoot || "");
+  const items = delivery ? delivery.items : (lib?.items || []).map((it) => ({ ...it, onUsb: null }));
+  const queue = (queueState.queue || []).filter((q) => q.dest === "nook");
+  const connected = Boolean(queueState.nookConnected);
+  const line = statusLine(log, connected);
+  const states = itemStates({ items, queue, log, usbConnected: connected });
+  const byTitle = new Map(items.map((it) => [it.title, it]));
+  const lanHost = lan?.hosts?.[0] || "";
+
+  const stateRow = (st) => {
+    const it = byTitle.get(st.title);
+    return h(
+      "li",
+      { class: `nookItem is-${st.state}` },
+      h("div", { class: "nookItemMain" }, h("strong", { text: st.title }), h("span", { class: `nookBadge is-${st.state}`, text: st.label })),
+      st.reason ? h("div", { class: "mini", text: st.reason }) : null,
+      st.queueId && api.deviceSendQueueCancel
+        ? h("button", { type: "button", class: "mini", onclick: () => void cancelQueued(st.queueId) }, "Cancel")
+        : it && api.nookRemoveItem
+          ? h("button", { type: "button", class: "mini", onclick: () => void removeFromShelf(it) }, "Remove from Nook")
+          : null,
+    );
+  };
+  const when = (at) => new Date(at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
   bodyEl.replaceChildren(
+    h("div", { class: `nookStatusLine is-${line.tone}`, role: "status", text: line.text }),
     h(
-      "section",
-      {},
-      h(
-        "div",
-        { class: "panelRow" },
-        api.nookPickAndSend
-          ? h("button", { type: "button", class: "primary", onclick: () => void pickAndSend() }, "Send note or EPUB…")
-          : null,
-        api.nookDeliveryFix
-          ? h("button", { type: "button", onclick: () => void sendOverUsb() }, "Send over USB instead of Wi‑Fi")
-          : null,
-      ),
-      h("p", { class: "mini", text: "No Wi‑Fi? Plug the Nook in with the cable, then press “Send over USB instead of Wi‑Fi”. Notes already on this PC are copied across." }),
-      h(
-        "p",
-        {
-          class: "mini",
-          text: lan?.running
-            ? `Ready. On the Nook: Get new things → Get from Kula (${lanHost}).`
-            : lan?.error
-              ? `Wi‑Fi share failed: ${lan.error}`
-              : "Starting Wi‑Fi share…",
-        },
-      ),
-      h(
-        "p",
-        {
-          class: "mini",
-          text: `Last send: ${ago(settings.lastCopyAt)}${settings.lastCopyTitle ? ` · ${settings.lastCopyTitle}` : ""}`,
-        },
-      ),
+      "div",
+      { class: "panelRow" },
+      api.nookPickAndSend ? h("button", { type: "button", class: "primary", onclick: () => void pickAndSend() }, "Send note or EPUB…") : null,
+      api.nookDeliveryFix ? h("button", { type: "button", onclick: () => void sendOverUsb() }, "Copy to Nook now") : null,
+    ),
+    h("h3", { text: "On the Nook" }),
+    states.length === 0
+      ? h("p", { class: "mini", text: "Nothing sent yet. Use “Send note or EPUB…” or Send to Nook on a note." })
+      : h("ul", { class: "nookItemList" }, ...states.map(stateRow)),
+    h(
+      "details",
+      { class: "nookDetails" },
+      h("summary", { text: `History (${log.length})` }),
+      log.length
+        ? h("ul", { class: "nookItemList" }, ...log.slice(0, 15).map((e) => h("li", { class: `is-${e.kind}`, text: `${when(e.at)} · ${String(e.text).replace(/^Nook:\s*/i, "")}` })))
+        : h("p", { class: "mini", text: "Nothing yet. Each plug-in check is listed here." }),
     ),
     h(
-      "section",
-      {},
-      h("h3", { text: "On the shelf" }),
-      items.length === 0
-        ? h("p", { class: "mini", text: "Nothing sent yet." })
-        : h(
-            "ul",
-            { class: "nookItemList" },
-            ...items.slice(0, 80).map((it) =>
-              h(
-                "li",
-                {},
-                h("strong", { text: it.title || it.id }),
-                ` · ${it.type === "book" ? "Book" : "Note"}`,
-                api.nookRemoveItem
-                  ? h(
-                      "button",
-                      {
-                        type: "button",
-                        class: "mini",
-                        style: "margin-left:8px",
-                        onclick: () => void removeFromShelf(it),
-                      },
-                      "Remove from Nook",
-                    )
-                  : null,
-              ),
-            ),
-          ),
+      "details",
+      { class: "nookDetails" },
+      h("summary", { text: "Wi‑Fi and other ways to get notes" }),
+      h("p", { class: "mini", text: lan?.running && lanHost ? `On the Nook: Get new things → Get from Kula (${lanHost}). Only needed without the cable.` : lan?.error ? `Wi‑Fi share failed: ${lan.error}` : "Wi‑Fi share is starting…" }),
+      h("p", { class: "mini", text: delivery?.ack ? `Nook last confirmed over Wi‑Fi ${ago(delivery.ack.at)}.` : "The Nook hasn’t used Wi‑Fi yet. That’s fine when the cable worked." }),
+      delivery?.app?.adb ? h("p", { class: "mini", text: `Inside the Nook app (checked over the cable): ${delivery.app.count} items.` }) : null,
     ),
-    deliveryEl,
-    waiting.length
-      ? h(
-          "section",
-          {},
-          h("h3", { text: "Waiting" }),
-          h(
-            "ul",
-            { class: "nookItemList" },
-            ...waiting.map((q) =>
-              h(
-                "li",
-                {},
-                h("strong", { text: q.title || q.sourcePath }),
-                ` → ${q.dest === "tablet" ? "Tablet" : "Nook"}`,
-                api.deviceSendQueueCancel
-                  ? h(
-                      "button",
-                      {
-                        type: "button",
-                        class: "mini",
-                        style: "margin-left:8px",
-                        onclick: () => void cancelQueued(q.id),
-                      },
-                      "Cancel",
-                    )
-                  : null,
-              ),
-            ),
-          ),
-        )
-      : null,
   );
-}
-
-const mark = (v) => (v === null ? "–" : v ? "✓" : "✗");
-
-/** Fills the "Did it reach the Nook?" section: PC copy vs USB drive vs Nook app vs Wi‑Fi confirmation. */
-async function loadDelivery(sectionEl) {
-  const api = host();
-  const note = (text) => h("p", { class: "mini", text });
-  const render = (...kids) => sectionEl.replaceChildren(h("h3", { text: "Did it reach the Nook?" }), ...kids);
-  if (!api?.nookDeliveryStatus) {
-    render(note("Restart Kula to turn this on."));
-    return;
-  }
-  try {
-    const d = await api.nookDeliveryStatus();
-    const behind = d.items.some((it) => it.onUsb === false || it.inApp === false);
-    render(
-      note(`On this PC, ready to send: ${d.items.length}`),
-      note(d.usb.connected ? `On the Nook’s USB drive: ${d.usb.count}` : "Nook USB drive: not plugged in"),
-      note(d.app.adb ? `Inside the Nook app (checked over the cable): ${d.app.count}` : "Inside the Nook app: can’t check without the cable"),
-      note(d.ack ? `Nook last confirmed over Wi‑Fi: ${ago(d.ack.at)} (${d.ack.count} items)` : "Nook has not confirmed over Wi‑Fi yet"),
-      ...(await syncLogNotes(api, note)),
-      h(
-        "ul",
-        { class: "nookItemList" },
-        ...d.items.map((it) =>
-          h("li", {}, h("strong", { text: it.title }), ` · USB ${mark(it.onUsb)} · App ${mark(it.inApp)} · Wi‑Fi ${mark(it.confirmedWifi)}`),
-        ),
-      ),
-      behind && api.nookDeliveryFix
-        ? h(
-            "button",
-            {
-              type: "button",
-              class: "mini",
-              onclick: async () => {
-                render(note("Copying to the Nook over the cable…"));
-                const r = await api.nookDeliveryFix().catch((e) => ({ ok: false, error: e?.message }));
-                await loadDelivery(sectionEl);
-                if (!r?.ok) sectionEl.append(note(r?.error || "Could not copy."));
-              },
-            },
-            "Copy to Nook over the cable",
-          )
-        : null,
-    );
-  } catch (error) {
-    render(note(error?.message || "Could not check."));
-  }
-}
-
-async function syncLogNotes(api, note) {
-  if (!api?.nookSyncLog) return [];
-  try {
-    const log = (await api.nookSyncLog()).slice(0, 5);
-    if (!log.length) return [note("Plug-in checks: none yet this install.")];
-    return [
-      note("Recent plug-in checks:"),
-      h("ul", { class: "nookItemList" }, ...log.map((e) => h("li", { text: `${ago(new Date(e.at).toISOString())} · ${e.text}` }))),
-    ];
-  } catch {
-    return [];
-  }
 }
 
 async function pickAndSend() {
@@ -310,7 +196,7 @@ function ensureModal() {
       "div",
       { class: "panelCard nookCard" },
       h("h2", { id: "nookTitle", text: "Nook" }),
-      h("p", { class: "mini", text: "Send here, then tap Get from Kula on the Nook (same Wi‑Fi)." }),
+      h("p", { class: "mini", text: "Plug the Nook in with the cable and Kula copies new and edited notes by itself." }),
       bodyEl,
       statusEl,
       h("div", { class: "panelRow", style: "margin-top:12px" }, h("button", { type: "button", onclick: close }, "Close")),
@@ -332,6 +218,19 @@ function ensureModal() {
 .nookItemList{margin:6px 0;padding-left:1.2em;max-height:240px;overflow:auto}
 .nookItemList li{margin:4px 0}
 .nookStatus{min-height:1.2em;margin-top:8px}
+.nookStatusLine{padding:10px 12px;border-radius:var(--radius-sm);border-left:4px solid var(--color-neutral-400);background:var(--color-surface);margin:8px 0 12px;font-size:14px}
+.nookStatusLine.is-ok{border-left-color:var(--color-green-600)}
+.nookStatusLine.is-warn{border-left-color:var(--color-amber-550)}
+.nookStatusLine.is-error{border-left-color:var(--color-red-600,#c0392b)}
+.nookCard .nookItemList{list-style:none;padding:0}
+.nookItem{padding:8px 0;border-bottom:1px solid var(--color-divider)}
+.nookItemMain{display:flex;gap:8px;align-items:baseline;justify-content:space-between}
+.nookBadge{font-size:12px;white-space:nowrap;color:var(--color-green-800)}
+.nookBadge.is-waiting{color:var(--color-amber-ink)}
+.nookBadge.is-failed{color:var(--color-red-600,#c0392b)}
+.nookItem button.mini{margin-top:4px}
+.nookDetails{margin-top:12px}
+.nookDetails summary{cursor:pointer;font-size:14px}
 `,
     ),
   );
@@ -355,11 +254,25 @@ async function open() {
 }
 
 let unsubConnect;
+let toastEl;
+let toastTimer = 0;
+/** Clickable bubble: tap it to open the Nook panel. */
+function showNookToast(text, kind) {
+  if (!toastEl) {
+    toastEl = h("button", { type: "button", class: "nookToast", "aria-live": "polite", onclick: () => { toastEl.classList.remove("show"); void open(); } });
+    document.head.append(h("style", {}, ".nookToast{position:fixed;right:16px;bottom:56px;z-index:80;max-width:360px;text-align:left;padding:10px 14px;border-radius:var(--radius-md);border:1px solid var(--color-divider);background:var(--color-surface);color:var(--color-text);box-shadow:var(--shadow-lg);cursor:pointer;display:none;font:inherit;font-size:14px}.nookToast.show{display:block}.nookToast.is-error{border-color:var(--color-red-600,#c0392b)}"));
+    document.body.append(toastEl);
+  }
+  toastEl.className = `nookToast show${kind === "error" ? " is-error" : ""}`;
+  toastEl.textContent = text;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove("show"), Math.min(12000, 5000 + text.length * 50));
+}
 function watchConnect() {
   const api = host();
   if (unsubConnect || !api?.onNookConnectEvent) return;
   unsubConnect = api.onNookConnectEvent((ev) => {
-    if (ev?.text) flashStatus(ev.text);
+    if (ev?.text) showNookToast(ev.text, ev.kind);
     if (modal?.style.display === "flex") void refresh();
   });
 }
