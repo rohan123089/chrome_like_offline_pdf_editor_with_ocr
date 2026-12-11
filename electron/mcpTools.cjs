@@ -771,6 +771,34 @@ function registerTools(server, ctx) {
   );
 
   tool(
+    "md_validate",
+    {
+      title: "Check notes before handing them over",
+      description:
+        "Reads notes (paths, up to 30, or a folder, newest 60) and reports what would break when you open them: ```mermaid blocks that look broken (unknown diagram type, unclosed subgraph, unbalanced brackets or quotes; a fast structural scan, not Mermaid's own parser) and question sets Study mode would parse badly (no answer key, answers and questions out of step, letters outside A-F, one letter overused). Use it after writing notes instead of asking the person to open them. Links: use md_broken_links.",
+      permission: "read",
+      readOnly: true,
+      input: { paths: z.array(z.string()).max(30).optional(), folder: folderArg },
+    },
+    async ({ paths, folder }, c) => {
+      const { validateNote } = require("./noteValidate.cjs");
+      let list = (paths || []).slice(0, 30);
+      let truncated = false;
+      if (!list.length) {
+        const l = await ctx.files.mdList(c, { folder, limit: 60 });
+        list = l.notes.map((n) => n.path); truncated = Boolean(l.truncated);
+      }
+      const results = [];
+      for (const p of list) {
+        try { const n = await ctx.files.mdRead(p, c); const v = validateNote(n.text); results.push({ path: n.path || p, ...v }); }
+        catch (e) { results.push({ path: p, error: String(e?.message || e) }); }
+      }
+      const bad = results.filter((r) => r.error || r.problems);
+      return { result: text({ checked: results.length, withProblems: bad.length, truncated, results: bad.length ? bad : undefined, note: bad.length ? undefined : "No problems found." }), summary: `validated ${results.length} note${results.length === 1 ? "" : "s"}` };
+    },
+  );
+
+  tool(
     "md_outline",
     {
       title: "A note's outline",
