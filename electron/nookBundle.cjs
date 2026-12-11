@@ -1641,18 +1641,28 @@ function findAdbExe() {
   return exe;
 }
 
+/** Async (never blocks Electron's main thread): resolves { status, stdout, stderr } like spawnSync. */
 function adbRun(args, { timeout = 120000 } = {}) {
-  const { spawnSync } = require("node:child_process");
-  return spawnSync(findAdbExe(), args, {
-    encoding: "utf8",
-    windowsHide: true,
-    timeout,
-    maxBuffer: 8 * 1024 * 1024,
+  const { execFile } = require("node:child_process");
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        findAdbExe(),
+        args,
+        { encoding: "utf8", windowsHide: true, timeout, maxBuffer: 8 * 1024 * 1024 },
+        (err, stdout, stderr) => {
+          const status = err ? (typeof err.code === "number" ? err.code : 1) : 0;
+          resolve({ status, stdout: stdout || "", stderr: stderr || (err ? String(err.message || err) : "") });
+        },
+      );
+    } catch (err) {
+      resolve({ status: 1, stdout: "", stderr: String(err?.message || err) });
+    }
   });
 }
 
-function adbDeviceSerial() {
-  const r = adbRun(["devices"]);
+async function adbDeviceSerial() {
+  const r = await adbRun(["devices"], { timeout: 15000 });
   if (r.status !== 0) return "";
   for (const line of String(r.stdout || "").split(/\r?\n/).slice(1)) {
     const m = line.match(/^(\S+)\s+device\s*$/);
@@ -1662,8 +1672,8 @@ function adbDeviceSerial() {
 }
 
 /** Best-effort app uid from packages.xml (rooted Nook). */
-function adbAppUid() {
-  const r = adbRun([
+async function adbAppUid() {
+  const r = await adbRun([
     "shell",
     `grep -o 'name="${ADB_PACKAGE}"[^>]*userId="[0-9]*"' /data/system/packages.xml 2>/dev/null | head -1`,
   ]);
@@ -1675,25 +1685,25 @@ function adbAppUid() {
  * Push a local Kula library folder into the app’s private files dir so the Nook
  * can read it while USB mass-storage has My Files mounted on the PC.
  */
-function adbPushLibrary(localRoot) {
+async function adbPushLibrary(localRoot) {
   const src = path.resolve(String(localRoot || ""));
   if (!src || !fs.existsSync(src)) return { ok: false, error: "No local library to push." };
-  if (!adbDeviceSerial()) return { ok: false, error: "Nook not on ADB." };
-  adbRun(["shell", "mkdir", "/data/data/com.rohanw.kulanook/files"]);
-  adbRun(["shell", "mkdir", ADB_REMOTE_KULA]);
+  if (!(await adbDeviceSerial())) return { ok: false, error: "Nook not on ADB." };
+  await adbRun(["shell", "mkdir", "/data/data/com.rohanw.kulanook/files"]);
+  await adbRun(["shell", "mkdir", ADB_REMOTE_KULA]);
   // WebView needs these before Reader opens; ADB pushes often leave them missing.
-  adbRun(["shell", "mkdir", "/data/data/com.rohanw.kulanook/databases"]);
-  adbRun(["shell", "mkdir", "/data/data/com.rohanw.kulanook/cache"]);
+  await adbRun(["shell", "mkdir", "/data/data/com.rohanw.kulanook/databases"]);
+  await adbRun(["shell", "mkdir", "/data/data/com.rohanw.kulanook/cache"]);
   // Trailing "/." pushes contents into the remote folder (not a nested Kula/Kula).
-  const push = adbRun(["push", `${src}${path.sep}.`, ADB_REMOTE_KULA], { timeout: 300000 });
+  const push = await adbRun(["push", `${src}${path.sep}.`, ADB_REMOTE_KULA], { timeout: 300000 });
   if (push.status !== 0) {
     const err = String(push.stderr || push.stdout || "adb push failed").trim();
     return { ok: false, error: err || "adb push failed" };
   }
-  const uid = adbAppUid();
+  const uid = await adbAppUid();
   // NST toolbox chown has no -R; busybox does. Own the whole app data dir so
   // WebView can create webview.db (chowning only files/ left databases broken).
-  adbRun(["shell", `busybox chown -R ${uid}.${uid} /data/data/com.rohanw.kulanook`]);
+  await adbRun(["shell", `busybox chown -R ${uid}.${uid} /data/data/com.rohanw.kulanook`]);
   return { ok: true, remote: ADB_REMOTE_KULA, uid };
 }
 
@@ -2084,7 +2094,7 @@ async function publishBundle(bundle, { getWindow, forcePick } = {}) {
   }
 
   const adbSource = usbRoot && fs.existsSync(usbRoot) ? usbRoot : mirror;
-  const adb = adbPushLibrary(adbSource);
+  const adb = await adbPushLibrary(adbSource);
   if (adb.ok && via === "wifi") via = "adb";
   else if (adb.ok && via === "usb") via = "usb+adb";
 
@@ -2158,7 +2168,7 @@ function rmTree(dir) {
 }
 
 /** Remove one Library item from mirror, USB root, and ADB internal copy. Never touches vault notes. */
-function removeFromNook(itemId, { kulaRoot } = {}) {
+async function removeFromNook(itemId, { kulaRoot } = {}) {
   const id = String(itemId || "").trim();
   if (!id) throw new Error("No item id.");
   const roots = new Set();
@@ -2188,11 +2198,11 @@ function removeFromNook(itemId, { kulaRoot } = {}) {
 
   // ADB: delete remote folder when device is up
   let adb = { ok: false };
-  if (adbDeviceSerial()) {
+  if (await adbDeviceSerial()) {
     const remote = `${ADB_REMOTE_KULA}/${id}`;
-    const r = adbRun(["shell", `rm -r ${remote}`]);
+    const r = await adbRun(["shell", `rm -r ${remote}`]);
     adb = { ok: r.status === 0, remote };
-    adbPushLibrary(mirror);
+    await adbPushLibrary(mirror);
   }
 
   const lib = listLibraryItems(mirror);
@@ -2436,7 +2446,7 @@ function readIndexItems(indexText) {
  * Delivery check: what the PC will hand out (mirror), what is on the Nook's USB drive, what the Nook
  * app itself holds (over ADB), and what the Nook last confirmed over Wi-Fi.
  */
-function nookDeliveryStatus(userDataDir) {
+async function nookDeliveryStatus(userDataDir) {
   const settings = getSettings(userDataDir);
   const mirror = readIndexItems(readTextSafe(path.join(localLibraryRoot(userDataDir), "index.json")));
 
@@ -2444,8 +2454,8 @@ function nookDeliveryStatus(userDataDir) {
   const usbItems = usbRoot ? readIndexItems(readTextSafe(path.join(usbRoot, "index.json"))) : null;
 
   let appItems = null;
-  if (adbDeviceSerial()) {
-    const r = adbRun(["shell", "cat", `${ADB_REMOTE_KULA}/index.json`], { timeout: 15000 });
+  if (await adbDeviceSerial()) {
+    const r = await adbRun(["shell", "cat", `${ADB_REMOTE_KULA}/index.json`], { timeout: 15000 });
     appItems = r.status === 0 ? readIndexItems(String(r.stdout || "")) : [];
   }
 
@@ -2476,17 +2486,25 @@ function readTextSafe(file) {
 }
 
 /** Copy the library onto the Nook over the cable (USB copy preferred, else the PC mirror). */
-function nookDeliveryFix(userDataDir) {
+async function nookDeliveryFix(userDataDir) {
   const usbRoot = findMountedNookKulaRoot() || "";
   const mirror = localLibraryRoot(userDataDir);
+  let usbCopied = false;
   if (usbRoot && fs.existsSync(mirror)) {
     try {
       syncMirrorToUsb(usbRoot, userDataDir);
+      usbCopied = true;
     } catch {
       /* push below still helps */
     }
   }
-  return adbPushLibrary(usbRoot && fs.existsSync(usbRoot) ? usbRoot : mirror);
+  const adb = await adbPushLibrary(usbRoot && fs.existsSync(usbRoot) ? usbRoot : mirror);
+  if (adb.ok) return { ...adb, usb: usbCopied };
+  if (usbCopied) return { ok: true, usb: true, adb: false };
+  return {
+    ok: false,
+    error: "Couldn't find the Nook over USB. Plug it in with the cable, unlock it, and allow USB file access (and USB debugging if asked), then try again.",
+  };
 }
 
 /**
@@ -2682,7 +2700,7 @@ function registerNookBundle({ getWindow } = {}) {
   });
   ipcMain.handle("nook-remove-item", async (_event, { itemId, kulaRoot } = {}) => {
     try {
-      return removeFromNook(itemId, { kulaRoot });
+      return await removeFromNook(itemId, { kulaRoot });
     } catch (err) {
       return { error: String(err?.message || err) };
     }

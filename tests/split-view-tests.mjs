@@ -9,6 +9,7 @@ import { splitOpenState } from "../js/core/splitOpenState.js";
 import {
   isNoteSplitSource,
   listSplitCandidateTabs,
+  planSplitDrop,
   shouldPauseSplitSync,
   splitSourceNeedsReload,
 } from "../js/splitSources.js";
@@ -86,6 +87,93 @@ await test("a changed PDF reloads only when it is the source shown in split", ()
 await test("closed panes and note sources do not reload for PDF byte changes", () => {
   assert(!splitSourceNeedsReload({ paneOpen: false, kind: "pdf", sourceId: "p1", changedSourceId: "p1" }));
   assert(!splitSourceNeedsReload({ paneOpen: true, kind: "note", sourceId: "p1", changedSourceId: "p1" }));
+});
+
+const pdfA = { kind: "pdf", name: "A.pdf", path: "A.pdf" };
+const pdfB = { kind: "pdf", name: "B.pdf", path: "B.pdf" };
+const noteA = { kind: "note", name: "A.md", path: "A.md" };
+const noteB = { kind: "note", name: "B.md", path: "B.md" };
+
+await test("planSplitDrop from Home opens full screen regardless of zone", () => {
+  for (const zone of ["left", "center", "right"]) {
+    const plan = planSplitDrop({ leftDoc: null, rightDoc: null, isSplit: false, incomingDoc: pdfA, zone });
+    assertEq(plan.mode, "single");
+    assertEq(plan.mainDoc.name, "A.pdf");
+    assertEq(plan.splitDoc, null);
+    assertEq(plan.flipped, false);
+  }
+});
+
+await test("planSplitDrop on center replaces the screen and exits split", () => {
+  const single = planSplitDrop({ leftDoc: pdfA, rightDoc: null, isSplit: false, incomingDoc: noteA, zone: "center" });
+  assertEq(single.mode, "single");
+  assertEq(single.mainDoc.name, "A.md");
+  assertEq(single.splitDoc, null);
+
+  const fromSplit = planSplitDrop({ leftDoc: pdfA, rightDoc: noteA, isSplit: true, incomingDoc: pdfB, zone: "center" });
+  assertEq(fromSplit.mode, "single");
+  assertEq(fromSplit.mainDoc.name, "B.pdf");
+  assertEq(fromSplit.splitDoc, null);
+});
+
+await test("planSplitDrop always puts PDF in mainDoc and note in splitDoc for highlighting", () => {
+  // Single PDF + drop note on right -> PDF main (left), note split (right), not flipped
+  const p1 = planSplitDrop({ leftDoc: pdfA, rightDoc: null, isSplit: false, incomingDoc: noteA, zone: "right" });
+  assertEq(p1.mode, "split");
+  assertEq(p1.mainDoc.name, "A.pdf");
+  assertEq(p1.splitDoc.name, "A.md");
+  assertEq(p1.flipped, false);
+
+  // Single PDF + drop note on left -> PDF main (visual right), note split (visual left), flipped
+  const p2 = planSplitDrop({ leftDoc: pdfA, rightDoc: null, isSplit: false, incomingDoc: noteA, zone: "left" });
+  assertEq(p2.mode, "split");
+  assertEq(p2.mainDoc.name, "A.pdf");
+  assertEq(p2.splitDoc.name, "A.md");
+  assertEq(p2.flipped, true);
+
+  // Single note + drop PDF on right -> PDF promoted to main (visual right), note to split (visual left), flipped
+  const p3 = planSplitDrop({ leftDoc: noteA, rightDoc: null, isSplit: false, incomingDoc: pdfA, zone: "right" });
+  assertEq(p3.mode, "split");
+  assertEq(p3.mainDoc.name, "A.pdf");
+  assertEq(p3.splitDoc.name, "A.md");
+  assertEq(p3.flipped, true);
+
+  // Single note + drop PDF on left -> PDF promoted to main (visual left), note to split (visual right), not flipped
+  const p4 = planSplitDrop({ leftDoc: noteA, rightDoc: null, isSplit: false, incomingDoc: pdfA, zone: "left" });
+  assertEq(p4.mode, "split");
+  assertEq(p4.mainDoc.name, "A.pdf");
+  assertEq(p4.splitDoc.name, "A.md");
+  assertEq(p4.flipped, false);
+});
+
+await test("planSplitDrop in split screen replaces only the targeted side", () => {
+  // Replace right note with another note; left PDF stays
+  const r1 = planSplitDrop({ leftDoc: pdfA, rightDoc: noteA, isSplit: true, incomingDoc: noteB, zone: "right" });
+  assertEq(r1.mode, "split");
+  assertEq(r1.mainDoc.name, "A.pdf");
+  assertEq(r1.splitDoc.name, "B.md");
+  assertEq(r1.flipped, false);
+
+  // Replace left PDF with another PDF; right note stays
+  const r2 = planSplitDrop({ leftDoc: pdfA, rightDoc: noteA, isSplit: true, incomingDoc: pdfB, zone: "left" });
+  assertEq(r2.mode, "split");
+  assertEq(r2.mainDoc.name, "B.pdf");
+  assertEq(r2.splitDoc.name, "A.md");
+  assertEq(r2.flipped, false);
+
+  // Flipped (note left, PDF right): replace right PDF with another PDF; left note stays flipped
+  const r3 = planSplitDrop({ leftDoc: noteA, rightDoc: pdfA, isSplit: true, incomingDoc: pdfB, zone: "right" });
+  assertEq(r3.mode, "split");
+  assertEq(r3.mainDoc.name, "B.pdf");
+  assertEq(r3.splitDoc.name, "A.md");
+  assertEq(r3.flipped, true);
+
+  // Flipped (note left, PDF right): replace left note with a PDF -> PDF + PDF, unflipped
+  const r4 = planSplitDrop({ leftDoc: noteA, rightDoc: pdfA, isSplit: true, incomingDoc: pdfB, zone: "left" });
+  assertEq(r4.mode, "split");
+  assertEq(r4.mainDoc.name, "B.pdf");
+  assertEq(r4.splitDoc.name, "A.pdf");
+  assertEq(r4.flipped, false);
 });
 
 await finish();

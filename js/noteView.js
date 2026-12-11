@@ -761,12 +761,11 @@ export function createNoteView(opts) {
       path.setAttribute("opacity", String(op));
       inkSvg.appendChild(path);
     }
-    const h = Math.max(article.scrollHeight, body.scrollHeight, 1);
+    const h = Math.max(article.clientHeight, body.offsetHeight, 1);
     const w = Math.max(article.clientWidth, body.clientWidth, 1);
     inkSvg.setAttribute("width", String(w));
     inkSvg.setAttribute("height", String(h));
     inkSvg.setAttribute("viewBox", `0 0 ${w} ${h}`);
-    inkLayer.style.height = `${h}px`;
   }
 
   function scheduleInkLayoutPaint() {

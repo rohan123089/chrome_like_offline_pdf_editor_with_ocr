@@ -113,7 +113,7 @@ function whenLabel(ms, now = Date.now()) {
  * }} deps
  */
 export function createDocChromeNavPanel(deps) {
-  const { mount, trigger, getSnapshot, onAction, paintTabPreview, paintItemPreview, getFolder, getTrail, searchAll, searchInside, dropRoot, getFileActions } = deps;
+  const { mount, trigger, getSnapshot, onAction, paintTabPreview, paintItemPreview, getFolder, getTrail, searchAll, searchInside, dropRoot, getFileActions, getDropContext } = deps;
   const ui = { ...loadUi(), tag: "", query: "", folderRel: null, folderRootId: "", trailOpen: false };
   const sr = { q: "", names: [], inside: [], busy: false, insideBusy: false };
   let searchSeq = 0;
@@ -124,6 +124,10 @@ export function createDocChromeNavPanel(deps) {
   let leaveTimer = 0;
   let hideTimer = 0;
   let dragging = false;
+  let dragLabel = "";
+  let dragZone = "right";
+  let dragMode = "single";
+  let dragFrame = 0;
   let outlineFocusId = null;
   let dropHighlight = false;
   let lastSnap = {};
@@ -681,21 +685,38 @@ export function createDocChromeNavPanel(deps) {
     return { kind: "chapter-file", sourcePath: it.path, name: it.fileName };
   }
 
-  function wireDrag(row, it) {
-    if (it.kind === "dir") return;
-    row.addEventListener("dragstart", (e) => {
-      dragging = true;
-      clearLeave();
-      writeDocChromeDrag(e.dataTransfer, dragPayload(it), it.fileName);
-      void onAction({ type: "dragStart" });
+  function beginDrag(e, payload, label) {
+    dragging = true;
+    dragLabel = String(label || payload?.name || "Document").replace(/\.[^./\\]+$/, "");
+    clearLeave();
+    writeDocChromeDrag(e.dataTransfer, payload, label);
+    void onAction({ type: "dragStart" });
+    cancelAnimationFrame(dragFrame);
+    // Defer retracting the sheet one frame so the browser captures the native drag image first.
+    dragFrame = requestAnimationFrame(() => {
+      dragFrame = 0;
+      if (!dragging) return;
+      document.body.classList.add("docChromeNavDragging");
+      showDropOverlay();
     });
-    row.addEventListener("dragend", endDrag);
   }
 
-  function endDrag() {
+  function wireDrag(row, it) {
+    if (it.kind === "dir") return;
+    row.addEventListener("dragstart", (e) => beginDrag(e, dragPayload(it), it.fileName));
+    row.addEventListener("dragend", () => endDrag(false));
+  }
+
+  function endDrag(dropped = false) {
+    cancelAnimationFrame(dragFrame);
+    dragFrame = 0;
     dragging = false;
+    dragLabel = "";
+    document.body.classList.remove("docChromeNavDragging");
+    hideDropOverlay();
     setDropHighlight(false);
-    scheduleClose(LEAVE_MS);
+    if (dropped) setOpen(false);
+    else scheduleClose(LEAVE_MS);
   }
 
   /* ---------- structure map ---------- */
@@ -740,13 +761,8 @@ export function createDocChromeNavPanel(deps) {
           b.append(el("span", { class: "dcnChapterNum", text: String(c.num) }), el("span", { class: "dcnChapterTitle", text: c.name }));
           if (c.current) b.append(el("span", { class: "dcnHere", text: "You are here" }));
           b.addEventListener("click", () => openNote(c.path, c.name));
-          b.addEventListener("dragstart", (e) => {
-            dragging = true;
-            clearLeave();
-            writeDocChromeDrag(e.dataTransfer, { kind: "chapter-file", sourcePath: c.path, name: c.name }, c.name);
-            void onAction({ type: "dragStart" });
-          });
-          b.addEventListener("dragend", endDrag);
+          b.addEventListener("dragstart", (e) => beginDrag(e, { kind: "chapter-file", sourcePath: c.path, name: c.name }, c.name));
+          b.addEventListener("dragend", () => endDrag(false));
           li.append(b);
           list.append(li);
         }
@@ -862,7 +878,7 @@ export function createDocChromeNavPanel(deps) {
       const list = el("ol", { class: "dcnChapters" });
       chapter.children.forEach((child, i) => {
         const li = el("li", { class: child.id === chapter.currentId ? "is-current" : "" });
-        const b = el("button", { type: "button", class: "dcnChapter", title: child.title });
+        const b = el("button", { type: "button", class: "dcnChapter", title: child.title, draggable: "true" });
         b.append(el("span", { class: "dcnChapterNum", text: String(i + 1) }), el("span", { class: "dcnChapterTitle", text: child.title }));
         if (child.hasChildren) b.append(icon("chevron", 12));
         if (child.page) b.append(el("span", { class: "dcnChapterPage", text: `p.${child.page}` }));
@@ -873,6 +889,19 @@ export function createDocChromeNavPanel(deps) {
           }
           void onAction({ type: "goPage", page: child.page, bookmarkId: child.kind === "bookmark" ? child.id : "" });
         });
+        b.addEventListener("dragstart", (e) =>
+          beginDrag(
+            e,
+            {
+              kind: "chapter-page",
+              page: child.page || undefined,
+              bookmarkId: child.kind === "bookmark" ? child.id : "",
+              name: child.title,
+            },
+            child.title,
+          ),
+        );
+        b.addEventListener("dragend", () => endDrag(false));
         li.append(b);
         list.append(li);
       });
@@ -989,13 +1018,8 @@ export function createDocChromeNavPanel(deps) {
     const payload = hitDragPayload(r);
     if (payload) {
       row.draggable = true;
-      row.addEventListener("dragstart", (e) => {
-        dragging = true;
-        clearLeave();
-        writeDocChromeDrag(e.dataTransfer, payload, r.name);
-        void onAction({ type: "dragStart" });
-      });
-      row.addEventListener("dragend", endDrag);
+      row.addEventListener("dragstart", (e) => beginDrag(e, payload, r.name));
+      row.addEventListener("dragend", () => endDrag(false));
     }
     return row;
   }
@@ -1018,6 +1042,12 @@ export function createDocChromeNavPanel(deps) {
 
   /* ---------- events ---------- */
   closeBtn.addEventListener("click", () => setOpen(false));
+  document.addEventListener("pointerdown", (e) => {
+    if (!open || overlayOpen()) return;
+    const t = e.target;
+    if (t instanceof Node && (sheet.contains(t) || trigger?.contains(t))) return;
+    setOpen(false);
+  });
   searchInput.addEventListener("input", () => {
     ui.query = searchInput.value;
     if (searching()) runSearch();
@@ -1067,23 +1097,143 @@ export function createDocChromeNavPanel(deps) {
     }
   });
 
+  /* ---------- split / replace drop overlay ---------- */
+  const dropOverlay = el("div", { class: "splitDropOverlay", id: "splitDropOverlay", hidden: true, "aria-hidden": "true" });
+  const dropZoneLeft = el("div", { class: "splitDropZone splitDropZone--left", "data-zone": "left" });
+  const dropZoneCenter = el("div", { class: "splitDropZone splitDropZone--center", "data-zone": "center" });
+  const dropZoneRight = el("div", { class: "splitDropZone splitDropZone--right", "data-zone": "right" });
+  dropOverlay.append(dropZoneLeft, dropZoneCenter, dropZoneRight);
+  document.body.append(dropOverlay);
+
+  function setZoneContent(zoneEl, title, sub = "") {
+    zoneEl.replaceChildren(
+      el("span", { class: "splitDropTitle", text: title }),
+      sub ? el("span", { class: "splitDropSub", text: sub }) : null,
+    );
+  }
+
+  function resolveOverlayZone(clientX, clientY) {
+    const r = dropOverlay.getBoundingClientRect();
+    if (!r.width || !r.height) return dragMode === "home" ? "center" : "right";
+    const fx = (clientX - r.left) / r.width;
+    const fy = clientY - r.top;
+    if (dragMode === "home") return "center";
+    if (dragMode === "split") {
+      if (fy <= 76 && fx >= 0.3 && fx <= 0.7) return "center";
+      return fx < 0.5 ? "left" : "right";
+    }
+    if (fx < 0.28) return "left";
+    if (fx > 0.72) return "right";
+    return "center";
+  }
+
+  function setActiveDropZone(zone) {
+    dragZone = zone;
+    dropZoneLeft.classList.toggle("is-hot", zone === "left");
+    dropZoneCenter.classList.toggle("is-hot", zone === "center");
+    dropZoneRight.classList.toggle("is-hot", zone === "right");
+  }
+
+  function showDropOverlay() {
+    const ctx = (typeof getDropContext === "function" ? getDropContext() : null) || {};
+    dragMode = ctx.mode === "home" || ctx.mode === "split" ? ctx.mode : "single";
+    dropOverlay.dataset.mode = dragMode;
+    const ws = document.getElementById("workspace");
+    const r = ws?.getBoundingClientRect?.();
+    if (r && r.width > 80 && r.height > 80) {
+      dropOverlay.style.left = `${Math.round(r.left)}px`;
+      dropOverlay.style.top = `${Math.round(r.top)}px`;
+      dropOverlay.style.width = `${Math.round(r.width)}px`;
+      dropOverlay.style.height = `${Math.round(r.height)}px`;
+    } else {
+      dropOverlay.style.left = "0px";
+      dropOverlay.style.top = "0px";
+      dropOverlay.style.width = "100vw";
+      dropOverlay.style.height = "100vh";
+    }
+    const name = dragLabel || "Document";
+    if (dragMode === "home") {
+      setZoneContent(dropZoneCenter, `Open ${name}`, "Full screen");
+      dropZoneLeft.hidden = true;
+      dropZoneRight.hidden = true;
+      dropZoneCenter.hidden = false;
+      setActiveDropZone("center");
+    } else if (dragMode === "split") {
+      setZoneContent(dropZoneLeft, "Replace left", ctx.leftName || "");
+      setZoneContent(dropZoneCenter, "Open full screen", name);
+      setZoneContent(dropZoneRight, "Replace right", ctx.rightName || "");
+      dropZoneLeft.hidden = false;
+      dropZoneCenter.hidden = false;
+      dropZoneRight.hidden = false;
+      setActiveDropZone("right");
+    } else {
+      setZoneContent(dropZoneLeft, "Split left", name);
+      setZoneContent(dropZoneCenter, "Replace screen", name);
+      setZoneContent(dropZoneRight, "Split right", name);
+      dropZoneLeft.hidden = false;
+      dropZoneCenter.hidden = false;
+      dropZoneRight.hidden = false;
+      setActiveDropZone("right");
+    }
+    dropOverlay.hidden = false;
+    void dropOverlay.offsetWidth;
+    dropOverlay.classList.add("is-visible");
+  }
+
+  function hideDropOverlay() {
+    dropOverlay.classList.remove("is-visible");
+    dropOverlay.hidden = true;
+    dropZoneLeft.classList.remove("is-hot");
+    dropZoneCenter.classList.remove("is-hot");
+    dropZoneRight.classList.remove("is-hot");
+  }
+
+  function isDocChromeDragEvent(e) {
+    return Boolean(e?.dataTransfer?.types && [...e.dataTransfer.types].includes(DOC_CHROME_DRAG_MIME));
+  }
+
+  function handleOverlayDragOver(e) {
+    if (!isDocChromeDragEvent(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "copy";
+    if (dropOverlay.hidden) showDropOverlay();
+    setActiveDropZone(resolveOverlayZone(e.clientX, e.clientY));
+    setDropHighlight(true);
+  }
+
+  function handleOverlayDrop(e) {
+    const payload = readDocChromeDrag(e.dataTransfer);
+    if (!payload) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const zone = resolveOverlayZone(e.clientX, e.clientY);
+    endDrag(true);
+    void onAction({ type: "dropSplit", payload, zone });
+  }
+
+  dropOverlay.addEventListener("dragover", handleOverlayDragOver);
+  dropOverlay.addEventListener("drop", handleOverlayDrop);
+
   const dropEl = dropRoot || document.getElementById("viewer") || document.body;
   dropEl.addEventListener("dragover", (e) => {
-    if (![...e.dataTransfer.types].includes(DOC_CHROME_DRAG_MIME)) return;
+    if (!isDocChromeDragEvent(e)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "copy";
+    if (dropOverlay.hidden && dragging) showDropOverlay();
+    if (!dropOverlay.hidden) setActiveDropZone(resolveOverlayZone(e.clientX, e.clientY));
     setDropHighlight(true);
-  });
-  dropEl.addEventListener("dragleave", (e) => {
-    if (e.target === dropEl) setDropHighlight(false);
   });
   dropEl.addEventListener("drop", (e) => {
     const payload = readDocChromeDrag(e.dataTransfer);
     if (!payload) return;
     e.preventDefault();
-    setDropHighlight(false);
-    dragging = false;
-    void onAction({ type: "dropSplit", payload });
+    const zone = !dropOverlay.hidden ? resolveOverlayZone(e.clientX, e.clientY) : "right";
+    endDrag(true);
+    void onAction({ type: "dropSplit", payload, zone });
+  });
+  window.addEventListener("blur", () => {
+    if (dragging) endDrag(false);
   });
 
   return {

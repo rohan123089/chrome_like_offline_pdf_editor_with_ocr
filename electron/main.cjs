@@ -879,6 +879,11 @@ ipcMain.handle("renderer-ready", (event) => {
     pendingOpenOpts = {};
     win.webContents.send("open-pdf-path", filePath, opts);
   }
+  const study = win && pendingStudyNotes.get(win);
+  if (study && win.webContents) {
+    pendingStudyNotes.delete(win);
+    win.webContents.send("open-study-notes", study.paths, study.replace);
+  }
   if (pendingInviteUrl && win?.webContents) {
     const invite = pendingInviteUrl;
     pendingInviteUrl = "";
@@ -894,6 +899,16 @@ ipcMain.handle("renderer-ready", (event) => {
 
 ipcMain.handle("new-editor-window", () => {
   createWindow();
+  return true;
+});
+
+/** Practice Map "Study": open the sets in a fresh window so the map stays open in this one. */
+const pendingStudyNotes = new WeakMap();
+ipcMain.handle("study-in-new-window", (_event, payload) => {
+  const paths = (Array.isArray(payload?.paths) ? payload.paths : []).filter((p) => typeof p === "string" && p.endsWith(".md")).slice(0, 200);
+  if (!paths.length) return false;
+  const win = createWindow();
+  pendingStudyNotes.set(win, { paths, replace: Boolean(payload?.replace) });
   return true;
 });
 

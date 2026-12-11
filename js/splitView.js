@@ -58,6 +58,8 @@ export function scrollTopFor(pages, { page, fy }) {
 export function createSplitView(deps) {
   const { $, pdfjs, listSources, loadSource, pickFile, getMainAnchor, getMainPageCount, scrollMainTo, renderMainPage, status } = deps;
   const onOpen = deps.onOpen || (() => {});
+  const onSwap = deps.onSwap || null;
+  const onBeforeSelectSource = deps.onBeforeSelectSource || null;
   const openNote = deps.openNote || (async () => false);
   const closeNote = deps.closeNote || (async () => true);
   const noteEditorFocused = deps.noteEditorFocused || (() => false);
@@ -72,6 +74,7 @@ export function createSplitView(deps) {
   let kind = "pdf";
   let sourceId = "";
   let picked = null;
+  let currentSrc = null;
   let pages = [];
   let layoutWidth = 0;
   let loadGen = 0;
@@ -183,6 +186,14 @@ export function createSplitView(deps) {
         closeDiff();
         setKind("note");
         sourceId = id;
+        currentSrc = {
+          kind: "note",
+          name: src.name || "Note.md",
+          path: src.path || "",
+          handle: src.handle || null,
+          text: src.text,
+          tabId: id && id !== PICKED_VALUE ? id : src.tabId || "",
+        };
         fillSelect(id);
         if (!(await openNote(src))) throw new Error("the note couldn't be opened");
         return;
@@ -205,6 +216,14 @@ export function createSplitView(deps) {
       }
       doc = next;
       sourceId = id;
+      currentSrc = {
+        kind: "pdf",
+        name: src.name || "Document.pdf",
+        path: src.path || "",
+        fileHandleKey: src.fileHandleKey || "",
+        handle: src.handle || null,
+        tabId: id && id !== PICKED_VALUE ? id : src.tabId || "",
+      };
       fillSelect(id);
       await buildPages();
       if (gen !== loadGen) return;
@@ -418,6 +437,24 @@ export function createSplitView(deps) {
     return true;
   }
 
+  async function openDirect(src, { tabId = "" } = {}) {
+    if (!src) return false;
+    const wasOpen = isOpen();
+    if ((await onOpen()) === false) return false;
+    pane.hidden = false;
+    document.body.classList.add("side-open");
+    if (!wasOpen) ro.observe(body);
+    if (tabId) {
+      fillSelect(tabId);
+      await load(tabId);
+      return true;
+    }
+    picked = src;
+    fillSelect(PICKED_VALUE);
+    await load(PICKED_VALUE);
+    return true;
+  }
+
   async function close() {
     if (!isOpen()) return true;
     if (!(await closeNote())) return false;
@@ -426,12 +463,14 @@ export function createSplitView(deps) {
     ro.disconnect();
     teardownDoc();
     sourceId = "";
+    currentSrc = null;
     kind = "pdf";
     pane.classList.remove("splitKindNote");
     body.hidden = false;
     if (noteHost) noteHost.hidden = true;
     body.replaceChildren();
     pane.hidden = true;
+    document.body.classList.remove("split-flipped");
     if ($("sidePane")?.hidden !== false) document.body.classList.remove("side-open");
     return true;
   }
@@ -453,13 +492,18 @@ export function createSplitView(deps) {
     return true;
   }
 
-  select.addEventListener("change", () => {
+  select.addEventListener("change", async () => {
     closeDiff();
-    load(select.value);
+    const chosen = select.value;
+    if (onBeforeSelectSource && (await onBeforeSelectSource(chosen)) === true) return;
+    load(chosen);
   });
   $("splitReloadBtn").addEventListener("click", () => {
     closeDiff();
     if (sourceId) load(sourceId);
+  });
+  $("splitSwapBtn")?.addEventListener("click", () => {
+    void onSwap?.();
   });
   $("splitDiffBtn").addEventListener("click", diffVisiblePages);
   $("splitDiffCloseBtn").addEventListener("click", closeDiff);
@@ -485,16 +529,20 @@ export function createSplitView(deps) {
       else void close();
     }
   });
-  wireSidePaneResizer(pane, $("splitPaneResizer"), WIDTH_KEY);
+  wireSidePaneResizer(pane, $("splitPaneResizer"), WIDTH_KEY, {
+    isFlipped: () => document.body.classList.contains("split-flipped"),
+  });
 
   return {
     open,
+    openDirect,
     close,
     toggle,
     isOpen,
     onMainScroll,
     sourcesChanged,
     reloadIfSource,
+    currentSource: () => (currentSrc ? { ...currentSrc } : null),
     get sourceId() {
       return sourceId;
     },

@@ -646,6 +646,12 @@ export function createAiPanel(deps) {
     askProg?.reset();
     askProg?.setCancel(() => controller?.abort());
     let streamed = "";
+    let dismissed = false;
+    const onDismiss = () => {
+      dismissed = true;
+    };
+    const backBtn = $("aiResultBackBtn");
+    backBtn?.addEventListener("click", onDismiss, { once: true });
     try {
       const questionCtx = action === "questions" && deps.questionContext ? await deps.questionContext(text).catch(() => null) : null;
       const result = await runTask(`ai-${action}`, async (update, taskSignal) => {
@@ -735,13 +741,16 @@ export function createAiPanel(deps) {
       status(result.empty ? "AI finished (no usable text)." : "AI finished.");
     } catch (err) {
       if (isAbortError(err)) {
-        setText("aiEngineMsg", "Stopped.");
-        status("AI stopped.");
-        if (streamed) writeOutput(`${streamed}\n\n[Stopped]`);
+        if (!dismissed) {
+          setText("aiEngineMsg", "Stopped.");
+          status("AI stopped.");
+          if (streamed) writeOutput(`${streamed}\n\n[Stopped]`);
+        }
       } else {
         throw err;
       }
     } finally {
+      backBtn?.removeEventListener("click", onDismiss);
       askProg?.setCancel(null);
       controller = null;
       setBusy(false);
@@ -754,10 +763,49 @@ export function createAiPanel(deps) {
 
   // ---------- Wiring ----------
 
+  let settingsRerunHandler = null;
+
+  function mountSettings(host, { onRerunSetup } = {}) {
+    migrateLegacy();
+    placeOnlineFields("settings");
+    const el = $("aiSettings");
+    if (el && host) {
+      el.open = true;
+      el.classList.add("stEmbeddedAi");
+      host.replaceChildren(el);
+      settingsRerunHandler = onRerunSetup || null;
+    }
+    renderUsing();
+    renderOnline().catch(() => {});
+    renderBuiltin().catch(() => {});
+    renderClaude().catch(() => {});
+    if (!ollamaInfo) refreshOllama({ quiet: true }).then(renderUsing).catch(() => {});
+  }
+
+  function unmountSettings() {
+    settingsRerunHandler = null;
+    const el = $("aiSettings");
+    const tab = $("aiTabSettings");
+    if (el && tab && el.parentElement !== tab) {
+      el.classList.remove("stEmbeddedAi");
+      tab.replaceChildren(el);
+    }
+  }
+
   function wire() {
     $("aiStopBtn")?.addEventListener("click", stop);
+    $("aiResultBackBtn")?.addEventListener("click", () => {
+      stop();
+      writeOutput("");
+      setText("aiEngineMsg", "Ready.");
+      show("aiStudyTheseBtn", false);
+      show("aiResultPane", false);
+    });
     $("aiChangeEngineBtn")?.addEventListener("click", () => showSetup({ fromChange: true }));
-    $("aiRerunSetupBtn")?.addEventListener("click", () => showSetup({ fromChange: true }));
+    $("aiRerunSetupBtn")?.addEventListener("click", () => {
+      if (settingsRerunHandler) settingsRerunHandler();
+      else showSetup({ fromChange: true });
+    });
     $("aiSetupContinueBtn")?.addEventListener("click", () => finishSetup().catch((e) => status(e?.message || String(e))));
     $("aiSetupCancelBtn")?.addEventListener("click", () => showMain());
     $("aiSetupChoices")?.addEventListener("change", onSetupChoiceChanged);
@@ -868,6 +916,9 @@ export function createAiPanel(deps) {
     config: cfg,
     saveConsent: () => save({ aiConsent: true }),
     engineText: () => engineSummary().text,
+    mountSettings,
+    unmountSettings,
+    showSetup,
     confirmOnlineSend,
     get lastQuestions() {
       return lastQuestions;

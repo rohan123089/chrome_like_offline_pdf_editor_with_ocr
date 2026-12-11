@@ -66,7 +66,11 @@ async function refresh() {
         api.nookPickAndSend
           ? h("button", { type: "button", class: "primary", onclick: () => void pickAndSend() }, "Send note or EPUB…")
           : null,
+        api.nookDeliveryFix
+          ? h("button", { type: "button", onclick: () => void sendOverUsb() }, "Send over USB instead of Wi‑Fi")
+          : null,
       ),
+      h("p", { class: "mini", text: "No Wi‑Fi? Plug the Nook in with the cable, then press “Send over USB instead of Wi‑Fi”. Notes already on this PC are copied across." }),
       h(
         "p",
         {
@@ -225,6 +229,24 @@ async function pickAndSend() {
     }
   } catch (error) {
     statusEl.textContent = error?.message || "Could not send.";
+  }
+}
+
+async function sendOverUsb() {
+  const api = host();
+  if (!api?.nookDeliveryFix) {
+    statusEl.textContent = "Restart Kula to use USB send.";
+    return;
+  }
+  try {
+    statusEl.textContent = "Copying to the Nook over the cable…";
+    const r = await api.nookDeliveryFix();
+    await refresh();
+    statusEl.textContent = r?.ok
+      ? "Copied over USB. On the Nook, open Library (no Wi‑Fi needed)."
+      : r?.error || "Could not copy over USB.";
+  } catch (error) {
+    statusEl.textContent = error?.message || "Could not copy over USB.";
   }
 }
 

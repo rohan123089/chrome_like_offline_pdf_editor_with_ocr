@@ -31,6 +31,7 @@ import { createPdfFind } from "./find/pdfFind.js";
 import { createPdfTextStore, plainText } from "./find/pdfTextStore.js";
 import { createDocTabs, tabKey } from "./docTabs.js";
 import { createDocChromeNavPanel } from "./docChromeNavPanel.js";
+import { DOC_CHROME_DRAG_MIME } from "./core/docChromeNavDrag.js";
 import { initTopBar, flashStatus } from "./topBar.js";
 import { initEditBar, placeNearBar } from "./editBar.js";
 import { printPages, renderPagesForPrint } from "./core/printPdf.js";
@@ -51,7 +52,7 @@ import {
 } from "./toolPrefs.js";
 import { createToolOptionsUi, makeSwatch } from "./toolOptionsUi.js";
 import { createSplitView } from "./splitView.js";
-import { listSplitCandidateTabs } from "./splitSources.js";
+import { listSplitCandidateTabs, planSplitDrop } from "./splitSources.js";
 import { renderPageRegion, canvasToPngBlob, copyPngToClipboard, snipFileName, textNoteName, pagesToMarkdown } from "./snip.js";
 import { createStudyStore, deckToEmbedded } from "./studyStore.js";
 import { buildPdfFile, openPdfFile, warmSaveEngine, rewritePages, isEncryptedPdf } from "./core/saveEngine.js";
@@ -449,7 +450,10 @@ const noteSurfaces = createNoteSurfaces({
   status: (message) => status(message),
   onOpenPdf: (pdfPath, page) => openPdfPathAt(pdfPath, page),
   onStudyNotes: (paths, replace) => {
-    studyPanel?.openQuiz(paths.map((p) => ({ kind: "note", entry: { path: p } })), { replace }).catch((error) => handleError(error, "Couldn't open Study."));
+    const here = () => studyPanel?.openQuiz(paths.map((p) => ({ kind: "note", entry: { path: p } })), { replace }).catch((error) => handleError(error, "Couldn't open Study."));
+    // From the Practice Map: Study gets its own window so the map can stay open.
+    if (window.electronAPI?.studyInNewWindow) window.electronAPI.studyInNewWindow(paths, replace).then((ok) => { if (!ok) here(); }).catch(here);
+    else here();
   },
   onOpenPath: (absPath) => {
     if (!absPath) return;
@@ -10025,8 +10029,10 @@ function pdfLibLoadOptions() {
 
 function setupDropZone() {
   const root = $("app");
+  const isDocChromeDrag = (event) => Boolean(event?.dataTransfer?.types && [...event.dataTransfer.types].includes(DOC_CHROME_DRAG_MIME));
   ["dragenter", "dragover"].forEach((evt) => {
     root.addEventListener(evt, (event) => {
+      if (isDocChromeDrag(event)) return;
       event.preventDefault();
       event.stopPropagation();
       document.body.classList.add("dropActive");
@@ -10034,12 +10040,14 @@ function setupDropZone() {
   });
   ["dragleave", "drop"].forEach((evt) => {
     root.addEventListener(evt, (event) => {
+      if (isDocChromeDrag(event)) return;
       event.preventDefault();
       event.stopPropagation();
       document.body.classList.remove("dropActive");
     });
   });
   root.addEventListener("drop", async (event) => {
+    if (isDocChromeDrag(event)) return;
     if (isBoardMode()) return; // board handles its own drop/paste
     try {
       const picked = await fileFromDataTransfer(
@@ -10768,6 +10776,12 @@ var settingsPage = createSettingsPage({
     get reducedMotion() { return ambientControl.reducedMotion(); },
   },
   openAiSettings: () => openAiTools("settings"),
+  openAiSetup: () => {
+    openAiTools();
+    if (typeof aiPanel !== "undefined") aiPanel?.showSetup?.({ fromChange: true });
+  },
+  aiEngine: () => (typeof aiPanel !== "undefined" ? aiPanel : null),
+  aiAccess: () => aiAccessController,
   aiEngineText: () => (typeof aiPanel !== "undefined" && aiPanel?.engineText?.()) || "",
   openAccount: () => {
     openModal("accountModal");
@@ -12829,7 +12843,7 @@ studyPanel = createStudyPanel({
   $,
   quizEnv,
   onNoteGraded: (q, correct, at) => {
-    const p = q?.noteEntry?.path;
+    const p = quizAbsPath(q?.noteEntry);
     if (p && window.electronAPI?.practiceAttempt) window.electronAPI.practiceAttempt({ path: p, n: q.noteN, ok: correct, t: at || Date.now() }).catch(() => {});
   },
   store: studyStore,
@@ -12891,8 +12905,8 @@ studyPanel = createStudyPanel({
       }
     : null,
   onToggle: (open) => {
-    $("studyToolBtn")?.classList.toggle("active", open);
-    $("studyToolBtn")?.setAttribute("aria-pressed", open ? "true" : "false");
+    $("studyMenubarBtn")?.classList.toggle("active", open);
+    $("studyMenubarBtn")?.setAttribute("aria-pressed", open ? "true" : "false");
   },
 });
 
@@ -12923,7 +12937,7 @@ $("studyBtn").onclick = studyAction(() => {
   setMoreMenuOpen(false);
   return rightDock.open("study");
 }, "Couldn't open Study.");
-$("studyToolBtn").onclick = studyAction(() => (studyPanel.isOpen() ? rightDock.close() : rightDock.open("study")), "Couldn't open Study.");
+$("studyMenubarBtn").onclick = studyAction(() => (studyPanel.isOpen() ? rightDock.close() : rightDock.open("study")), "Couldn't open Study.");
 // Study on a note: the note header's Study button quizzes whatever the note holds, with or without a PDF.
 for (const [id, which] of [["noteDocStudyBtn", "doc"], ["sidePaneStudyBtn", "side"]]) {
   $(id)?.addEventListener(
@@ -13075,17 +13089,27 @@ $("studyCloseBtn").onclick = () => studyPanel.close();
 $("studyGenerateBtn").onclick = studyAction(() => studyPanel.generate(), "Couldn't generate questions.");
 $("studyStopBtn").onclick = () => studyPanel.stop();
 $("studyEngineChangeBtn").onclick = () => aiPanel.open("", { tab: "settings" });
-$("studyMultiBtn").onclick = studyAction(async () => {
+const openQuestionMakerForCurrent = studyAction(async () => {
   if (!homeBrowser) {
     status("Pin a folder on Home first, then pick files from it.");
     return;
   }
-  const src = state.homeSource || (() => {
-    const hit = matchSourcePath(state.pdfSourcePath);
-    return hit?.root && hit.rel ? { rootId: hit.root.id, rel: hit.rel } : null;
-  })();
-  await homeBrowser.openQuestionMaker(src && !isBoardMode() ? [src] : []);
+  let src = null;
+  const noteView = noteSurfaces.view("doc") || noteSurfaces.view("side");
+  if (noteView?.path) {
+    const entry = quizEntryOfPath(noteView.path);
+    if (entry?.rootId && entry.rel) src = { rootId: entry.rootId, rel: entry.rel };
+  }
+  if (!src && state.pdfDoc && !isBoardMode() && !state.libraryVisible) {
+    src = state.homeSource || (() => {
+      const hit = matchSourcePath(state.pdfSourcePath);
+      return hit?.root && hit.rel ? { rootId: hit.root.id, rel: hit.rel } : null;
+    })();
+  }
+  await homeBrowser.openQuestionMaker(src ? [src] : []);
 }, "Couldn't open Make questions.");
+$("studyMultiBtn").onclick = openQuestionMakerForCurrent;
+if ($("studyMakeQuestionsBtn")) $("studyMakeQuestionsBtn").onclick = openQuestionMakerForCurrent;
 $("studyShowAnswerBtn").onclick = () => studyPanel.showAnswer();
 $("studyMissedBtn").onclick = () => studyPanel.missed();
 $("studyGotItBtn").onclick = () => studyPanel.gotIt();
@@ -14076,8 +14100,12 @@ if (window.electronAPI?.mcpHandle) {
     else await noteSurfaces.openDoc(path);
     return { path, opened: true };
   });
-  initAiAccess({ $, status, showUndoToast, noteSurfaces });
+  var aiAccessController = initAiAccess({ $, status, showUndoToast, noteSurfaces, openAiSidebar: () => openAiTools("agent") });
 }
+
+window.electronAPI?.onOpenStudyNotes?.((paths, replace) => {
+  studyPanel?.openQuiz((paths || []).map((p) => ({ kind: "note", entry: { path: p } })), { replace }).catch((error) => handleError(error, "Couldn't open Study."));
+});
 
 if (window.electronAPI?.onOpenPdfPath && window.electronAPI?.readPdfFile) {
   window.electronAPI.onOpenPdfPath(async (filePath, opts = {}) => {
@@ -14213,18 +14241,43 @@ async function loadSplitSource(id) {
     }
     throw new Error("only notes saved as files can be shown beside");
   }
-  if (id === docTabs.activeId) return { name: tab.name, bytes: await buildCurrentFileBytes() };
-  if (tab.bytes) return { name: tab.name, bytes: tab.bytes };
+  if (id === docTabs.activeId) {
+    return {
+      kind: "pdf",
+      name: tab.name,
+      path: tab.sourcePath || "",
+      fileHandleKey: tab.fileHandleKey || "",
+      tabId: tab.id,
+      bytes: await buildCurrentFileBytes(),
+    };
+  }
+  if (tab.bytes) {
+    return {
+      kind: "pdf",
+      name: tab.name,
+      path: tab.sourcePath || "",
+      fileHandleKey: tab.fileHandleKey || "",
+      tabId: tab.id,
+      bytes: tab.bytes,
+    };
+  }
   if (tab.sourcePath && window.electronAPI?.readPdfFile) {
     const read = await window.electronAPI.readPdfFile(tab.sourcePath);
-    return { name: tab.name, bytes: read.buffer };
+    return { kind: "pdf", name: tab.name, path: tab.sourcePath, tabId: tab.id, bytes: read.buffer };
   }
   const handle = tab.handle || (await recallFileHandle(tab.fileHandleKey));
   if (!handle) throw new Error("its file can't be reached");
   if (handle.queryPermission && (await handle.queryPermission({ mode: "read" })) !== "granted") {
     await handle.requestPermission?.({ mode: "read" });
   }
-  return { name: tab.name, bytes: await (await handle.getFile()).arrayBuffer() };
+  return {
+    kind: "pdf",
+    name: tab.name,
+    fileHandleKey: tab.fileHandleKey || "",
+    handle,
+    tabId: tab.id,
+    bytes: await (await handle.getFile()).arrayBuffer(),
+  };
 }
 
 async function pickSplitFile() {
@@ -14302,6 +14355,24 @@ splitView = createSplitView({
   },
   noteEditorFocused: () => Boolean(noteSurfaces.view("split")?.editorFocused),
   onOpen: () => noteSurfaces.closeSide(),
+  onSwap: () => swapSplitSides(),
+  onBeforeSelectSource: async (chosen) => {
+    if (!noteSurfaces.isDocOpen()) return false;
+    const tab = docTabs.get(chosen);
+    if (!tab || tab.kind === "note") return false;
+    const curMain = currentMainDocDescriptor();
+    const incoming = {
+      kind: "pdf",
+      name: tab.name,
+      path: tab.sourcePath || "",
+      fileHandleKey: tab.fileHandleKey || "",
+      handle: tab.handle || null,
+      tabId: tab.id,
+    };
+    const plan = planSplitDrop({ leftDoc: curMain, rightDoc: null, isSplit: false, incomingDoc: incoming, zone: "right" });
+    await applySplitPlan(plan);
+    return true;
+  },
   status: (message) => status(message),
 });
 viewer.addEventListener("scroll", () => splitView.onMainScroll(), { passive: true });
@@ -14520,50 +14591,256 @@ async function ensureTabForChromePath(sourcePath, name = "") {
   }
 }
 
-async function dropDocChromeIntoSplit(payload) {
-  if (!payload) return;
-  if (isBoardMode() || (!noteSurfaces.isDocOpen() && (!state.pdfDoc || state.libraryVisible))) {
-    status("Open a document first, then drop another beside it.");
-    return;
+function normDocPath(p) {
+  return String(p || "").replace(/\//g, "\\").toLowerCase();
+}
+
+function sameDocDescriptor(a, b) {
+  if (!a || !b || a.kind !== b.kind) return false;
+  if (a.tabId && b.tabId && a.tabId === b.tabId) return true;
+  if (a.path && b.path && normDocPath(a.path) === normDocPath(b.path)) return true;
+  if (a.fileHandleKey && b.fileHandleKey && a.fileHandleKey === b.fileHandleKey) return true;
+  return false;
+}
+
+function currentMainDocDescriptor() {
+  if (noteSurfaces.isDocOpen()) {
+    const view = noteSurfaces.view("doc");
+    return {
+      kind: "note",
+      name: noteSurfaces.docTitle || "Note.md",
+      path: noteSurfaces.docPath || "",
+      text: !noteSurfaces.docPath && view?.liveText ? view.liveText() : undefined,
+      tabId: docTabs.shownId || "",
+    };
   }
-  let tabId = payload.tabId || "";
-  if (payload.kind === "tab" && tabId) {
-    await splitView.open(tabId);
-    return;
+  if (state.pdfDoc && !state.libraryVisible) {
+    return {
+      kind: "pdf",
+      name: state.pdfName || "Document.pdf",
+      path: state.sourcePath || "",
+      fileHandleKey: state.fileHandleKey || "",
+      tabId: docTabs.activeId || "",
+    };
   }
-  if (payload.kind === "recent") {
-    if (payload.fingerprint) {
-      await openRecentPdf({
-        fingerprint: payload.fingerprint,
-        sourcePath: payload.sourcePath,
-        fileHandleKey: payload.fileHandleKey,
-        docId: payload.docId,
-        pdfName: payload.name,
-      });
-    } else if (payload.sourcePath) {
-      await ensureTabForChromePath(payload.sourcePath, payload.name);
+  return null;
+}
+
+function currentSplitDocDescriptor() {
+  if (!splitView?.isOpen?.()) return null;
+  const src = splitView.currentSource?.();
+  if (!src) return null;
+  return {
+    kind: src.kind === "note" ? "note" : "pdf",
+    name: src.name || (src.kind === "note" ? "Note.md" : "Document.pdf"),
+    path: src.path || "",
+    fileHandleKey: src.fileHandleKey || "",
+    handle: src.handle || null,
+    text: src.text,
+    tabId: src.tabId || "",
+  };
+}
+
+function docChromeDropContext() {
+  const curMain = currentMainDocDescriptor();
+  const isSplit = Boolean(splitView?.isOpen?.());
+  if (!curMain) return { mode: "home" };
+  if (!isSplit) return { mode: "single", leftName: curMain.name };
+  const curSplit = currentSplitDocDescriptor();
+  const flipped = document.body.classList.contains("split-flipped");
+  const left = flipped ? curSplit : curMain;
+  const right = flipped ? curMain : curSplit;
+  return {
+    mode: "split",
+    flipped,
+    leftName: left?.name || "",
+    rightName: right?.name || "",
+  };
+}
+
+function resolvePayloadToDocDescriptor(payload) {
+  if (!payload) return null;
+  if (payload.kind === "tab" && payload.tabId) {
+    const tab = docTabs.get(payload.tabId);
+    if (tab) {
+      return {
+        kind: tab.kind === "note" ? "note" : "pdf",
+        name: tab.name,
+        path: tab.sourcePath || "",
+        fileHandleKey: tab.fileHandleKey || "",
+        handle: tab.handle || null,
+        tabId: tab.id,
+      };
     }
-    const key = tabKey({
-      sourcePath: payload.sourcePath || "",
-      fileHandleKey: payload.fileHandleKey || "",
-      docId: payload.docId || payload.fingerprint || "",
-    });
-    const tab = docTabs.findByKey(key);
-    if (tab) await splitView.open(tab.id);
-    else status("Opened in the main view — open Split to compare.");
-    return;
-  }
-  if (payload.kind === "chapter-file" && payload.sourcePath) {
-    const tab = await ensureTabForChromePath(payload.sourcePath, payload.name);
-    if (tab) await splitView.open(tab.id);
-    return;
   }
   if (payload.kind === "chapter-page") {
-    tabId = payload.tabId || docTabs.activeId || "";
-    if (tabId) await splitView.open(tabId);
-    else await splitView.open();
-    if (payload.page) scrollToPage(payload.page);
+    const tabId = payload.tabId || docTabs.activeId || "";
+    const tab = tabId ? docTabs.get(tabId) : null;
+    return {
+      kind: "pdf",
+      name: tab?.name || state.pdfName || payload.name || "Document.pdf",
+      path: tab?.sourcePath || state.sourcePath || "",
+      fileHandleKey: tab?.fileHandleKey || state.fileHandleKey || "",
+      tabId,
+      page: Number(payload.page) || 0,
+    };
   }
+  const sourcePath = payload.sourcePath || "";
+  const fileHandleKey = payload.fileHandleKey || "";
+  const key = tabKey({ sourcePath, fileHandleKey, docId: payload.docId || payload.fingerprint || "" });
+  const existing = key ? docTabs.findByKey(key) : null;
+  if (existing) {
+    return {
+      kind: existing.kind === "note" ? "note" : "pdf",
+      name: existing.name,
+      path: existing.sourcePath || sourcePath,
+      fileHandleKey: existing.fileHandleKey || fileHandleKey,
+      handle: existing.handle || null,
+      tabId: existing.id,
+      page: Number(payload.page) || 0,
+    };
+  }
+  const name = payload.name || (sourcePath ? sourcePath.split(/[\\/]/).pop() : "Document");
+  const kind = isNoteFile(sourcePath || name) ? "note" : "pdf";
+  return {
+    kind,
+    name,
+    path: sourcePath,
+    fileHandleKey,
+    docId: payload.docId || "",
+    fingerprint: payload.fingerprint || "",
+    page: Number(payload.page) || 0,
+  };
+}
+
+async function openDocDescriptorInMain(desc) {
+  if (!desc) return false;
+  if (desc.kind === "note") {
+    if (desc.tabId && docTabs.get(desc.tabId)) {
+      await docTabs.activate(desc.tabId);
+    } else if (desc.path) {
+      await noteSurfaces.openDoc(desc.path);
+    } else if (desc.text != null) {
+      await noteSurfaces.openDocText(desc.text, desc.name || "Note.md", { handle: desc.handle || null });
+    } else {
+      return false;
+    }
+    hideDriveLibraryView();
+    return true;
+  }
+  if (noteSurfaces.isDocOpen()) {
+    if (!(await noteSurfaces.closeDoc({ dismiss: false }))) return false;
+  }
+  if (desc.tabId && docTabs.get(desc.tabId)) {
+    await docTabs.activate(desc.tabId);
+  } else if (desc.path || desc.fileHandleKey) {
+    const res = await openFromDiskLocation({ sourcePath: desc.path, fileHandleKey: desc.fileHandleKey });
+    if (!res?.opened) return false;
+  } else if (desc.fingerprint) {
+    await openRecentPdf({
+      fingerprint: desc.fingerprint,
+      sourcePath: desc.path || "",
+      fileHandleKey: desc.fileHandleKey || "",
+      docId: desc.docId || "",
+      pdfName: desc.name || "",
+    });
+  } else {
+    return false;
+  }
+  hideDriveLibraryView();
+  if (desc.page && state.pdfDoc) scrollToPage(desc.page);
+  return true;
+}
+
+async function loadDocDescriptorInSplit(desc) {
+  if (!desc) return false;
+  if (desc.tabId && docTabs.get(desc.tabId)) {
+    return splitView.open(desc.tabId);
+  }
+  if (desc.kind === "note") {
+    if (desc.path) {
+      return splitView.openDirect(splitNoteSource(desc.name || "Note.md", { path: desc.path }));
+    }
+    if (desc.handle) {
+      const file = await desc.handle.getFile();
+      return splitView.openDirect(splitNoteSource(desc.name || file.name, { text: await file.text(), handle: desc.handle }));
+    }
+    if (desc.text != null) {
+      return splitView.openDirect(splitNoteSource(desc.name || "Note.md", { text: desc.text }));
+    }
+    return false;
+  }
+  if (desc.path && window.electronAPI?.readPdfFile) {
+    const read = await window.electronAPI.readPdfFile(desc.path);
+    return splitView.openDirect({ kind: "pdf", name: read.fileName || desc.name, path: desc.path, bytes: read.buffer });
+  }
+  if (desc.fileHandleKey) {
+    const handle = desc.handle || (await recallFileHandle(desc.fileHandleKey));
+    if (!handle) {
+      status(`Couldn't reach ${desc.name || "that PDF"}.`);
+      return false;
+    }
+    if (handle.queryPermission && (await handle.queryPermission({ mode: "read" })) !== "granted") {
+      await handle.requestPermission?.({ mode: "read" });
+    }
+    const bytes = await (await handle.getFile()).arrayBuffer();
+    return splitView.openDirect({ kind: "pdf", name: desc.name || handle.name, fileHandleKey: desc.fileHandleKey, handle, bytes });
+  }
+  status(`Couldn't open ${desc.name || "that document"} in split view.`);
+  return false;
+}
+
+async function applySplitPlan(plan) {
+  if (!plan?.mainDoc) return;
+  if (plan.mode === "single") {
+    await splitView.close();
+    document.body.classList.remove("split-flipped");
+    await openDocDescriptorInMain(plan.mainDoc);
+    return;
+  }
+  const curMain = currentMainDocDescriptor();
+  const curSplit = currentSplitDocDescriptor();
+  const mainChanged = !sameDocDescriptor(plan.mainDoc, curMain);
+  const splitChanged = !splitView.isOpen() || !sameDocDescriptor(plan.splitDoc, curSplit);
+  if (mainChanged) {
+    if (!(await openDocDescriptorInMain(plan.mainDoc))) return;
+  } else if (plan.mainDoc.page && state.pdfDoc) {
+    scrollToPage(plan.mainDoc.page);
+  }
+  if (splitChanged) {
+    await loadDocDescriptorInSplit(plan.splitDoc);
+  }
+  document.body.classList.toggle("split-flipped", Boolean(plan.flipped));
+}
+
+async function swapSplitSides() {
+  if (!splitView?.isOpen?.()) return;
+  const curMain = currentMainDocDescriptor();
+  const curSplit = currentSplitDocDescriptor();
+  if (!curMain || !curSplit) return;
+  if (curMain.kind !== curSplit.kind) {
+    document.body.classList.toggle("split-flipped");
+    return;
+  }
+  await applySplitPlan({ mode: "split", mainDoc: curSplit, splitDoc: curMain, flipped: false });
+}
+
+async function dropDocChromeIntoSplit(payload, { zone = "right" } = {}) {
+  if (!payload) return;
+  if (isBoardMode()) {
+    status("Exit board mode to open documents side by side.");
+    return;
+  }
+  const incomingDoc = resolvePayloadToDocDescriptor(payload);
+  if (!incomingDoc) return;
+  const curMain = currentMainDocDescriptor();
+  const isSplit = Boolean(splitView?.isOpen?.());
+  const curSplit = isSplit ? currentSplitDocDescriptor() : null;
+  const flipped = isSplit && document.body.classList.contains("split-flipped");
+  const leftDoc = isSplit ? (flipped ? curSplit : curMain) : curMain;
+  const rightDoc = isSplit ? (flipped ? curMain : curSplit) : null;
+  const plan = planSplitDrop({ leftDoc, rightDoc, isSplit, incomingDoc, zone });
+  await applySplitPlan(plan);
 }
 
 async function handleDocChromeNavAction(action) {
@@ -14638,7 +14915,7 @@ async function handleDocChromeNavAction(action) {
     return;
   }
   if (action.type === "dropSplit") {
-    await dropDocChromeIntoSplit(action.payload);
+    await dropDocChromeIntoSplit(action.payload, { zone: action.zone || "right" });
     docChromeNav?.refresh();
   }
 }
@@ -14655,6 +14932,7 @@ async function handleDocChromeNavAction(action) {
       getTrail: docChromeTrail,
       searchAll: docChromeSearchAll,
       searchInside: docChromeSearchInside,
+      getDropContext: docChromeDropContext,
       onAction: (action) => handleDocChromeNavAction(action).catch((error) => handleError(error, "Documents panel")),
       paintTabPreview: paintDocChromeTabPreview,
       paintItemPreview: paintDocChromeItemPreview,
@@ -14664,12 +14942,30 @@ async function handleDocChromeNavAction(action) {
   }
 }
 
-function toggleSplitView() {
+async function toggleSplitView() {
   if (splitView.isOpen()) return splitView.close();
   if (isBoardMode() || (!noteSurfaces.isDocOpen() && (!state.pdfDoc || state.libraryVisible))) {
     return status("Open a document first, then show a second one beside it.");
   }
-  splitView.open();
+  if (noteSurfaces.isDocOpen()) {
+    const candidates = listSplitCandidateTabs(docTabs.list());
+    const nextTab = candidates.find((t) => !t.active) || candidates[0];
+    if (nextTab && nextTab.kind !== "note") {
+      const curMain = currentMainDocDescriptor();
+      const incoming = {
+        kind: "pdf",
+        name: nextTab.name,
+        path: nextTab.sourcePath || "",
+        fileHandleKey: nextTab.fileHandleKey || "",
+        handle: nextTab.handle || null,
+        tabId: nextTab.id,
+      };
+      const plan = planSplitDrop({ leftDoc: curMain, rightDoc: null, isSplit: false, incomingDoc: incoming, zone: "right" });
+      await applySplitPlan(plan);
+      return true;
+    }
+  }
+  return splitView.open();
 }
 const splitViewBtn = $("splitViewBtn");
 if (splitViewBtn) {
