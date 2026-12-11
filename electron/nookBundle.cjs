@@ -2827,7 +2827,18 @@ function registerNookBundle({ getWindow } = {}) {
     // Never overlap: a slow pass (big rebuild, slow USB) must not stack up more passes behind it.
     if (ticking) return;
     ticking = true;
+    let root = "";
     try {
+      // 1) Detect the Nook first, so "Nook connected" shows at once, before any slow work.
+      const now = Date.now();
+      const due = now - lastUsbSyncAt > 8000;
+      if (due) {
+        lastUsbSyncAt = now;
+        root = isNookConnected() ? getSettings().kulaRoot : findMountedNookKulaRoot();
+        emitConnectEvents(connectMonitor.step({ root, sync: null }));
+        if (root) emitProgress("Nook connected. Checking what needs copying…");
+      }
+      // 2) Rebuild items whose source changed (mirror only, one at a time, yielding between items).
       let resentAny = false;
       try {
         const r = await checkAutoResends({
@@ -2839,25 +2850,19 @@ function registerNookBundle({ getWindow } = {}) {
       } catch {
         /* keep watching */
       }
-      const now = Date.now();
-      const due = now - lastUsbSyncAt > 8000;
+      // 3) Copy to the Nook in small async steps and always record what happened.
       let sync = null;
-      let root = "";
-      if (due) {
-        lastUsbSyncAt = now;
-        root = isNookConnected() ? getSettings().kulaRoot : findMountedNookKulaRoot();
-        if (root) {
-          try {
-            sync = await syncMirrorToUsbAsync(root, undefined, {
-              onProgress: ({ done, total, title }) => emitProgress(`Copying ${done + 1} of ${total} to the Nook: ${title}…`),
-            });
-          } catch (error) {
-            sync = { copied: 0, newItems: [], updatedItems: [], errors: [{ title: "", message: error?.message || "copy failed" }] };
-          }
-          if (sync && pendingFailed.length) {
-            sync.errors = [...(sync.errors || []), ...pendingFailed.map((title) => ({ title, message: "couldn’t rebuild it from the changed note; will retry" }))];
-            pendingFailed = [];
-          }
+      if (due && root) {
+        try {
+          sync = await syncMirrorToUsbAsync(root, undefined, {
+            onProgress: ({ done, total, title }) => emitProgress(`Copying ${done + 1} of ${total} to the Nook: ${title}…`),
+          });
+        } catch (error) {
+          sync = { copied: 0, newItems: [], updatedItems: [], errors: [{ title: "", message: error?.message || "copy failed" }] };
+        }
+        if (pendingFailed.length) {
+          sync.errors = [...(sync.errors || []), ...pendingFailed.map((title) => ({ title, message: "couldn’t rebuild it from the changed note; will retry" }))];
+          pendingFailed = [];
         }
       }
       if (resentAny || sync?.copied) {
@@ -2873,8 +2878,11 @@ function registerNookBundle({ getWindow } = {}) {
         if (result.sent.length || result.stillWaiting !== before) broadcastQueue();
       }
       if (due) emitConnectEvents(connectMonitor.step({ root, sync }));
-    } catch {
-      /* keep watching */
+    } catch (error) {
+      // Never swallow a failed pass silently: it goes in the history and shows as an error.
+      if (root) {
+        emitConnectEvents([{ type: "result", at: Date.now(), kind: "error", text: `Nook: Error: ${error?.message || "the check failed"}.`, detail: { newItems: [], updatedItems: [], errors: [{ title: "", message: error?.message || "the check failed" }] } }]);
+      }
     } finally {
       ticking = false;
     }
