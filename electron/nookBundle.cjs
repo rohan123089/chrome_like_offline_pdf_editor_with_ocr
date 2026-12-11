@@ -31,6 +31,8 @@ const CHUNK_MAX = 25 * 1024;
 const SETTINGS_FILE = "nook-settings.json";
 const INDEX_FILE = "index.json";
 const KULA_FOLDER_NAME = "Kula";
+const { createConnectMonitor } = require("./nookConnectNotice.cjs");
+
 const QUEUE_FILE = "device-send-queue.json";
 const AUTO_RESEND_FILE = "nook-autosend.json";
 const AUTO_RESEND_SETTLE_MS = 2500;
@@ -1772,6 +1774,9 @@ function syncMirrorToUsb(usbRoot, userDataDir) {
   const mirrorIndex = readJsonSafe(path.join(mirror, INDEX_FILE), { version: 1, items: [] });
   const items = Array.isArray(mirrorIndex.items) ? mirrorIndex.items : [];
   let copied = 0;
+  const newItems = [];
+  const updatedItems = [];
+  const errors = [];
   for (const it of items) {
     const folder = it?.folder || it?.id;
     if (!folder) continue;
@@ -1788,17 +1793,29 @@ function syncMirrorToUsb(usbRoot, userDataDir) {
         /* rewrite */
       }
     }
-    fs.mkdirSync(dstDir, { recursive: true });
-    for (const name of fs.readdirSync(srcDir)) {
-      if (name === "state.json") continue;
-      const from = path.join(srcDir, name);
-      const to = path.join(dstDir, name);
-      if (!fs.statSync(from).isFile()) continue;
-      fs.copyFileSync(from, to);
+    const title = it?.title || folder;
+    const existed = fs.existsSync(dstMeta);
+    try {
+      fs.mkdirSync(dstDir, { recursive: true });
+      for (const name of fs.readdirSync(srcDir)) {
+        if (name === "state.json") continue;
+        const from = path.join(srcDir, name);
+        const to = path.join(dstDir, name);
+        if (!fs.statSync(from).isFile()) continue;
+        fs.copyFileSync(from, to);
+      }
+    } catch (error) {
+      errors.push({ title, message: error?.code === "EROFS" || error?.code === "EACCES" || error?.code === "EPERM" ? "the Nook drive isn’t writable" : error?.message || "copy failed" });
+      continue;
     }
     copied += 1;
+    (existed ? updatedItems : newItems).push(title);
   }
-  writeJson(path.join(dest, INDEX_FILE), mirrorIndex);
+  try {
+    writeJson(path.join(dest, INDEX_FILE), mirrorIndex);
+  } catch (error) {
+    errors.push({ title: "", message: error?.message || "could not write the Nook index" });
+  }
   for (const extra of ["sleep.png", "sleep-info.json", LAN_TOKEN_FILE]) {
     const from = path.join(mirror, extra);
     if (fs.existsSync(from)) {
@@ -1809,7 +1826,7 @@ function syncMirrorToUsb(usbRoot, userDataDir) {
       }
     }
   }
-  return { copied, kulaRoot: dest };
+  return { copied, kulaRoot: dest, newItems, updatedItems, errors };
 }
 
 function getSettings(userDataDir) {
@@ -2288,6 +2305,28 @@ function writeQueue(items, userDataDir) {
   writeJson(queuePath(userDataDir), { version: 1, items: items || [], updated: new Date().toISOString() });
 }
 
+const SYNC_LOG_FILE = "nook-sync-log.json";
+const SYNC_LOG_MAX = 30;
+
+function syncLogPath(userDataDir) {
+  return path.join(path.dirname(queuePath(userDataDir)), SYNC_LOG_FILE);
+}
+
+function readSyncLog(userDataDir) {
+  const data = readJsonSafe(syncLogPath(userDataDir), { items: [] });
+  return Array.isArray(data.items) ? data.items : [];
+}
+
+function appendSyncLog(entries, userDataDir) {
+  if (!entries?.length) return;
+  const items = [...entries.map((e) => ({ at: e.at, kind: e.kind, text: e.text })), ...readSyncLog(userDataDir)].slice(0, SYNC_LOG_MAX);
+  try {
+    writeJson(syncLogPath(userDataDir), { version: 1, items });
+  } catch {
+    /* log is best-effort */
+  }
+}
+
 function listQueue(userDataDir) {
   return readQueue(userDataDir).map((it) => ({
     id: it.id,
@@ -2588,6 +2627,26 @@ function registerNookBundle({ getWindow } = {}) {
   };
 
   let lastUsbSyncAt = 0;
+  const connectMonitor = createConnectMonitor();
+
+  const emitConnectEvents = (events) => {
+    if (!events.length) return;
+    appendSyncLog(events.filter((e) => e.type === "result"));
+    try {
+      const { BrowserWindow } = require("electron");
+      for (const win of BrowserWindow.getAllWindows()) {
+        for (const ev of events) {
+          try {
+            win.webContents.send("nook-connect-event", ev);
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  };
 
   const tickQueue = async () => {
     try {
@@ -2596,18 +2655,30 @@ function registerNookBundle({ getWindow } = {}) {
       /* keep watching */
     }
     try {
-      if (isNookConnected()) {
-        const now = Date.now();
-        if (now - lastUsbSyncAt > 8000) {
-          lastUsbSyncAt = now;
-          const root = getSettings().kulaRoot || findMountedNookKulaRoot();
-          if (root) syncMirrorToUsb(root);
+      const now = Date.now();
+      const due = now - lastUsbSyncAt > 8000;
+      let sync = null;
+      let root = "";
+      if (due) {
+        lastUsbSyncAt = now;
+        root = isNookConnected() ? getSettings().kulaRoot : findMountedNookKulaRoot();
+        if (root) {
+          try {
+            sync = syncMirrorToUsb(root);
+          } catch (error) {
+            sync = { copied: 0, newItems: [], updatedItems: [], errors: [{ title: "", message: error?.message || "copy failed" }] };
+          }
         }
       }
       const before = listQueue().length;
-      if (!before) return;
-      const result = await flushSendQueue({ getWindow });
-      if (result.sent.length || result.stillWaiting !== before) broadcastQueue();
+      if (before) {
+        const result = await flushSendQueue({ getWindow });
+        if (sync && result.sent.length) {
+          sync.newItems = [...(sync.newItems || []), ...result.sent.map((r) => r.title).filter(Boolean)];
+        }
+        if (result.sent.length || result.stillWaiting !== before) broadcastQueue();
+      }
+      if (due) emitConnectEvents(connectMonitor.step({ root, sync }));
     } catch {
       /* keep watching */
     }
@@ -2619,6 +2690,7 @@ function registerNookBundle({ getWindow } = {}) {
     if (typeof watchTimer.unref === "function") watchTimer.unref();
   };
 
+  ipcMain.handle("nook-sync-log", () => readSyncLog());
   ipcMain.handle("nook-get-settings", () => {
     ensurePairingToken();
     return getSettings();

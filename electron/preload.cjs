@@ -427,6 +427,15 @@ contextBridge.exposeInMainWorld("electronAPI", {
   deviceSendQueueFlush() {
     return ipcRenderer.invoke("device-send-queue-flush");
   },
+  nookSyncLog() {
+    return ipcRenderer.invoke("nook-sync-log");
+  },
+  /** Fires {type:"connected"|"result", text, kind?, at} when a Nook is plugged in / a USB pass finishes. */
+  onNookConnectEvent(callback) {
+    const handler = (_event, payload) => callback?.(payload);
+    ipcRenderer.on("nook-connect-event", handler);
+    return () => ipcRenderer.removeListener("nook-connect-event", handler);
+  },
   onDeviceSendQueue(callback) {
     const handler = (_event, payload) => callback?.(payload);
     ipcRenderer.on("device-send-queue", handler);
