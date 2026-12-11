@@ -67,7 +67,7 @@ export const KEEP_CSS = `
 .kpSlot{outline:none}
 .kpSlot:focus-visible>.kpCard{outline:2px solid var(--accent);outline-offset:0}
 .kpCard{transition:box-shadow var(--dur-settle) var(--ease-settle)}
-.kpCard[data-lifted="1"]{box-shadow:var(--shadow-lg),0 18px 36px -12px rgba(0,0,0,.28)}
+.kpCard[data-lifted="1"]{box-shadow:var(--shadow-lg),0 18px 36px -12px color-mix(in srgb,var(--ink) 28%,transparent)}
 .kpGap{position:absolute;top:0;left:0;box-sizing:border-box;border:2px dashed var(--line-strong);border-radius:calc(var(--radius-card) * 1.5);background:color-mix(in srgb,var(--accent) 6%,transparent);pointer-events:none;animation:kpGapIn var(--dur-lift) var(--ease-out)}
 @keyframes kpGapIn{from{opacity:0}to{opacity:1}}
 .kpTitle{font-family:var(--font-heading,var(--font-ui));font-weight:600;font-size:var(--fs-read);overflow-wrap:anywhere;margin-bottom:6px}
