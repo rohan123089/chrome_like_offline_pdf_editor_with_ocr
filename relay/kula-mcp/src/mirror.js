@@ -248,21 +248,30 @@ export class KulaMirror extends DurableObject {
   loginOk() { this.sql.exec("DELETE FROM meta WHERE k='login_fails'"); return true; }
 
   // ---- changes Claude proposes; Kula applies them -----------------------------------------
-  async propose({ op, path, content, heading, note }) {
-    if (!["append", "replace_section", "create"].includes(op)) throw new Error("op must be append, replace_section or create.");
+  async propose({ op, path, content, heading, note, to }) {
+    if (!["append", "replace_section", "create", "delete", "move"].includes(op)) throw new Error("op must be append, replace_section, create, delete or move.");
     const p = normPath(path);
     if (!p || p.includes("..") || !/\.md$/i.test(p)) throw new Error("path must be a relative .md path.");
     if (isProtectedPath(p)) throw new Error("that note is part of Kula's own settings, so it can't be changed from here.");
     const top = p.split("/")[0].toLowerCase();
     if (p.includes("/") && proposalBlocked(await hmacHex(this.env.SEARCH_KEY, "d:" + top), this.excludedHashes())) throw new Error("that folder is kept off the online copy, so it can't be changed from here.");
-    if (typeof content !== "string" || !content.length || content.length > 200_000) throw new Error("content is required (max 200k chars).");
+    const noBody = op === "delete" || op === "move";
+    let toPath = null;
+    if (op === "move") {
+      toPath = normPath(to);
+      if (!toPath || toPath.includes("..") || !/\.md$/i.test(toPath)) throw new Error("move needs `to`: a relative .md path.");
+      if (isProtectedPath(toPath)) throw new Error("the new location is part of Kula's own settings, so it can't be used from here.");
+      if (toPath.includes("/") && proposalBlocked(await hmacHex(this.env.SEARCH_KEY, "d:" + toPath.split("/")[0].toLowerCase()), this.excludedHashes())) throw new Error("the new folder is kept off the online copy.");
+    }
+    if (noBody) content = content ?? "";
+    else if (typeof content !== "string" || !content.length || content.length > 200_000) throw new Error("content is required (max 200k chars).");
     if (op === "replace_section" && !heading) throw new Error("replace_section needs a heading.");
     // Same change sent again (a retry after a dropped connection) returns the first one instead of queuing a twin.
-    const idem = await hmacHex(this.env.SEARCH_KEY, `i:${op}\u0000${p.toLowerCase()}\u0000${heading ?? ""}\u0000${content}`, 16);
+    const idem = await hmacHex(this.env.SEARCH_KEY, `i:${op}\u0000${p.toLowerCase()}\u0000${heading ?? ""}\u0000${toPath ?? ""}\u0000${content}`, 16);
     const dup = this.sql.exec("SELECT id, status FROM pending WHERE idem = ? AND (status='pending' OR created > ?) ORDER BY id DESC LIMIT 1", idem, Date.now() - 3600_000).toArray()[0];
     if (dup) return { id: dup.id, status: dup.status, duplicate: true };
     const rid = this.sql.exec("INSERT INTO pending(op, created, idem, enc) VALUES(?,?,?,x'') RETURNING id", op, Date.now(), idem).toArray()[0].id;
-    const sealed = await seal(this.env.CONTENT_KEY, JSON.stringify({ path: p, content, heading: heading ?? null, note: note ?? null }), `q:${rid}`);
+    const sealed = await seal(this.env.CONTENT_KEY, JSON.stringify({ path: p, content, heading: heading ?? null, note: note ?? null, ...(toPath ? { to: toPath } : {}) }), `q:${rid}`);
     this.sql.exec("UPDATE pending SET enc = ? WHERE id = ?", sealed, rid);
     return { id: rid, status: "pending" };
   }

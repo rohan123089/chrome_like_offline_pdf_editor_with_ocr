@@ -155,6 +155,24 @@ function fakeClient() {
     assert.ok(fs.existsSync(path.join(root, "Med", "new.md")));
     assert.equal((await undoBatch(root, made.batchId, { journal })).ok, true);
     assert.ok(!fs.existsSync(path.join(root, "Med", "new.md")) && fs.existsSync(path.join(root, "_Quarantine", "Med", "new.md")));
+    { // delete = quarantine (never erased, Undo restores); move = rename + [[links]] fixed, Undo of each works
+      const hub = path.join(root, "Med", "Hub.md"); fs.writeFileSync(hub, "See [[Old Name]], [[Old Name|label]], [[Old Name#Part]] and [[Old Names]].\n");
+      fs.writeFileSync(path.join(root, "Med", "Old Name.md"), "# Old\n");
+      const mv = await apply({ id: 50, op: "move", path: "Med/Old Name.md", to: "Med/Sub/New Name.md" });
+      assert.ok(fs.existsSync(path.join(root, "Med", "Sub", "New Name.md")) && !fs.existsSync(path.join(root, "Med", "Old Name.md")));
+      assert.equal(fs.readFileSync(hub, "utf8"), "See [[New Name]], [[New Name|label]], [[New Name#Part]] and [[Old Names]].\n", "links to the old name follow it; look-alikes are left alone");
+      assert.match(mv.message, /updated links in 1 note/);
+      await assert.rejects(() => apply({ id: 51, op: "move", path: "Med/Sub/New Name.md", to: "Med/Hub.md" }), /already exists/);
+      await assert.rejects(() => apply({ id: 52, op: "move", path: "Med/Sub/New Name.md", to: "Other/x.md" }), /isn't open/);
+      assert.equal((await undoBatch(root, mv.batchId, { journal })).ok, true);
+      assert.ok(fs.existsSync(path.join(root, "Med", "Old Name.md")), "Undo moved the note back");
+      const del = await apply({ id: 53, op: "delete", path: "Med/Old Name.md" });
+      assert.ok(!fs.existsSync(path.join(root, "Med", "Old Name.md")) && fs.existsSync(path.join(root, "_Quarantine", "Med", "Old Name.md")), "delete only moves to _Quarantine");
+      assert.equal((await undoBatch(root, del.batchId, { journal })).ok, true);
+      assert.ok(fs.existsSync(path.join(root, "Med", "Old Name.md")), "Undo brought the deleted note back");
+      await assert.rejects(() => apply({ id: 54, op: "delete", path: "Med/missing.md" }), /doesn't exist/);
+      assert.deepEqual(require("../electron/cloudVault/apply.cjs").rewriteWikilinks("[[a b]] [[A B|x]] [[a bc]]", "a b", "z"), "[[z]] [[z|x]] [[a bc]]");
+    }
     // no history entry, no edit: if the journal can't write, the note is untouched
     const broken = dApply(root, ["Med"], { journal: { device: "x", append: async () => null } });
     await assert.rejects(() => broken({ id: 44, op: "append", path: "Med/a.md", content: "lost" }), /History/);
