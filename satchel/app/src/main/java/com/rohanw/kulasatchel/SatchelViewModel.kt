@@ -1039,16 +1039,34 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
-    /** Append to-do lines from a capture; leave the capture in place with a routed trail. */
+    /** Capture folder for items already turned into to-dos or note sections: out of the Inbox, still linked. */
+    private val sortedDir = "Sorted"
+
+    /** Trail the capture, move it to Sorted/, and return its new rel (null if anything failed; nothing is left half-done). */
+    private fun sortCapture(rel: String, text: String, to: String, kind: String, reason: String): String? {
+        val now = CaptureFormat.localCreatedIso()
+        val next = Frontmatter.setFields(
+            Frontmatter.appendRouted(text, InboxActions.routedEntry(to, kind, nowIso = now)),
+            mapOf("status" to "routed"),
+        )
+        if (!vault.writeExisting(rel, next, reason = "$reason trail", before = text)) return null
+        val moved = vault.moveTo(rel, sortedDir, reason = reason)
+        if (moved == null) vault.writeExisting(rel, text, reason = "$reason (put back)", before = next)
+        return moved
+    }
+
+    /** Append to-do lines from a capture, then move the capture out of the Inbox into Sorted/ with its routed trail. */
     private fun routeCaptureToTodo(
         rel: String,
         extraLabels: List<String> = emptyList(),
         listId: String = selectedListId.ifBlank { todoLists.firstOrNull()?.id ?: "st" },
     ): Int {
         val text = vault.readText(rel) ?: return 0
-        val lines = InboxActions.todoLinesFor(text, rel, listId = listId, labels = extraLabels)
-        if (lines.isEmpty()) return 0
+        if (InboxActions.todoLinesFor(text, rel, listId = listId, labels = extraLabels).isEmpty()) return 0
         val noteRel = TodoFormat.NEW_TODO_PATH
+        val moved = sortCapture(rel, text, noteRel, "task", "make to-dos") ?: return 0
+        // The link back points at where the capture lives now.
+        val lines = InboxActions.todoLinesFor(text, moved, listId = listId, labels = extraLabels)
         val existing = vault.readText(noteRel)
         val block = lines.joinToString("\n")
         val ok = if (existing == null) {
@@ -1056,13 +1074,10 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             vault.writeExisting(noteRel, InboxActions.appendBlock(existing, block), reason = "make to-dos", before = existing)
         }
-        if (!ok) return 0
-        val now = CaptureFormat.localCreatedIso()
-        val next = Frontmatter.setFields(
-            Frontmatter.appendRouted(text, InboxActions.routedEntry(noteRel, "task", nowIso = now)),
-            mapOf("status" to "routed"),
-        )
-        vault.writeExisting(rel, next, reason = "make to-dos trail", before = text)
+        if (!ok) {
+            vault.moveTo(moved, "Inbox", reason = "make to-dos (put back)")
+            return 0
+        }
         return lines.size
     }
 
@@ -1770,15 +1785,14 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             val ok = withContext(Dispatchers.IO) {
                 val capture = vault.readText(row.rel) ?: return@withContext false
                 val before = vault.readText(target) ?: return@withContext false
-                val block = InboxActions.captureBlock(capture, row.rel)
+                val moved = sortCapture(row.rel, capture, target, "note", "add to note") ?: return@withContext false
+                val block = InboxActions.captureBlock(capture, moved)
                 val after = InboxActions.appendBlock(before, block)
-                if (!vault.writeExisting(target, after, reason = "add to note", before = before)) return@withContext false
-                val now = CaptureFormat.localCreatedIso()
-                val next = Frontmatter.setFields(
-                    Frontmatter.appendRouted(capture, InboxActions.routedEntry(target, "note", nowIso = now)),
-                    mapOf("status" to "routed"),
-                )
-                vault.writeExisting(row.rel, next, reason = "add to note trail", before = capture)
+                if (!vault.writeExisting(target, after, reason = "add to note", before = before)) {
+                    vault.moveTo(moved, "Inbox", reason = "add to note (put back)")
+                    return@withContext false
+                }
+                true
             }
             message = if (ok) "Added to ${target.removeSuffix(".md")}" else "Could not add to that note"
             refresh()
