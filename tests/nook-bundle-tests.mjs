@@ -154,8 +154,10 @@ test("findMountedNookKulaRoot is a function (platform-specific)", () => {
 });
 
 test("resolveKulaRoot appends Kula when needed", () => {
-  assertEq(nb.resolveKulaRoot("E:\\My Files"), path.resolve("E:\\My Files", "Kula"));
-  assertEq(nb.resolveKulaRoot("E:\\My Files\\Kula"), path.resolve("E:\\My Files\\Kula"));
+  // Windows-style drive paths only resolve as such on Windows; use portable paths elsewhere.
+  const parent = process.platform === "win32" ? "E:\\My Files" : path.resolve("/tmp/My Files");
+  assertEq(nb.resolveKulaRoot(parent), path.resolve(parent, "Kula"));
+  assertEq(nb.resolveKulaRoot(path.join(parent, "Kula")), path.resolve(parent, "Kula"));
 });
 
 test("buildEpubBundle from minimal DRM-free EPUB", async () => {

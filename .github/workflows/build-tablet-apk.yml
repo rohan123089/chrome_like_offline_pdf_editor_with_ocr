@@ -16,13 +16,20 @@ on:
       - "tablet/**"
       - "satchel/**"
       - ".github/workflows/build-tablet-apk.yml"
+  # Pull requests build and test only (nothing is published), so an Android change is
+  # compiled before it is merged.
+  pull_request:
+    paths:
+      - "tablet/**"
+      - "satchel/**"
+      - ".github/workflows/build-tablet-apk.yml"
   workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: android-apks
+  group: android-apks-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -77,6 +84,7 @@ jobs:
           rm -f "$RUNNER_TEMP/release.keystore"
 
       - name: Publish tablet-latest
+        if: github.event_name != 'pull_request'
         run: |
           VERSION="0.1.$(git rev-list --count HEAD)"
           BUILT=$(date -u +"%Y-%m-%d %H:%M UTC")
@@ -162,6 +170,7 @@ jobs:
           rm -f "$RUNNER_TEMP/release.keystore"
 
       - name: Publish satchel-latest
+        if: github.event_name != 'pull_request'
         run: |
           VERSION="0.1.$(git rev-list --count HEAD)"
           BUILT=$(date -u +"%Y-%m-%d %H:%M UTC")

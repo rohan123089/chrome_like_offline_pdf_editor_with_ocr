@@ -10,9 +10,9 @@ const human = (min) => (min >= 2880 ? `${Math.round(min / 1440)} days` : min >= 
 /** A one-line warning for read results when the mirror has not been refreshed lately, else null. */
 export function staleWarning(lastPush, now = Date.now()) {
   const m = ageMinutes(lastPush, now);
-  if (m === null) return "Kula has never pushed to this online copy, so it is empty. Open Kula on the laptop and press Update in Settings > Online copy.";
+  if (m === null) return "Kula has never pushed to this online copy, so it is empty. Open Kula on the laptop and press Back up now in Settings > Online copy.";
   if (m < STALE_AFTER_MIN) return null;
-  return `Heads up: this is a copy of the vault from ${human(m)} ago, so notes written since may be missing or out of date. Open Kula on the laptop (it pushes on a timer) or press Update in Settings > Online copy.`;
+  return `Heads up: this is a copy of the vault from ${human(m)} ago, so notes written since may be missing or out of date. Open Kula on the laptop (it pushes on a timer) or press Back up now in Settings > Online copy.`;
 }
 
 /** Extra fields for kula_status: the plain-words state so an agent can say why results look old. */

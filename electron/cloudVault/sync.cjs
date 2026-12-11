@@ -107,7 +107,9 @@ async function runSync(o) {
       } else if (manifest.entries[rel]) { delete manifest.entries[rel]; dirty++; }
 
       if (cfg.readable) {
-        const isPdf = /\.pdf$/i.test(rel), isText = TEXT_EXT.test(rel);
+        // Canvas downloads sometimes keep a .pdf name on a Word/video file; those have no PDF text to read and are not errors.
+        const looksPdf = (() => { if (!/\.pdf$/i.test(rel)) return false; try { const fd = fs.openSync(abs, "r"); const b = Buffer.alloc(1024); const n = fs.readSync(fd, b, 0, 1024, 0); fs.closeSync(fd); return b.subarray(0, n).includes("%PDF"); } catch { return true; } })();
+        const isPdf = looksPdf, isText = TEXT_EXT.test(rel);
         if ((isPdf || isText) && st.size <= (isPdf ? 200 * 1024 * 1024 : NOTE_MAX)) {
           const id = await recordId(keys, rel);
           if (unchanged && prev.rhash && remoteReadable[id] === prev.rhash) { r.skipped++; }

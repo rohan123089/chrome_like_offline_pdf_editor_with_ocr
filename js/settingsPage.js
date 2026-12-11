@@ -562,7 +562,12 @@ export function createSettingsPage(deps) {
 
     function setupForm(st0configured = false) {
       const tok = h("input", { type: "password", class: "stInput", placeholder: "Paste your Cloudflare token", style: "min-width:16rem", autocomplete: "off" });
-      const pass = h("input", { type: "password", class: "stInput", placeholder: "Passphrase (leave blank for a strong one)", style: "min-width:16rem", autocomplete: "new-password" });
+      // New setup: show a strong passphrase up front so it can be saved before pressing Set up. Updating keeps the existing one, so that field starts empty.
+      const makePass = () => { const abc = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"; const r = new Uint32Array(24); crypto.getRandomValues(r); return Array.from(r, (n) => abc[n % abc.length]).join(""); };
+      const pass = h("input", { type: st0configured ? "password" : "text", class: "stInput", placeholder: st0configured ? "Your existing Claude passphrase" : "Passphrase", style: "min-width:16rem", autocomplete: "off", spellcheck: "false" });
+      if (!st0configured) pass.value = makePass();
+      const showPass = button(st0configured ? "Show" : "Hide", () => { const hide = pass.type === "text"; pass.type = hide ? "password" : "text"; showPass.textContent = hide ? "Show" : "Hide"; });
+      const copyPass = button("Copy passphrase", async () => { try { await navigator.clipboard.writeText(pass.value); deps.status("Copied."); } catch { deps.status("Couldn't copy. Select it and press Ctrl+C."); } });
       const msg = h("div", { class: "stSub", text: setupMsg });
       const acctIn = h("input", { type: "text", class: "stInput", placeholder: "Account ID (only if you have several Cloudflare accounts)", style: "min-width:16rem", autocomplete: "off" });
       const verdict = h("div", { class: "stSub", text: "" });
@@ -625,9 +630,10 @@ export function createSettingsPage(deps) {
         note("Press Check token. Green means it will work, and you can go on. Red tells you exactly what to fix on Cloudflare, then you check again. You can check as many times as you like."),
         tok, acctIn, h("div", { class: "stControls" }, checkBtn), verdict,
         h("div", { class: "stTitle", text: "Step 3. Set a passphrase, then press Set up" }),
-        note("The passphrase is the password you'll type once when you connect Claude to your notes. Easiest: leave it blank. Kula makes a long random one and shows it once; save it in a password manager. If you type your own, use at least 16 characters."),
+        note("The passphrase is the password you'll type once when you connect Claude to your notes. Kula has made a strong one for you below. Press Copy passphrase and save it in a password manager before you press Set up, or type your own (at least 16 characters)."),
         note("Set up takes 1 to 3 minutes. You'll see progress lines, including \"Waiting for Cloudflare to finish\", which is normal. At the end Kula shows a recovery key: save it somewhere safe, it's the only way to get your files back on a new computer."),
-        pass, h("div", { class: "stControls" }, goBtn, cancel), msg);
+        pass, h("div", { class: "stControls" }, showPass, copyPass),
+        h("div", { class: "stControls" }, goBtn, cancel), msg);
     }
 
     function recoveryCard() {
@@ -690,7 +696,7 @@ export function createSettingsPage(deps) {
         if (cache.sug) sug = cache.sug; else { try { sug = await cv.suggestions(); } catch {} cache.sug = sug; }
         if (sug.length) {
           kids.push(h("div", { class: "hkSection", text: "Changes Claude suggested" }));
-          for (const s of sug) kids.push(row(s.path, `${s.op === "append" ? "Add to the end" : s.op === "create" ? "New note" : "Replace a section"}`,
+          for (const s of sug) kids.push(row(s.path, `${s.op === "append" ? "Add to the end" : s.op === "create" ? "New note" : s.op === "delete" ? "Move to _Quarantine (not erased)" : s.op === "move" ? `Move to ${s.to || "a new place"}` : "Replace a section"}`,
             button("Skip", async () => { await cv.decide(s.id, false); render(); }), button("Apply", async () => { try { const x = await cv.decide(s.id, true); deps.status(x.applied ? "Applied. Your old version is kept next to it." : "Couldn't apply that change."); } catch (e) { deps.status(String(e?.message || e)); } render(); }, true)));
         }
         kids.push(note("When you save a file, it's saved on this computer first. If its folder has a private copy, it goes online within about 10 minutes. The Saved badge says which."));

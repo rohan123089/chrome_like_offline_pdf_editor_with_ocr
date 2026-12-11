@@ -1,0 +1,91 @@
+# Builds the real Kula.app on macOS runners (Apple silicon + Intel), launches it, opens a PDF,
+# and uploads screenshots. Nobody on the dev team has a Mac, so this is the only place the Mac
+# build is ever actually run. Download the "mac-smoke-*" artifacts from the run page to look.
+
+name: Mac smoke test
+
+on:
+  pull_request:
+    paths:
+      - "*.html"
+      - "*.css"
+      - "sw.js"
+      - "package.json"
+      - "package-lock.json"
+      - "js/**"
+      - "libs/**"
+      - "icons/**"
+      - "electron/**"
+      - "build/**"
+      - "tests/mac-smoke.cjs"
+      - ".github/workflows/mac-smoke.yml"
+  push:
+    branches: [main]
+    paths:
+      - "electron/**"
+      - "package.json"
+      - "package-lock.json"
+      - "tests/mac-smoke.cjs"
+      - ".github/workflows/mac-smoke.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: Mac ${{ matrix.label }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Apple silicon (arm64)
+            runner: macos-latest
+            arch: arm64
+          - label: Intel (x64)
+            runner: macos-15-intel
+            arch: x64
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Build Kula.app
+        run: npx electron-builder --mac dir --${{ matrix.arch }} --publish never
+
+      # Same ad-hoc signing the release build does, so this tests what friends actually get.
+      - name: Ad-hoc sign
+        run: |
+          APP=$(find dist -maxdepth 2 -name Kula.app | head -n1)
+          test -n "$APP" || { echo "::error::No Kula.app under dist/"; ls -R dist | head -40; exit 1; }
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP"
+          lipo -archs "$APP/Contents/MacOS/Kula"
+
+      - name: Launch, open a PDF, take screenshots
+        run: node tests/mac-smoke.cjs --app "$APP/Contents/MacOS/Kula" --out smoke-out
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-smoke-${{ matrix.arch }}
+          path: smoke-out/
+          if-no-files-found: warn
+          retention-days: 30
