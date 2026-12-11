@@ -25,4 +25,12 @@ assert.match(validateNote(mismatch).questionSet.problems.map((p) => p.message).j
 const bad = validateNote("# No frontmatter\n## Questions\n1. Only a stem?\n");
 assert.equal(bad.ok, false); assert.ok(bad.questionSet.problems.length >= 1); assert.equal(bad.structure.length, 1);
 assert.equal(validateNote("# Plain note\nnothing here\n").questionSet, undefined, "non-question notes are not judged as sets");
+// structure: required headings, size limit, advisory sourcing
+const st = validateNote("---\nsource: First Aid\n---\n# T\n## One screen\ntext\n", { requireHeadings: ["Picture it", "One screen"], maxChars: 10 });
+assert.deepEqual(st.structure.map((x) => x.message), ['missing the "Picture it" section', "note is 49 characters, over the 10 limit"]);
+assert.equal(st.advice.length, 0, "a source: key counts as naming a source");
+assert.equal(validateNote("---\ntags: [a]\n---\n# T\n").advice.length, 1, "no source -> advice");
+assert.equal(validateNote("---\ntags: [a]\n---\n# T\n## Sources\nx\n").advice.length, 0);
+assert.equal(validateNote("---\ntags: [a]\n---\n# T\nSource: lecture 3\n").advice.length, 0);
+assert.equal(validateNote("---\ntags: [a]\n---\n# T\n").ok, true, "missing source is advice, not a failure");
 console.log("note validate ok");

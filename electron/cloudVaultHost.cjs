@@ -10,7 +10,7 @@ const keysLib = require("./cloudVault/keys.cjs");
 const { createClient } = require("./cloudVault/client.cjs");
 const { runSync, walk } = require("./cloudVault/sync.cjs");
 const F = require("./cloudVault/files.cjs");
-const { applyPending, diskApplier } = require("./cloudVault/apply.cjs");
+const { applyPending, applyGroup, diskApplier } = require("./cloudVault/apply.cjs");
 const { effectiveExcluded, isExcludedPath, cleanExcluded } = require("./cloudVault/excluded.cjs");
 const { recordId, dirHash } = require("./cloudVault/readable.cjs");
 const { deployKulaMcp } = require("./cloudVault/deploy.cjs");
@@ -248,12 +248,22 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
   const suggestions = () => client().pending();
   async function decide(id, apply) {
     const c = readCfg(); const cl = client(c);
-    const item = (await cl.pending()).find((p) => p.id === id);
+    const all = await cl.pending();
+    const item = all.find((p) => p.id === id);
     if (!item) throw new Error("That suggestion is already gone.");
-    if (!apply) { await cl.ack(id, "rejected", "Skipped"); return { ok: true }; }
+    // A group (kula_propose_batch) is accepted or skipped as one.
+    const items = item.group ? all.filter((p) => p.group === item.group).sort((a, b) => a.id - b.id) : [item];
+    if (!apply) { for (const x of items) await cl.ack(x.id, "rejected", "Skipped"); return { ok: true }; }
     const excluded = excludedList(c);
     const readable = Object.entries(c.folders).filter(([k, v]) => v.readable && !isExcludedPath(k, excluded)).map(([k]) => k);
-    const r = await applyPending({ pending: async () => [item], ack: (i, s, m) => cl.ack(i, s, m) }, diskApplier(vaultRoot(c), readable, { excluded }));
+    const applier = diskApplier(vaultRoot(c), readable, { excluded });
+    let r;
+    if (items.length > 1) {
+      const { undoBatch } = require("./journalUndo.cjs");
+      r = await applyGroup(items, applier, (batchId) => undoBatch(vaultRoot(c), batchId), (i, s, m) => cl.ack(i, s, m));
+    } else {
+      r = await applyPending({ pending: async () => [item], ack: (i, s, m) => cl.ack(i, s, m) }, applier);
+    }
     if (r.applied) syncNow().catch(() => {});
     return r;
   }

@@ -11,7 +11,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { b64, open, hmacHex } from "./crypto.js";
 import { tokenize, dirPrefixes, normPath, isProtectedPath } from "./tokenize.js";
-import { outline, frontmatter } from "./helpers.js";
+import { outline, frontmatter, frontmatterFull, hasTag, hasProperty, pageOf, pagesSlice, linkTargets, normTitle, sectionOf, folderCounts } from "./helpers.js";
 import { evaluate, record } from "./lockout.js";
 import { cleanHashes, splitRecords, proposalBlocked } from "./excluded.js";
 
@@ -39,6 +39,7 @@ export class KulaMirror extends DurableObject {
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
     `);
     try { this.sql.exec("ALTER TABLE pending ADD COLUMN idem TEXT"); } catch { /* already there */ }
+    try { this.sql.exec("ALTER TABLE pending ADD COLUMN grp TEXT"); } catch { /* already there */ }
   }
 
   // ---- Kula pushes sealed records ---------------------------------------------------------
@@ -158,10 +159,15 @@ export class KulaMirror extends DurableObject {
     return this.sql.exec("SELECT * FROM files WHERE id = ?", id).toArray()[0] || null;
   }
 
-  async read(path, { offset = 0, limit = 60_000, outline: wantOutline = false } = {}) {
+  async read(path, { offset = 0, limit = 60_000, outline: wantOutline = false, pages = "" } = {}) {
     const row = await this.#byPath(path);
     if (!row) return null;
     const body = await this.#rowBody(row);
+    if (pages) {
+      const sl = pagesSlice(body, pages);
+      if (!sl) throw new Error('pages must look like "3", "3-5" or "1-3, 7".');
+      return { path: await this.#rowPath(row), kind: row.kind, mtime: row.mtime, size: row.size, mirrorTruncated: !!row.truncated, ...sl };
+    }
     if (wantOutline) {
       return { path: await this.#rowPath(row), kind: row.kind, mtime: row.mtime, size: row.size, mirrorTruncated: !!row.truncated, totalChars: body.length,
         frontmatter: frontmatter(body), headings: outline(body) };
@@ -191,7 +197,7 @@ export class KulaMirror extends DurableObject {
       let at = -1;
       for (const w of raw) { const i = low.indexOf(w); if (i >= 0 && (at < 0 || i < at)) at = i; }
       const s = Math.max(0, at < 0 ? 0 : at - 80);
-      return { path: await this.#rowPath(r), kind: r.kind, mtime: r.mtime, snippet: (s ? "…" : "") + body.slice(s, s + 220).replace(/\s+/g, " ") + (s + 220 < body.length ? "…" : "") };
+      return { path: await this.#rowPath(r), kind: r.kind, mtime: r.mtime, ...(r.kind === "pdf" ? { page: pageOf(body, at < 0 ? 0 : at) } : {}), snippet: (s ? "…" : "") + body.slice(s, s + 220).replace(/\s+/g, " ") + (s + 220 < body.length ? "…" : "") };
     }));
   }
 
@@ -224,21 +230,122 @@ export class KulaMirror extends DurableObject {
     };
   }
 
-  async backlinks(target) {
+  /** Notes that link to `target`. Also finds links through the note's `aliases`; `heading` keeps only links to that heading. */
+  async backlinks(target, { heading = "" } = {}) {
     const base = normPath(target).split("/").pop().replace(/\.md$/i, "");
-    const q = await this.#qtoks(base);
-    if (!q.length) return [];
-    const rows = this.sql.exec(
-      "SELECT f.* FROM fts JOIN files f ON f.rid = fts.rowid WHERE fts MATCH ? AND f.kind='md' LIMIT 200", q.map((h) => `"${h}"`).join(" AND ")).toArray();
-    const esc = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const re = new RegExp(`\\[\\[${esc}(\\|[^\\]]*)?(#[^\\]]*)?\\]\\]|\\]\\([^)]*${esc}(\\.md)?[^)]*\\)`, "i");
+    const names = [base];
+    const self = await this.#byPath(normPath(target).replace(/\.md$/i, "") + ".md");
+    if (self) names.push(...frontmatterFull(await this.#rowBody(self)).aliases);
+    const rows = this.sql.exec("SELECT * FROM files WHERE kind='md' ORDER BY mtime DESC LIMIT " + GREP_SCAN_MAX).toArray();
+    const total = this.sql.exec("SELECT COUNT(*) n FROM files WHERE kind='md'").toArray()[0].n;
+    const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const alt = names.map(esc).join("|");
+    const hd = heading ? esc(String(heading).replace(/^#+\s*/, "").trim()) : "";
+    const wiki = new RegExp(`\\[\\[(?:[^\\]|#]*/)?(?:${alt})(?:\\.md)?${hd ? `#${hd}(?:\\||\\]\\])` : `(?:#[^\\]|]*)?(?:\\|[^\\]]*)?\\]\\]`}`, "i");
+    const md = new RegExp(`\\]\\([^)]*(?:${alt})(?:\\.md)?${hd ? `#${hd.replace(/\\ /g, "[-_ ]")}` : "[^)]*"}\\)`, "i");
     const out = [];
     for (const r of rows) {
       const p = await this.#rowPath(r);
       if (p.replace(/\.md$/i, "").split("/").pop() === base) continue;
-      if (re.test(await this.#rowBody(r))) out.push({ path: p });
+      const body = await this.#rowBody(r);
+      if (wiki.test(body) || md.test(body)) out.push({ path: p });
     }
-    return out;
+    return { backlinks: out, searchedNotes: rows.length, totalNotes: total, fullySearched: rows.length >= total, matchedNames: names, ...(heading ? { heading } : {}) };
+  }
+
+  // ---- finding notes by property / tag, folder overview, orphans, duplicates -----------------
+  async #mdRows(folder) {
+    if (folder) {
+      const h = await hmacHex(this.env.SEARCH_KEY, "d:" + normPath(folder).toLowerCase().replace(/\/+$/, ""));
+      return { rows: this.sql.exec(`SELECT * FROM files WHERE kind='md' AND rid IN (SELECT rid FROM dirkeys WHERE h = ?) ORDER BY mtime DESC LIMIT ${GREP_SCAN_MAX}`, h).toArray(),
+        total: this.sql.exec("SELECT COUNT(*) n FROM files WHERE kind='md' AND rid IN (SELECT rid FROM dirkeys WHERE h = ?)", h).toArray()[0].n };
+    }
+    return { rows: this.sql.exec(`SELECT * FROM files WHERE kind='md' ORDER BY mtime DESC LIMIT ${GREP_SCAN_MAX}`).toArray(), total: this.sql.exec("SELECT COUNT(*) n FROM files WHERE kind='md'").toArray()[0].n };
+  }
+
+  /** Notes with a tag (frontmatter or inline #tag) and/or a front matter property (optionally with a value). */
+  async findNotes({ tag = "", property = "", value = "", folder = "", limit = 50 } = {}) {
+    if (!tag && !property) throw new Error("Give a tag (e.g. exam/6) or a property (e.g. status, with an optional value).");
+    const lim = Math.min(Math.max(Number(limit) || 50, 1), 200);
+    const { rows, total } = await this.#mdRows(folder);
+    const out = []; let scanned = 0;
+    for (const r of rows) {
+      scanned++;
+      const body = await this.#rowBody(r);
+      if (tag && !hasTag(body, tag)) continue;
+      if (property && !hasProperty(body, property, value)) continue;
+      out.push({ path: await this.#rowPath(r), mtime: r.mtime });
+      if (out.length >= lim) break;
+    }
+    return { notes: out, scannedNotes: scanned, notesInScope: total, fullyScanned: scanned >= total && out.length < lim };
+  }
+
+  /** Counts by sub-folder (and the files directly in it), so what exists can be checked without listing hundreds of paths. */
+  async folders({ folder = "" } = {}) {
+    const rows = this.sql.exec("SELECT kind, mtime, enc_path, id FROM files").toArray();
+    const paths = await Promise.all(rows.map(async (r) => ({ path: await this.#rowPath(r), kind: r.kind, mtime: r.mtime })));
+    return folderCounts(paths, folder);
+  }
+
+  /** Notes nothing links to: new notes that no hub or Journey picked up. */
+  async orphans({ folder = "", limit = 100 } = {}) {
+    const lim = Math.min(Math.max(Number(limit) || 100, 1), 500);
+    const all = this.sql.exec("SELECT * FROM files WHERE kind='md' ORDER BY mtime DESC LIMIT " + GREP_SCAN_MAX).toArray();
+    const total = this.sql.exec("SELECT COUNT(*) n FROM files WHERE kind='md'").toArray()[0].n;
+    const targeted = new Set(); const info = [];
+    for (const r of all) {
+      const body = await this.#rowBody(r);
+      for (const t of linkTargets(body)) targeted.add(t);
+      info.push({ r, aliases: frontmatterFull(body).aliases });
+    }
+    const pre = normPath(folder).toLowerCase().replace(/\/+$/, "");
+    const out = [];
+    for (const { r, aliases } of info) {
+      const p = await this.#rowPath(r);
+      if (/^(_quarantine|_backups|agent|rules)\//i.test(p)) continue;
+      if (pre && !p.toLowerCase().startsWith(pre + "/")) continue;
+      const base = p.split("/").pop().replace(/\.md$/i, "").toLowerCase();
+      if (targeted.has(base) || aliases.some((a) => targeted.has(a.toLowerCase()))) continue;
+      out.push({ path: p, mtime: r.mtime });
+      if (out.length >= lim) break;
+    }
+    return { orphans: out, searchedNotes: all.length, totalNotes: total, fullySearched: all.length >= total, note: "Links are matched by note name, so a note counts as linked if any note links to its name or an alias." };
+  }
+
+  /** Notes that share a title once punctuation and case are ignored (the em-dash duplicate, `_duplicates` copies). */
+  async duplicates({ limit = 100 } = {}) {
+    const rows = this.sql.exec("SELECT kind, mtime, enc_path, id FROM files").toArray();
+    const groups = new Map();
+    for (const r of rows) {
+      const p = await this.#rowPath(r);
+      const key = r.kind + ":" + normTitle(p);
+      if (!normTitle(p)) continue;
+      (groups.get(key) || groups.set(key, []).get(key)).push({ path: p, mtime: r.mtime });
+    }
+    const dupes = [...groups.entries()].filter(([, v]) => v.length > 1).map(([k, v]) => ({ title: k.slice(k.indexOf(":") + 1), kind: k.slice(0, k.indexOf(":")), paths: v.sort((a, b) => b.mtime - a.mtime) }));
+    const inDuplicateFolders = [];
+    for (const g of groups.values()) for (const f of g) if (/(^|\/)_?duplicates?(\/|$)/i.test(f.path) && inDuplicateFolders.length < 100) inDuplicateFolders.push(f.path);
+    return { groups: dupes.slice(0, Math.min(Math.max(Number(limit) || 100, 1), 500)), totalGroups: dupes.length, inDuplicateFolders };
+  }
+
+  /** What a waiting change would do, set against the note as the mirror holds it. */
+  async diff(id) {
+    const row = this.sql.exec("SELECT id, op, status, enc FROM pending WHERE id = ?", Number(id)).toArray()[0];
+    if (!row) return null;
+    const it = JSON.parse(await open(this.env.CONTENT_KEY, row.enc, `q:${row.id}`));
+    const cur = await this.#byPath(it.path);
+    const body = cur ? await this.#rowBody(cur) : null;
+    const base = { id: row.id, op: row.op, status: row.status, path: it.path, noteExists: !!cur, note: it.note, mirrorMtime: cur?.mtime ?? null };
+    if (row.op === "create") return { ...base, problem: cur ? "a note already exists here, so this would be rejected" : undefined, adds: it.content };
+    if (!cur) return { ...base, problem: "the mirror has no note at this path (it may be newer than the last push)" };
+    if (row.op === "append") return { ...base, endOfNoteNow: body.slice(-400), adds: it.content };
+    if (row.op === "replace_section") {
+      const before = sectionOf(body, it.heading);
+      return { ...base, heading: it.heading, problem: before === null ? `heading "${it.heading}" not found, so this would be rejected` : undefined, before: before ?? undefined, after: it.content };
+    }
+    if (row.op === "delete") return { ...base, effect: "moves the note to _Quarantine (not erased)" };
+    if (row.op === "move") return { ...base, to: it.to, effect: "moves/renames the note and rewrites [[links]] to it" };
+    return base;
   }
 
   // ---- sign-in attempt limit (one owner, so one counter) -------------------------------------
@@ -248,7 +355,8 @@ export class KulaMirror extends DurableObject {
   loginOk() { this.sql.exec("DELETE FROM meta WHERE k='login_fails'"); return true; }
 
   // ---- changes Claude proposes; Kula applies them -----------------------------------------
-  async propose({ op, path, content, heading, note, to }) {
+  /** Check one proposed change and work out its dedupe key. Throws a plain-words error for anything not allowed. */
+  async #prepare({ op, path, content, heading, note, to }) {
     if (!["append", "replace_section", "create", "delete", "move"].includes(op)) throw new Error("op must be append, replace_section, create, delete or move.");
     const p = normPath(path);
     if (!p || p.includes("..") || !/\.md$/i.test(p)) throw new Error("path must be a relative .md path.");
@@ -266,19 +374,47 @@ export class KulaMirror extends DurableObject {
     if (noBody) content = content ?? "";
     else if (typeof content !== "string" || !content.length || content.length > 200_000) throw new Error("content is required (max 200k chars).");
     if (op === "replace_section" && !heading) throw new Error("replace_section needs a heading.");
-    // Same change sent again (a retry after a dropped connection) returns the first one instead of queuing a twin.
     const idem = await hmacHex(this.env.SEARCH_KEY, `i:${op}\u0000${p.toLowerCase()}\u0000${heading ?? ""}\u0000${toPath ?? ""}\u0000${content}`, 16);
-    const dup = this.sql.exec("SELECT id, status FROM pending WHERE idem = ? AND (status='pending' OR created > ?) ORDER BY id DESC LIMIT 1", idem, Date.now() - 3600_000).toArray()[0];
-    if (dup) return { id: dup.id, status: dup.status, duplicate: true };
-    const rid = this.sql.exec("INSERT INTO pending(op, created, idem, enc) VALUES(?,?,?,x'') RETURNING id", op, Date.now(), idem).toArray()[0].id;
-    const sealed = await seal(this.env.CONTENT_KEY, JSON.stringify({ path: p, content, heading: heading ?? null, note: note ?? null, ...(toPath ? { to: toPath } : {}) }), `q:${rid}`);
+    return { op, p, content, heading: heading ?? null, note: note ?? null, toPath, idem };
+  }
+
+  async #insert(c, grp = null) {
+    const rid = this.sql.exec("INSERT INTO pending(op, created, idem, grp, enc) VALUES(?,?,?,?,x'') RETURNING id", c.op, Date.now(), c.idem, grp).toArray()[0].id;
+    const sealed = await seal(this.env.CONTENT_KEY, JSON.stringify({ path: c.p, content: c.content, heading: c.heading, note: c.note, ...(c.toPath ? { to: c.toPath } : {}) }), `q:${rid}`);
     this.sql.exec("UPDATE pending SET enc = ? WHERE id = ?", sealed, rid);
-    return { id: rid, status: "pending" };
+    return rid;
+  }
+
+  async propose(args) {
+    const c = await this.#prepare(args);
+    // Same change sent again (a retry after a dropped connection) returns the first one instead of queuing a twin.
+    const dup = this.sql.exec("SELECT id, status FROM pending WHERE idem = ? AND grp IS NULL AND (status='pending' OR created > ?) ORDER BY id DESC LIMIT 1", c.idem, Date.now() - 3600_000).toArray()[0];
+    if (dup) return { id: dup.id, status: dup.status, duplicate: true };
+    return { id: await this.#insert(c), status: "pending" };
+  }
+
+  /**
+   * Several changes that belong together (a note, its question set, a hub link). All are checked first: if any is
+   * refused, nothing is queued. Kula applies the group all-or-nothing, and Undo reverses it.
+   */
+  async proposeBatch({ changes, note }) {
+    if (!Array.isArray(changes) || changes.length < 1 || changes.length > 15) throw new Error("changes must be a list of 1 to 15 changes.");
+    const prepared = [];
+    for (let i = 0; i < changes.length; i++) {
+      try { prepared.push(await this.#prepare({ note, ...changes[i] })); }
+      catch (e) { throw new Error(`change ${i + 1} (${changes[i]?.path ?? "?"}): ${e.message} Nothing was queued.`); }
+    }
+    const grp = "g" + (await hmacHex(this.env.SEARCH_KEY, "g:" + prepared.map((c) => c.idem).join(","), 8));
+    const dup = this.sql.exec("SELECT id, status FROM pending WHERE grp = ? AND (status='pending' OR created > ?) ORDER BY id", grp, Date.now() - 3600_000).toArray();
+    if (dup.length) return { group: grp, ids: dup.map((d) => d.id), status: dup[0].status, duplicate: true };
+    const ids = [];
+    for (const c of prepared) ids.push(await this.#insert(c, grp));
+    return { group: grp, ids, status: "pending", count: ids.length };
   }
 
   async pending() {
-    const rows = this.sql.exec("SELECT id, op, created, enc FROM pending WHERE status='pending' ORDER BY id").toArray();
-    return Promise.all(rows.map(async (r) => ({ id: r.id, op: r.op, created: r.created, ...JSON.parse(await open(this.env.CONTENT_KEY, r.enc, `q:${r.id}`)) })));
+    const rows = this.sql.exec("SELECT id, op, created, grp, enc FROM pending WHERE status='pending' ORDER BY id").toArray();
+    return Promise.all(rows.map(async (r) => ({ id: r.id, op: r.op, created: r.created, ...(r.grp ? { group: r.grp } : {}), ...JSON.parse(await open(this.env.CONTENT_KEY, r.enc, `q:${r.id}`)) })));
   }
 
   ack(id, status, result) {
@@ -289,11 +425,11 @@ export class KulaMirror extends DurableObject {
 
   /** The 30 newest proposals, so a session can see what is waiting without remembering ids. */
   async recentChanges() {
-    const rows = this.sql.exec("SELECT id, op, created, status, result, enc FROM pending ORDER BY id DESC LIMIT 30").toArray();
+    const rows = this.sql.exec("SELECT id, op, created, status, result, grp, enc FROM pending ORDER BY id DESC LIMIT 30").toArray();
     return Promise.all(rows.map(async (r) => {
       let path = null;
       try { path = JSON.parse(await open(this.env.CONTENT_KEY, r.enc, `q:${r.id}`)).path; } catch {}
-      return { id: r.id, op: r.op, path, status: r.status, result: r.result, created: r.created };
+      return { id: r.id, op: r.op, path, status: r.status, result: r.result, created: r.created, ...(r.grp ? { group: r.grp } : {}) };
     }));
   }
 

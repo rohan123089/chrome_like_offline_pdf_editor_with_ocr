@@ -75,17 +75,34 @@ function checkQuestionSet(text) {
   return { questions: qs.length, letterSpread: spread, problems };
 }
 
+/**
+ * Structure checks. `requireHeadings`: headings the note must have (e.g. ["Picture it"]), case-insensitive.
+ * `maxChars`: warn if the note is longer. Sourcing is advisory (it never makes a note "not ok"): a note that
+ * names no source (a `source` front matter key or tag, a Source(s) heading, or a "Source:" line) is flagged so
+ * "written from standard content" notes can be found.
+ */
+function checkStructure(t, { requireHeadings = [], maxChars = 0 } = {}) {
+  const problems = [], advice = [];
+  if (!/^---\r?\n/.test(t)) problems.push({ message: "no front matter (---) at the top" });
+  const heads = [...t.matchAll(/^#{1,6}\s+(.+?)\s*#*\s*$/gm)].map((m) => m[1].toLowerCase());
+  for (const h of requireHeadings) if (!heads.includes(String(h).trim().toLowerCase())) problems.push({ message: `missing the "${h}" section` });
+  if (maxChars && t.length > maxChars) problems.push({ message: `note is ${t.length} characters, over the ${maxChars} limit` });
+  const fm = splitFrontmatter(t).fm || {};
+  const hasSource = Object.keys(fm).some((k) => /^sources?$/i.test(k)) || (Array.isArray(fm.tags) ? fm.tags : []).some((x) => /^source\b/i.test(String(x).replace(/^#/, "")))
+    || heads.some((h) => /^sources?\b/.test(h)) || /^\s*\**sources?\**\s*:/im.test(t);
+  if (!hasSource) advice.push({ message: "names no source (add a `source:` front matter key, a Sources heading, or a Source: line)" });
+  return { problems, advice };
+}
+
 /** Everything md_validate reports for one note. */
-function validateNote(text) {
+function validateNote(text, opts = {}) {
   const t = String(text ?? "");
   const mer = mermaidBlocks(t);
   const mermaid = { blocks: mer.length, problems: mer.flatMap(checkMermaid) };
   const set = checkQuestionSet(t);
-  const fm = splitFrontmatter(t).fm;
-  const structure = [];
-  if (!/^---\r?\n/.test(t)) structure.push({ message: "no front matter (---) at the top" });
+  const { problems: structure, advice } = checkStructure(t, opts);
   const problems = mermaid.problems.length + (set ? set.problems.length : 0) + structure.length;
-  return { ok: problems === 0, problems, mermaid, ...(set ? { questionSet: set } : {}), structure, hasFrontmatter: Object.keys(fm || {}).length > 0 };
+  return { ok: problems === 0, problems, mermaid, ...(set ? { questionSet: set } : {}), structure, advice, hasFrontmatter: Object.keys(splitFrontmatter(t).fm || {}).length > 0 };
 }
 
 module.exports = { validateNote, mermaidBlocks, checkMermaid, checkQuestionSet };
