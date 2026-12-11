@@ -70,7 +70,7 @@ Source: `satchel/README.md`, `docs/sync-pairing-fix-plan.md`.
 4. Scan it. Scanning uses Google's code scanner and needs Google Play services. If it is not available, paste the pairing text instead.
 5. The QR sets up the online copy and live editing by itself. For file sync, Satchel copies the laptop's Syncthing ID and opens the Syncthing app: tap **Add device**, paste, and accept the "organized" folder. Then tap **Accept** on the laptop (Files).
 
-Known failures: an old Satchel build cannot read the combined `kula-phone-v1` or `v2` code and rejects it. If you see that, update Satchel first. Pairing live editing with no relay configured can report success but never connect. Neither was verified on a real phone. [OPEN: sync roles, decision 3.]
+Known failures: an old Satchel build cannot read the combined `kula-phone-v1` or `v2` code and rejects it. If you see that, update Satchel first. Pairing live editing with no relay configured can report success but never connect. Neither was verified on a real phone. [Sync roles are decided; see decision 3.]
 
 ## 5. Connect Claude
 1. In Kula: **Settings, Online copy, Connect Claude**, and copy the address (a `workers.dev` URL).
@@ -82,14 +82,14 @@ Known failures: an old Satchel build cannot read the combined `kula-phone-v1` or
 Optional, separate: **Tools, AI Access** connects Claude Desktop or Claude Code, Cursor, Codex or ChatGPT to the app on this PC (local only, through `127.0.0.1`). That works only while the PC is on, unlike the Cloudflare connector.
 
 ## 6. Optional extras
-- **Google Drive sync** needs your own Google OAuth client (`docs/cloud-sync-setup.md`). It is not needed for any step above. [OPEN: decision 3.]
+- **Google Drive sync** needs your own Google OAuth client (`docs/cloud-sync-setup.md`). It is not needed for any step above. [Optional by decision 3.]
 - **AI Tools engines**: Ollama, a built-in model, online keys, or Claude through Claude Code. Quick (offline) needs nothing.
 
 ## Open decisions that change this guide
 
 1. **Installer signing.** The Windows installer is unsigned, so every new user hits a SmartScreen warning. Options: buy a code-signing certificate (Azure Trusted Signing or a standard certificate, ongoing cost), or keep the warning and the "More info, Run anyway" step in this guide. **Suggestion:** keep the warning for the first few users, sign before wider release.
 2. **One Cloudflare account per user.** Each user deploys their own Worker, R2 and KV and holds their own token. That gives privacy and no shared hosting cost, but it is the heaviest step in this guide (account, R2, token, recovery key). The alternative is a hosted Kula service, which breaks the "your own data" promise and means running infrastructure. **Suggestion:** keep per-user for now and add a screenshot walkthrough of step 3.
-3. **What Syncthing, Cloudflare and Google Drive each do.** The status doc proposes: Syncthing keeps your devices in step, the Cloudflare copy is the encrypted off-site backup and what Claude reads, Drive becomes optional. The code still has all three with separate setup paths, and Satchel does not run Syncthing itself. This guide follows the proposal but it is not recorded as decided. **Needed:** a yes or no on that split, and whether Drive stays in the first-run path at all (the guide leaves it optional).
+3. **Sync roles (decided 2026-12-10).** Syncthing is the main vault sync. The Cloudflare online copy is the encrypted backup, what Claude reads, and the fallback route for phone captures. The shared clipboard is a separate fast channel through the live relay. Google Drive is optional and not part of first run. Still open: Syncthing is not in the Mac build, so Mac needs it added (see the design doc, section 10).
 4. **How new users get the downloads.** Releases live in a private repo, and the README says private-repo Pages cannot host the PWA. Options: make the repo public, use a separate public releases repo, or host downloads elsewhere. Until chosen, steps 1 and 4 only work for someone with repo access.
 5. **No-vault newcomers.** Nothing documents what a user with no existing notes does first. Decide whether Kula creates a starter vault.
 6. **Mac, and how to verify it.** Friends use Macs; Rohan can't test one. Only an unnotarized Apple-silicon zip exists, with no Syncthing. Satchel is Android only, so friends with iPhones have no phone app. See the design doc, section 7.
