@@ -10857,8 +10857,8 @@ var notePrintPanel = createPrintPanel({
   handleError: (error, msg) => handleError(error, msg),
 });
 {
-  const studyBtn = $("noteDocStudyBtn");
-  if (studyBtn && !$("noteDocPrintBtn")) {
+  const printAnchor = $("noteDocPopBtn");
+  if (printAnchor && !$("noteDocPrintBtn")) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.id = "noteDocPrintBtn";
@@ -10867,7 +10867,7 @@ var notePrintPanel = createPrintPanel({
     btn.setAttribute("aria-label", "Print layout");
     btn.textContent = "Print";
     btn.addEventListener("click", () => notePrintPanel.toggle());
-    studyBtn.before(btn);
+    printAnchor.before(btn);
   }
 }
 
@@ -12939,20 +12939,31 @@ $("studyBtn").onclick = studyAction(() => {
   setMoreMenuOpen(false);
   return rightDock.open("study");
 }, "Couldn't open Study.");
-$("studyMenubarBtn").onclick = studyAction(() => (studyPanel.isOpen() ? rightDock.close() : rightDock.open("study")), "Couldn't open Study.");
-// Study on a note: the note header's Study button quizzes whatever the note holds, with or without a PDF.
-for (const [id, which] of [["noteDocStudyBtn", "doc"], ["sidePaneStudyBtn", "side"]]) {
-  $(id)?.addEventListener(
-    "click",
-    studyAction(async () => {
-      const view = noteSurfaces.view(which);
-      const entry = view?.path ? quizEntryOfPath(view.path) : null;
-      const name = view?.path ? view.path.replace(/^.*[\\/]/, "").replace(/\.md$/i, "") : view?.title || "This note";
-      // A note in a pinned folder is pinned by name; anything else follows the screen.
-      await studyPanel.openQuiz(entry?.rootId ? { kind: "note", entry, label: name } : { kind: "current" });
-    }, "Couldn't open Study for this note."),
-  );
+/** The open note the top-bar Study button should quiz: the full-page note, else the side/split note you last used. */
+function studyNoteTarget() {
+  const open = (which) =>
+    which === "doc" ? noteSurfaces.isDocOpen() : which === "split" ? noteSurfaces.isSplitNoteOpen() : which === "side" ? noteSurfaces.isSideOpen() : false;
+  const order = noteSurfaces.isDocOpen() ? ["doc"] : [noteSurfaces.focusedNote(), recorderLastNote].filter(Boolean);
+  const which = order.find(open);
+  return which && noteSurfaces.view(which)?.kind === "md" ? which : null;
 }
+
+/** Study on a note: quizzes whatever the note holds, with or without a PDF. */
+async function openNoteQuiz(which) {
+  const view = noteSurfaces.view(which);
+  const entry = view?.path ? quizEntryOfPath(view.path) : null;
+  const name = view?.path ? view.path.replace(/^.*[\\/]/, "").replace(/\.md$/i, "") : view?.title || "This note";
+  // A note in a pinned folder is pinned by name; anything else follows the screen.
+  await studyPanel.openQuiz(entry?.rootId ? { kind: "note", entry, label: name } : { kind: "current" });
+}
+
+// The top-bar Study button is the one place to start studying: on a note it quizzes that note, on a PDF it opens the lecture's Study panel.
+$("studyMenubarBtn").onclick = studyAction(async () => {
+  if (studyPanel.isOpen()) return rightDock.close();
+  const which = studyNoteTarget();
+  if (which) return openNoteQuiz(which);
+  return rightDock.open("study");
+}, "Couldn't open Study.");
 
 /** The single PDF the recorder links its transcript to (none on Home or a board). */
 function recorderDoc() {
