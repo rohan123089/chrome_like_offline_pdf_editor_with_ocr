@@ -299,16 +299,17 @@ await test("Throw away goes to quarantine, never deletes, and Undo brings it bac
   assertEq(v.fsMap.get("Inbox/cap.md"), CAP);
 });
 
-await test("Add to a note: appends a section with a link back; the capture stays with its trail; Undo", async () => {
+await test("Add to a note: appends a section with a link back; the capture leaves the Inbox for Sorted/ with its trail; Undo", async () => {
   const noteText = "# GI notes\n\nExisting line\n";
   const v = fakeVault({ "Inbox/cap.md": CAP, "School/GI.md": noteText });
   const res = await addToNote(v.ops, "Inbox/cap.md", "School/GI.md", { now: NOW });
   const note = v.fsMap.get("School/GI.md");
   assert(note.startsWith(noteText.trimEnd()), "existing text kept");
   assert(note.includes("## Read the gut paper fri #research"), "section heading");
-  assert(note.includes("[[Inbox/cap]]"), "link back");
+  assert(note.includes("[[Sorted/cap]]"), "link back to where the capture lives now");
   assert(note.includes("for the GI block"), "why line");
-  const { fm } = readFrontmatter(v.fsMap.get("Inbox/cap.md"));
+  assert(!v.fsMap.has("Inbox/cap.md"), "gone from Inbox");
+  const { fm } = readFrontmatter(v.fsMap.get("Sorted/cap.md"));
   assertEq(fm.status, "routed");
   assertEq(fm.routed[0].as, "note");
   assert(v.journal.filter((e) => e.rel === "School/GI.md").length === 1, "note edit journaled");
@@ -352,7 +353,9 @@ await test("Make to-dos: appends to an existing to-do note; creates it when miss
   const r1 = await makeTodos(v.ops, "Inbox/l.md", { noteRel: "Todo/Short term.md", listId: "st" }, { now: NOW });
   assertEq(r1.lines.length, 2);
   assert(v.fsMap.get("Todo/Short term.md").startsWith("- [ ] old thing [list:: st]\n\n- [ ] email"), "appended");
-  assertEq(readFrontmatter(v.fsMap.get("Inbox/l.md")).fm.routed[0].as, "task");
+  assert(!v.fsMap.has("Inbox/l.md"), "gone from Inbox");
+  assertEq(readFrontmatter(v.fsMap.get("Sorted/l.md")).fm.routed[0].as, "task");
+  assert(v.fsMap.get("Todo/Short term.md").includes("[[Sorted/l]]"), "links to Sorted/");
   await r1.undo();
   assertEq(v.fsMap.get("Todo/Short term.md"), "- [ ] old thing [list:: st]\n");
   assertEq(v.fsMap.get("Inbox/l.md"), LIST);
