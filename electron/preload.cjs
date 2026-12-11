@@ -36,6 +36,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
   notifyReady() {
     return ipcRenderer.invoke("renderer-ready");
   },
+  openFileInNewWindow(filePath) {
+    return ipcRenderer.invoke("open-file-in-new-window", filePath);
+  },
   newEditorWindow() {
     return ipcRenderer.invoke("new-editor-window");
   },
@@ -257,6 +260,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
   /** Notes in the pinned folders that link to a note or PDF: { notes: [{ note, links: [{ line, context, page }] }], total }. */
   vaultBacklinks(payload) {
     return ipcRenderer.invoke("vault-backlinks", payload);
+  },
+  /** What a note links to: { links: [{ path, name, line, page }] }. */
+  vaultOutlinks(payload) {
+    return ipcRenderer.invoke("vault-outlinks", payload);
   },
   vaultFixAllBrokenLinks(payload) {
     return ipcRenderer.invoke("vault-fix-all-broken-links", payload);
