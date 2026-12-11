@@ -24,7 +24,7 @@ Keep wall (desktop and phone), tinted cards, drag to arrange, per-page style, ne
 - Importer for Google Keep.
 
 ## 4. Disconnected or in conflict
-1. **Three sync systems.** Google Drive sync (`README.md`, `js/syncPanel.js`, `docs/cloud-sync-setup.md`), Syncthing (`tablet/syncthing`, `scripts/fetch-syncthing.cjs`), and the new Cloudflare online copy. Needs one decision on which does what. Proposal: Syncthing keeps devices in step, the Cloudflare copy is the encrypted off-site backup and what the relay reads, Google Drive becomes optional.
+1. **Three sync systems.** Google Drive sync (`README.md`, `js/syncPanel.js`, `docs/cloud-sync-setup.md`), Syncthing (`tablet/syncthing`, `scripts/fetch-syncthing.cjs`), and the new Cloudflare online copy. Needs one decision on which does what. **Decided 2026-12-10 (Rohan): see "Sync roles" below.**
 2. **Stray copies at the project root:** `homeController.js` and `preload.cjs`. They are older, untracked versions of `js/home/homeController.js` and `electron/preload.cjs` (different sizes). Easy to edit the wrong one. Not loaded by the app. Safe to remove once you agree.
 3. **Work not saved in git.** Branch is 4 commits ahead of GitHub (not pushed). 31 untracked paths, including all of the online copy, the to-do, quick capture and the relay. 27 files have real edits.
 4. **Line-ending noise.** 567 files show as modified, but only 27 have real changes. Most are line endings. A `.gitattributes` would stop it hiding the real changes.
@@ -48,3 +48,9 @@ The checks above were from the morning. Since then: the online copy was deployed
 - Decided: Kula Satchel is one app with two layouts; desktop first, then phone; the calendar uses Kula's own Google sign-in (narrow scope, consent screen in production).
 - Nothing new is built yet. First work: P0.1 (audit the running app into the note `Kula today`) and P0.3 (online-copy fixes), then P3e (the look).
 - Handoff for agents: `docs/claude-code-handoff.md`.
+
+## Sync roles (decided 2026-12-10)
+- **Syncthing is the main vault sync.** It keeps the laptop, tablet and phone in step.
+- **Cloudflare online copy** is the encrypted off-site backup, what Claude reads when the laptop is off, and the fallback route for phone captures when Syncthing can't connect.
+- **Clipboard** is a separate channel that copies constantly. It is not part of vault sync (see `shared-clipboard.md`).
+- **Google Drive** is optional. Not confirmed either way, and not needed for first-run setup.
