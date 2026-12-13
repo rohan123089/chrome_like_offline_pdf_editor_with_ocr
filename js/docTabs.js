@@ -177,6 +177,7 @@ export function createDocTabs(deps) {
   const storage = deps.storage || globalThis.localStorage;
   const onChange = deps.onChange || (() => {});
   const captureView = deps.captureView || (() => null);
+  const capturePreview = deps.capturePreview || (() => null);
   const onClosed = deps.onClosed || (() => {});
   const onBytesChanged = deps.onBytesChanged || (() => {});
   const listHomeRecent = deps.listHomeRecent || (() => []);
@@ -444,6 +445,22 @@ export function createDocTabs(deps) {
       tab.snapshot = captureView() || null;
     } catch {
       tab.snapshot = null;
+    }
+    // A small picture of the page you left on, kept even after the full snapshot is let go.
+    try {
+      const first = tab.snapshot?.pages ? [...tab.snapshot.pages.entries()].sort((a, b) => a[0] - b[0])[0]?.[1] : null;
+      if (first?.width) {
+        const k = Math.min(1, 240 / first.width);
+        const small = document.createElement("canvas");
+        small.width = Math.max(1, Math.round(first.width * k));
+        small.height = Math.max(1, Math.round(first.height * k));
+        small.getContext("2d").drawImage(first, 0, 0, small.width, small.height);
+        tab.preview = small;
+      }
+      // No usable snapshot (page not painted yet): use the sidebar thumbnail of the page in view.
+      if (!tab.preview) tab.preview = capturePreview() || tab.preview || null;
+    } catch {
+      /* the tile falls back to the folder thumbnail */
     }
     if (tab.snapshot) {
       tab.snapshot.seq = ++snapshotSeq;

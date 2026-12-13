@@ -3,7 +3,7 @@
  * or inlined under Settings → Study. Every change applies at once; nothing needs a Save.
  */
 
-import { THEMES, THEME_LABELS } from "./ambientGlyphs.js";
+import { EMOJI, THEMES, THEME_LABELS } from "./ambientGlyphs.js";
 
 const h = (tag, attrs = {}, ...kids) => {
   const el = document.createElement(tag);
@@ -81,6 +81,35 @@ export function buildAmbientOptionsRows(api) {
   const streak = h("select", { class: "stInput", "aria-label": "Surprise me now and then", onchange: (e) => api.set({ streak: e.target.value }) });
   for (const [v, label] of STREAK_CHOICES) streak.append(h("option", { value: v, text: label, selected: v === s.streak }));
 
+  const qCount = h("span", { class: "stSub", text: String(s.questions ?? 2) });
+  const qSlider = h("input", {
+    type: "range", min: 0, max: 6, step: 1, value: s.questions ?? 2, "aria-label": "How many questions float by at once",
+    oninput: (e) => { qCount.textContent = e.target.value; api.set({ questions: Number(e.target.value) }); },
+  });
+
+  // Which emoji float by. Nothing picked means all of them.
+  let picked = new Set(s.emojis || []);
+  const emojiWrap = h("div", { class: "stControls", role: "group", "aria-label": "Emoji to show" });
+  const saveEmoji = () => api.set({ emojis: [...picked] });
+  const paintEmoji = () => {
+    const all = [...new Set([...EMOJI, ...picked])];
+    emojiWrap.replaceChildren(
+      ...all.map((e) => h("button", {
+        type: "button", class: "hkBtn", text: e, title: picked.has(e) ? "Click to stop showing" : "Click to show",
+        "aria-pressed": String(picked.has(e)),
+        onclick: () => { if (picked.has(e)) picked.delete(e); else picked.add(e); saveEmoji(); paintEmoji(); },
+      })),
+    );
+  };
+  paintEmoji();
+  const emojiAdd = h("input", { type: "text", class: "stInput", maxlength: "8", size: "6", placeholder: "Your own", "aria-label": "Add your own emoji" });
+  const addEmoji = () => {
+    const v = emojiAdd.value.trim();
+    if (!v) return;
+    picked.add(v); emojiAdd.value = ""; saveEmoji(); paintEmoji();
+  };
+  emojiAdd.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addEmoji(); } });
+
   const help = h("div", { class: "stSub", text: api.summary() });
 
   return [
@@ -91,6 +120,8 @@ export function buildAmbientOptionsRows(api) {
     row("Liven up when I pause for", "After this long without scrolling or typing, the motion picks up to catch your eye.", pause),
     h("div", { class: "hkSection", text: "Terms and questions" }),
     row("Show terms and questions", "Words from your highlights, practice questions, topics you missed and your own questions. They stay on this device.", h("label", { class: "stSwitch" }, termsBox, h("span", { text: "On" }))),
+    row("How many questions at once", "0 turns the floating questions off; topics stay as they are.", qSlider, qCount),
+    row("Emoji to show", "Tap the ones you want. With none picked, all of them float by.", emojiWrap, emojiAdd, h("button", { type: "button", class: "hkBtn", text: "Add", onclick: addEmoji })),
     row("Surprise me now and then", "A term sweeps across the page and waits at the side.", streak),
     row("Add a question", "Write one of your own, with its answer.", h("button", { type: "button", class: "hkBtn", text: "Add…", onclick: () => api.addQuestion() })),
     h("div", { class: "hkSection", text: "Did it help?" }),

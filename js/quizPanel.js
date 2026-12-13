@@ -43,6 +43,13 @@ const TYPE_LABEL = { short: "Short answer", mcq: "Multiple choice", truefalse: "
  *   onActiveChange?: (active: boolean) => void,
  * }} deps
  */
+/** "Question? Answer", "Question → Answer" or "Question — Answer": the answer part, if there is one. */
+export function splitLookBack(text) {
+  const t = String(text || "").trim();
+  const m = t.match(/^(.+?\?)\s+(\S.*)$/s) || t.match(/^(.+?)\s+(?:→|->|—|–)\s+(\S.*)$/s);
+  return m ? { question: m[1].trim(), answer: m[2].trim() } : { question: t, answer: "" };
+}
+
 export function createQuizPanel(deps) {
   const { $, status, env } = deps;
   const storage = deps.storage ?? globalThis.localStorage;
@@ -314,7 +321,13 @@ export function createQuizPanel(deps) {
     const msgs = [];
     for (const r of reports) {
       if (!r.source.enabled) continue;
-      if (r.error) msgs.push(`${r.source.kind === "current" ? "Current screen" : r.source.label}: ${r.error}`);
+      if (!r.error) continue;
+      // "Current screen has no questions" is normal while you read; it only matters when it is all Study has.
+      if (r.source.kind === "current" && /nothing to quiz/i.test(r.error)) {
+        if (reports.filter((x) => x.source.enabled).length <= 1) msgs.push("Nothing to quiz on this screen. Open a note with questions, or tap Change… to pick notes.");
+        continue;
+      }
+      msgs.push(`${r.source.kind === "current" ? "Current screen" : r.source.label}: ${r.error}`);
     }
     const msg = $("quizSourcesMsg");
     if (msg) {
@@ -482,8 +495,20 @@ export function createQuizPanel(deps) {
     list.replaceChildren();
     for (const p of q.lookBack || []) {
       const li = document.createElement("li");
-      li.textContent = p.text;
       li.dataset.key = p.key;
+      const { question, answer } = splitLookBack(p.text);
+      if (answer) {
+        // The answer stays hidden until the arrow is opened, so the prompt really is "from memory".
+        const det = document.createElement("details");
+        det.className = "quizLookItem";
+        const sum = document.createElement("summary");
+        sum.textContent = question;
+        const ans = document.createElement("div");
+        ans.className = "quizLookAnswer";
+        ans.textContent = answer;
+        det.append(sum, ans);
+        li.append(det);
+      } else li.textContent = p.text;
       list.append(li);
     }
     look.hidden = !(q.lookBack || []).length;

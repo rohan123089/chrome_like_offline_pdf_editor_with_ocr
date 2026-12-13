@@ -219,26 +219,31 @@ body.dark .homeArrangeView.on{box-shadow:none}
 .hkWarn{grid-column:1/-1;font-size:11.5px;color:var(--color-proof-spell)}
 @media (max-width:520px){.hkItem{grid-template-columns:minmax(0,1fr) auto auto}.hkItem .hkBtnSpace{display:none}}
 
-/* ---------- Print layout panel (js/printPanel.js): note on the left, paper on the right ---------- */
-body.note-doc-open.printPanelOpen #viewer{flex-direction:row;gap:10px}
-body.printPanelOpen #noteDoc{flex:1 1 0;min-width:320px}
-.ppPanel{flex:0 0 min(50%,820px);min-width:360px;display:flex;flex-direction:column;gap:8px;padding:10px 12px 8px;border-radius:var(--radius-lg);background:var(--color-neutral-100);box-shadow:var(--shadow-lg);overflow:hidden}
+/* ---------- Print dialog (js/printPanel.js): settings on the left, the paper big on the right ---------- */
+.ppPanel{position:fixed;inset:5vh 5vw;z-index:1200;display:flex;flex-direction:column;gap:12px;padding:16px 18px 14px;border-radius:14px;background:var(--color-neutral-50);color:var(--color-text);border:1px solid var(--color-divider);box-shadow:var(--shadow-lg),0 0 0 100vmax rgba(0,0,0,.35);overflow:hidden}
 .ppHead{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.ppHead b{font-size:14px}
-.ppActions{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
-.ppBtn{border:1px solid var(--color-divider);background:var(--color-neutral-50);color:inherit;border-radius:8px;padding:5px 10px;font:inherit;font-size:12.5px;cursor:pointer}
+.ppHead b{font-size:18px}
+.ppBody{flex:1;min-height:0;display:grid;grid-template-columns:280px minmax(0,1fr);gap:16px}
+.ppSide{display:flex;flex-direction:column;gap:14px;overflow:auto;padding-right:4px}
+.ppPreview{display:flex;flex-direction:column;gap:6px;min-height:0}
+.ppFoot{display:flex;gap:8px;justify-content:flex-end;align-items:center;padding-top:10px;border-top:1px solid var(--color-divider)}
+.ppBtn{border:1px solid var(--color-divider);background:var(--color-neutral-100);color:inherit;border-radius:8px;padding:7px 14px;font:inherit;font-size:13px;cursor:pointer}
 .ppBtn:hover:not(:disabled){background:var(--color-neutral-200)}
 .ppBtn:disabled{opacity:.5;cursor:default}
-.ppBtn.primary{background:var(--color-accent-500);border-color:var(--color-accent-600);color:var(--color-neutral-50)}
-.ppBtn.ppClose{font-size:16px;line-height:1;padding:4px 9px}
-.ppControls{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:flex-end}
-.ppField{display:flex;flex-direction:column;gap:2px;font-size:11px;color:var(--muted)}
-.ppField select{font:inherit;font-size:12.5px;color:var(--color-text);padding:4px 6px;border-radius:7px;border:1px solid var(--color-divider);background:var(--color-neutral-50)}
-.ppCheck{flex-direction:row;align-items:center;gap:6px;font-size:12.5px;color:var(--color-text);padding-bottom:5px}
-.ppHint,.ppNote{margin:0;font-size:11.5px;color:var(--muted);line-height:1.35}
+.ppBtn.primary{background:var(--color-accent-500);border-color:var(--color-accent-600);color:#fff;font-weight:600;padding:7px 22px}
+.ppBtn.ppClose{font-size:18px;line-height:1;padding:3px 10px}
+.ppControls{display:flex;flex-direction:column;gap:16px}
+.ppGroup{display:flex;flex-direction:column;gap:8px}
+.ppGroupTitle{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.ppLayouts{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.ppLayout{border:1px solid var(--color-divider);background:var(--color-neutral-100);color:inherit;border-radius:8px;padding:8px 6px;font:inherit;font-size:12.5px;cursor:pointer}
+.ppLayout[aria-checked="true"]{border-color:var(--color-accent-500);background:color-mix(in srgb,var(--color-accent-500) 16%,transparent);font-weight:700}
+.ppField{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--muted)}
+.ppField select{font:inherit;font-size:13px;color:var(--color-text);padding:6px 8px;border-radius:8px;border:1px solid var(--color-divider);background:var(--color-neutral-100)}
+.ppCheck{flex-direction:row;align-items:center;gap:8px;font-size:13px;color:var(--color-text)}
+.ppHint,.ppNote{margin:0;font-size:11.5px;color:var(--muted);line-height:1.4}
 .ppFrame{flex:1;min-height:0;width:100%;border:0;border-radius:10px;background:var(--color-neutral-200)}
-.notePrintBtn{margin-right:2px}
-@media (max-width:900px){body.note-doc-open.printPanelOpen #viewer{flex-direction:column}.ppPanel{flex-basis:55%;min-width:0}}
+@media (max-width:760px){.ppPanel{inset:0;border-radius:0}.ppBody{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}}
 .cmdPaletteRow .cmdPaletteRowHint{float:right;margin-left:12px;color:var(--muted);font-size:12px}
 /* Broken links report (js/brokenLinksPanel.js) */
 .blList{gap:4px}

@@ -1013,6 +1013,10 @@ select.aiComposerChip{appearance:auto;cursor:pointer}
 #pages.zoom-live{will-change:transform;pointer-events:none;margin-left:0!important;margin-top:0!important}
 
 /* Sidebar toggle + drawer shell */
+/* Show/hide switches live in the View menu, not the toolbar. */
+#toolbar #sidebarToggle,#toolbar #editToolsToggle{display:none!important}
+.menu-check .menuTick{display:inline-block;width:16px;text-align:center;font-weight:700}
+.menu-check[aria-checked="true"] .menuTick::before{content:"\2713"}
 #sidebarToggle{display:inline-flex}
 #sidebarBackdrop{
   display:none;position:fixed;inset:0;z-index:45;background:color-mix(in srgb,var(--ink) 40%,transparent);border:0;padding:0;cursor:pointer;
@@ -1172,6 +1176,9 @@ body.wco::before{content:"";position:fixed;top:0;left:0;right:0;height:4px;z-ind
 .doc-banner-text{flex:1 1 260px}
 .doc-banner-actions{display:flex;gap:6px;flex-wrap:wrap}
 .doc-banner-actions button{padding:5px 10px;font-size:12px}
+body.dark .doc-banner{background:color-mix(in srgb,var(--color-accent) 16%,var(--color-neutral-100));border-bottom-color:color-mix(in srgb,var(--color-accent) 40%,transparent);color:var(--color-text)}
+body.dark .doc-banner[data-tone="danger"]{background:color-mix(in srgb,#e5484d 20%,var(--color-neutral-100));border-bottom-color:color-mix(in srgb,#e5484d 45%,transparent);color:var(--color-text)}
+body.dark .doc-banner-actions button{color:var(--color-text);background:var(--color-neutral-200);border:1px solid var(--color-divider)}
 body.prefers-reduced-motion #sidebar,body.prefers-reduced-motion *{transition:none!important}
 body.low-power-ui .ann.sticker,
 body.low-power-ui .driveCard,
@@ -1859,7 +1866,7 @@ body.narrow-ui #studyPanel.quizMode .quizRefs,body.tablet-ui #studyPanel.quizMod
 .quizTab.hot:not(.active){border-color:var(--color-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--color-accent) 30%,transparent)}
 .quizRefsBody{flex:1;min-height:0;overflow:auto;font-size:14px;line-height:1.55;padding-right:4px}
 .quizRefsNote{color:var(--muted);margin:6px 0}
-.quizSources{display:flex;flex-direction:column;gap:4px;border-top:1px solid var(--color-divider);padding:8px 2px 0}
+.quizSources{display:flex;flex-direction:column;gap:6px;border:1px solid var(--color-divider);border-radius:12px;background:var(--color-neutral-100);padding:8px 10px;margin:6px 0 2px}
 .quizSourcesRow{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;min-width:0}
 .quizSourcesLabel{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
 .quizSourcesActions{display:flex;align-items:center;gap:8px;flex:0 0 auto}
@@ -1889,7 +1896,7 @@ body.narrow-ui #studyPanel.quizMode .quizRefs,body.tablet-ui #studyPanel.quizMod
 .quizPickerDraftEmpty{padding:8px 10px;color:var(--muted)}
 .quizPickerDraftRow .quizChipX{flex:0 0 auto;min-width:28px;min-height:28px;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;opacity:.75;font:inherit;font-size:16px;line-height:1;color:inherit;background:none;border:0;cursor:pointer}
 .quizPickerDraftRow .quizChipX:hover,.quizPickerDraftRow .quizChipX:focus-visible{opacity:1;background:color-mix(in srgb,var(--color-accent) 18%,transparent)}
-.quizSourcesMsg{display:block;text-align:left;margin:0;padding:0;border:0;background:none;color:var(--muted);font:inherit;font-size:12px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.quizSourcesMsg{display:block;text-align:left;line-height:1.35;margin:0;padding:0;border:0;background:none;color:var(--muted);font:inherit;font-size:12px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .quizSourcesMsg.open{white-space:pre-wrap}
 .quizSourcesMsg.ok{opacity:.8}
 .quizSourcesMsg[hidden]{display:none}
@@ -1918,6 +1925,8 @@ body.dark .quizResult.wrong{color:var(--color-red-peach)}
 .quizFlag{color:var(--muted);font-style:italic}
 .quizLookList{margin:4px 0 6px;padding-left:20px;display:flex;flex-direction:column;gap:3px}
 .quizLookList li::marker{font-weight:700}
+.quizLookItem>summary{cursor:pointer}
+.quizLookAnswer{margin:4px 0 2px 14px;color:var(--muted)}
 .quizRefsBody .obsEmbedNote{border-left:2px solid var(--color-divider);padding-left:10px}
 .quizRefsBody a,.quizExplain a,.quizPrompt a,.quizAnswerBox a{color:var(--color-accent-600);text-underline-offset:2px}
 body.dark .quizRefsBody a,body.dark .quizExplain a,body.dark .quizPrompt a,body.dark .quizAnswerBox a{color:var(--color-accent-400)}
@@ -2285,6 +2294,7 @@ body.boardMode .docFolderNav,
 body.presentation .docFolderNav{display:none!important}
 body.note-doc-open .docFolderNavPage,body.note-doc-open .docFolderNavLabel{display:none}
 
+.dcnSnippet{white-space:pre-wrap;overflow:hidden;text-align:left;font:10.5px/1.35 var(--font-body);color:var(--color-text);padding:8px 9px;width:100%;height:100%;box-sizing:border-box;background:var(--color-neutral-50);word-break:break-word}
 /* Bottom doc-chrome sheet (tabs + Recents + chapters). Chip #tabBar stays in DOM but empty. */
 #docChromeNavTrigger{
   position:fixed;right:18px;bottom:22px;z-index:56;
@@ -2325,6 +2335,7 @@ body.focusMode #docChromeNavTrigger{display:none!important}
 .dcnRailHead{font:700 9.5px var(--font-body);letter-spacing:.12em;text-transform:uppercase;color:var(--muted);text-align:center;padding:0 0 2px}
 .dcnRailBtn{position:relative;display:flex;flex-direction:column;align-items:center;gap:3px;width:100%;padding:8px 2px 7px;border:0;border-radius:12px;background:transparent;cursor:pointer;color:var(--color-neutral-700);transition:background var(--dur-fast) ease,color var(--dur-fast) ease,transform var(--dur-base) var(--ease-out)}
 body.dark .dcnRailBtn{color:var(--color-neutral-400)}
+body.dark .dcnRailBtn.is-active,body.dark .dcnRailBtn.is-active:hover:not(:disabled){color:#fff}
 .dcnRailLabel{font:600 10px var(--font-body);letter-spacing:.01em;line-height:1.1;text-align:center}
 .dcnRailBtn:hover:not(:disabled){background:var(--color-neutral-200);color:var(--color-text)}
 .dcnRailBtn:active:not(:disabled){transform:scale(.95)}
@@ -2436,7 +2447,7 @@ body.dark .dcnType--pdf .dcnIcon{color:var(--color-accent-400)}
 .dcnType--note .dcnTile{background:color-mix(in srgb,var(--color-accent-2) 20%,transparent)}
 .dcnType--pdf .dcnTile{background:color-mix(in srgb,var(--color-accent) 14%,transparent)}
 .dcnType--dir .dcnTile{background:color-mix(in srgb,var(--color-amber-550) 20%,transparent)}
-.dcnTile canvas,.dcnTile img{width:100%;height:100%;object-fit:cover;display:block}
+.dcnTile canvas,.dcnTile img{width:100%;height:100%;object-fit:cover;object-position:top center;display:block}
 .dcnFlags{position:absolute;top:6px;left:6px;display:flex;align-items:center;gap:5px;color:var(--color-accent)}
 .dcnDot{width:8px;height:8px;border-radius:50%;background:var(--color-accent);flex:0 0 auto}
 .dcnName{font:600 13px/1.25 var(--font-body);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;min-width:0}
@@ -2783,7 +2794,7 @@ body.libraryHome:not(.note-doc-open) .floatHomeBtn,body.note-doc-open .floatHome
     <button type="button" id="saveAsMenuBtn" class="menu-row" role="menuitem" data-needs-doc title="Save to a new file and keep editing that file (Ctrl+Shift+S)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4"/><path d="M8 20v-6h8v6"/></svg> Save As…<kbd>Ctrl+Shift+S</kbd></button>
     <button type="button" id="exportPdfBtn" class="menu-row" role="menuitem" data-needs-doc title="Download a copy of this PDF with your edits"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v10"/><path d="M8 10l4 4 4-4"/><path d="M5 18h14"/></svg> Download a copy</button>
     <button type="button" id="exportFlatBtn" class="menu-row" role="menuitem" data-needs-doc title="Write a new PDF with every edit burned into the page (not editable later)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v10"/><path d="M8 10l4 4 4-4"/><path d="M5 18h14"/></svg> Export flattened copy…</button>
-    <button type="button" id="printBtn" class="menu-row" role="menuitem" data-needs-doc title="Print this document with your edits"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 9V4h10v5"/><rect x="4" y="9" width="16" height="7" rx="1"/><path d="M7 14h10v6H7z"/></svg> Print…<kbd>Ctrl+P</kbd></button>
+    <button type="button" id="printBtn" class="menu-row" role="menuitem" title="Print (a note opens the print page)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 9V4h10v5"/><rect x="4" y="9" width="16" height="7" rx="1"/><path d="M7 14h10v6H7z"/></svg> Print…<kbd>Ctrl+P</kbd></button>
     <div class="menuSep" role="separator"></div>
     <label class="menu-row button" for="projectFile" role="menuitem" tabindex="-1" title="Load annotations saved as a .json project file"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v10"/><path d="M8 10l4 4 4-4"/><path d="M5 18h14"/></svg> Import project (.json)</label>
     <input id="projectFile" type="file" accept="application/json" />
@@ -2812,6 +2823,9 @@ body.libraryHome:not(.note-doc-open) .floatHomeBtn,body.note-doc-open .floatHome
     <button type="button" id="twoPageBtn" class="menu-row" role="menuitem"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="8" height="14" rx="1"/><rect x="13" y="5" width="8" height="14" rx="1"/></svg><span>Two-page view</span></button>
     <button type="button" id="presentBtn" class="menu-row" role="menuitem"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v10H4z"/><path d="M8 19h8M12 15v4"/></svg><span>Presentation</span></button>
     <button type="button" id="splitViewBtn" class="menu-row" role="menuitem" hidden title="Show a second PDF, note or text file beside this one (Ctrl+\)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="1"/><path d="M12 4v16"/></svg><span>Split view</span><kbd>Ctrl+\</kbd></button>
+    <div class="menuSep" role="separator"></div>
+    <button type="button" class="menu-row menu-check" role="menuitemcheckbox" aria-checked="false" data-proxy="sidebarToggle" data-state-from="aria-expanded"><span class="menuTick" aria-hidden="true"></span> Sidebar (pages &amp; library)</button>
+    <button type="button" class="menu-row menu-check" role="menuitemcheckbox" aria-checked="false" data-proxy="editToolsToggle" data-state-from="aria-pressed"><span class="menuTick" aria-hidden="true"></span> Edit tools</button>
     <div class="menuSep" role="separator"></div>
     <button type="button" id="darkBtn" class="menu-row" role="menuitem"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg><span>Dark mode</span></button>
     <button type="button" id="comfortMenuBtn" class="menu-row" role="menuitem" title="Writing comfort — fonts, size, spacing, page colors (also Command palette → Comfort)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19h16M7 15l3-9h4l3 9M9 11h6"/></svg><span>Comfort…</span><kbd>Ctrl+Shift+P</kbd></button>
@@ -2989,7 +3003,6 @@ body.libraryHome:not(.note-doc-open) .floatHomeBtn,body.note-doc-open .floatHome
       <h2 id="studyTitle">Study</h2>
       <div id="studySub" class="mini"></div>
     </div>
-    <button type="button" id="studyMakeQuestionsBtn" class="studyChip" title="Make a new set of questions from any PDFs and notes, saved as one .md">+ Make questions</button>
     <button type="button" id="studyCloseBtn" class="icon-btn" title="Close Study (Esc)" aria-label="Close Study"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button>
   </header>
   <div id="studyProgress" class="studyProgress empty" aria-hidden="true"><span data-seg="mastered" class="mastered"></span><span data-seg="learning" class="learning"></span><span data-seg="missed" class="missed"></span><span data-seg="new" class="new"></span></div>

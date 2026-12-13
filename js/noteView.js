@@ -42,10 +42,11 @@ const OUTLINE_HIDDEN_KEY = "noteView.outlineHidden";
 /** The .md modes, in switch order. "edit" is the .txt text box. */
 export const MD_MODES = [
   { mode: "preview", label: "Reading", title: "The rendered note (Ctrl+E switches to editing)" },
-  { mode: "live", label: "Live", title: "Edit the formatted note; Markdown shows where the caret is" },
-  { mode: "word", label: "Word", title: "Edit like a word processor; Markdown stays hidden" },
+  { mode: "word", label: "Edit", title: "Looks just like Reading, but you can type. Ctrl+click (Cmd+click on Mac) opens a link" },
   { mode: "source", label: "Source", title: "Edit the Markdown text itself" },
 ];
+/** Live was folded into Edit (word); old saved choices still say "live". */
+const normMode = (m) => (m === "live" ? "word" : m);
 const isMdLevel = (m) => m === "live" || m === "word" || m === "source";
 
 function recall(key, fallback) {
@@ -83,7 +84,7 @@ function loadModeByPath() {
 /** Last Reading/Live/Word/Source for this file (survives switching notes/tabs). */
 function recallPathMode(notePath) {
   if (!notePath) return null;
-  const mode = loadModeByPath()[pathModeKey(notePath)];
+  const mode = normMode(loadModeByPath()[pathModeKey(notePath)]);
   if (mode === "preview" || mode === "edit" || isMdLevel(mode)) return mode;
   return null;
 }
@@ -122,7 +123,7 @@ export function isHtmlName(name) {
 }
 
 /**
- * Fills a header's mode-switch box with the Reading / Live / Word / Source buttons and wires them
+ * Fills a header's mode-switch box with the Reading / Edit / Source buttons and wires them
  * and the .txt font toggle to whichever view `getView` returns.
  * @param {{ modeSwitch?: HTMLElement | null, fontBtn?: HTMLElement | null }} els
  * @param {() => ReturnType<typeof createNoteView> | null} getView
@@ -423,8 +424,8 @@ export function createNoteView(opts) {
 
   let current = { path: "", name: "", kind: "md", text: "", eol: "\n", mtime: 0, handle: null, lock: "", canWrite: false };
   let mode = "preview";
-  let editLevel = recall(LEVEL_KEY, "live");
-  if (!isMdLevel(editLevel)) editLevel = "live";
+  let editLevel = normMode(recall(LEVEL_KEY, "word"));
+  if (!isMdLevel(editLevel)) editLevel = "word";
   let txtFont = recall(TXT_FONT_KEY, "sans") === "mono" ? "mono" : "sans";
   let outlineHidden = recall(OUTLINE_HIDDEN_KEY, "0") === "1";
   /** note path → (outline section key → open) */
@@ -1537,7 +1538,7 @@ export function createNoteView(opts) {
     return window.confirm(`Your changes to “${current.name}” couldn't be saved (${res.message || "unknown error"}).\n\nOK = discard them · Cancel = stay`);
   }
 
-  async function open(filePath, subpath = "", { push = true } = {}) {
+  async function open(filePath, subpath = "", { push = true, resetTrail = false } = {}) {
     if (!filePath) return false;
     if (!api.readTextFile) throw new Error("Opening notes needs the desktop app.");
     if (!(await settle())) return false;
@@ -1548,6 +1549,9 @@ export function createNoteView(opts) {
       ? { text: "", mtimeMs: 0, truncated: false }
       : await api.readTextFile(filePath);
     const st = folderHost || read.mtimeMs ? null : await api.noteStat?.(filePath).catch(() => null);
+    // Back follows the trail of links you clicked. Side-steps (next/previous file, Home, search) don't add to it.
+    if (resetTrail) history = [];
+    else if (!push && history.length && history[history.length - 1].path === filePath) history.pop();
     if (push && current.path && current.path !== filePath) {
       history.push({ path: current.path, scroll: scroller.scrollTop });
       if (history.length > HISTORY_MAX) history.shift();
@@ -1574,8 +1578,7 @@ export function createNoteView(opts) {
   async function back() {
     const prev = history[history.length - 1];
     if (!prev) return false;
-    if (!(await open(prev.path, "", { push: false }))) return false;
-    history.pop();
+    if (!(await open(prev.path, "", { push: false }))) return false; // open() drops this trail entry
     scroller.scrollTop = prev.scroll || 0;
     return true;
   }
@@ -1593,6 +1596,7 @@ export function createNoteView(opts) {
    * "live", "word", "source".
    */
   async function setMode(next) {
+    next = normMode(next);
     if (!editable) return;
     if (current.kind === "html") {
       if (next === "source") next = "edit";

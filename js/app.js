@@ -585,6 +585,16 @@ const docTabs = createDocTabs({
     docChromeNav?.refresh();
   },
   captureView: () => captureViewSnapshot(),
+  capturePreview: () => {
+    const bmp = thumbBitmapCache.get(thumbCacheKey(Number(getVisiblePage()) || 1)) || thumbBitmapCache.get(thumbCacheKey(1));
+    if (!bmp?.width) return null;
+    const c = document.createElement("canvas");
+    const k = Math.min(1, 240 / bmp.width);
+    c.width = Math.max(1, Math.round(bmp.width * k));
+    c.height = Math.max(1, Math.round(bmp.height * k));
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    return c;
+  },
   prefetch: (tab) => prefetchTabFile(tab),
   openNote: (tab) => openNoteTab(tab),
   onBytesChanged: (id) => splitView?.reloadIfSource(id),
@@ -8705,6 +8715,10 @@ let printing = false;
 /** Print the open PDF or board with every annotation drawn in (File › Print, Ctrl+P). */
 async function printDocument() {
   if (printing) return;
+  if (typeof notePrintPanel !== "undefined" && noteSurfaces.isDocOpen() && noteSurfaces.view("doc")?.kind === "md") {
+    notePrintPanel.open();
+    return;
+  }
   if (!isBoardMode() && !state.pdfBytes) return status("Open a PDF to print it.");
   printing = true;
   try {
@@ -10029,9 +10043,55 @@ function pdfLibLoadOptions() {
 }
 
 
+/** A dropped file (from the desktop or Home) as a payload the replace / split drop zones understand. */
+function dropPayloadFromOutside(dt) {
+  if (!dt) return null;
+  try {
+    const home = JSON.parse(dt.getData("application/x-pdf-editor-home-file") || "null");
+    if (home?.rel) {
+      const root = listRoots().find((r) => r.id === home.rootId && r.path);
+      if (root) return { kind: "chapter-file", sourcePath: joinPath(root.path, home.rel), name: String(home.rel).split("/").pop() };
+    }
+  } catch {
+    /* not a Home drag */
+  }
+  const file = dt.files?.[0];
+  const path = file ? window.electronAPI?.getPathForFile?.(file) || "" : "";
+  if (path) return { kind: "chapter-file", sourcePath: path, name: file.name };
+  // No path to place it by (browser): open it the old way.
+  if (file) void openDroppedFiles(dt);
+  return null;
+}
+
+async function openDroppedFiles(dt) {
+  try {
+    const picked = await fileFromDataTransfer(
+      dt,
+      (f) => isPdfFile(f) || isHtmlFile(f) || isNoteFile(f) || isDocxFile(f) || isViewerFileName(f.name),
+    );
+    if (!picked?.file) return status("Drop a PDF, Office, image, media, Markdown, text or HTML file to open.");
+    const droppedPath = window.electronAPI?.getPathForFile?.(picked.file) || "";
+    if (droppedPath && window.electronAPI?.readPdfFile) {
+      const read = await window.electronAPI.readPdfFile(droppedPath);
+      if (read?.buffer) {
+        await openDocumentFromElectronRead(read, droppedPath);
+        return;
+      }
+    }
+    await openDocumentFromFile(picked.file, "", { fileHandle: picked.handle || null, sourcePath: "" });
+  } catch (error) {
+    handleError(error, "Failed to open dropped file.");
+  }
+}
+
 function setupDropZone() {
   const root = $("app");
-  const isDocChromeDrag = (event) => Boolean(event?.dataTransfer?.types && [...event.dataTransfer.types].includes(DOC_CHROME_DRAG_MIME));
+  // Drops the replace / split overlay takes: the Documents sheet's own, plus files from the desktop or Home.
+  const isDocChromeDrag = (event) => {
+    const types = event?.dataTransfer?.types ? [...event.dataTransfer.types] : [];
+    if (types.includes(DOC_CHROME_DRAG_MIME)) return true;
+    return Boolean(docChromeNav) && !isBoardMode() && (types.includes("Files") || types.includes("application/x-pdf-editor-home-file"));
+  };
   ["dragenter", "dragover"].forEach((evt) => {
     root.addEventListener(evt, (event) => {
       if (isDocChromeDrag(event)) return;
@@ -10048,31 +10108,10 @@ function setupDropZone() {
       document.body.classList.remove("dropActive");
     });
   });
-  root.addEventListener("drop", async (event) => {
+  root.addEventListener("drop", (event) => {
     if (isDocChromeDrag(event)) return;
     if (isBoardMode()) return; // board handles its own drop/paste
-    try {
-      const picked = await fileFromDataTransfer(
-        event.dataTransfer,
-        (f) => isPdfFile(f) || isHtmlFile(f) || isNoteFile(f) || isDocxFile(f) || isViewerFileName(f.name),
-      );
-      if (!picked?.file) return status("Drop a PDF, Office, image, media, Markdown, text or HTML file to open.");
-      const droppedPath = window.electronAPI?.getPathForFile?.(picked.file) || "";
-      if (droppedPath && window.electronAPI?.readPdfFile) {
-        // Reading through main registers the path for in-place saves and gives the mtime.
-        const read = await window.electronAPI.readPdfFile(droppedPath);
-        if (read?.buffer) {
-          await openDocumentFromElectronRead(read, droppedPath);
-          return;
-        }
-      }
-      await openDocumentFromFile(picked.file, "", {
-        fileHandle: picked.handle || null,
-        sourcePath: "",
-      });
-    } catch (error) {
-      handleError(error, "Failed to open dropped file.");
-    }
+    void openDroppedFiles(event.dataTransfer);
   });
 }
 
@@ -10856,21 +10895,6 @@ var notePrintPanel = createPrintPanel({
   status,
   handleError: (error, msg) => handleError(error, msg),
 });
-{
-  const printAnchor = $("noteDocPopBtn");
-  if (printAnchor && !$("noteDocPrintBtn")) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.id = "noteDocPrintBtn";
-    btn.className = "linkBtn notePrintBtn";
-    btn.title = "Print layout: see this note as paper pages, then print or export a PDF (resume, bibliography, document)";
-    btn.setAttribute("aria-label", "Print layout");
-    btn.textContent = "Print";
-    btn.addEventListener("click", () => notePrintPanel.toggle());
-    printAnchor.before(btn);
-  }
-}
-
 /* ---------- Backlinks: notes that link to the open note or PDF ---------- */
 var backlinksSeq = 0;
 var backlinksTimer = 0;
@@ -13122,7 +13146,6 @@ const openQuestionMakerForCurrent = studyAction(async () => {
   await homeBrowser.openQuestionMaker(src ? [src] : []);
 }, "Couldn't open Make questions.");
 $("studyMultiBtn").onclick = openQuestionMakerForCurrent;
-if ($("studyMakeQuestionsBtn")) $("studyMakeQuestionsBtn").onclick = openQuestionMakerForCurrent;
 $("studyShowAnswerBtn").onclick = () => studyPanel.showAnswer();
 $("studyMissedBtn").onclick = () => studyPanel.missed();
 $("studyGotItBtn").onclick = () => studyPanel.gotIt();
@@ -14536,6 +14559,42 @@ function paintDocChromeTabPreview(el, tab) {
   });
 }
 
+/** True when a canvas is empty or all white (nothing drawn yet). */
+function isBlankCanvas(ctx, canvas) {
+  try {
+    const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    for (let i = 0; i < data.length; i += 16) {
+      if (data[i + 3] > 8 && (data[i] < 245 || data[i + 1] < 245 || data[i + 2] < 245)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The start of a note as a small text card (properties block and blank lines dropped). */
+function paintNoteSnippet(el, item, path) {
+  const show = (text) => {
+    if (!el.isConnected) return;
+    const body = String(text || "").replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)/, "");
+    const lines = body.split(/\r?\n/).map((l) => l.replace(/^#{1,6}\s+/, "").replace(/[*_`>]/g, "").trim()).filter(Boolean).slice(0, 7);
+    const box = document.createElement("div");
+    box.className = "dcnSnippet";
+    box.textContent = lines.join("\n") || "Empty note";
+    for (const kid of [...el.childNodes]) {
+      if (kid.nodeType === 1 && kid.classList?.contains("dcnFlags")) continue;
+      kid.remove();
+    }
+    el.prepend(box);
+  };
+  const openNow = item.tab && noteSurfaces.isDocOpen() ? noteSurfaces.view("doc") : null;
+  if (openNow?.path && openNow.path === path && openNow.liveText) return show(openNow.liveText());
+  if (path && window.electronAPI?.readTextFile) {
+    el.textContent = "MD";
+    window.electronAPI.readTextFile(path).then((r) => show(r?.text)).catch(() => {});
+  } else el.textContent = "MD";
+}
+
 /** Card tile for Open / Recent / Folder / Pinned — Home thumbs when the path is in a pinned folder. */
 function paintDocChromeItemPreview(el, item) {
   el.replaceChildren();
@@ -14543,16 +14602,36 @@ function paintDocChromeItemPreview(el, item) {
   const path = item.path || item.recent?.sourcePath || item.tab?.sourcePath || "";
   const type = item.type || (item.tab?.kind === "note" ? "note" : "pdf");
 
-  if (item.kind === "tab" && item.tab?.kind !== "note" && item.tab.id === docTabs.activeId && state.pdfDoc) {
-    const bmp = takeCachedThumb(thumbCacheKey(1));
-    if (bmp) {
+  // A PDF tab previews the page you were last looking at, not page 1.
+  if (item.kind === "tab" && item.tab?.kind !== "note") {
+    const isActive = item.tab.id === docTabs.activeId && state.pdfDoc;
+    const live = isActive ? captureViewSnapshot() : null;
+    const src = (live || item.tab.snapshot)?.pages;
+    const first = src ? [...src.entries()].sort((x, y) => x[0] - y[0])[0]?.[1] : null;
+    const candidates = [first, isActive ? null : item.tab.preview];
+    if (isActive) {
+      // Not drawn yet? The sidebar thumbnail of the page in view is next best.
+      const bmp = takeCachedThumb(thumbCacheKey(Number(getVisiblePage()) || 1)) || takeCachedThumb(thumbCacheKey(1));
+      candidates.push(bmp);
+    }
+    for (const srcCanvas of candidates) {
+      if (!srcCanvas?.width) continue;
       const canvas = document.createElement("canvas");
-      canvas.width = bmp.width;
-      canvas.height = bmp.height;
-      canvas.getContext("2d").drawImage(bmp, 0, 0);
+      const k = Math.min(1, 260 / srcCanvas.width);
+      canvas.width = Math.max(1, Math.round(srcCanvas.width * k));
+      canvas.height = Math.max(1, Math.round(srcCanvas.height * k));
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(srcCanvas, 0, 0, canvas.width, canvas.height);
+      if (isBlankCanvas(ctx, canvas)) continue; // a page that hasn't painted yet is not a preview
       el.append(canvas);
       return;
     }
+  }
+
+  // A note previews its first lines, read fresh so it matches what you last wrote.
+  if (type === "note") {
+    paintNoteSnippet(el, item, path);
+    return;
   }
 
   const putImg = (url) => {
@@ -14953,6 +15032,8 @@ async function handleDocChromeNavAction(action) {
       paintTabPreview: paintDocChromeTabPreview,
       paintItemPreview: paintDocChromeItemPreview,
       dropRoot: $("app") || document.body,
+      canDropOther: () => !isBoardMode(),
+      resolveDrop: dropPayloadFromOutside,
       getFileActions: (path, opts) => homeBrowser?.fileActionsForPath?.(path, opts) || null,
       prefetch: (sourcePath) => prefetchTabFile({ sourcePath }),
       getLinks: async () => {

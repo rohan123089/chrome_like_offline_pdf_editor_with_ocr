@@ -5333,6 +5333,12 @@ export function initHome(hooks) {
         onClick: () => newPlan(),
       },
       { label: "New from template…", icon: "doc", onClick: () => newFromTemplate() },
+      {
+        label: "New questions…",
+        icon: "sparkle",
+        title: "Make a set of questions and answers from any PDFs and notes, saved as one .md",
+        onClick: () => openQuestionMaker([]),
+      },
       canUseWorkspaces() ? { divider: true } : null,
       canUseWorkspaces()
         ? {

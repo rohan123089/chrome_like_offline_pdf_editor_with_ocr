@@ -59,6 +59,7 @@ const SHAPES = [
 ];
 const SHAPE_COLORS = ["var(--accent)", "var(--color-teal-600)", "var(--warn)", "var(--color-violet-500)", "var(--color-neutral-200)"];
 
+const escapeHtml = (t) => String(t).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const pick = (a) => a[Math.floor(Math.random() * a.length)];
 
 /** Subject packs are themes too: pick one, or Mix to cycle through every pack. */
@@ -67,8 +68,11 @@ export const THEMES = ["mix", ...PACKS];
 export const THEME_LABELS = { mix: "Mix", emoji: "Emoji", shapes: "Shapes", anatomy: "Anatomy", pharmacology: "Pharmacology", microbiology: "Microbiology" };
 
 /** One glyph: { kind, html, color }. `kind` is one of PACKS. */
-export function makeGlyph(kind, size) {
-  if (kind === "emoji") return { kind, html: `<span style="font-size:${(size * 0.78).toFixed(0)}px">${pick(EMOJI)}</span>`, color: "" };
+export function makeGlyph(kind, size, emojis = null) {
+  if (kind === "emoji") {
+    const set = Array.isArray(emojis) && emojis.length ? emojis : EMOJI;
+    return { kind, html: `<span style="font-size:${(size * 0.78).toFixed(0)}px">${escapeHtml(pick(set))}</span>`, color: "" };
+  }
   if (kind === "shapes") return { kind, html: pick(SHAPES)(), color: pick(SHAPE_COLORS) };
   if (kind === "pharmacology") return { kind, html: pick(PHARMACOLOGY)(), color: pick(PHARMACOLOGY_COLORS) };
   if (kind === "microbiology") return { kind, html: pick(MICROBIOLOGY)(), color: pick(MICROBIOLOGY_COLORS) };

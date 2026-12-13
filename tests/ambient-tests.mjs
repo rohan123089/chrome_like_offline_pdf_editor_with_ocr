@@ -28,10 +28,10 @@ bad.setItem(AMBIENT_KEY, "{not json");
 assertEq(loadAmbientSettings(bad).on, false, "bad JSON is off");
 const odd = mem();
 odd.setItem(AMBIENT_KEY, JSON.stringify({ on: "yes", theme: "nope", intensity: 900, stall: -4, terms: 0 }));
-assertEq(loadAmbientSettings(odd), { on: false, theme: "mix", intensity: 100, stall: 8, terms: true, streak: "rare", offered: false }, "clamped and checked");
+assertEq(loadAmbientSettings(odd), { on: false, theme: "mix", intensity: 100, stall: 8, terms: true, streak: "rare", questions: 2, emojis: [], offered: false }, "clamped and checked");
 const rt = mem();
-saveAmbientSettings({ on: true, theme: "anatomy", intensity: 60, stall: 90, terms: false, streak: "often", offered: false }, rt);
-assertEq(loadAmbientSettings(rt), { on: true, theme: "anatomy", intensity: 60, stall: 90, terms: false, streak: "often", offered: false }, "round trip");
+saveAmbientSettings({ on: true, theme: "anatomy", intensity: 60, stall: 90, terms: false, streak: "often", questions: 4, emojis: ["🐝"], offered: false }, rt);
+assertEq(loadAmbientSettings(rt), { on: true, theme: "anatomy", intensity: 60, stall: 90, terms: false, streak: "often", questions: 4, emojis: ["🐝"], offered: false }, "round trip");
 assertEq(loadAmbientSettings(null).on, false, "no storage is off");
 
 // grouping: lines of one selection join; another page or a far gap starts a new passage
