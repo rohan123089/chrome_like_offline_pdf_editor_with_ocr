@@ -445,6 +445,20 @@ export function createDocTabs(deps) {
     } catch {
       tab.snapshot = null;
     }
+    // A small picture of the page you left on, kept even after the full snapshot is let go.
+    try {
+      const first = tab.snapshot?.pages ? [...tab.snapshot.pages.entries()].sort((a, b) => a[0] - b[0])[0]?.[1] : null;
+      if (first?.width) {
+        const k = Math.min(1, 240 / first.width);
+        const small = document.createElement("canvas");
+        small.width = Math.max(1, Math.round(first.width * k));
+        small.height = Math.max(1, Math.round(first.height * k));
+        small.getContext("2d").drawImage(first, 0, 0, small.width, small.height);
+        tab.preview = small;
+      }
+    } catch {
+      /* the tile falls back to the folder thumbnail */
+    }
     if (tab.snapshot) {
       tab.snapshot.seq = ++snapshotSeq;
       const kept = tabs.filter((t) => t.snapshot).sort((a, b) => b.snapshot.seq - a.snapshot.seq);

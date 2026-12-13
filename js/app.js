@@ -14549,6 +14549,19 @@ function paintDocChromeTabPreview(el, tab) {
   });
 }
 
+/** True when a canvas is empty or all white (nothing drawn yet). */
+function isBlankCanvas(ctx, canvas) {
+  try {
+    const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    for (let i = 0; i < data.length; i += 16) {
+      if (data[i + 3] > 8 && (data[i] < 245 || data[i + 1] < 245 || data[i + 2] < 245)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The start of a note as a small text card (properties block and blank lines dropped). */
 function paintNoteSnippet(el, item, path) {
   const show = (text) => {
@@ -14581,15 +14594,25 @@ function paintDocChromeItemPreview(el, item) {
 
   // A PDF tab previews the page you were last looking at, not page 1.
   if (item.kind === "tab" && item.tab?.kind !== "note") {
-    const live = item.tab.id === docTabs.activeId && state.pdfDoc ? captureViewSnapshot() : null;
+    const isActive = item.tab.id === docTabs.activeId && state.pdfDoc;
+    const live = isActive ? captureViewSnapshot() : null;
     const src = (live || item.tab.snapshot)?.pages;
     const first = src ? [...src.entries()].sort((x, y) => x[0] - y[0])[0]?.[1] : null;
-    if (first?.width) {
+    const candidates = [first, isActive ? null : item.tab.preview];
+    if (isActive) {
+      // Not drawn yet? The sidebar thumbnail of the page in view is next best.
+      const bmp = takeCachedThumb(thumbCacheKey(Number(getVisiblePage()) || 1)) || takeCachedThumb(thumbCacheKey(1));
+      candidates.push(bmp);
+    }
+    for (const srcCanvas of candidates) {
+      if (!srcCanvas?.width) continue;
       const canvas = document.createElement("canvas");
-      const k = Math.min(1, 260 / first.width);
-      canvas.width = Math.max(1, Math.round(first.width * k));
-      canvas.height = Math.max(1, Math.round(first.height * k));
-      canvas.getContext("2d").drawImage(first, 0, 0, canvas.width, canvas.height);
+      const k = Math.min(1, 260 / srcCanvas.width);
+      canvas.width = Math.max(1, Math.round(srcCanvas.width * k));
+      canvas.height = Math.max(1, Math.round(srcCanvas.height * k));
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(srcCanvas, 0, 0, canvas.width, canvas.height);
+      if (isBlankCanvas(ctx, canvas)) continue; // a page that hasn't painted yet is not a preview
       el.append(canvas);
       return;
     }
