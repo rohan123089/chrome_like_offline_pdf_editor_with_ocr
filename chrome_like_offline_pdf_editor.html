@@ -1863,7 +1863,7 @@ body.narrow-ui #studyPanel.quizMode .quizRefs,body.tablet-ui #studyPanel.quizMod
 .quizTab.hot:not(.active){border-color:var(--color-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--color-accent) 30%,transparent)}
 .quizRefsBody{flex:1;min-height:0;overflow:auto;font-size:14px;line-height:1.55;padding-right:4px}
 .quizRefsNote{color:var(--muted);margin:6px 0}
-.quizSources{display:flex;flex-direction:column;gap:4px;border-top:1px solid var(--color-divider);padding:8px 2px 0}
+.quizSources{display:flex;flex-direction:column;gap:6px;border:1px solid var(--color-divider);border-radius:12px;background:var(--color-neutral-100);padding:8px 10px;margin:6px 0 2px}
 .quizSourcesRow{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;min-width:0}
 .quizSourcesLabel{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
 .quizSourcesActions{display:flex;align-items:center;gap:8px;flex:0 0 auto}
@@ -1893,7 +1893,7 @@ body.narrow-ui #studyPanel.quizMode .quizRefs,body.tablet-ui #studyPanel.quizMod
 .quizPickerDraftEmpty{padding:8px 10px;color:var(--muted)}
 .quizPickerDraftRow .quizChipX{flex:0 0 auto;min-width:28px;min-height:28px;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;opacity:.75;font:inherit;font-size:16px;line-height:1;color:inherit;background:none;border:0;cursor:pointer}
 .quizPickerDraftRow .quizChipX:hover,.quizPickerDraftRow .quizChipX:focus-visible{opacity:1;background:color-mix(in srgb,var(--color-accent) 18%,transparent)}
-.quizSourcesMsg{display:block;text-align:left;margin:0;padding:0;border:0;background:none;color:var(--muted);font:inherit;font-size:12px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.quizSourcesMsg{display:block;text-align:left;line-height:1.35;margin:0;padding:0;border:0;background:none;color:var(--muted);font:inherit;font-size:12px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .quizSourcesMsg.open{white-space:pre-wrap}
 .quizSourcesMsg.ok{opacity:.8}
 .quizSourcesMsg[hidden]{display:none}

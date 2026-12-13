@@ -321,7 +321,13 @@ export function createQuizPanel(deps) {
     const msgs = [];
     for (const r of reports) {
       if (!r.source.enabled) continue;
-      if (r.error) msgs.push(`${r.source.kind === "current" ? "Current screen" : r.source.label}: ${r.error}`);
+      if (!r.error) continue;
+      // "Current screen has no questions" is normal while you read; it only matters when it is all Study has.
+      if (r.source.kind === "current" && /nothing to quiz/i.test(r.error)) {
+        if (reports.filter((x) => x.source.enabled).length <= 1) msgs.push("Nothing to quiz on this screen. Open a note with questions, or tap Change… to pick notes.");
+        continue;
+      }
+      msgs.push(`${r.source.kind === "current" ? "Current screen" : r.source.label}: ${r.error}`);
     }
     const msg = $("quizSourcesMsg");
     if (msg) {
