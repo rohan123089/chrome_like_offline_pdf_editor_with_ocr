@@ -19,6 +19,7 @@ export const STARTER_DESTINATIONS = [
   { name: "Things to remember", accepts: ["note", "remember"], entry: "append-line", as: "remember" },
   { name: "Reading list", accepts: ["link"], entry: "append-line", as: "reading" },
   { name: "Liked", accepts: ["link"], entry: "append-section", as: "liked" },
+  { name: "Study questions", accepts: ["note", "link", "file"], entry: "append-line", as: "study" },
 ];
 
 const dirOf = (rel) => rel.slice(0, rel.lastIndexOf("/"));

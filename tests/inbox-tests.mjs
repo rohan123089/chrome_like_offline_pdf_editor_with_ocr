@@ -673,4 +673,18 @@ await test("inbox screen wires learning", () => {
   assert(src.includes("recordDecision") && src.includes("Remember this?") && src.includes("Learned rules"), "wired");
 });
 
+await test("Study questions: a starter destination; study words suggest it; entry is a linked queue line", async () => {
+  assert(dest("Study questions"), "starter exists");
+  const cap = captureNoteText("Review the Krebs cycle mechanism before the exam", { now: NOW });
+  const s = suggestPlaces(parseCaptureItem(cap), { destinations: DESTS, now: NOW });
+  assert(s.some((x) => x.label === "Study questions" && x.reason.includes("Make questions")), "suggested with reason");
+  const { ops, fsMap } = fakeVault({ "Inbox/k.md": cap });
+  const res = await routeToDestination(ops, "Inbox/k.md", dest("Study questions"), { now: NOW });
+  const note = fsMap.get(destRel("Study questions"));
+  assert(note.includes("Krebs cycle") && note.includes("[[Sorted/k]]"), "queue line with link back");
+  assertEq(readFrontmatter(fsMap.get("Sorted/k.md")).fm.routed.at(-1).as, "study");
+  await res.undo();
+  assertEq(fsMap.get("Inbox/k.md"), cap);
+});
+
 finish();
