@@ -466,4 +466,38 @@ await test("registration failure stops the engine before it runs", withFake("cla
 
 await mcp.stop();
 fs.rmSync(tmp, { recursive: true, force: true });
+await test("warmOllama loads the model; releaseOllama unloads what is loaded", async () => {
+  const calls = [];
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      if (req.url === "/api/version") return res.end('{"version":"0"}');
+      if (req.url === "/api/tags") return res.end(JSON.stringify({ models: [{ name: "qwen3:4b" }, { name: "llama3.2" }] }));
+      if (req.url === "/api/ps") return res.end(JSON.stringify({ models: [{ name: "qwen3:4b" }] }));
+      if (req.url === "/api/generate") calls.push(JSON.parse(raw));
+      res.end("{}");
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const agent = createAgentHost({ ollamaUrl: url, ensureOllama: async () => ({ running: true, installed: true, started: true }), findOllama: () => ({}) });
+    const stages = [];
+    const warm = await agent.warmOllama({ model: "llama3.2", emit: (p) => stages.push(p.stage) });
+    assertEq(warm.ok, true);
+    assertEq(warm.model, "llama3.2");
+    assertEq(stages.join(","), "starting,loading");
+    assertEq(calls[0].keep_alive, "10m");
+    const freed = await agent.releaseOllama();
+    assertEq(freed.released.join(), "qwen3:4b");
+    assertEq(calls[1].keep_alive, 0);
+    const missing = await createAgentHost({ ensureOllama: async () => ({ running: false, installed: false }), findOllama: () => null }).warmOllama();
+    assertEq(missing.ok, false);
+    assertEq(missing.stage, "missing");
+  } finally {
+    server.close();
+  }
+});
+
 finish();
