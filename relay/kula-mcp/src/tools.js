@@ -1,10 +1,16 @@
 /** MCP tool definitions + handlers. Read tools hit the mirror; write tools only queue proposals. */
 
-import { staleWarning, statusExtras } from "./helpers.js";
+import { staleWarning, statusExtras, agoText, nowInfo } from "./helpers.js";
 
 const READ = { readOnlyHint: true, openWorldHint: false };
 
 export const TOOLS = [
+  {
+    name: "kula_now",
+    description: "The current date and time (UTC unless you pass a timezone like America/Chicago). Use it whenever how long ago something happened matters. File lists show 'ago' relative to it.",
+    inputSchema: { type: "object", properties: { timezone: { type: "string" } } },
+    annotations: READ,
+  },
   {
     name: "kula_status",
     description: "How fresh the mirror of Kula is: note and PDF counts, when the laptop/phone last pushed, and how many proposed changes are waiting to be applied. Call this first if results look stale.",
@@ -140,13 +146,19 @@ async function run(name, a, mirror) {
     switch (name) {
       case "kula_status": {
         const s = await mirror.status();
-        return text({ ...s, ...statusExtras(s) });
+        return text({ ...s, ...statusExtras(s), now: nowInfo().iso });
       }
+      case "kula_now": return text(nowInfo(a.timezone));
       case "kula_search": return text(await mirror.search(a.query, a.limit));
-      case "kula_list": return text(await mirror.list(a));
+      case "kula_list": {
+        const r = await mirror.list(a);
+        const now = Date.now();
+        if (Array.isArray(r?.files)) r.files = r.files.map((f) => ({ ...f, ago: agoText(f.mtime, now) }));
+        return text(r);
+      }
       case "kula_read": {
         const r = await mirror.read(a.path, a);
-        return r ? text(r) : fail(`No file at "${a.path}". Use kula_list or kula_search to find the path.`);
+        return r ? text(r.mtime ? { ...r, modifiedAgo: agoText(r.mtime) } : r) : fail(`No file at "${a.path}". Use kula_list or kula_search to find the path.`);
       }
       case "kula_read_many": {
         const paths = Array.isArray(a.paths) ? a.paths.slice(0, 20) : [];
