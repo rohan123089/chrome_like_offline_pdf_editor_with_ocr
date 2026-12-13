@@ -311,7 +311,7 @@ export function createNoteSurfaces({
   async function openDoc(notePath, subpath = "", { navigated = false } = {}) {
     docOpening = true;
     try {
-      if (!(await docViewFor().open(notePath, subpath))) return;
+      if (!(await docViewFor().open(notePath, subpath, { push: false, resetTrail: !navigated }))) return;
     } finally {
       docOpening = false;
     }

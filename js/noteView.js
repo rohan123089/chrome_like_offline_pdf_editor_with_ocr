@@ -1538,7 +1538,7 @@ export function createNoteView(opts) {
     return window.confirm(`Your changes to “${current.name}” couldn't be saved (${res.message || "unknown error"}).\n\nOK = discard them · Cancel = stay`);
   }
 
-  async function open(filePath, subpath = "", { push = true } = {}) {
+  async function open(filePath, subpath = "", { push = true, resetTrail = false } = {}) {
     if (!filePath) return false;
     if (!api.readTextFile) throw new Error("Opening notes needs the desktop app.");
     if (!(await settle())) return false;
@@ -1549,6 +1549,9 @@ export function createNoteView(opts) {
       ? { text: "", mtimeMs: 0, truncated: false }
       : await api.readTextFile(filePath);
     const st = folderHost || read.mtimeMs ? null : await api.noteStat?.(filePath).catch(() => null);
+    // Back follows the trail of links you clicked. Side-steps (next/previous file, Home, search) don't add to it.
+    if (resetTrail) history = [];
+    else if (!push && history.length && history[history.length - 1].path === filePath) history.pop();
     if (push && current.path && current.path !== filePath) {
       history.push({ path: current.path, scroll: scroller.scrollTop });
       if (history.length > HISTORY_MAX) history.shift();
@@ -1575,8 +1578,7 @@ export function createNoteView(opts) {
   async function back() {
     const prev = history[history.length - 1];
     if (!prev) return false;
-    if (!(await open(prev.path, "", { push: false }))) return false;
-    history.pop();
+    if (!(await open(prev.path, "", { push: false }))) return false; // open() drops this trail entry
     scroller.scrollTop = prev.scroll || 0;
     return true;
   }
