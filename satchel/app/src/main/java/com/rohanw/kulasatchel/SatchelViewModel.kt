@@ -78,6 +78,86 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
     private var filingRules: List<Routing.FilingRule> = emptyList()
     private var routeNoteRels: List<String> = emptyList()
     private var routeFolderRels: List<String> = emptyList()
+
+    /** One Inbox action's undo: what it changed, in order. Undo plays it backwards. */
+    private sealed class UndoStep {
+        data class Edit(val rel: String, val before: String, val after: String) : UndoStep()
+        data class Move(val from: String, val to: String) : UndoStep()
+        data class Create(val rel: String) : UndoStep()
+        data class Remove(val rel: String, val text: String) : UndoStep()
+    }
+    private class UndoRecord(val label: String, val steps: List<UndoStep>)
+    private var pendingUndo: UndoRecord? = null
+    private var activeSteps: MutableList<UndoStep>? = null
+    /** True while the last Inbox action can still be undone (the snackbar then offers Undo). */
+    var undoAvailable by mutableStateOf(false)
+        private set
+    private var undoOffered = false
+
+    /** Asked once by the snackbar for the message it is about to show: does that message get an Undo button? */
+    fun takeUndoOffer(): Boolean {
+        val offered = undoOffered && pendingUndo != null
+        undoOffered = false
+        return offered
+    }
+
+    /** Run one Inbox action and remember how to take it back. A failed action leaves nothing to undo. */
+    private fun <T> withUndo(label: String, worked: (T) -> Boolean, block: () -> T): T {
+        val steps = mutableListOf<UndoStep>()
+        activeSteps = steps
+        val result = try { block() } finally { activeSteps = null }
+        val record = if (worked(result) && steps.isNotEmpty()) UndoRecord(label, steps) else null
+        pendingUndo = record
+        undoAvailable = record != null
+        undoOffered = record != null
+        return result
+    }
+
+    private fun tracedWrite(rel: String, text: String, reason: String, before: String): Boolean {
+        val ok = vault.writeExisting(rel, text, reason = reason, before = before)
+        if (ok) activeSteps?.add(UndoStep.Edit(rel, before, text))
+        return ok
+    }
+
+    private fun tracedMove(rel: String, destDir: String, reason: String): String? {
+        val to = vault.moveTo(rel, destDir, reason = reason)
+        if (to != null) activeSteps?.add(UndoStep.Move(rel, to))
+        return to
+    }
+
+    private fun tracedCreate(rel: String, text: String, reason: String): Boolean {
+        val ok = vault.createNew(rel, text, reason = reason)
+        if (ok) activeSteps?.add(UndoStep.Create(rel))
+        return ok
+    }
+
+    /** Take back the last Inbox action: its edits, moves and new files, newest first. Nothing is deleted. */
+    fun undoLastInbox() {
+        val rec = pendingUndo ?: return
+        pendingUndo = null
+        undoAvailable = false
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                val why = "undo ${rec.label}"
+                var all = true
+                for (step in rec.steps.asReversed()) {
+                    val done = when (step) {
+                        is UndoStep.Edit -> {
+                            val cur = vault.readText(step.rel)
+                            cur == step.after && vault.writeExisting(step.rel, step.before, reason = why, before = cur)
+                        }
+                        is UndoStep.Move -> vault.moveTo(step.to, step.from.substringBeforeLast('/', ""), reason = why) != null
+                        is UndoStep.Create -> vault.moveTo(step.rel, "_Quarantine/Undo", reason = why) != null
+                        is UndoStep.Remove -> vault.createNew(step.rel, step.text, reason = why)
+                    }
+                    if (!done) all = false
+                }
+                all
+            }
+            message = if (ok) "Undone: ${rec.label}" else "Undone as far as possible: ${rec.label}"
+            refresh()
+        }
+    }
     var saved by mutableStateOf<List<SavedRow>>(emptyList())
     var shareDraft by mutableStateOf<ShareDraft?>(null)
     var plusOpen by mutableStateOf(false)
@@ -1046,7 +1126,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         val dest = "Keep/$name"
         // Rewrite attachment paths Inbox/ → Keep/ when present
         val rewritten = card.replace("Inbox/_attachments/", "Keep/_attachments/")
-        if (!vault.createNew(dest, rewritten, reason = "keep it")) return false
+        if (!tracedCreate(dest, rewritten, "keep it")) return false
         // Best-effort copy of attachment bytes
         val item = CaptureFormat.parseCaptureItem(text, rel)
         for (field in listOf(item.image, item.let { Frontmatter.split(text).first["audio"].orEmpty() }, Frontmatter.split(text).first["file"].orEmpty())) {
@@ -1056,7 +1136,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                 vault.readBytes(from)?.let { vault.writeBytes(to, it) }
             }
         }
-        vault.delete(rel, reason = "keep it move")
+        if (vault.delete(rel, reason = "keep it move")) activeSteps?.add(UndoStep.Remove(rel, text))
         return true
     }
 
@@ -1070,9 +1150,12 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             Frontmatter.appendRouted(text, InboxActions.routedEntry(to, kind, nowIso = now)),
             mapOf("status" to "routed"),
         )
-        if (!vault.writeExisting(rel, next, reason = "$reason trail", before = text)) return null
-        val moved = vault.moveTo(rel, sortedDir, reason = reason)
-        if (moved == null) vault.writeExisting(rel, text, reason = "$reason (put back)", before = next)
+        if (!tracedWrite(rel, next, "$reason trail", text)) return null
+        val moved = tracedMove(rel, sortedDir, reason)
+        if (moved == null) {
+            vault.writeExisting(rel, text, reason = "$reason (put back)", before = next)
+            activeSteps?.removeLastOrNull()
+        }
         return moved
     }
 
@@ -1091,9 +1174,9 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         val existing = vault.readText(noteRel)
         val block = lines.joinToString("\n")
         val ok = if (existing == null) {
-            vault.createNew(noteRel, "---\ntype: todo\n---\n\n$block\n", reason = "make to-dos")
+            tracedCreate(noteRel, "---\ntype: todo\n---\n\n$block\n", "make to-dos")
         } else {
-            vault.writeExisting(noteRel, InboxActions.appendBlock(existing, block), reason = "make to-dos", before = existing)
+            tracedWrite(noteRel, InboxActions.appendBlock(existing, block), "make to-dos", existing)
         }
         if (!ok) {
             vault.moveTo(moved, "Inbox", reason = "make to-dos (put back)")
@@ -1716,7 +1799,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
 
     fun keepInbox(row: InboxRow) {
         viewModelScope.launch {
-            val ok = withContext(Dispatchers.IO) { routeCaptureToKeep(row.rel) }
+            val ok = withContext(Dispatchers.IO) { withUndo("Kept it", { it }) { routeCaptureToKeep(row.rel) } }
             message = if (ok) "Kept it" else "Could not Keep it"
             refresh()
         }
@@ -1724,6 +1807,8 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Inbox link -> Saved/ (article text for offline reading); the Inbox item is marked routed. */
     fun readLaterInbox(row: InboxRow) {
+        pendingUndo = null
+        undoAvailable = false
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) {
                 val text = vault.readText(row.rel) ?: return@withContext false
@@ -1746,16 +1831,18 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
     fun throwInbox(row: InboxRow) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
-                val text = vault.readText(row.rel)
-                if (text != null) {
-                    val now = CaptureFormat.localCreatedIso()
-                    val next = Frontmatter.setFields(
-                        Frontmatter.appendRouted(text, InboxActions.routedEntry("Quarantine", "discard", nowIso = now)),
-                        mapOf("status" to "archived"),
-                    )
-                    vault.writeExisting(row.rel, next, reason = "throw away trail", before = text)
+                withUndo("Thrown away", { it != null }) {
+                    val text = vault.readText(row.rel)
+                    if (text != null) {
+                        val now = CaptureFormat.localCreatedIso()
+                        val next = Frontmatter.setFields(
+                            Frontmatter.appendRouted(text, InboxActions.routedEntry("Quarantine", "discard", nowIso = now)),
+                            mapOf("status" to "archived"),
+                        )
+                        tracedWrite(row.rel, next, "throw away trail", text)
+                    }
+                    tracedMove(row.rel, "_Quarantine/Inbox", "throw away")
                 }
-                vault.quarantine(row.rel)
             }
             message = "Thrown away (kept 30 days)"
             refresh()
@@ -1766,7 +1853,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
     fun makeTodosInbox(row: InboxRow, listId: String = selectedListId) {
         val lid = listId.ifBlank { selectedListId.ifBlank { "st" } }
         viewModelScope.launch {
-            val n = withContext(Dispatchers.IO) { routeCaptureToTodo(row.rel, row.labels, lid) }
+            val n = withContext(Dispatchers.IO) { withUndo("To-dos added", { it > 0 }) { routeCaptureToTodo(row.rel, row.labels, lid) } }
             message = if (n > 0) "$n to-do${if (n == 1) "" else "s"} added" else "Could not make to-dos"
             refresh()
         }
@@ -1781,14 +1868,16 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) {
-                val text = vault.readText(row.rel) ?: return@withContext false
-                val now = CaptureFormat.localCreatedIso()
-                val next = Frontmatter.setFields(
-                    Frontmatter.appendRouted(text, InboxActions.routedEntry(destDir, "file", nowIso = now)),
-                    mapOf("status" to "routed"),
-                )
-                if (!vault.writeExisting(row.rel, next, reason = "file in folder trail", before = text)) return@withContext false
-                vault.moveTo(row.rel, destDir, reason = "file in folder") != null
+                withUndo("Filed in $destDir", { it }) {
+                    val text = vault.readText(row.rel) ?: return@withUndo false
+                    val now = CaptureFormat.localCreatedIso()
+                    val next = Frontmatter.setFields(
+                        Frontmatter.appendRouted(text, InboxActions.routedEntry(destDir, "file", nowIso = now)),
+                        mapOf("status" to "routed"),
+                    )
+                    if (!tracedWrite(row.rel, next, "file in folder trail", text)) return@withUndo false
+                    tracedMove(row.rel, destDir, "file in folder") != null
+                }
             }
             message = if (ok) "Filed in $destDir" else "Could not file it"
             refresh()
@@ -1803,20 +1892,22 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
     fun sendToDestination(row: InboxRow, dest: Routing.Destination) {
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) {
-                val capture = vault.readText(row.rel) ?: return@withContext false
-                val today = TodoFormat.today()
-                val existing = vault.readText(dest.rel)
-                val before = existing ?: Routing.destinationNoteText(dest, today)
-                val moved = sortCapture(row.rel, capture, dest.name, dest.asKind, "send to ${dest.name}") ?: return@withContext false
-                val entry = Routing.entryTextFor(dest, capture, moved, today)
-                val after = if (dest.entry == "append-section") InboxActions.appendBlock(before, entry) else before.trimEnd() + "\n" + entry + "\n"
-                val wrote = if (existing == null) {
-                    vault.createNew(dest.rel, after, reason = "send to ${dest.name}")
-                } else {
-                    vault.writeExisting(dest.rel, after, reason = "send to ${dest.name}", before = existing)
+                withUndo("Sent to ${dest.name}", { it }) {
+                    val capture = vault.readText(row.rel) ?: return@withUndo false
+                    val today = TodoFormat.today()
+                    val existing = vault.readText(dest.rel)
+                    val before = existing ?: Routing.destinationNoteText(dest, today)
+                    val moved = sortCapture(row.rel, capture, dest.name, dest.asKind, "send to ${dest.name}") ?: return@withUndo false
+                    val entry = Routing.entryTextFor(dest, capture, moved, today)
+                    val after = if (dest.entry == "append-section") InboxActions.appendBlock(before, entry) else before.trimEnd() + "\n" + entry + "\n"
+                    val wrote = if (existing == null) {
+                        tracedCreate(dest.rel, after, "send to ${dest.name}")
+                    } else {
+                        tracedWrite(dest.rel, after, "send to ${dest.name}", existing)
+                    }
+                    if (!wrote) vault.moveTo(moved, "Inbox", reason = "send to ${dest.name} (put back)")
+                    wrote
                 }
-                if (!wrote) vault.moveTo(moved, "Inbox", reason = "send to ${dest.name} (put back)")
-                wrote
             }
             message = if (ok) "Sent to ${dest.name}" else "Could not send it there"
             refresh()
@@ -1832,16 +1923,18 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) {
-                val capture = vault.readText(row.rel) ?: return@withContext false
-                val before = vault.readText(target) ?: return@withContext false
-                val moved = sortCapture(row.rel, capture, target, "note", "add to note") ?: return@withContext false
-                val block = InboxActions.captureBlock(capture, moved)
-                val after = InboxActions.appendBlock(before, block)
-                if (!vault.writeExisting(target, after, reason = "add to note", before = before)) {
-                    vault.moveTo(moved, "Inbox", reason = "add to note (put back)")
-                    return@withContext false
+                withUndo("Added to note", { it }) {
+                    val capture = vault.readText(row.rel) ?: return@withUndo false
+                    val before = vault.readText(target) ?: return@withUndo false
+                    val moved = sortCapture(row.rel, capture, target, "note", "add to note") ?: return@withUndo false
+                    val block = InboxActions.captureBlock(capture, moved)
+                    val after = InboxActions.appendBlock(before, block)
+                    if (!tracedWrite(target, after, "add to note", before)) {
+                        vault.moveTo(moved, "Inbox", reason = "add to note (put back)")
+                        return@withUndo false
+                    }
+                    true
                 }
-                true
             }
             message = if (ok) "Added to ${target.removeSuffix(".md")}" else "Could not add to that note"
             refresh()
