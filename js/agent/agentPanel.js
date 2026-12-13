@@ -50,6 +50,24 @@ function rememberEngine(value) {
   }
 }
 
+const KEEP_CONTEXT_KEY = "kula.agent.keepContext";
+
+function readKeepContext() {
+  try {
+    return globalThis.localStorage?.getItem(KEEP_CONTEXT_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+function writeKeepContext(on) {
+  try {
+    globalThis.localStorage?.setItem(KEEP_CONTEXT_KEY, on ? "1" : "0");
+  } catch {
+    /* fine */
+  }
+}
+
 const AGENT_ENGINE_OPTIONS = [
   { value: "ollama", label: "Ollama (local)" },
   { value: "claude", label: "Claude Code" },
@@ -82,6 +100,7 @@ export function createAgentPanel(deps) {
   let palette = { items: [], index: 0 };
   let wired = false;
   let forceNewSession = false;
+  let keepContext = readKeepContext();
   const applying = new Set();
 
   // ---------- Tabs (side chat: chat vs settings; Tools lives in the quick bar) ----------
@@ -285,6 +304,16 @@ export function createAgentPanel(deps) {
       composer.placeholder = brainstorm ? "Brainstorm — talking only, no file changes" : "Ask anything";
     }
     setAgentStatus(brainstorm ? "Tools off: the agent can only talk and can't read or change files." : "");
+  }
+
+  function setKeepContext(on, announce = false) {
+    keepContext = Boolean(on);
+    writeKeepContext(keepContext);
+    const box = $("agentKeepContextToggle");
+    if (box) box.checked = keepContext;
+    if (announce) {
+      systemMessage(keepContext ? "Keeping the conversation: the agent remembers earlier messages." : "One-off mode: every message starts fresh, the agent remembers nothing.");
+    }
   }
 
   function setAgentStatus(text) {
@@ -533,6 +562,32 @@ export function createAgentPanel(deps) {
         getHost().clearSession?.();
         systemMessage("Next message starts a new recorded session (new task_id).");
         return true;
+      case "context":
+        setKeepContext(slash.arg ? !/^(off|no|false|oneoff|one-off)$/i.test(slash.arg) : !keepContext, true);
+        return true;
+      case "resume": {
+        const host = getHost();
+        if (!host.searchSessions || !host.resumeSession) {
+          systemMessage("Resuming conversations isn't available in this build.");
+          return true;
+        }
+        const pick = /^\d+$/.test(slash.arg) ? Number(slash.arg) : 0;
+        Promise.resolve(host.searchSessions(pick ? "" : slash.arg || ""))
+          .then(async (res) => {
+            const list = res?.sessions || [];
+            const s = pick ? list[pick - 1] : list[0];
+            if (!s) return systemMessage("No recorded conversation matches. /sessions lists them.");
+            const got = await host.resumeSession({ path: s.path || "" });
+            if (!got?.ok) return systemMessage(got?.error || "Couldn't reopen that conversation.");
+            transcript.clear();
+            openState.clear();
+            for (const t of got.turns || []) transcript.add(t.role === "user" ? "user" : "agent", t.content);
+            setKeepContext(true);
+            systemMessage(`Resumed "${got.title || s.title || "conversation"}". New messages continue it.`);
+          })
+          .catch((err) => systemMessage(err?.message || String(err)));
+        return true;
+      }
       case "sessions": {
         const host = getHost();
         if (!host.searchSessions) {
@@ -619,6 +674,7 @@ export function createAgentPanel(deps) {
         engine: currentEngine(),
         model: $("agentModelSelect")?.value || "",
         goal,
+        keepContext,
         rules: rules.filter((r) => r.active).map((r) => r.id),
         context: getContext(),
         forceNewSession,
@@ -651,6 +707,11 @@ export function createAgentPanel(deps) {
     $("agentEngineSelect")?.addEventListener("change", onEngineChosen);
     $("agentModelSelect")?.addEventListener("change", onModelChosen);
     $("agentBrainstormToggle")?.addEventListener("change", (e) => setBrainstorm(e.target.checked));
+    const keepBox = $("agentKeepContextToggle");
+    if (keepBox) {
+      keepBox.checked = keepContext;
+      keepBox.addEventListener("change", (e) => setKeepContext(e.target.checked));
+    }
     $("agentGoalChip")?.addEventListener("click", () => {
       const composer = $("agentComposer");
       if (!composer) return;

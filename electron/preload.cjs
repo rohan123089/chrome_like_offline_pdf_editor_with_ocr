@@ -1078,6 +1078,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
   agentSessionSearch(payload) {
     return ipcRenderer.invoke("agent-session-search", payload || {});
   },
+  /** { absPath } → { ok, turns: [{ role, content }], cliSessionId } and the next message continues that conversation. */
+  agentSessionResume(payload) {
+    return ipcRenderer.invoke("agent-session-resume", payload || {});
+  },
   agentSessionClear() {
     return ipcRenderer.invoke("agent-session-clear");
   },
