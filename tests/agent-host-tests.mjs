@@ -466,7 +466,7 @@ await test("registration failure stops the engine before it runs", withFake("cla
 
 await mcp.stop();
 fs.rmSync(tmp, { recursive: true, force: true });
-test("warmOllama loads the model; releaseOllama unloads what is loaded", async () => {
+await test("warmOllama loads the model; releaseOllama unloads what is loaded", async () => {
   const calls = [];
   const server = http.createServer((req, res) => {
     let raw = "";
