@@ -59,7 +59,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -96,8 +98,14 @@ fun SatchelScaffold(vm: SatchelViewModel, windowSize: WindowSizeClass) {
     val snack = remember { SnackbarHostState() }
     LaunchedEffect(vm.message) {
         val m = vm.message ?: return@LaunchedEffect
-        snack.showSnackbar(m)
+        val canUndo = vm.takeUndoOffer()
+        val result = snack.showSnackbar(
+            m,
+            actionLabel = if (canUndo) "Undo" else null,
+            duration = if (canUndo) SnackbarDuration.Long else SnackbarDuration.Short,
+        )
         vm.message = null
+        if (canUndo && result == SnackbarResult.ActionPerformed) vm.undoLastInbox()
     }
     LaunchedEffect(vm.vault.hasVault()) { if (vm.vault.hasVault()) vm.refresh() }
 

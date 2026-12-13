@@ -12,6 +12,7 @@ const STOP = new Set(["the", "and", "for", "with", "this", "that", "from", "abou
 const words = (s) => (String(s || "").toLowerCase().match(/[a-z][a-z0-9]{3,}/g) || []).filter((w) => !STOP.has(w));
 const REMEMBER = /\b(remember|recommend(ed|ation)?|don'?t forget|idea|quote)\b/i;
 const RECIPE = /\b(recipe|ingredients?|tablespoons?|teaspoons?|simmer|bake at|preheat)\b/i;
+const STUDY = /\b(exam|quiz|lecture|flashcards?|anki|usmle|step ?[12]|boards?|pathway|mechanism|study|questions?)\b/i;
 const SOCIAL = new Set(["instagram", "tiktok", "youtube", "x"]);
 
 /**
@@ -50,6 +51,8 @@ export function suggestPlaces(info, ctx = {}) {
   if (recipes && (info.labels.includes("recipe") || RECIPE.test(text))) {
     add({ action: "dest", value: recipes, label: recipes.name, reason: info.labels.includes("recipe") ? "It was read as a recipe." : "It mentions ingredients or cooking.", score: info.labels.includes("recipe") ? 0.85 : 0.68 });
   }
+  const study = destFor("Study questions");
+  if (study && STUDY.test(text)) add({ action: "dest", value: study, label: study.name, reason: "It looks like study material. Queue it for Make questions.", score: 0.72 });
 
   // Your own destinations: by kind, and by their name appearing in the capture.
   const textWords = new Set(words(text));
