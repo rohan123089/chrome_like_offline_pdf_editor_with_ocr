@@ -22,7 +22,10 @@ function mapEvent(ev, emit, state) {
   if (ev.type === "delta" && ev.text) {
     state.streamed = true;
     emit({ type: "token", text: ev.text });
-  } else if (ev.type === "status" && ev.text) emit({ type: "thinking", text: `${ev.text}\n` });
+  } else if (ev.type === "status" && ev.text) {
+    emit({ type: "thinking", text: `${ev.text}\n` });
+    emit({ type: "status", text: ev.text });
+  } else if (ev.type === "usage") emit(ev);
   else if (ev.type === "stderr" && ev.text) emit({ type: "activity", text: ev.text });
   else if (ev.type === "tool") {
     emit({

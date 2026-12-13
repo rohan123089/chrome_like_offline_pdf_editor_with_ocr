@@ -120,6 +120,9 @@ await test("parsers: claude line shapes", () => {
   const res = parseClaudeAgentLine(JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "a", is_error: true, content: "boom" }] } }))[0].toolResult;
   assertEq(res.ok, false);
   assertEq(parseClaudeAgentLine("not json").length, 0);
+  const done = parseClaudeAgentLine(JSON.stringify({ type: "result", subtype: "success", result: "ok", total_cost_usd: 0.01, duration_ms: 2000, usage: { input_tokens: 10, output_tokens: 4, cache_read_input_tokens: 90 } }));
+  assertEq(done.find((r) => r.usage).usage.inputTokens, 100);
+  assertEq(parseCodexLine(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 7, output_tokens: 3 } }))[0].usage.outputTokens, 3);
   assert(parseClaudeAgentLine(JSON.stringify({ type: "result", subtype: "success", result: "done", session_id: "s" })).some((r) => r.final === "done"));
 });
 

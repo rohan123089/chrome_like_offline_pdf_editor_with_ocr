@@ -25,7 +25,7 @@
  *   { type: "done" }
  */
 
-export const AGENT_EVENTS = ["thinking", "token", "tool", "tool-result", "activity", "session", "plan", "done"];
+export const AGENT_EVENTS = ["thinking", "token", "tool", "tool-result", "activity", "session", "plan", "status", "usage", "done"];
 
 /** Which existing AI-settings control holds the model for each engine (kept in sync both ways). */
 export const MODEL_SOURCES = {
@@ -138,6 +138,7 @@ export function createTranscript() {
       if (!m || !ev) return;
       if (ev.type === "thinking") m.thinking += String(ev.text || "");
       else if (ev.type === "token") m.text += String(ev.text || "");
+      else if (ev.type === "usage") m.usage = formatUsage(ev);
       else if (ev.type === "activity") m.activity += String(ev.text || "");
       else if (ev.type === "tool") {
         if (!Array.isArray(m.tools)) m.tools = [];
@@ -200,4 +201,63 @@ export function demoPlanEvent() {
     batchId: "demo-batch",
     diff: "+ ## Key points\n+ - (sample)\n",
   };
+}
+
+// ---------- Live status: what the agent is doing, in plain words ----------
+
+const TOOL_WORDS = [
+  [/^begin_task$/, "Starting a guided task"],
+  [/^task_step$/, "Working through the guide"],
+  [/^end_task$/, "Wrapping up the task"],
+  [/^(md_read|md_outline|md_read_attachment)$/, "Reading a note"],
+  [/^(md_search|md_grep|md_find_files|search_pdfs|pdf_search|kula_search|kula_grep)$/, "Searching your vault"],
+  [/^(pdf_read_text|pdf_render_page|pdf_list_images)$/, "Reading a PDF"],
+  [/^(md_write|md_write_many|md_edit|md_append|md_batch|md_replace_section|md_set_property)$/, "Preparing a change to your notes"],
+  [/^md_apply$/, "Applying a change"],
+  [/^(list_folders|md_links|md_backlinks|vault_check|list_tags|md_notes_by_tag)$/, "Looking around your vault"],
+  [/^rules_/, "Checking the rules"],
+];
+
+/** "md_read" -> "Reading a note"; unknown tools get their own name made readable. */
+export function friendlyToolName(name) {
+  const n = String(name || "tool");
+  for (const [re, words] of TOOL_WORDS) if (re.test(n)) return words;
+  return `Using ${n.replace(/_/g, " ")}`;
+}
+
+/** "1m 05s" / "8s". */
+export function formatElapsed(ms) {
+  const s = Math.max(0, Math.floor(Number(ms || 0) / 1000));
+  return s >= 60 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s` : `${s}s`;
+}
+
+/** One short line for the usage under a reply: "1,204 in · 310 out · $0.0123 · 8s". */
+export function formatUsage(u = {}) {
+  const n = (v) => Math.round(Number(v) || 0).toLocaleString("en-US");
+  const parts = [];
+  if (u.inputTokens) parts.push(`${n(u.inputTokens)} in`);
+  if (u.outputTokens) parts.push(`${n(u.outputTokens)} out`);
+  if (u.costUsd) parts.push(`$${Number(u.costUsd).toFixed(4)}`);
+  if (u.durationMs) parts.push(formatElapsed(u.durationMs));
+  return parts.join(" · ");
+}
+
+/**
+ * Turns host events into the status line. `st` is per turn: { steps }.
+ * Returns the new line, or null to leave it as it is.
+ */
+export function describeEvent(ev, st = { steps: 0 }) {
+  if (!ev) return null;
+  if (ev.type === "status" && ev.text) return String(ev.text).replace(/\s+/g, " ").trim();
+  if (ev.type === "tool") {
+    st.steps = (st.steps || 0) + 1;
+    return `${friendlyToolName(ev.name)}… (step ${st.steps})`;
+  }
+  if (ev.type === "tool-result") {
+    if (ev.ok === false) return `A tool didn't work: ${String(ev.text || "").replace(/\s+/g, " ").slice(0, 120) || "no details"}. The agent will try another way.`;
+    return "Thinking about what it found…";
+  }
+  if (ev.type === "token") return "Writing the answer…";
+  if (ev.type === "plan") return "Waiting for you: confirm the change below.";
+  return null;
 }
