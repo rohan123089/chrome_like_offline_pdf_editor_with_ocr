@@ -290,7 +290,9 @@ export function toCard(parsed, { source, note, ord, progress = {} }) {
     related: [],
     line: parsed.line,
   };
-  return applyProgress(q, progress[q.uid] ?? progress[parsed.key]);
+  // The same note can be reached by pinned-folder path or absolute path (Study Journey vs Practice Map): same progress.
+  const alt = note.altKey ? progress[`${note.altKey}#${parsed.key}`] : undefined;
+  return applyProgress(q, progress[q.uid] ?? alt ?? progress[parsed.key]);
 }
 
 async function resolveRefs(parsed, note, env) {
@@ -312,6 +314,8 @@ async function readAndParse(entry, env, nameHint = "") {
   const text = read.text || "";
   const parsed = parseQuizNote(text, { path: entryKey(entry), name });
   const note = { entry: read.entry || entry, key: entryKey(read.entry || entry), name, title: parsed.title || baseOf(name) };
+  const altEntry = env.altEntry?.(read.entry || entry);
+  if (altEntry && entryKey(altEntry) !== note.key) note.altKey = entryKey(altEntry);
   for (const q of parsed.questions) q.refs = await resolveRefs(q, note, env);
   return { parsed, note, text };
 }
