@@ -622,13 +622,15 @@ export function createQuizPanel(deps) {
     let added = false;
     for (const q of cards) {
       if (q.from !== "note" || !q.noteEntry) continue; // the main process keeps only sets under Practice Questions
-      if (!(q.right > 0 || q.wrong > 0) || seen.has(q.uid)) continue;
+      // Either route to the same note counts as the same question, so it is handed over only once.
+      if (!(q.right > 0 || q.wrong > 0) || seen.has(q.uid) || (q.altUid && seen.has(q.altUid))) continue;
       const base = Date.parse(q.last) || Date.now();
       const rights = Math.min(q.right | 0, 5);
       const wrongs = Math.min(q.wrong | 0, 5);
       for (let i = 0; i < wrongs; i++) deps.onNoteGraded(q, false, base - 1000 * (i + 1) - 5000);
       for (let i = 0; i < rights; i++) deps.onNoteGraded(q, true, i === 0 ? base : base - 1000 * (i + 1));
       seen.add(q.uid);
+      if (q.altUid) seen.add(q.altUid);
       added = true;
     }
     if (added) {
