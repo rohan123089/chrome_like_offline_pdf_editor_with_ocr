@@ -39,6 +39,7 @@ const NODE_SUITES = [
   { name: "note-export", file: "tests/note-export-tests.mjs" },
   { name: "new-note", file: "tests/new-note-tests.mjs" },
   { name: "ai-engines", file: "tests/ai-engines-tests.mjs" },
+  { name: "model-registry", file: "tests/model-registry-tests.mjs" },
   { name: "study-deck", file: "tests/study-deck-tests.mjs" },
   { name: "question-set", file: "tests/question-set-tests.mjs" },
   { name: "md-quiz", file: "tests/md-quiz-tests.mjs" },
