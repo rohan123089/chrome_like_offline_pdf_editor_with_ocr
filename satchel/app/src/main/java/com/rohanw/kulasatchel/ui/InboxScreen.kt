@@ -49,7 +49,8 @@ import com.rohanw.kulasatchel.ui.theme.Paper
 fun InboxScreen(vm: SatchelViewModel) {
     var sourceFilter by remember { mutableStateOf<String?>(null) }
     var triageRow by remember { mutableStateOf<SatchelViewModel.InboxRow?>(null) }
-    var triageMode by remember { mutableStateOf<String?>(null) } // todo | file | note
+    var triageMode by remember { mutableStateOf<String?>(null) } // todo | file | note | dest
+    var newDestName by remember { mutableStateOf("") }
     var pathInput by remember { mutableStateOf("") }
     var todoListId by remember { mutableStateOf(vm.selectedListId) }
 
@@ -156,6 +157,38 @@ fun InboxScreen(vm: SatchelViewModel) {
                                 modifier = Modifier.padding(top = 2.dp),
                             )
                         }
+                        val suggestions = remember(row.rel, row.snapshot.text, vm.destinations) { vm.suggestionsFor(row) }
+                        if (suggestions.isNotEmpty()) {
+                            Text(
+                                "Suggested",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Paper.colors.muted,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                            for (sg in suggestions) {
+                                TextButton(
+                                    onClick = {
+                                        when (sg.action) {
+                                            "keep" -> vm.keepInbox(row)
+                                            "todo" -> {
+                                                triageRow = row
+                                                triageMode = "todo"
+                                                todoListId = vm.selectedListId
+                                            }
+                                            "dest" -> sg.dest?.let { vm.sendToDestination(row, it) }
+                                            "note" -> vm.addToNoteInbox(row, sg.value)
+                                            "folder" -> vm.fileInbox(row, sg.value)
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(Modifier.fillMaxWidth()) {
+                                        Text(sg.label, color = Paper.colors.ink)
+                                        Text(sg.reason, style = MaterialTheme.typography.bodySmall, color = Paper.colors.muted)
+                                    }
+                                }
+                            }
+                        }
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -178,6 +211,15 @@ fun InboxScreen(vm: SatchelViewModel) {
                                     Icon(Icons.Outlined.MoreVert, contentDescription = "More actions", tint = Paper.colors.muted)
                                 }
                                 DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text("Send to…") },
+                                        onClick = {
+                                            moreOpen = false
+                                            triageRow = row
+                                            triageMode = "dest"
+                                            newDestName = ""
+                                        },
+                                    )
                                     DropdownMenuItem(
                                         text = { Text("Make to-dos") },
                                         onClick = {
@@ -267,6 +309,55 @@ fun InboxScreen(vm: SatchelViewModel) {
                                 },
                                 modifier = Modifier.weight(1f),
                             ) { Text("Add to-dos") }
+                        }
+                    }
+                    "dest" -> {
+                        Text("Send to…", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Adds a line to the destination note and moves the capture out of the Inbox.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Paper.colors.muted,
+                        )
+                        Row(
+                            Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            for (d in vm.destinations) {
+                                FilterChip(
+                                    selected = false,
+                                    onClick = {
+                                        vm.sendToDestination(row, d)
+                                        triageRow = null
+                                        triageMode = null
+                                    },
+                                    label = { Text(d.name) },
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = newDestName,
+                            onValueChange = { newDestName = it },
+                            label = { Text("Or a new destination, e.g. Gift ideas") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                            TextButton(
+                                onClick = {
+                                    triageRow = null
+                                    triageMode = null
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Cancel") }
+                            TextButton(
+                                enabled = com.rohanw.kulasatchel.vault.Routing.safeName(newDestName).isNotEmpty(),
+                                onClick = {
+                                    vm.sendToDestination(row, com.rohanw.kulasatchel.vault.Routing.newDestination(newDestName))
+                                    triageRow = null
+                                    triageMode = null
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Create and send") }
                         }
                     }
                     "file" -> {
