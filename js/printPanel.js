@@ -65,6 +65,7 @@ export function createPrintPanel({ viewer, getNote, renderHtml, status, handleEr
   let lastHtml = "";
   let dirtyOpts = false;
   let poll = 0;
+  let onEsc = null;
   let seenText = null;
   const api = globalThis.electronAPI;
 
@@ -133,18 +134,40 @@ export function createPrintPanel({ viewer, getNote, renderHtml, status, handleEr
       if (key !== "layout") changed[key] = value;
       setOpt(key, value);
     };
+    const group = (title, ...kids) => h("section", { class: "ppGroup" }, h("div", { class: "ppGroupTitle", text: title }), ...kids);
+    const layoutCards = h(
+      "div",
+      { class: "ppLayouts", role: "radiogroup", "aria-label": "Layout" },
+      ...LAYOUTS.map((l) =>
+        h("button", {
+          type: "button",
+          class: "ppLayout",
+          role: "radio",
+          "aria-checked": String(opts.layout === l.id),
+          title: l.hint || "",
+          onclick: () => set("layout")(l.id),
+          text: l.label,
+        }),
+      ),
+    );
     bar.replaceChildren(
-      select("Layout", opts.layout, LAYOUTS.map((l) => [l.id, l.label]), set("layout")),
-      select("Paper", opts.paper, Object.entries(PAPERS).map(([k, p]) => [k, p.label]), set("paper")),
-      select("Margins", opts.margins, Object.keys(MARGINS).map((k) => [k, k[0].toUpperCase() + k.slice(1)]), set("margins")),
-      select("Font", opts.font, [["serif", "Serif"], ["sans", "Sans"]], set("font")),
-      select("Size", opts.fontSize, [9, 10, 10.5, 11, 12, 13, 14].map((n) => [String(n), `${n} pt`]), (v) => set("fontSize")(Number(v))),
-      select("Spacing", opts.spacing, [["single", "Single"], ["double", "Double"]], set("spacing")),
-      h(
-        "label",
-        { class: "ppField ppCheck" },
-        h("input", { type: "checkbox", checked: opts.pageNumbers, onchange: (e) => set("pageNumbers")(e.target.checked) }),
-        h("span", { text: "Page numbers" }),
+      group("Layout", layoutCards),
+      group(
+        "Page",
+        select("Paper", opts.paper, Object.entries(PAPERS).map(([k, p]) => [k, p.label]), set("paper")),
+        select("Margins", opts.margins, Object.keys(MARGINS).map((k) => [k, k[0].toUpperCase() + k.slice(1)]), set("margins")),
+        h(
+          "label",
+          { class: "ppField ppCheck" },
+          h("input", { type: "checkbox", checked: opts.pageNumbers, onchange: (e) => set("pageNumbers")(e.target.checked) }),
+          h("span", { text: "Page numbers" }),
+        ),
+      ),
+      group(
+        "Text",
+        select("Font", opts.font, [["serif", "Serif"], ["sans", "Sans"]], set("font")),
+        select("Size", opts.fontSize, [9, 10, 10.5, 11, 12, 13, 14].map((n) => [String(n), `${n} pt`]), (v) => set("fontSize")(Number(v))),
+        select("Spacing", opts.spacing, [["single", "Single"], ["double", "Double"]], set("spacing")),
       ),
     );
     const hint = LAYOUTS.find((l) => l.id === opts.layout)?.hint || "";
@@ -232,26 +255,34 @@ export function createPrintPanel({ viewer, getNote, renderHtml, status, handleEr
     frame = h("iframe", { class: "ppFrame", title: "Print preview", sandbox: "allow-same-origin allow-modals" });
     panel = h(
       "aside",
-      { id: "notePrintPanel", class: "ppPanel", "aria-label": "Print layout" },
+      { id: "notePrintPanel", class: "ppPanel", role: "dialog", "aria-label": "Print" },
       h(
         "div",
         { class: "ppHead" },
-        h("b", { text: "Print layout" }),
-        h(
-          "div",
-          { class: "ppActions" },
-          h("button", { type: "button", class: "ppBtn ppSave", title: "Remember this layout in the note's properties", onclick: saveToNote, text: "Save to note" }),
-          h("button", { type: "button", class: "ppBtn", onclick: print, text: "Print…" }),
-          h("button", { type: "button", class: "ppBtn", title: "Save as a Word document (.docx)", onclick: exportWord, text: "Export Word…" }),
-          h("button", { type: "button", class: "ppBtn primary", onclick: exportPdf, text: "Export PDF…" }),
-          h("button", { type: "button", class: "ppBtn ppClose", "aria-label": "Close print layout", title: "Close", onclick: close, text: "×" }),
-        ),
+        h("b", { text: "Print" }),
+        h("button", { type: "button", class: "ppBtn ppClose", "aria-label": "Close print", title: "Close (Esc)", onclick: close, text: "×" }),
       ),
-      h("div", { class: "ppControls" }),
-      h("p", { class: "ppHint" }),
-      frame,
-      h("p", { class: "ppNote", text: "Red dashed lines show roughly where pages end; Export PDF is exact." }),
+      h(
+        "div",
+        { class: "ppBody" },
+        h("div", { class: "ppSide" }, h("div", { class: "ppControls" }), h("p", { class: "ppHint" }), h("button", { type: "button", class: "ppBtn ppSave", title: "Remember this layout in the note's properties", onclick: saveToNote, text: "Remember these settings in the note" })),
+        h("div", { class: "ppPreview" }, frame, h("p", { class: "ppNote", text: "Red dashed lines show roughly where pages end. The saved PDF is exact." })),
+      ),
+      h(
+        "div",
+        { class: "ppFoot" },
+        h("button", { type: "button", class: "ppBtn", title: "Save as a Word document (.docx)", onclick: exportWord, text: "Save as Word…" }),
+        h("button", { type: "button", class: "ppBtn", onclick: exportPdf, text: "Save as PDF…" }),
+        h("button", { type: "button", class: "ppBtn primary", onclick: print, text: "Print" }),
+      ),
     );
+    onEsc = (e) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        close();
+      }
+    };
+    document.addEventListener("keydown", onEsc, true);
     viewer.append(panel);
     document.body.classList.add("printPanelOpen");
     // Follow the note as it's written (and when another note opens).
@@ -274,6 +305,8 @@ export function createPrintPanel({ viewer, getNote, renderHtml, status, handleEr
   function close() {
     clearTimeout(timer);
     clearInterval(poll);
+    if (onEsc) document.removeEventListener("keydown", onEsc, true);
+    onEsc = null;
     panel?.remove();
     panel = null;
     frame = null;

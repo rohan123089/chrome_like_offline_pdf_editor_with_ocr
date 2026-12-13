@@ -8705,6 +8705,10 @@ let printing = false;
 /** Print the open PDF or board with every annotation drawn in (File › Print, Ctrl+P). */
 async function printDocument() {
   if (printing) return;
+  if (typeof notePrintPanel !== "undefined" && noteSurfaces.isDocOpen() && noteSurfaces.view("doc")?.kind === "md") {
+    notePrintPanel.open();
+    return;
+  }
   if (!isBoardMode() && !state.pdfBytes) return status("Open a PDF to print it.");
   printing = true;
   try {
@@ -10856,21 +10860,6 @@ var notePrintPanel = createPrintPanel({
   status,
   handleError: (error, msg) => handleError(error, msg),
 });
-{
-  const printAnchor = $("noteDocPopBtn");
-  if (printAnchor && !$("noteDocPrintBtn")) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.id = "noteDocPrintBtn";
-    btn.className = "linkBtn notePrintBtn";
-    btn.title = "Print layout: see this note as paper pages, then print or export a PDF (resume, bibliography, document)";
-    btn.setAttribute("aria-label", "Print layout");
-    btn.textContent = "Print";
-    btn.addEventListener("click", () => notePrintPanel.toggle());
-    printAnchor.before(btn);
-  }
-}
-
 /* ---------- Backlinks: notes that link to the open note or PDF ---------- */
 var backlinksSeq = 0;
 var backlinksTimer = 0;
