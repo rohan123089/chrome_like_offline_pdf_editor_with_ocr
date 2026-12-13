@@ -25,6 +25,7 @@ const INSTRUCTIONS = `You're connected to **Kula** (MCP server name: kula — no
 - Vault: vault_check (broken links + orphans), md_links / md_backlinks / md_broken_links. vault_broken_links = how many broken links, grouped by name, where they are, with suggested targets; vault_fix_broken_links { name, linkTo } fixes every link using that name at once (dryRun first). **Atlas (where to look):** call \`where\` before vault-wide grep — short path list. \`related\` for neighbors of a path. **Evidence (what to cite):** find_evidence (ranked paragraph blocks — not a map).
 - **Note history (already kept):** every vault note write is snapshotted into \`.journal\` + blobs. Use journal_history(path) for the timeline (metadata + batch_id), journal_version to read a past version's full text, journal_undo(batchId) to revert a batch, journal_list / changes_since for recent activity. Do NOT create side backup notes, copy files, or a parallel backup folder — history is already there.
 - Undo and rules: journal_undo; rules_list / rules_propose (proposals wait for the user in approvals_list).
+- **Goal-guided tasks:** start a task by calling begin_task with the user's goal. It returns the rules that apply and the matching guide (a short checklist and the tools to use). For tier small or medium it also returns one prepared step: do only that step, send your raw reply with task_step, and Kula checks it and gives the next step. Finish with end_task.
 - Approvals: most writes apply at once (undoable). Writes into Rules/ (and, if the user chose it, edits to existing notes) return pendingApproval: true with an inboxId: nothing was written; the user decides in Kula.
 - Snips: user Copy image stages a PNG — snip_list / snip_get / snip_to_clipboard.
 - Figures: pdf_list_images then pdf_image_to_note (mode insert saves a lasting PNG in the vault; mode extract is temporary unless keep: true). pdf_render_page pictures are temporary too (tempId/tempPath, deleted after about a day): look at them, and only if one belongs in a note, paste it with md_paste_image (that is when a lasting file is saved). images_audit lists leftover AI pictures (read-only).
@@ -1756,6 +1757,69 @@ function registerTools(server, ctx) {
         result: text({ slug: res.slug, path: res.path, renamed: res.renamed, inboxId: res.inboxId, next }),
         summary: `proposed rule ${res.slug}`,
       };
+    },
+  );
+
+  /** Evidence search for the guide controller, same index as find_evidence. */
+  const guideDeps = () => ({
+    search: async (query) => {
+      const res = await rendererCall("vault.findEvidence", { query, folder: "", limit: 8, mode: "evidence" });
+      return res?.blocks || [];
+    },
+  });
+
+  tool(
+    "begin_task",
+    {
+      title: "Begin a task from a goal",
+      description:
+        "Call this first when the user gives you a goal (for example 'answer this from my notes'). Returns the approved rules that apply, the best-matching guide (steps and tools), and a task_id. With tier small or medium, Kula runs the steps itself: you get one prepared step to do, then send your reply with task_step. With tier large (default) you follow the guide's checklist yourself. Tier: small = 7B-class local model, medium = mid-size, large = Claude or another big model.",
+      permission: "read",
+      input: {
+        goal: z.string().min(1).describe("What the user wants, in their words."),
+        question: z.string().optional().describe("The exact question to answer, if the goal is a question."),
+        tier: z.enum(["small", "medium", "large"]).optional().describe("Your model size. Default large."),
+      },
+    },
+    async ({ goal, question, tier }, c) => {
+      const guides = require("./guideHost.cjs");
+      const vault = await vaultFor(c);
+      const out = await guides.beginTask({ vault: vault || "", goal, question, tier }, guideDeps());
+      return { result: text(out), summary: `began task: ${out.guide?.id || out.guide?.title || "no matching guide"}` };
+    },
+  );
+
+  tool(
+    "task_step",
+    {
+      title: "Send a step's reply",
+      description: "Send your raw reply to the step begin_task (or the last task_step) gave you. Kula checks it in code and returns the next step, a fix to make, or the final result.",
+      permission: "read",
+      input: {
+        task_id: z.string().min(1),
+        output: z.string().describe("Your reply to the step prompt, exactly as asked (usually JSON)."),
+      },
+    },
+    async ({ task_id, output }) => {
+      const guides = require("./guideHost.cjs");
+      const out = await guides.taskStep({ taskId: task_id, output }, guideDeps());
+      if (out.error) throw new ToolError(out.message, "not_found");
+      return { result: text(out), summary: `task step: ${out.step?.status}` };
+    },
+  );
+
+  tool(
+    "end_task",
+    {
+      title: "End a task",
+      description: "Close a task started with begin_task and record a short summary of what was done.",
+      permission: "read",
+      input: { task_id: z.string().min(1), summary: z.string().optional() },
+    },
+    async ({ task_id, summary }) => {
+      const guides = require("./guideHost.cjs");
+      const out = await guides.endTask({ taskId: task_id, summary });
+      return { result: text(out), summary: `ended task (${out.status})` };
     },
   );
 
