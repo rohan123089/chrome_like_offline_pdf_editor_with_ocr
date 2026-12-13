@@ -666,6 +666,34 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
+     * Hold-to-record on the + button: save the clip as a voice capture and put the spoken words in its text.
+     * Transcription uses the Gemini key when one is set (Claude keys cannot take audio); with no key or no
+     * network the audio is still saved, with a "Voice note" title and no text.
+     */
+    fun saveVoiceHold(uri: Uri) {
+        message = "Saving voice note…"
+        viewModelScope.launch {
+            val msg = withContext(Dispatchers.IO) {
+                val key = ai.apiKey
+                val transcript = if (key.isNotBlank() && !key.startsWith("sk-ant-")) {
+                    runCatching {
+                        val bytes = getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        if (bytes == null) "" else com.rohanw.kulasatchel.ai.GeminiClient.transcribe(key, bytes, "audio/mp4").getOrNull().orEmpty()
+                    }.getOrDefault("").trim()
+                } else ""
+                val saved = routeNewCapture(
+                    transcript.ifBlank { "Voice note" }, "", uri, "audio/mp4", "voice", emptyList(), "inbox",
+                )
+                if (transcript.isNotBlank()) "$saved (transcribed)"
+                else if (key.isBlank() || key.startsWith("sk-ant-")) "$saved (add a Gemini key in Settings to transcribe)"
+                else "$saved (could not transcribe)"
+            }
+            message = msg
+            refresh()
+        }
+    }
+
+    /**
      * Write an Inbox capture, then optionally route to Keep or To-do (desktop sendOn).
      * Always creates the Inbox file first so the routing trail has a source.
      */

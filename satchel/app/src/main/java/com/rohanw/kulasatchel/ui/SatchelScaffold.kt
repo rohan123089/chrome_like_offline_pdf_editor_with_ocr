@@ -212,6 +212,11 @@ fun SatchelScaffold(vm: SatchelViewModel, windowSize: WindowSizeClass) {
         }
     }
 
+    val voiceHold = remember { VoiceHold(ctx, vm) }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { voiceHold.dispose() } }
+    val needMicForHold = {
+        ensureMic { vm.message = "Mic allowed. Press and hold + to record" }
+    }
     val compact = windowSize.widthSizeClass == WindowWidthSizeClass.Compact
     // Setup / live replace the home screen; card + reader slide OVER it so the Keep wall
     // (scroll, filters) stays composed underneath and nothing flashes on open/close.
@@ -245,7 +250,7 @@ fun SatchelScaffold(vm: SatchelViewModel, windowSize: WindowSizeClass) {
                     Scaffold(
                         snackbarHost = { SnackbarHost(snack) },
                         containerColor = Paper.colors.background,
-                        bottomBar = { if (compact) BottomBar(vm) },
+                        bottomBar = { if (compact) BottomBar(vm, voiceHold, needMicForHold) },
                     ) { padding ->
                         Column(
                             Modifier
@@ -263,7 +268,7 @@ fun SatchelScaffold(vm: SatchelViewModel, windowSize: WindowSizeClass) {
                                 Box(Modifier.weight(1f).fillMaxWidth()) { TabBody(vm) }
                             } else {
                                 Row(Modifier.weight(1f).fillMaxWidth()) {
-                                    SideRail(vm, Modifier.width(88.dp).fillMaxHeight())
+                                    SideRail(vm, voiceHold, needMicForHold, Modifier.width(88.dp).fillMaxHeight())
                                     VerticalDivider(color = Paper.colors.line)
                                     Box(Modifier.weight(1f).fillMaxHeight()) {
                                         when (vm.tab) {
@@ -323,6 +328,10 @@ fun SatchelScaffold(vm: SatchelViewModel, windowSize: WindowSizeClass) {
                 else -> Box(Modifier)
             }
         }
+        HoldRecordOverlay(
+            voiceHold,
+            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 96.dp),
+        )
     }
 
     if (vm.plusOpen) {
@@ -439,7 +448,7 @@ private fun TabBody(vm: SatchelViewModel) {
 
 /** Mockup board chrome: ~84dp bar, raised 56dp + with 18dp corners. */
 @Composable
-private fun BottomBar(vm: SatchelViewModel) {
+private fun BottomBar(vm: SatchelViewModel, hold: VoiceHold, onNeedMic: () -> Unit) {
     Box(
         Modifier
             .fillMaxWidth()
@@ -459,13 +468,7 @@ private fun BottomBar(vm: SatchelViewModel) {
             NavItem("Keep", Icons.Outlined.StickyNote2, vm.tab == SatchelTab.Keep) { vm.tab = SatchelTab.Keep }
             NavItem("To-do", Icons.Outlined.CheckBox, vm.tab == SatchelTab.Todo) { vm.tab = SatchelTab.Todo }
             Box(Modifier.width(76.dp), contentAlignment = Alignment.Center) {
-                FloatingActionButton(
-                    onClick = { vm.plusOpen = true },
-                    containerColor = Paper.colors.accent,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.size(56.dp).semantics { contentDescription = "Add" },
-                ) { Icon(Icons.Outlined.Add, contentDescription = "Add", modifier = Modifier.size(28.dp)) }
+                HoldPlusButton(hold, 56, onTap = { vm.plusOpen = true }, onNeedMic = onNeedMic)
             }
             NavItem("Inbox", Icons.Outlined.Inbox, vm.tab == SatchelTab.Inbox) { vm.tab = SatchelTab.Inbox }
             NavItem("Read", Icons.Outlined.MenuBook, vm.tab == SatchelTab.Read) { vm.tab = SatchelTab.Read }
@@ -474,17 +477,12 @@ private fun BottomBar(vm: SatchelViewModel) {
 }
 
 @Composable
-private fun SideRail(vm: SatchelViewModel, modifier: Modifier) {
+private fun SideRail(vm: SatchelViewModel, hold: VoiceHold, onNeedMic: () -> Unit, modifier: Modifier) {
     Column(modifier.background(Paper.colors.surface).padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         RailItem("Keep", Icons.Outlined.StickyNote2, vm.tab == SatchelTab.Keep) { vm.tab = SatchelTab.Keep }
         RailItem("To-do", Icons.Outlined.CheckBox, vm.tab == SatchelTab.Todo) { vm.tab = SatchelTab.Todo }
         Spacer(Modifier.height(8.dp))
-        FloatingActionButton(
-            onClick = { vm.plusOpen = true },
-            containerColor = Paper.colors.accent,
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.size(48.dp),
-        ) { Icon(Icons.Outlined.Add, null, tint = MaterialTheme.colorScheme.onPrimary) }
+        HoldPlusButton(hold, 48, onTap = { vm.plusOpen = true }, onNeedMic = onNeedMic)
         Spacer(Modifier.height(8.dp))
         RailItem("Inbox", Icons.Outlined.Inbox, vm.tab == SatchelTab.Inbox) { vm.tab = SatchelTab.Inbox }
         RailItem("Read", Icons.Outlined.MenuBook, vm.tab == SatchelTab.Read) { vm.tab = SatchelTab.Read }
