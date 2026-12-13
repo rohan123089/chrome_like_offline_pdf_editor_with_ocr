@@ -1013,6 +1013,10 @@ select.aiComposerChip{appearance:auto;cursor:pointer}
 #pages.zoom-live{will-change:transform;pointer-events:none;margin-left:0!important;margin-top:0!important}
 
 /* Sidebar toggle + drawer shell */
+/* Show/hide switches live in the View menu, not the toolbar. */
+#toolbar #sidebarToggle,#toolbar #editToolsToggle{display:none!important}
+.menu-check .menuTick{display:inline-block;width:16px;text-align:center;font-weight:700}
+.menu-check[aria-checked="true"] .menuTick::before{content:"\2713"}
 #sidebarToggle{display:inline-flex}
 #sidebarBackdrop{
   display:none;position:fixed;inset:0;z-index:45;background:color-mix(in srgb,var(--ink) 40%,transparent);border:0;padding:0;cursor:pointer;
@@ -2814,6 +2818,9 @@ body.libraryHome:not(.note-doc-open) .floatHomeBtn,body.note-doc-open .floatHome
     <button type="button" id="twoPageBtn" class="menu-row" role="menuitem"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="8" height="14" rx="1"/><rect x="13" y="5" width="8" height="14" rx="1"/></svg><span>Two-page view</span></button>
     <button type="button" id="presentBtn" class="menu-row" role="menuitem"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v10H4z"/><path d="M8 19h8M12 15v4"/></svg><span>Presentation</span></button>
     <button type="button" id="splitViewBtn" class="menu-row" role="menuitem" hidden title="Show a second PDF, note or text file beside this one (Ctrl+\)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="1"/><path d="M12 4v16"/></svg><span>Split view</span><kbd>Ctrl+\</kbd></button>
+    <div class="menuSep" role="separator"></div>
+    <button type="button" class="menu-row menu-check" role="menuitemcheckbox" aria-checked="false" data-proxy="sidebarToggle" data-state-from="aria-expanded"><span class="menuTick" aria-hidden="true"></span> Sidebar (pages &amp; library)</button>
+    <button type="button" class="menu-row menu-check" role="menuitemcheckbox" aria-checked="false" data-proxy="editToolsToggle" data-state-from="aria-pressed"><span class="menuTick" aria-hidden="true"></span> Edit tools</button>
     <div class="menuSep" role="separator"></div>
     <button type="button" id="darkBtn" class="menu-row" role="menuitem"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg><span>Dark mode</span></button>
     <button type="button" id="comfortMenuBtn" class="menu-row" role="menuitem" title="Writing comfort — fonts, size, spacing, page colors (also Command palette → Comfort)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19h16M7 15l3-9h4l3 9M9 11h6"/></svg><span>Comfort…</span><kbd>Ctrl+Shift+P</kbd></button>

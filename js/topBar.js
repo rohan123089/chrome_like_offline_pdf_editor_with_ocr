@@ -131,6 +131,7 @@ export function initTopBar({ $, actions = {} }) {
       const target = $(row.dataset.proxy);
       row.hidden = !target;
       row.disabled = Boolean(target?.disabled);
+      if (row.dataset.stateFrom && target) row.setAttribute("aria-checked", String(target.getAttribute(row.dataset.stateFrom) === "true"));
     }
     const body = document.body.classList;
     const noDoc = !body.contains("has-doc") || body.contains("libraryHome");
