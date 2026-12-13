@@ -466,6 +466,25 @@ await test("registration failure stops the engine before it runs", withFake("cla
 
 await mcp.stop();
 fs.rmSync(tmp, { recursive: true, force: true });
+await test("terminal agents: vault access is verified and the begin_task instructions are written into the workspace", withFake("claude", "ok", async () => {
+  const ws = path.join(tmp, "instr-ws");
+  fs.mkdirSync(ws, { recursive: true });
+  const agent = createAgentHost(cliDeps());
+  const access = await agent.checkVaultAccess();
+  assertEq(access.ok, true);
+  assertEq(access.hasBeginTask, true);
+  const events = [];
+  await agent.runClaudeAgentTurn({ prompt: "hi", mode: "read", workspace: ws, onEvent: (e) => events.push(e) });
+  const md = fs.readFileSync(path.join(ws, "CLAUDE.md"), "utf8");
+  assert(md.includes("begin_task"), "CLAUDE.md names begin_task");
+  assert(fs.existsSync(path.join(ws, "AGENTS.md")), "AGENTS.md for Codex and Cursor");
+  assert(events.some((e) => e.type === "status" && /vault/i.test(e.text)));
+  const blocked = createAgentHost(cliDeps("claude", "ok", { checkVaultAccess: async () => ({ ok: false, error: "no folders" }) }));
+  let msg = "";
+  await blocked.runClaudeAgentTurn({ prompt: "x", workspace: ws }).catch((e) => (msg = e.message));
+  assertEq(msg, "no folders");
+}));
+
 await test("warmOllama loads the model; releaseOllama unloads what is loaded", async () => {
   const calls = [];
   const server = http.createServer((req, res) => {
