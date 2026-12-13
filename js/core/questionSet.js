@@ -180,3 +180,10 @@ export function serializeQuestionSet({ title, sources, questions, order = 1, typ
   if (layout === "key" && key.length) out.push("## Answer key", "", ...key, "");
   return out.join("\n");
 }
+
+/** The note paths (no .md, lower case) that `[[...]]` links in the study queue point at. */
+export function queuedStems(text) {
+  const out = new Set();
+  for (const m of String(text || "").matchAll(/\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g)) out.add(m[1].trim().replace(/\.md$/i, "").toLowerCase());
+  return out;
+}
