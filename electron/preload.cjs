@@ -97,6 +97,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
   showInFolder(filePath) {
     return ipcRenderer.invoke("show-in-folder", filePath);
   },
+  openTerminalHere(folderPath) {
+    return ipcRenderer.invoke("open-terminal-here", folderPath);
+  },
   readTextFile(filePath, maxBytes) {
     return ipcRenderer.invoke("read-text-file", { filePath, maxBytes });
   },

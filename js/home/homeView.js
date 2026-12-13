@@ -33,6 +33,7 @@ export const icons = {
   doc: `<svg ${SVG_ATTRS}><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4"/></svg>`,
   clock: `<svg ${SVG_ATTRS}><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>`,
   cloud: `<svg ${SVG_ATTRS}><path d="M7 18h10a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.1 9.4 4.3 4.3 0 0 0 7 18z"/></svg>`,
+  terminal: `<svg ${SVG_ATTRS}><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3"/><path d="M12 15h5"/></svg>`,
   cloudOff: `<svg ${SVG_ATTRS}><path d="M7 18h10a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.1 9.4 4.3 4.3 0 0 0 7 18z"/><path d="M4 4l16 16"/></svg>`,
   board: `<svg ${SVG_ATTRS}><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9 4.5v15M3.5 10h5.5"/></svg>`,
   play: `<svg ${SVG_ATTRS}><path d="M8 5.5v13l10.5-6.5z"/></svg>`,
