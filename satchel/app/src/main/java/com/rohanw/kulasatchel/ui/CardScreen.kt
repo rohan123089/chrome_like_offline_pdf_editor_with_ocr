@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -251,7 +252,7 @@ fun CardScreen(
             Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
+                .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 120.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (session.linkedPath.isNotBlank()) {
@@ -343,9 +344,10 @@ fun CardScreen(
                         .fillMaxWidth()
                         .onFocusChanged { if (!it.isFocused) flush() },
                     textStyle = PaperReading.body,
+                    visualTransformation = MarkdownLiteTransformation,
                     cursorBrush = SolidColor(Paper.colors.ink),
                     decorationBox = { inner ->
-                        Box(Modifier.fillMaxWidth().height(220.dp)) {
+                        Box(Modifier.fillMaxWidth().heightIn(min = 220.dp)) {
                             if (bodyText.isEmpty()) {
                                 Text("Note", style = PaperReading.body.copy(color = Paper.colors.onTintMuted))
                             }

@@ -55,3 +55,23 @@ class SocialExtractTest {
         assertEquals("add two cups flour then one egg", SocialExtract.parseVtt(vtt))
     }
 }
+
+class SocialCleanupTest {
+    @Test
+    fun decodesNumericEntities() {
+        assertEquals("⚜️✨ #a", com.rohanw.kulasatchel.vault.HtmlEntities.decode("&#x269c;&#xfe0f;&#x2728; #a"))
+        assertEquals("a & b \"c\" 🫶", com.rohanw.kulasatchel.vault.HtmlEntities.decode("a &amp; b &quot;c&quot; &#x1faf6;"))
+    }
+
+    @Test
+    fun titleIsCleanAndWordSafe() {
+        val post = SocialExtract.Post(
+            "instagram",
+            title = "Erin Cain on Instagram: \"New Orleans must see and do for first timers &#x269c;&#xfe0f;&#x2728; #neworleans #neworleanstravel\"",
+        )
+        val t = SocialExtract.cleanTitle(post)
+        assertEquals("New Orleans must see and do for first timers ⚜️✨", t)
+        val long = SocialExtract.cleanTitle(SocialExtract.Post("x", title = "word ".repeat(40)), 30)
+        assertTrue(long.endsWith("…") && !long.contains("wor…"))
+    }
+}

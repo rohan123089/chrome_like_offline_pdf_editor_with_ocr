@@ -96,6 +96,5 @@ object LinkPreview {
             ).find(html)?.groupValues?.get(1)
     }
 
-    private fun decode(s: String): String =
-        s.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'")
+    private fun decode(s: String): String = HtmlEntities.decode(s)
 }

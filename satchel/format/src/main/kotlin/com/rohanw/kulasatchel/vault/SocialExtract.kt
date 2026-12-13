@@ -271,7 +271,23 @@ object SocialExtract {
         return out.toString()
     }
 
-    private fun decodeEntities(s: String): String =
-        s.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
-            .replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'")
+    private fun decodeEntities(s: String): String = HtmlEntities.decode(s)
+
+    /**
+     * A readable note title: drops the "Name on Instagram:" wrapper, hashtags and quote marks, and cuts
+     * at a word boundary (never mid-word) with an ellipsis.
+     */
+    fun cleanTitle(post: Post, max: Int = 80): String {
+        var t = HtmlEntities.decode(post.title).trim()
+        t = Regex("""^.+? on (?:Instagram|TikTok|X|Twitter)\s*:\s*""").replace(t, "")
+        if (t.isBlank()) t = post.description.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+        t = t.trim().trim('"', '\u201C', '\u201D', ' ')
+        t = t.replace(Regex("""#\S+"""), " ").replace(Regex("""\s+"""), " ").trim()
+        if (t.length > max) {
+            val cut = t.take(max)
+            t = (if (cut.contains(' ') && t[max] != ' ') cut.substringBeforeLast(' ') else cut)
+                .trimEnd(',', ';', ':', '-', ' ') + "\u2026"
+        }
+        return t
+    }
 }

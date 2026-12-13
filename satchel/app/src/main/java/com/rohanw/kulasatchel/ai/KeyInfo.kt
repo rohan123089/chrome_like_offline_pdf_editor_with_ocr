@@ -63,12 +63,26 @@ object KeyInfo {
         if (aiKey.isNotBlank()) {
             val r = AiClient.complete(aiKey, SocialExtract.SYSTEM_PROMPT, SocialExtract.userPrompt(p))
             val md = r.getOrNull()?.trim().orEmpty()
-            if (md.isNotEmpty()) return Info(md, labelsFrom(md, platform), p.title)
+            if (md.isNotEmpty()) return Info(withSource(md, p, url), labelsFrom(md, platform), SocialExtract.cleanTitle(p))
             err = r.exceptionOrNull()?.message
         }
         if (p.description.isBlank()) return null
-        val md = "## Description\n\n${p.description.trim()}"
-        return Info(md, labelsFrom(md, platform), p.title, err)
+        val md = withSource("## Description\n\n${p.description.trim()}", p, url)
+        return Info(md, labelsFrom(md, platform), SocialExtract.cleanTitle(p), err)
+    }
+
+    private fun platformName(p: String) = when (p) {
+        "youtube" -> "YouTube"
+        "instagram" -> "Instagram"
+        "tiktok" -> "TikTok"
+        "x" -> "X"
+        else -> p
+    }
+
+    /** Source line so the note says who posted it and links back to the original. */
+    private fun withSource(md: String, p: SocialExtract.Post, url: String): String {
+        val by = if (p.author.isNotBlank()) "${p.author} \u00B7 " else ""
+        return "$by[Open on ${platformName(p.platform)}]($url)\n\n$md"
     }
 }
 
@@ -90,8 +104,9 @@ class KeyInfoWorker(app: Context, params: WorkerParameters) : CoroutineWorker(ap
 
         val card = KeepFormat.parseCard(current)
         val rest = card.body.lines().dropWhile { it.isBlank() }.drop(1).joinToString("\n").trim()
-        val titleIsUrl = card.title.startsWith("http", ignoreCase = true)
-        val titleLine = if (titleIsUrl && info.title.isNotBlank()) info.title.lineSequence().first().take(120) else null
+        val titleIsUrl = card.title.startsWith("http", ignoreCase = true) ||
+            Regex(""".+ on (Instagram|TikTok|X|Twitter):.*""").matches(card.title)
+        val titleLine = if (titleIsUrl && info.title.isNotBlank()) info.title else null
         val body = buildString {
             if (titleLine != null) {
                 append(titleLine)
