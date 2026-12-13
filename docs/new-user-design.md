@@ -66,7 +66,7 @@ What exists in the code that a user could actually use:
 | Way | What it is | State |
 |---|---|---|
 | **Rules** | Markdown files in `Rules/` with frontmatter that tell agents how to behave in a folder or note type | Real, with a store (`rulesStore.cjs`). Starters are Rohan-flavoured. |
-| **Keep cards** | Markdown in `Keep/` with a `rank` | Wall UI is a mockup only, per `kula-status.md` |
+| **Keep cards** | Markdown in `Keep/` with a `rank` | Wall UI is built (`js/keep/`); updated 2026-12-11 |
 | **Notes with properties** | `type:`, tags, `[[file.pdf#page=N]]` links | Real |
 | **Claude proposals** | User asks Claude to draft a note or edit; they approve | Real once Ring 3 works |
 | **MCP / AI Access** | Any MCP-capable app can read and edit permitted notes | Real, local only |

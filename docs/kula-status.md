@@ -54,3 +54,9 @@ The checks above were from the morning. Since then: the online copy was deployed
 - **Cloudflare online copy** is the encrypted off-site backup, what Claude reads when the laptop is off, and the fallback route for phone captures when Syncthing can't connect.
 - **Clipboard** is a separate channel that copies constantly. It is not part of vault sync (see `shared-clipboard.md`).
 - **Google Drive** is optional. Not confirmed either way, and not needed for first-run setup.
+
+## Update 2026-12-11
+- Sections 2 and 3 above are out of date. **Now built and merged:** Inbox triage (`js/inbox/`), Keep wall and Keep import (`js/keep/`), Satchel (`satchel/`, Android CI, PRs 7 and 21), share-in, clipboard sync (PR 14), the Kula MCP fix list (PRs 11, 18, 19, 23), Study button (PR 16), Mac build with smoke test and Intel build (PR 10), Nook work (PRs 24 to 27), first-run guide (PR 9).
+- **Still not built:** pull-down to-do with a global shortcut that works with Kula closed, calendar, reader mode, capture bubble, first-run setup screen.
+- **Merged but never run on real hardware:** clipboard sync on a phone, the Satchel inbox fix, Nook re-send, the Mac builds.
+- Open: PR 28 (temporary MCP pictures). Vault copy: "Current state, Dec 11" in `Kula-Implementation-Plan`.

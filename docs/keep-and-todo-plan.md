@@ -50,7 +50,7 @@ Common optional fields: `pinned: true`, `labels: [Ideas, School]`, `color`.
 - **Very long lists:** the default view shows only Overdue and Today (7 rows, then "Show more"). Next 7 days, Later and No day yet are folded rows with a count. Star up to 3 for today. `/` filters by words. The list loads in pages, so 500+ items stay quick. (Current build lists the first 500 unticked items; paging is still to do.)
 - Keys: arrows move, Space ticks, D changes the day, S stars, O opens the note.
 
-## Inbox on the desktop (not built yet)
+## Inbox on the desktop (built; see js/inbox/, updated 2026-12-11)
 - Inbox = the files in `Inbox/`. Left: the list, filtered by where it came from (phone, web clipper, voice, email). Middle: the capture as it was saved, with your "why I kept it" line. Right: where it goes, one key each: Keep it, Add to a note, Make to-dos, File in a folder, Throw away (30 days in Trash).
 - Claude may suggest a place for each. Suggestions go through Approvals; nothing moves until the person accepts. "Suggest places" for the rest, or sort by hand.
 
