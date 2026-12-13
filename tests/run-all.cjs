@@ -126,6 +126,7 @@ const NODE_SUITES = [
   { name: "journal-model", file: "tests/journal-model-tests.mjs" },
   { name: "approval-rules", file: "tests/approval-rules-tests.mjs" },
   { name: "guide-core", file: "tests/guide-core-tests.mjs" },
+  { name: "guide-eval", file: "tests/guide-eval-tests.mjs" },
   { name: "mcp-journal-rules", file: "tests/mcp-journal-rules-tests.mjs" },
   { name: "approvals-enforce", file: "tests/approvals-enforce-tests.mjs" },
   { name: "approvals-ui", file: "tests/approvals-ui-tests.mjs" },
