@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>My app</title>
+<style>body{font:15px system-ui;margin:24px;max-width:720px}button{margin-right:6px}</style>
+<h1>My app</h1>
+<p id="summary">Loading…</p>
+<ul id="list"></ul>
+<script src="kula-sdk.js"></script>
+<script>
+/* Rules for a vault app: never keep question data or answers in your own file or localStorage.
+   Questions come from kula.questions(); answers go through kula.progress. Your own layout/settings go in kula.store(). */
+const settings = kula.store("settings"); // saved as settings.json next to this file
+
+let questions = [], states = {};
+
+async function load() {
+  const idx = JSON.parse((await kula.questions()).text);   // { sets, questions: [{id, set, ...}] }
+  questions = idx.questions;
+  states = (await kula.progress.all()).states;             // { [questionId]: {box,right,wrong,last,due,t,ok,hist} }
+  draw();
+}
+
+function draw() {
+  const today = new Date().toISOString().slice(0, 10);
+  const due = questions.filter((q) => states[q.id] && states[q.id].due && states[q.id].due <= today).length;
+  document.getElementById("summary").textContent = `${questions.length} questions · ${Object.keys(states).length} answered · ${due} due`;
+  const list = document.getElementById("list");
+  list.innerHTML = "";
+  for (const q of questions.slice(0, 20)) {
+    const li = document.createElement("li");
+    li.append(q.id + " ");
+    for (const [label, ok] of [["Right", true], ["Missed", false]]) {
+      const b = document.createElement("button");
+      b.textContent = label;
+      b.onclick = async () => { await kula.progress.record(q.id, ok); await load(); };  // the same record Study uses
+      li.append(b);
+    }
+    list.append(li);
+  }
+}
+
+kula.progress.onChange(load); // Study (or another app) answered something: redraw
+load();
+</script>

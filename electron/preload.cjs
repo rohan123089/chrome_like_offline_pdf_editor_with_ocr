@@ -123,8 +123,11 @@ contextBridge.exposeInMainWorld("electronAPI", {
   folderAppBridge(token, op, args) {
     return ipcRenderer.invoke("folder-app-bridge", { token, op, args });
   },
-  practiceAttemptsForNote(notePath) {
-    return ipcRenderer.invoke("practice-attempts-for-note", notePath);
+  practiceProgressForNote(notePath) {
+    return ipcRenderer.invoke("practice-progress-for-note", notePath);
+  },
+  practiceProgressSeed(notePath, items) {
+    return ipcRenderer.invoke("practice-progress-seed", notePath, items);
   },
   practiceAttempt(payload) {
     return ipcRenderer.invoke("practice-attempt", payload);

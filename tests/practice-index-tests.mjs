@@ -12,7 +12,7 @@ const require = createRequire(import.meta.url);
 const { bridgeOp, registerTestRoot } = require("../electron/folderApps.cjs");
 const { readMerged } = require("../electron/journal.cjs");
 const { resetJournalForTests } = require("../electron/vaultWrite.cjs");
-const { releaseWatchers, recordAttempt } = require("../electron/practiceIndex.cjs");
+const { releaseWatchers, recordAttempt, progressForNote, seedForNote } = require("../electron/practiceIndex.cjs");
 const { test, finish, assert, assertEq } = createNodeHarness("practice-index");
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kula-practice-"));
@@ -129,15 +129,36 @@ await test("studyOpen turns map rels into absolute note paths, and refuses anyth
   assert(/No practice sets/.test(msg), msg);
 });
 
-await test("a graded Study question lands in the map's attempts.jsonl as <set>#<n>", async () => {
+await test("a graded Study question lands in the shared record as <set>#<n>, and the map's old history is imported once", async () => {
+  fs.writeFileSync(path.join(app, "space.md"), "---\ntype: space\nneeds: practice-index, progress\n---\n");
+  fs.writeFileSync(path.join(app, "attempts.jsonl"), JSON.stringify({ id: "CSI/CSI Exam 3 Stop 2 Practice Questions.md#1", ok: 1, t: 1700000000000 }) + "\n");
   const note = path.join(pq, "CSI Exam 3 Stop 2 Practice Questions.md");
-  assertEq((await recordAttempt({ path: note, n: "2", ok: false, t: 1700000000000 })).ok, true);
+  assertEq((await recordAttempt({ path: note, n: "2", ok: false, t: 1700000100000 })).ok, true);
   assertEq((await recordAttempt({ path: path.join(tmp, "elsewhere.md"), n: "1", ok: true })).ok, false);
   assertEq((await recordAttempt({ path: note, n: "../x", ok: true })).ok, false);
-  const lines = fs.readFileSync(path.join(app, "attempts.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  assertEq(lines.length, 1);
-  assertEq(lines[0].id, "CSI/CSI Exam 3 Stop 2 Practice Questions.md#2");
-  assertEq(lines[0].ok, 0);
+  const p = await progressForNote(note);
+  assertEq(p["2"].wrong, 1);
+  assertEq(p["2"].box, 1);
+  assertEq(p["1"].right, 1); // imported from attempts.jsonl
+  await recordAttempt({ path: note, n: "1", ok: true, t: 1700000200000 });
+  assertEq((await progressForNote(note))["1"].right, 2); // import did not run twice
+  assertEq((await seedForNote(note, [{ n: "2", rec: { box: 4, right: 5, wrong: 1, last: "2026-12-01", due: "2026-12-22" } }])).seeded, 1);
+  assertEq((await progressForNote(note))["2"].right, 5);
+});
+
+await test("a folder app reads and writes the same record through the bridge, and must ask for it", async () => {
+  const q = "CSI/CSI Exam 3 Stop 2 Practice Questions.md#2";
+  const before = (await bridgeOp(token, "progressAll", {})).states[q];
+  await bridgeOp(token, "progressRecord", { id: q, ok: true });
+  const after = await bridgeOp(token, "progressAll", {});
+  assertEq(after.states[q].right, before.right + 1);
+  assert((await bridgeOp(token, "progressRev", {})).rev === after.rev);
+  await bridgeOp(token, "progressClear", { id: q });
+  assertEq((await bridgeOp(token, "progressAll", {})).states[q], undefined);
+  fs.writeFileSync(path.join(app, "space.md"), "---\ntype: space\n---\n");
+  let msg = "";
+  try { await bridgeOp(token, "progressAll", {}); } catch (e) { msg = String(e.message); }
+  assert(/needs: progress/.test(msg), msg);
 });
 
 releaseWatchers(app);

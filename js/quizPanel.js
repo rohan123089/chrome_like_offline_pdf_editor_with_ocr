@@ -19,7 +19,7 @@ import {
   makeSource,
   pickFrom,
   saveQuestionProgress,
-  applyMapLog,
+  applySharedProgress,
   saveSelection,
   shortSourceLabel,
   statsOf,
@@ -159,15 +159,10 @@ export function createQuizPanel(deps) {
     pool = result.pool;
     reports = result.reports;
     try {
-      await fillFromMapLog(pool);
+      await syncSharedProgress(pool);
       if (my !== token) return;
     } catch {
-      /* the map's log is optional */
-    }
-    try {
-      seedPracticeMap(pool);
-    } catch {
-      /* the map is optional */
+      /* the shared record is optional */
     }
     // Study Journey / group-kit hubs with no questions of their own: leave them off so From stays clean.
     let dirty = false;
@@ -617,78 +612,65 @@ export function createQuizPanel(deps) {
   }
 
   /**
-   * Questions the Practice Map has answers for but Study doesn't know (edited text, other route):
-   * take them over once. They are marked as already handed to the map so they aren't logged twice.
+   * Practice-note questions keep their progress in the shared record (Kula's main process), so Study, the
+   * Practice Map and any vault app agree. Study's older browser-storage progress is handed over once per
+   * question (the store only takes it where it is richer), then the shared state replaces it.
    */
-  async function fillFromMapLog(cards) {
-    if (!deps.practiceLog) return;
+  async function syncSharedProgress(cards) {
+    if (!deps.sharedProgress) return;
     const byNote = new Map();
     for (const q of cards) {
-      if (q.from !== "note" || !q.noteEntry || q.box || q.right || q.wrong) continue;
+      if (q.from !== "note" || !q.noteEntry) continue; // the main process keeps only sets under Practice Questions
       const k = q.noteName + "|" + q.noteEntry.rel + "|" + q.noteEntry.path + "|" + q.noteEntry.rootId;
       if (!byNote.has(k)) byNote.set(k, []);
       byNote.get(k).push(q);
     }
     if (!byNote.size) return;
-    const KEY = "pdfEditor.practiceMap.seeded";
+    const KEY = "pdfEditor.sharedProgress.seeded";
     let seen;
     try {
       seen = new Set(JSON.parse(storage.getItem(KEY) || "[]"));
     } catch {
       seen = new Set();
     }
-    let filled = 0;
+    let adopted = 0;
+    let handed = false;
     for (const list of byNote.values()) {
-      const log = await Promise.resolve(deps.practiceLog(list[0])).catch(() => null);
-      if (!log) continue;
+      const items = [];
       for (const q of list) {
-        if (!applyMapLog(q, log[q.noteN])) continue;
-        saveQuestionProgress(storage, q);
-        seen.add(q.uid);
-        if (q.altUid) seen.add(q.altUid);
-        filled += 1;
+        if (!(q.right > 0 || q.wrong > 0) || seen.has(q.uid) || (q.altUid && seen.has(q.altUid))) continue;
+        items.push({ n: q.noteN, rec: { box: q.box, right: q.right, wrong: q.wrong, last: q.last, due: q.due } });
+      }
+      if (items.length) {
+        const ok = await Promise.resolve(deps.sharedProgress.seed(list[0], items)).catch(() => null);
+        if (ok) {
+          for (const q of list) {
+            if (items.some((i) => i.n === q.noteN)) {
+              seen.add(q.uid);
+              if (q.altUid) seen.add(q.altUid);
+            }
+          }
+          handed = true;
+        }
+      }
+      const state = await Promise.resolve(deps.sharedProgress.forNote(list[0])).catch(() => null);
+      if (!state) continue;
+      for (const q of list) {
+        const before = `${q.box}|${q.right}|${q.wrong}|${q.due}`;
+        if (applySharedProgress(q, state[q.noteN]) && before !== `${q.box}|${q.right}|${q.wrong}|${q.due}`) {
+          saveQuestionProgress(storage, q);
+          if (!(before.split("|")[1] | 0) && !(before.split("|")[2] | 0)) adopted += 1;
+        }
       }
     }
-    if (!filled) return;
-    try {
-      storage.setItem(KEY, JSON.stringify([...seen]));
-    } catch {
-      /* best-effort */
-    }
-    status(`Picked up ${filled} question${filled === 1 ? "" : "s"} you had already answered in the Practice Map.`);
-  }
-
-  /** Questions answered before the Practice Map existed: hand their saved right/wrong counts to the map once each. */
-  function seedPracticeMap(cards) {
-    if (!deps.onNoteGraded) return;
-    const KEY = "pdfEditor.practiceMap.seeded";
-    let seen;
-    try {
-      seen = new Set(JSON.parse(storage.getItem(KEY) || "[]"));
-    } catch {
-      seen = new Set();
-    }
-    let added = false;
-    for (const q of cards) {
-      if (q.from !== "note" || !q.noteEntry) continue; // the main process keeps only sets under Practice Questions
-      // Either route to the same note counts as the same question, so it is handed over only once.
-      if (!(q.right > 0 || q.wrong > 0) || seen.has(q.uid) || (q.altUid && seen.has(q.altUid))) continue;
-      const base = Date.parse(q.last) || Date.now();
-      const rights = Math.min(q.right | 0, 5);
-      const wrongs = Math.min(q.wrong | 0, 5);
-      for (let i = 0; i < wrongs; i++) deps.onNoteGraded(q, false, base - 1000 * (i + 1) - 5000);
-      for (let i = 0; i < rights; i++) deps.onNoteGraded(q, true, i === 0 ? base : base - 1000 * (i + 1));
-      seen.add(q.uid);
-      if (q.altUid) seen.add(q.altUid);
-      added = true;
-    }
-    if (added) {
+    if (handed) {
       try {
         storage.setItem(KEY, JSON.stringify([...seen]));
       } catch {
         /* best-effort */
       }
     }
+    if (adopted) status(`Picked up ${adopted} question${adopted === 1 ? "" : "s"} you had already answered in the Practice Map.`);
   }
 
   function record(correct) {

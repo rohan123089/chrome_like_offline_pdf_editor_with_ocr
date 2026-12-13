@@ -232,22 +232,12 @@ export function applyProgress(q, rec) {
 }
 
 /**
- * A question Study thinks is new, but the Practice Map's answer log has answers for: take them over
- * (counts, last answer) so it is not asked as new again. Due today, so it comes back for review.
- * Never touches a question Study already has progress for.
+ * The shared record (main process, same one the Practice Map and other vault apps use) is the truth
+ * for a practice-note question: whatever it says replaces Study's own cached copy.
  */
-export function applyMapLog(q, rec, now = new Date()) {
-  if (!rec || q.box || q.right || q.wrong) return false;
-  const right = Number(rec.right) || 0;
-  const wrong = Number(rec.wrong) || 0;
-  if (right + wrong <= 0) return false;
-  q.right = right;
-  q.wrong = wrong;
-  q.box = rec.ok ? 2 : 1;
-  const d = rec.t ? new Date(rec.t) : now;
-  const ymd = (x) => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
-  q.last = ymd(d);
-  q.due = ymd(now);
+export function applySharedProgress(q, rec) {
+  if (!rec || (Number(rec.right) || 0) + (Number(rec.wrong) || 0) <= 0) return false;
+  applyProgress(q, rec);
   return true;
 }
 
