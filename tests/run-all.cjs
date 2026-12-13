@@ -29,6 +29,8 @@ const NODE_SUITES = [
   { name: "home-model", file: "tests/home-model-tests.mjs" },
   { name: "phone-pairing", file: "tests/phone-pairing-tests.mjs" },
   { name: "clip-channel", file: "tests/clip-channel-tests.mjs" },
+  { name: "mcp-temp-images", file: "tests/mcp-temp-images-tests.cjs" },
+  { name: "note-validate", file: "tests/note-validate-tests.cjs" },
   { name: "todo", file: "tests/todo-model-tests.mjs" },
   { name: "keep-model", file: "tests/keep-model-tests.mjs" },
   { name: "keep-host", file: "tests/keep-host-tests.mjs" },

@@ -12,6 +12,8 @@ const { insertMarkdown, safeFileStem, McpFileError, NOTE_EXT } = require("./mcpF
 const { listScripts } = require("./mcpScripts.cjs");
 const { findVaultRoot } = require("./studyFiles.cjs");
 const brokenLinks = require("./brokenLinks.cjs");
+const { getTempImages } = require("./mcpTempImages.cjs");
+const { auditVault } = require("./imageAudit.cjs");
 
 const INSTRUCTIONS = `You're connected to **Kula** (MCP server name: kula — not the old "pdf-editor" name). Desktop PDF reader/annotator + Obsidian-style Markdown notes on this computer.
 - Start with editor_status (open PDF, selection, latestSnip). list_folders shows reachable roots; respect skips.
@@ -25,7 +27,7 @@ const INSTRUCTIONS = `You're connected to **Kula** (MCP server name: kula — no
 - Undo and rules: journal_undo; rules_list / rules_propose (proposals wait for the user in approvals_list).
 - Approvals: most writes apply at once (undoable). Writes into Rules/ (and, if the user chose it, edits to existing notes) return pendingApproval: true with an inboxId: nothing was written; the user decides in Kula.
 - Snips: user Copy image stages a PNG — snip_list / snip_get / snip_to_clipboard.
-- Figures: pdf_list_images then pdf_image_to_note (mode extract = PNG only).
+- Figures: pdf_list_images then pdf_image_to_note (mode insert saves a lasting PNG in the vault; mode extract is temporary unless keep: true). pdf_render_page pictures are temporary too (tempId/tempPath, deleted after about a day): look at them, and only if one belongs in a note, paste it with md_paste_image (that is when a lasting file is saved). images_audit lists leftover AI pictures (read-only).
 - Paths: full or relative to list_folders. Coordinates: points from page top-left. Errors: [not_found], [not_allowed], [stale], [ambiguous], [no_match], [too_large].
 - Prefer small patches; use write_many only when the whole note should change.`;
 
@@ -458,7 +460,7 @@ function registerTools(server, ctx) {
     "pdf_render_page",
     {
       title: "Look at a page",
-      description: "A picture of a page (or part of it) so you can see figures, layout and handwriting. `rect` is in points from the page's top-left.",
+      description: "A picture of a page (or part of it) so you can see figures, layout and handwriting. `rect` is in points from the page's top-left. The picture is TEMPORARY: it comes back inline and as `tempPath` (a file outside the vault you can copy or attach), and is deleted after about a day. Nothing is saved in the vault. To keep a figure for a note, use pdf_image_to_note.",
       permission: "read",
       readOnly: true,
       input: {
@@ -471,11 +473,13 @@ function registerTools(server, ctx) {
     async ({ path: p, page, rect, scale }, c) => {
       const abs = await pdfTarget(c, p);
       const res = await rendererCall("pdf.render", { path: abs, page, rect: rect || null, scale });
+      let tempPath = null;
+      try { tempPath = getTempImages().save(Buffer.from(res.png), `${safeFileStem(path.basename(abs, ".pdf"))} p${res.page}`).path; } catch { /* inline picture still works */ }
       return {
         result: {
           content: [
             { type: "image", data: b64(res.png), mimeType: "image/png" },
-            { type: "text", text: JSON.stringify({ page: res.page, pageWidth: res.pageWidth, pageHeight: res.pageHeight, imageWidth: res.width, imageHeight: res.height, pixelsPerPoint: res.pixelsPerPoint }) },
+            { type: "text", text: JSON.stringify({ page: res.page, pageWidth: res.pageWidth, pageHeight: res.pageHeight, imageWidth: res.width, imageHeight: res.height, pixelsPerPoint: res.pixelsPerPoint, ...(tempPath ? { tempPath, tempId: path.basename(tempPath), temporary: "deleted after about a day; not in the vault. To put it in a note, call md_paste_image with tempId." } : {}) }) },
           ],
         },
         summary: `looked at p. ${page}`,
@@ -1821,6 +1825,67 @@ function registerTools(server, ctx) {
   // ---------- pictures ----------
 
   tool(
+    "md_paste_image",
+    {
+      title: "Paste a temporary picture into a note",
+      description:
+        "Puts a picture from the temporary picture folder into a Markdown note: pass the tempId (or tempPath) that pdf_render_page or pdf_image_to_note returned. This is the paste step: only now is a lasting PNG saved in the note's attachment folder and ![[image.png]] added, with an optional caption. Temporary pictures that are never pasted just expire after about a day. Does not use the system clipboard.",
+      permission: "images",
+      extra: ["write", "read"],
+      input: {
+        note: noteArg("the note (.md) to paste into; created if missing"),
+        temp: z.string().min(1).describe("tempId or tempPath from pdf_render_page / pdf_image_to_note."),
+        caption: z.string().optional(),
+        heading: z.string().optional().describe("Put it at the end of this heading's section (default: end of the note)."),
+        name: z.string().optional().describe("A short name for the saved file (default: the temp file's name)."),
+      },
+    },
+    async (args, c) => {
+      const src = getTempImages().resolve(args.temp);
+      if (!src) throw new ToolError("That temporary picture is gone (they are deleted after about a day) or isn't one of Kula's temporary pictures. Make it again with pdf_render_page or pdf_image_to_note.", "not_found");
+      const noteAbs = await ctx.files.allowed(args.note, c, { exts: NOTE_EXT });
+      const stem = args.name ? safeFileStem(args.name) : safeFileStem(path.basename(src, ".png").replace(/ [0-9a-f]{6}$/, ""));
+      const att = await ctx.files.saveAttachment(noteAbs, stem, await fs.promises.readFile(src), c);
+      const caption = String(args.caption || "").trim();
+      const block = caption ? `${att.embed}\n*${caption.replace(/\*/g, "")}*` : att.embed;
+      let res;
+      try {
+        res = await ctx.files.updateNote(noteAbs, (doc) => insertMarkdown(doc, block, args.heading ? { at: "afterHeading", heading: args.heading } : "end"), { create: true, actor: actorOf(c), tool: "md_paste_image", conn: c });
+      } catch (error) {
+        await ctx.files.setAside(att.path).catch(() => {});
+        throw error;
+      }
+      ctx.notify({ type: "note-changed", actor: c.name, message: `pasted a picture into ${path.basename(noteAbs)}`, backupId: res.backupId, path: noteAbs });
+      return {
+        result: text({ note: noteAbs, mtimeMs: res.mtimeMs, image: att.path, embed: att.embed, inserted: block }),
+        summary: `pasted a picture into ${path.basename(noteAbs)}`,
+        undo: { kind: "note", backupId: res.backupId },
+      };
+    },
+  );
+
+  tool(
+    "images_audit",
+    {
+      title: "Find leftover AI screenshots",
+      description: "Lists PNGs in the reachable folders that are named the way pdf_image_to_note names them (\"<pdf> p12 fig3.png\"), with their size and whether any note still embeds them. Read-only: it never deletes or moves anything. Unused ones are the likely leftovers from older versions that saved every extracted picture in the vault.",
+      permission: "read",
+      readOnly: true,
+      input: { folder: folderArg, limit: z.number().int().min(1).max(1000).optional() },
+    },
+    async ({ folder, limit }, c) => {
+      const all = (await ctx.files.describeRoots(c)).roots.map((r) => r.path);
+      let roots = all;
+      if (folder) {
+        const f = path.resolve(String(folder));
+        if (!path.isAbsolute(String(folder)) || !all.some((r) => { const rel = path.relative(path.resolve(r), f); return !rel.startsWith("..") && !path.isAbsolute(rel); })) throw new ToolError("Give a full path to a folder inside one of the folders from list_folders.", "invalid");
+        roots = [f];
+      }
+      return { result: text(auditVault(roots, { limit: limit || 300 })), summary: "audited AI-made pictures" };
+    },
+  );
+
+  tool(
     "pdf_list_images",
     {
       title: "Pictures in a PDF",
@@ -1846,7 +1911,7 @@ function registerTools(server, ctx) {
     {
       title: "Put a picture from a PDF into a note",
       description:
-        'Copies a picture (by number from pdf_list_images) or an area (rect, in points) of a PDF page for a Markdown note: saves a PNG in the vault\'s attachment folder (as Obsidian would). mode "insert" (default) also adds ![[image.png]] with an optional caption and a link back to the PDF page. mode "extract" writes nothing to the note: it returns the embed and link so you can compose your own block (e.g. a question with the image) and add it with md_append. Returns the picture so you can describe it.',
+        'Copies a picture (by number from pdf_list_images) or an area (rect, in points) of a PDF page for a Markdown note: mode "insert" (default) saves a PNG in the vault\'s attachment folder (as Obsidian would) and adds ![[image.png]] with an optional caption and a link back to the PDF page: a lasting file, use it when the picture belongs in the note. mode "extract" is TEMPORARY by default: it returns the picture inline plus `tempPath` (outside the vault, deleted after about a day) and the link, and saves nothing in the vault. Pass keep: true with mode "extract" only when you need a lasting file to compose your own block (e.g. a question with the image): it then saves the PNG in the attachment folder and returns the embed to add with md_append.',
       permission: "images",
       extra: ["write", "read"],
       input: {
@@ -1855,7 +1920,8 @@ function registerTools(server, ctx) {
         image: z.number().int().min(1).optional().describe("Picture number from pdf_list_images."),
         rect: z.object({ x: z.number(), y: z.number(), w: z.number().positive(), h: z.number().positive() }).optional(),
         path: pdfArg,
-        mode: z.enum(["insert", "extract"]).optional().describe('"extract": save the PNG and return the embed without changing the note.'),
+        mode: z.enum(["insert", "extract"]).optional().describe('"extract": return the picture without changing the note. Temporary unless keep is true.'),
+        keep: z.boolean().optional().describe("Only with mode extract: save the PNG in the vault's attachment folder (default false: temporary file outside the vault)."),
         caption: z.string().optional(),
         heading: z.string().optional().describe("Put it at the end of this heading's section (default: end of the note)."),
         linkBack: z.boolean().optional().describe("Add a link to the PDF page (default true)."),
@@ -1868,7 +1934,8 @@ function registerTools(server, ctx) {
       const crop = await rendererCall("pdf.crop", { path: abs, page: args.page, image: args.image || 0, rect: args.rect || null });
       const pdfName = crop.name || path.basename(crop.path || "document.pdf");
       const stem = `${safeFileStem(pdfName)} p${crop.page}${args.image ? ` fig${args.image}` : ""}`;
-      const att = await ctx.files.saveAttachment(noteAbs, stem, Buffer.from(crop.png), c);
+      const temporary = args.mode === "extract" && !args.keep;
+      const att = temporary ? { ...getTempImages().save(Buffer.from(crop.png), stem), embed: "" } : await ctx.files.saveAttachment(noteAbs, stem, Buffer.from(crop.png), c);
       let link = "";
       if (args.linkBack !== false && crop.path) {
         link = (await ctx.files.linkToPdfPage({ pdfPath: crop.path, page: crop.page, label: `${pdfName.replace(/\.pdf$/i, "")}, p. ${crop.page}`, fromNote: noteAbs }, c).catch(() => null))?.wikilink || "";
@@ -1876,6 +1943,17 @@ function registerTools(server, ctx) {
       const caption = String(args.caption || "").trim();
       const under = [caption ? `*${caption.replace(/\*/g, "")}*` : "", link].filter(Boolean).join(" — ");
       const block = under ? `${att.embed}\n${under}` : att.embed;
+      if (temporary) {
+        return {
+          result: {
+            content: [
+              { type: "text", text: JSON.stringify({ note: noteAbs, tempPath: att.path, tempId: att.id, temporary: "deleted after about a day; not in the vault. To put it in the note, call md_paste_image with tempId (or call again with keep: true).", link, caption: caption || undefined, inserted: false, size: { width: crop.width, height: crop.height } }, null, 2) },
+              { type: "image", data: b64(crop.preview || crop.png), mimeType: "image/png" },
+            ],
+          },
+          summary: `looked at a picture from ${pdfName} p. ${crop.page} (temporary)`,
+        };
+      }
       if (args.mode === "extract") {
         return {
           result: {
