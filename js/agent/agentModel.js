@@ -41,6 +41,7 @@ export const BASE_COMMANDS = [
   { name: "rules", hint: "Show which rules apply" },
   { name: "sessions", hint: "List recent recorded Agent sessions" },
   { name: "resume", hint: "Continue a past conversation: /resume <number or words from its title>" },
+  { name: "access", hint: "What the agent may do: /access edit, read or talk" },
   { name: "context", hint: "Keep the conversation (on) or make each message one-off (off)" },
   { name: "new-session", hint: "Start a fresh recorded session (new task_id)" },
   { name: "clear", hint: "Clear this conversation (keeps the on-disk transcript)" },

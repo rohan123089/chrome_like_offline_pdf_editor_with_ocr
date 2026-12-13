@@ -190,7 +190,7 @@ await test("live status: plain-language steps, failures, usage and elapsed time"
 
 await test("Agent tab markup has the queue area and the keep-conversation toggle", () => {
   const html = fs.readFileSync(path.join(ROOT, "chrome_like_offline_pdf_editor.html"), "utf8");
-  assert(html.includes('id="agentQueue"') && html.includes('id="agentKeepContextToggle"'));
+  assert(html.includes('id="agentQueue"') && html.includes('id="agentKeepContextToggle"') && html.includes('id="agentAccessSelect"'));
 });
 
 finish();

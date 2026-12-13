@@ -98,7 +98,7 @@ export function wireElectronAgentHost(opts = {}) {
         cliSessionId = "";
         history = [];
       }
-      const mode = turn.brainstorm ? "read" : "edit";
+      const mode = turn.brainstorm || turn.readOnly ? "read" : "edit";
       const ctx = { ...(getContext() || {}), ...(turn.context || {}) };
       const goalLine = turn.goal ? `Goal: ${turn.goal}\n` : "";
       const active = Array.isArray(turn.rules) ? turn.rules : starterRules.filter((r) => r.active).map((r) => r.id);

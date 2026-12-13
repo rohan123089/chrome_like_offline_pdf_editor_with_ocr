@@ -103,6 +103,7 @@ export function createAgentPanel(deps) {
   let wired = false;
   let forceNewSession = false;
   let keepContext = readKeepContext();
+  let readOnly = false;
   const applying = new Set();
 
   // ---------- Tabs (side chat: chat vs settings; Tools lives in the quick bar) ----------
@@ -207,6 +208,16 @@ export function createAgentPanel(deps) {
   let warmState = "idle"; // idle | warming | ready | failed
   let warmKey = "";
 
+  function paintWarmDot() {
+    const dot = $("agentWarmDot");
+    if (!dot) return;
+    const show = currentEngine() === "ollama" && warmState !== "idle";
+    dot.hidden = !show;
+    dot.className = `aiWarmDot ${warmState}`;
+    dot.title = { warming: "Ollama is starting", ready: "Ollama is ready", failed: "Ollama didn't start" }[warmState] || "";
+    dot.setAttribute("aria-label", dot.title || "Agent status");
+  }
+
   function warmUp() {
     const api = typeof window !== "undefined" ? window.electronAPI : null;
     if (!api?.agentWarmOllama || currentEngine() !== "ollama" || controller) return;
@@ -214,6 +225,7 @@ export function createAgentPanel(deps) {
     if (warmState === "warming" || (warmState === "ready" && warmKey === model)) return;
     warmState = "warming";
     warmKey = model;
+    paintWarmDot();
     setAgentStatus("Starting Ollama…");
     api
       .agentWarmOllama(model, (p) => {
@@ -221,6 +233,7 @@ export function createAgentPanel(deps) {
       })
       .then((res) => {
         warmState = res?.ok ? "ready" : "failed";
+        paintWarmDot();
         if (controller) return;
         if (res?.ok && res.model) setAgentStatus(`${res.model} is ready.`);
         else if (res?.ok) setAgentStatus("Ollama is running, but it has no models yet.");
@@ -228,6 +241,7 @@ export function createAgentPanel(deps) {
       })
       .catch(() => {
         warmState = "failed";
+        paintWarmDot();
       });
   }
 
@@ -297,8 +311,18 @@ export function createAgentPanel(deps) {
 
   // ---------- Brainstorm ----------
 
+  function setAccess(value) {
+    const v = ["edit", "read", "talk"].includes(value) ? value : "edit";
+    readOnly = v === "read";
+    const sel = $("agentAccessSelect");
+    if (sel && sel.value !== v) sel.value = v;
+    setBrainstorm(v === "talk");
+  }
+
   function setBrainstorm(on) {
     brainstorm = Boolean(on);
+    const sel = $("agentAccessSelect");
+    if (sel) sel.value = brainstorm ? "talk" : readOnly ? "read" : "edit";
     const box = $("agentBrainstormToggle");
     if (box) box.checked = brainstorm;
     const composer = $("agentComposer");
@@ -636,6 +660,16 @@ export function createAgentPanel(deps) {
         getHost().clearSession?.();
         systemMessage("Next message starts a new recorded session (new task_id).");
         return true;
+      case "access": {
+        const v = /^(talk|off)/i.test(slash.arg) ? "talk" : /^read/i.test(slash.arg) ? "read" : /^edit/i.test(slash.arg) ? "edit" : "";
+        if (!v) {
+          systemMessage(`Access is "${brainstorm ? "talk" : readOnly ? "read" : "edit"}". Use /access edit, read or talk.`);
+          return true;
+        }
+        setAccess(v);
+        systemMessage(`Access set to ${v}.`);
+        return true;
+      }
       case "context":
         setKeepContext(slash.arg ? !/^(off|no|false|oneoff|one-off)$/i.test(slash.arg) : !keepContext, true);
         return true;
@@ -758,6 +792,7 @@ export function createAgentPanel(deps) {
         model: $("agentModelSelect")?.value || "",
         goal,
         keepContext,
+        readOnly,
         rules: rules.filter((r) => r.active).map((r) => r.id),
         context: getContext(),
         forceNewSession,
@@ -797,6 +832,16 @@ export function createAgentPanel(deps) {
     $("agentEngineSelect")?.addEventListener("change", onEngineChosen);
     $("agentModelSelect")?.addEventListener("change", onModelChosen);
     $("agentBrainstormToggle")?.addEventListener("change", (e) => setBrainstorm(e.target.checked));
+    $("agentAccessSelect")?.addEventListener("change", (e) => {
+      setAccess(e.target.value);
+      systemMessage(
+        e.target.value === "talk"
+          ? "Just talk: tools are off."
+          : e.target.value === "read"
+            ? "Read only: the agent can look things up but can't change anything."
+            : "Edit: the agent can propose changes; nothing is applied until you confirm.",
+      );
+    });
     const keepBox = $("agentKeepContextToggle");
     if (keepBox) {
       keepBox.checked = keepContext;
@@ -876,6 +921,7 @@ export function createAgentPanel(deps) {
     onClose() {
       closePalette(); // a running turn keeps going; reopen the tab to see it
       warmState = "idle"; // the model unloads itself after a quiet spell; warm it again on reopen
+      paintWarmDot();
     },
     send,
     stop,
