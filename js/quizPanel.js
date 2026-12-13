@@ -19,6 +19,7 @@ import {
   makeSource,
   pickFrom,
   saveQuestionProgress,
+  applyMapLog,
   saveSelection,
   shortSourceLabel,
   statsOf,
@@ -157,6 +158,12 @@ export function createQuizPanel(deps) {
     if (my !== token) return;
     pool = result.pool;
     reports = result.reports;
+    try {
+      await fillFromMapLog(pool);
+      if (my !== token) return;
+    } catch {
+      /* the map's log is optional */
+    }
     try {
       seedPracticeMap(pool);
     } catch {
@@ -607,6 +614,48 @@ export function createQuizPanel(deps) {
     pickedLetter = "";
     render();
     $("quizCard")?.scrollIntoView?.({ block: "nearest" });
+  }
+
+  /**
+   * Questions the Practice Map has answers for but Study doesn't know (edited text, other route):
+   * take them over once. They are marked as already handed to the map so they aren't logged twice.
+   */
+  async function fillFromMapLog(cards) {
+    if (!deps.practiceLog) return;
+    const byNote = new Map();
+    for (const q of cards) {
+      if (q.from !== "note" || !q.noteEntry || q.box || q.right || q.wrong) continue;
+      const k = q.noteName + "|" + q.noteEntry.rel + "|" + q.noteEntry.path + "|" + q.noteEntry.rootId;
+      if (!byNote.has(k)) byNote.set(k, []);
+      byNote.get(k).push(q);
+    }
+    if (!byNote.size) return;
+    const KEY = "pdfEditor.practiceMap.seeded";
+    let seen;
+    try {
+      seen = new Set(JSON.parse(storage.getItem(KEY) || "[]"));
+    } catch {
+      seen = new Set();
+    }
+    let filled = 0;
+    for (const list of byNote.values()) {
+      const log = await Promise.resolve(deps.practiceLog(list[0])).catch(() => null);
+      if (!log) continue;
+      for (const q of list) {
+        if (!applyMapLog(q, log[q.noteN])) continue;
+        saveQuestionProgress(storage, q);
+        seen.add(q.uid);
+        if (q.altUid) seen.add(q.altUid);
+        filled += 1;
+      }
+    }
+    if (!filled) return;
+    try {
+      storage.setItem(KEY, JSON.stringify([...seen]));
+    } catch {
+      /* best-effort */
+    }
+    status(`Picked up ${filled} question${filled === 1 ? "" : "s"} you had already answered in the Practice Map.`);
   }
 
   /** Questions answered before the Practice Map existed: hand their saved right/wrong counts to the map once each. */

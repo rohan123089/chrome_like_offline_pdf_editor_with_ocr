@@ -12885,6 +12885,10 @@ function notifyQuizScreen() {
 studyPanel = createStudyPanel({
   $,
   quizEnv,
+  practiceLog: (q) => {
+    const p = quizAbsPath(q?.noteEntry);
+    return p && window.electronAPI?.practiceAttemptsForNote ? window.electronAPI.practiceAttemptsForNote(p) : Promise.resolve({});
+  },
   onNoteGraded: (q, correct, at) => {
     const p = quizAbsPath(q?.noteEntry);
     if (p && window.electronAPI?.practiceAttempt) window.electronAPI.practiceAttempt({ path: p, n: q.noteN, ok: correct, t: at || Date.now() }).catch(() => {});

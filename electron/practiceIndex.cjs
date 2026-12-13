@@ -225,8 +225,35 @@ async function recordAttempt({ path: notePath, n, ok, t } = {}) {
   return { ok: true };
 }
 
+/** What the Practice Map has logged for one practice note: { [questionNumber]: { right, wrong, t, ok } } (t/ok = the latest answer). */
+async function attemptsForNote(notePath) {
+  if (typeof notePath !== "string") return {};
+  const abs = path.resolve(notePath);
+  const marker = path.sep + "Practice Questions" + path.sep;
+  const at = abs.indexOf(marker);
+  if (at < 0 || !abs.endsWith(".md")) return {};
+  const file = path.join(abs.slice(0, at), "Practice Map", "attempts.jsonl");
+  let text;
+  try { text = await fsp.readFile(file, "utf8"); } catch { return {}; }
+  const prefix = abs.slice(at + marker.length).split(path.sep).join("/") + "#";
+  const out = {};
+  for (const line of text.split("\n")) {
+    if (!line.includes(prefix.slice(0, 40))) continue;
+    let r;
+    try { r = JSON.parse(line); } catch { continue; }
+    if (typeof r?.id !== "string" || !r.id.startsWith(prefix)) continue;
+    const n = r.id.slice(prefix.length);
+    const o = out[n] || (out[n] = { right: 0, wrong: 0, t: 0, ok: 0 });
+    if (r.ok) o.right += 1; else o.wrong += 1;
+    const t = Number(r.t) || 0;
+    if (t >= o.t) { o.t = t; o.ok = r.ok ? 1 : 0; }
+  }
+  return out;
+}
+
 function registerPracticeIpc() {
+  require("electron").ipcMain.handle("practice-attempts-for-note", (_e, notePath) => attemptsForNote(notePath).catch(() => ({})));
   require("electron").ipcMain.handle("practice-attempt", (_e, payload) => recordAttempt(payload).catch(() => ({ ok: false })));
 }
 
-module.exports = { resolveStudyPaths, recordAttempt, registerPracticeIpc, getIndex, buildIndex, planTidy, summarizeTidy, applyTidy, releaseWatchers, medRootFor };
+module.exports = { attemptsForNote, resolveStudyPaths, recordAttempt, registerPracticeIpc, getIndex, buildIndex, planTidy, summarizeTidy, applyTidy, releaseWatchers, medRootFor };
