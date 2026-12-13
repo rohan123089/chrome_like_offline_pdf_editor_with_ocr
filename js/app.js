@@ -450,7 +450,7 @@ const noteSurfaces = createNoteSurfaces({
   status: (message) => status(message),
   onOpenPdf: (pdfPath, page) => openPdfPathAt(pdfPath, page),
   onStudyNotes: (paths, replace) => {
-    const here = () => studyPanel?.openQuiz(paths.map((p) => ({ kind: "note", entry: { path: p } })), { replace }).catch((error) => handleError(error, "Couldn't open Study."));
+    const here = () => studyPanel?.openQuiz(paths.map((p) => ({ kind: "note", entry: quizEntryOfPath(p) || { path: p } })), { replace }).catch((error) => handleError(error, "Couldn't open Study."));
     // From the Practice Map: Study gets its own window so the map can stay open.
     if (window.electronAPI?.studyInNewWindow) window.electronAPI.studyInNewWindow(paths, replace).then((ok) => { if (!ok) here(); }).catch(here);
     else here();
@@ -12770,6 +12770,16 @@ function quizScreenItems() {
 }
 
 const quizEnv = {
+  /** The same note reached the other way (pinned-folder entry <-> absolute path), so progress is shared. */
+  altEntry(entry) {
+    if (!entry) return null;
+    if (entry.path) {
+      const e = quizEntryOfPath(entry.path);
+      return e?.rootId ? e : null;
+    }
+    const abs = quizAbsPath(entry);
+    return abs ? { path: abs } : null;
+  },
   async readNote(entry) {
     if (entry?.rootId) {
       const root = getRoot(entry.rootId);
@@ -14147,7 +14157,7 @@ if (window.electronAPI?.mcpHandle) {
 }
 
 window.electronAPI?.onOpenStudyNotes?.((paths, replace) => {
-  studyPanel?.openQuiz((paths || []).map((p) => ({ kind: "note", entry: { path: p } })), { replace }).catch((error) => handleError(error, "Couldn't open Study."));
+  studyPanel?.openQuiz((paths || []).map((p) => ({ kind: "note", entry: quizEntryOfPath(p) || { path: p } })), { replace }).catch((error) => handleError(error, "Couldn't open Study."));
 });
 
 if (window.electronAPI?.onOpenPdfPath && window.electronAPI?.readPdfFile) {

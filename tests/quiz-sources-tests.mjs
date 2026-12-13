@@ -136,6 +136,17 @@ test("progress is kept per note, with a fallback to the older per-question save"
   assert.equal(card("n2", { h: { box: 2 } }).box, 2, "older saves still apply");
 });
 
+test("progress made via a pinned folder shows up when the same note is opened by absolute path", () => {
+  const parsed = { key: "h", type: "short", prompt: "p", answer: "a", choices: [], correct: "", label: "", group: null, stepTitle: "", explanation: "", parts: [], lookBack: "", refs: [], line: 1 };
+  const prog = { "r:root1:a.md#h": { box: 2, right: 1, wrong: 0, last: "", due: "" } };
+  const q = toCard(parsed, { source: { id: "s" }, note: { key: "p:c:\\v\\a.md", altKey: "r:root1:a.md", name: "a", title: "a", entry: null }, ord: 1, progress: prog });
+  assert.equal(q.box, 2);
+  // Both routes have progress: the one with more answers wins, so nothing already done is lost.
+  const both = { ...prog, "p:c:\\v\\a.md#h": { box: 4, right: 5, wrong: 1, last: "", due: "" } };
+  const q2 = toCard(parsed, { source: { id: "s" }, note: { key: "p:c:\\v\\a.md", altKey: "r:root1:a.md", name: "a", title: "a", entry: null }, ord: 1, progress: both });
+  assert.equal(q2.box, 4);
+});
+
 test("a manual toggle clears the automatic switch-off flag", () => {
   const list = toggleSource([{ id: "a", kind: "note", enabled: false, autoOff: true }], "a");
   assert.equal(list[0].enabled, true);
