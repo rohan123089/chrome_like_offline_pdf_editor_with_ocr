@@ -124,6 +124,40 @@ export function recipeNoteText(captureText, capturedRel, now = new Date()) {
   ].join("\n");
 }
 
+/**
+ * One entry in a book. Recipes get the recipe template; any other book gets the shared fields
+ * (source, photo, tags, captured, link back) and the capture text, so a new book works with no setup.
+ */
+export function bookEntryText(dest, captureText, capturedRel, now = new Date()) {
+  if (dest.as === "recipe") return recipeNoteText(captureText, capturedRel, now);
+  const item = parseCaptureItem(captureText, capturedRel);
+  const tags = [...new Set(item.labels.filter((l) => !PLATFORMS.has(String(l).toLowerCase())))];
+  const body = item.body.split("\n").filter((l) => l.trim() && l.trim() !== item.url).join("\n");
+  return [
+    "---",
+    `type: ${yamlValue(String(dest.name || "book").toLowerCase().replace(/\s+/g, "-"))}-entry`,
+    `book: ${yq(dest.name)}`,
+    `title: ${yq(item.title)}`,
+    ...(item.url ? [`source: ${yq(item.url)}`] : []),
+    ...(item.image ? [`photo: ${yq(item.image)}`] : []),
+    `tags: ${yamlValue(tags)}`,
+    `captured: ${localDate(now)}`,
+    `from: ${yq(`[[${capturedRel.replace(/\.md$/i, "")}]]`)}`,
+    "---",
+    "",
+    `# ${item.title.replace(/\n/g, " ")}`,
+    "",
+    body,
+    "",
+  ].join("\n");
+}
+
+/** A new book: a destination whose entries are one note each, in `Books/<Name>/`. */
+export function newBook(name) {
+  const clean = safeName(name);
+  return { name: clean, rel: destRel(clean), accepts: ["any"], entry: "new-note", folder: `Books/${clean}`, as: "book", exists: false };
+}
+
 /** `Books/Recipes/<title>.md`, numbered when that name is taken. */
 export async function recipeRelFor(ops, dest, title) {
   const base = safeName(title) || "Recipe";
@@ -200,7 +234,7 @@ async function finishNewNote(ops, rel, dest, { capture, moved, existed, before, 
     }
     const item = parseCaptureItem(capture, moved.toRel);
     const entryRel = await recipeRelFor(ops, dest, item.title);
-    await ops.createFile(entryRel, recipeNoteText(capture, moved.toRel, now), { reason });
+    await ops.createFile(entryRel, bookEntryText(dest, capture, moved.toRel, now), { reason });
     made.push(entryRel);
     return {
       ok: true,
