@@ -177,6 +177,7 @@ export function createDocTabs(deps) {
   const storage = deps.storage || globalThis.localStorage;
   const onChange = deps.onChange || (() => {});
   const captureView = deps.captureView || (() => null);
+  const capturePreview = deps.capturePreview || (() => null);
   const onClosed = deps.onClosed || (() => {});
   const onBytesChanged = deps.onBytesChanged || (() => {});
   const listHomeRecent = deps.listHomeRecent || (() => []);
@@ -456,6 +457,8 @@ export function createDocTabs(deps) {
         small.getContext("2d").drawImage(first, 0, 0, small.width, small.height);
         tab.preview = small;
       }
+      // No usable snapshot (page not painted yet): use the sidebar thumbnail of the page in view.
+      if (!tab.preview) tab.preview = capturePreview() || tab.preview || null;
     } catch {
       /* the tile falls back to the folder thumbnail */
     }

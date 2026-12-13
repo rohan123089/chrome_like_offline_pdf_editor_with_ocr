@@ -585,6 +585,16 @@ const docTabs = createDocTabs({
     docChromeNav?.refresh();
   },
   captureView: () => captureViewSnapshot(),
+  capturePreview: () => {
+    const bmp = thumbBitmapCache.get(thumbCacheKey(Number(getVisiblePage()) || 1)) || thumbBitmapCache.get(thumbCacheKey(1));
+    if (!bmp?.width) return null;
+    const c = document.createElement("canvas");
+    const k = Math.min(1, 240 / bmp.width);
+    c.width = Math.max(1, Math.round(bmp.width * k));
+    c.height = Math.max(1, Math.round(bmp.height * k));
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    return c;
+  },
   prefetch: (tab) => prefetchTabFile(tab),
   openNote: (tab) => openNoteTab(tab),
   onBytesChanged: (id) => splitView?.reloadIfSource(id),
