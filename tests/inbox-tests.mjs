@@ -14,6 +14,7 @@ import { nextRank, rankAfter } from "../js/inbox/rank.js";
 import { routedEntry, waitingLabel } from "../js/inbox/trail.js";
 import { destRel, mergeDestinations, parseDestination, routeToDestination } from "../js/inbox/destinations.js";
 import { suggestPlaces } from "../js/inbox/suggest.js";
+import { ASK_AT, filingRel, matchingRules, parseFilingRule, recordDecision, removeFilingRule, ruleSuggestions, setFilingStatus, traitsOf } from "../js/inbox/filingRules.js";
 
 const { test, finish, assert, assertEq, assertThrows } = createNodeHarness("inbox");
 const NO_LISTS = [];
@@ -608,6 +609,68 @@ await test("inbox screen wires Send to and suggestions", () => {
   const src = fs.readFileSync(new URL("../js/inbox/inboxScreen.js", import.meta.url), "utf8");
   assert(src.includes("routeToDestination") && src.includes("suggestPlaces") && src.includes('"S"'), "wired");
   assert(!src.includes("Suggestions will wait in Approvals"), "placeholder gone");
+});
+
+// ---------- Learned filing rules ----------
+const YT = (n) => captureNoteText(`https://www.youtube.com/watch?v=${n}`, { now: NOW, kind: "link", url: `https://www.youtube.com/watch?v=${n}`, labels: ["youtube"] });
+
+await test("traitsOf: host first, then labels; plain notes have none", () => {
+  assertEq(JSON.stringify(traitsOf(parseCaptureItem(YT(1)))), '["host:youtube.com","label:youtube"]');
+  assertEq(traitsOf(parseCaptureItem(CAP)).length > 0, true, "the CAP note has a research label");
+  assertEq(traitsOf(parseCaptureItem(captureNoteText("hmm", { now: NOW }))).length, 0);
+});
+
+await test("a choice makes a proposed rule; the second asks; a yes approves; only approved rules suggest", async () => {
+  const { ops, fsMap } = fakeVault();
+  const rules = [];
+  const info = parseCaptureItem(YT(1));
+  const one = await recordDecision(ops, rules, info, { action: "dest", target: "Reading list" });
+  assert(!one.ask, "no question after one");
+  const rel = filingRel("host:youtube.com", "dest", "Reading list");
+  assertEq(parseFilingRule(rel, fsMap.get(rel)).status, "proposed");
+  assertEq(ruleSuggestions(info, rules, () => "x").length, 0, "proposed rules suggest nothing");
+  const two = await recordDecision(ops, rules, parseCaptureItem(YT(2)), { action: "dest", target: "Reading list" });
+  assert(two.ask && two.rule.examples === ASK_AT, "asks at two");
+  await setFilingStatus(ops, two.rule, "approved");
+  const reread = parseFilingRule(rel, fsMap.get(rel));
+  assertEq(reread.status, "approved");
+  assertEq(reread.examples, 2);
+  const s = ruleSuggestions(parseCaptureItem(YT(3)), [reread], (a, t) => ({ name: t }));
+  assertEq(s[0].label, "Reading list");
+  assert(s[0].score > 0.9 && s[0].reason.includes("youtube.com"), "top score with a reason");
+});
+
+await test("a rejected rule is counted, stops suggesting once rejects pass examples, and a missing target suggests nothing", async () => {
+  const { ops, fsMap } = fakeVault();
+  const rule = { rel: filingRel("host:youtube.com", "dest", "Reading list"), trait: "host:youtube.com", action: "dest", target: "Reading list", status: "approved", examples: 2, rejects: 0 };
+  const rules = [rule];
+  await ops.createFile(rule.rel, "---\ntype: filing-rule\nstatus: approved\ntrait: \"host:youtube.com\"\naction: dest\ntarget: \"Reading list\"\nexamples: 2\nrejects: 0\n---\n");
+  for (let i = 0; i < 3; i += 1) await recordDecision(ops, rules, parseCaptureItem(YT(i)), { action: "keep" });
+  assertEq(rule.rejects, 3);
+  assertEq(matchingRules(parseCaptureItem(YT(9)), rules).length, 0, "rejected more than accepted: off the table");
+  assertEq(parseFilingRule(rule.rel, fsMap.get(rule.rel)).rejects, 3, "saved");
+  const gone = { ...rule, rejects: 0 };
+  assertEq(ruleSuggestions(parseCaptureItem(YT(9)), [gone], () => null).length, 0, "target deleted");
+});
+
+await test("learning never breaks filing; turning off and removing keep a trail", async () => {
+  const { ops, fsMap, journal } = fakeVault();
+  ops.createFile = async () => { throw new Error("read-only"); };
+  const got = await recordDecision(ops, [], parseCaptureItem(YT(1)), { action: "keep" });
+  assertEq(got.rule, null);
+  const ok = fakeVault();
+  const rules = [];
+  await recordDecision(ok.ops, rules, parseCaptureItem(YT(1)), { action: "keep" });
+  await setFilingStatus(ok.ops, rules[0], "off");
+  assertEq(parseFilingRule(rules[0].rel, ok.fsMap.get(rules[0].rel)).status, "off");
+  await removeFilingRule(ok.ops, rules[0]);
+  assert(ok.journal.some((j) => j.op === "quarantine"), "removal is a quarantine move");
+  assert(!ok.fsMap.has(rules[0].rel), "gone from Rules/Filing");
+});
+
+await test("inbox screen wires learning", () => {
+  const src = fs.readFileSync(new URL("../js/inbox/inboxScreen.js", import.meta.url), "utf8");
+  assert(src.includes("recordDecision") && src.includes("Remember this?") && src.includes("Learned rules"), "wired");
 });
 
 finish();

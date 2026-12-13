@@ -14,6 +14,7 @@ import { placePage, toolClosed, toolOpened } from "../ui/tools.js";
 import { flip, prefersReducedMotion, readDuration } from "../ui/motion.js";
 import { addToNote, createUndoStack, fileInFolder, keepIt, makeTodos, throwAway } from "./actions.js";
 import { DEST_DIR, destRel, mergeDestinations, parseDestination, routeToDestination } from "./destinations.js";
+import { FILING_DIR, describeRule, parseFilingRule, recordDecision, removeFilingRule, ruleSuggestions, setFilingStatus } from "./filingRules.js";
 import { suggestPlaces } from "./suggest.js";
 import { isOpenStatus, waitingLabel } from "./trail.js";
 import { createVaultOps } from "./vaultOps.js";
@@ -154,7 +155,7 @@ export function openInboxScreen(opts) {
   const folders = (opts.folders || []).filter((f) => f && !/^inbox(\/|$)/i.test(f));
   const ops = createVaultOps(root, { getFiles: () => files });
   const stack = createUndoStack();
-  const state = { items: [], filter: "all", selected: "", picker: null, busy: false, loading: true, undoCount: 0, dests: mergeDestinations([]) };
+  const state = { items: [], filter: "all", selected: "", picker: null, busy: false, loading: true, undoCount: 0, dests: mergeDestinations([]), rules: [], ask: null };
   let alive = true;
   let previewObjectUrl = "";
   const revokePreview = () => {
@@ -244,6 +245,16 @@ export function openInboxScreen(opts) {
       }
     }
     state.dests = mergeDestinations(saved);
+    const rules = [];
+    for (const f of files.filter((x) => new RegExp(`^${FILING_DIR}/[^/]+\\.md$`, "i").test(x.rel)).slice(0, 200)) {
+      try {
+        const r = parseFilingRule(f.rel, (await readRootText(root, f.rel, { maxBytes: 8 * 1024 })).text);
+        if (r) rules.push(r);
+      } catch {
+        /* an unreadable rule is just not used */
+      }
+    }
+    state.rules = rules;
   }
 
   (async () => {
@@ -373,7 +384,14 @@ export function openInboxScreen(opts) {
   function currentSuggestions() {
     const item = infoOf(state.selected);
     if (!item?.info || !isOpenStatus(item.info.status)) return [];
-    return suggestPlaces(item.info, { destinations: state.dests, noteRels: noteChoices(files), folders });
+    const noteRels = noteChoices(files);
+    const resolve = (action, target) =>
+      action === "dest" ? state.dests.find((d) => d.name === target) || null : action === "note" ? (noteRels.includes(target) ? target : null) : folders.includes(target) ? target : null;
+    const learned = ruleSuggestions(item.info, state.rules, resolve);
+    const key = (x) => `${x.action}:${x.value?.name || x.value}`;
+    const seen = new Set(learned.map(key));
+    const base = suggestPlaces(item.info, { destinations: state.dests, noteRels, folders }).filter((x) => !seen.has(key(x)));
+    return [...learned, ...base].slice(0, 3);
   }
 
   function suggestionsEl(info) {
@@ -388,14 +406,57 @@ export function openInboxScreen(opts) {
     return sec;
   }
 
+  function askEl() {
+    const r = state.ask;
+    if (!r) return null;
+    const answer = async (yes) => {
+      state.ask = null;
+      try {
+        if (yes) await setFilingStatus(ops, r, "approved");
+        else await setFilingStatus(ops, r, "off");
+        say(yes ? `Remembered: ${describeRule(r)}.` : "Okay, I won't suggest that.");
+      } catch (error) {
+        say(error?.message || "Couldn't save that rule.");
+      }
+      renderActions();
+    };
+    return h(
+      "section",
+      { class: "ixSlot", "data-slot": "remember", "aria-label": "Remember this?" },
+      h("div", { class: "ixLabel", text: "Remember this?" }),
+      h("div", { class: "ixMeta", text: `${describeRule(r)}. You've done this ${r.examples} times.` }),
+      h("button", { type: "button", class: "ixBtn primary k-lift", onclick: () => void answer(true) }, "Yes, suggest it"),
+      h("button", { type: "button", class: "ixBtn k-lift", onclick: () => void answer(false) }, "No"),
+    );
+  }
+
+  function rulesEl() {
+    const rules = state.rules.filter((r) => r.status !== "proposed");
+    if (!rules.length) return null;
+    const box = h("details", { class: "ixSlot", "aria-label": "Learned rules" }, h("summary", { class: "ixLabel", text: `Learned rules (${rules.length})` }));
+    for (const r of rules) {
+      box.append(
+        h(
+          "div",
+          { class: "ixMeta" },
+          h("div", { text: `${describeRule(r)}${r.status === "off" ? " (off)" : ""}` }),
+          h("button", { type: "button", class: "ixBtn small k-lift", onclick: async () => { await setFilingStatus(ops, r, r.status === "off" ? "approved" : "off").catch(() => {}); renderActions(); } }, r.status === "off" ? "Turn on" : "Turn off"),
+          " ",
+          h("button", { type: "button", class: "ixBtn small k-lift", onclick: async () => { await removeFilingRule(ops, r).catch(() => {}); state.rules = state.rules.filter((x) => x !== r); renderActions(); } }, "Remove"),
+        ),
+      );
+    }
+    return box;
+  }
+
   function accept(sg) {
     const by = "suggested-accepted";
     if (state.busy) return;
-    if (sg.action === "keep") return run("keep", (rel) => keepIt(ops, rel, { by }));
+    if (sg.action === "keep") return run("keep", (rel) => keepIt(ops, rel, { by }), { action: "keep" });
     if (sg.action === "todo") return openPicker("todo");
-    if (sg.action === "note") return run("note", (rel) => addToNote(ops, rel, sg.value, { by }));
-    if (sg.action === "folder") return run("file", (rel) => fileInFolder(ops, rel, sg.value, { by }));
-    return run("dest", (rel) => routeToDestination(ops, rel, sg.value, { by }));
+    if (sg.action === "note") return run("note", (rel) => addToNote(ops, rel, sg.value, { by }), { action: "note", target: sg.value });
+    if (sg.action === "folder") return run("file", (rel) => fileInFolder(ops, rel, sg.value, { by }), { action: "folder", target: sg.value });
+    return run("dest", (rel) => routeToDestination(ops, rel, sg.value, { by }), { action: "dest", target: sg.value.name });
   }
 
   function renderActions() {
@@ -413,7 +474,7 @@ export function openInboxScreen(opts) {
       actionButton(stack.size ? `Undo: ${stack.peek()}` : "Undo", "Z", () => void undo(), { disabled: !stack.size || state.busy }),
     );
     if (state.picker) put(actionsEl, pickerEl());
-    put(actionsEl, suggestionsEl(can ? item.info : null));
+    put(actionsEl, askEl(), suggestionsEl(can ? item.info : null), rulesEl());
   }
 
   function renderAll() {
@@ -536,7 +597,7 @@ export function openInboxScreen(opts) {
   async function choose(option) {
     const kind = state.picker?.kind;
     state.picker = null;
-    if (kind === "note") await run("note", (rel) => addToNote(ops, rel, option.value));
+    if (kind === "note") await run("note", (rel) => addToNote(ops, rel, option.value), { action: "note", target: option.value });
     else if (kind === "dest") {
       const dest = option.create ? { name: option.create.replace(/[\\/:*?"<>|#^[\]]+/g, " ").trim(), accepts: ["any"], entry: "append-line", as: "remember", exists: false } : option.dest;
       if (!dest.name) return say("Give the destination a name.");
@@ -545,8 +606,8 @@ export function openInboxScreen(opts) {
         const res = await routeToDestination(ops, rel, dest);
         if (!state.dests.some((d) => d.name.toLowerCase() === dest.name.toLowerCase())) state.dests.push({ ...dest, exists: true });
         return res;
-      });
-    } else if (kind === "file") await run("file", (rel) => fileInFolder(ops, rel, option.value));
+      }, { action: "dest", target: dest.name });
+    } else if (kind === "file") await run("file", (rel) => fileInFolder(ops, rel, option.value), { action: "folder", target: option.value });
     else await run("todo", (rel) => makeTodos(ops, rel, { noteRel: `Todo/${option.list.name}.md`, listId: option.list.id, listName: option.list.name }));
   }
 
@@ -554,7 +615,7 @@ export function openInboxScreen(opts) {
   async function act(kind) {
     const item = infoOf(state.selected);
     if (!item?.info || !isOpenStatus(item.info.status) || state.busy) return;
-    if (kind === "keep") return run("keep", (rel) => keepIt(ops, rel));
+    if (kind === "keep") return run("keep", (rel) => keepIt(ops, rel), { action: "keep" });
     if (kind === "throw") return run("throw", (rel) => throwAway(ops, rel));
     return openPicker(kind);
   }
@@ -577,14 +638,19 @@ export function openInboxScreen(opts) {
     return Promise.race([anim.finished.catch(() => {}), new Promise((r) => setTimeout(r, dur + 120))]);
   }
 
-  async function run(kind, doIt) {
+  async function run(kind, doIt, learn = null) {
     const rel = state.selected;
+    const info = infoOf(rel)?.info || null;
     if (!rel || state.busy) return;
     state.busy = true;
     renderActions();
     try {
       const res = await doIt(rel);
       stack.push(res.label, res.undo, { rel });
+      if (learn && info) {
+        const got = await recordDecision(ops, state.rules, info, learn);
+        if (got.ask) state.ask = got.rule;
+      }
       const stays = false; // every action takes the capture out of the Inbox
       await slideAway(rel, kind);
       const rows = visible();
