@@ -1034,6 +1034,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
   agentReleaseOllama() {
     return ipcRenderer.invoke("agent-release-ollama");
   },
+  /** { ok, folders, tools, hasBeginTask } or { ok: false, error }: can agents see the vault right now? */
+  agentCheckVault() {
+    return ipcRenderer.invoke("agent-check-vault");
+  },
   agentEnsureOllama() {
     return ipcRenderer.invoke("agent-ensure-ollama");
   },
@@ -1073,6 +1077,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
   },
   agentSessionSearch(payload) {
     return ipcRenderer.invoke("agent-session-search", payload || {});
+  },
+  /** { absPath } → { ok, turns: [{ role, content }], cliSessionId } and the next message continues that conversation. */
+  agentSessionResume(payload) {
+    return ipcRenderer.invoke("agent-session-resume", payload || {});
   },
   agentSessionClear() {
     return ipcRenderer.invoke("agent-session-clear");

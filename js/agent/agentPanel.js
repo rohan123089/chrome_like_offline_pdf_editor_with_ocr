@@ -4,6 +4,8 @@ import {
   STUB_COMMANDS,
   confirmPlan,
   createTranscript,
+  describeEvent,
+  formatElapsed,
   demoPlanEvent,
   filterSlashCommands,
   parseSlash,
@@ -50,6 +52,24 @@ function rememberEngine(value) {
   }
 }
 
+const KEEP_CONTEXT_KEY = "kula.agent.keepContext";
+
+function readKeepContext() {
+  try {
+    return globalThis.localStorage?.getItem(KEEP_CONTEXT_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+function writeKeepContext(on) {
+  try {
+    globalThis.localStorage?.setItem(KEEP_CONTEXT_KEY, on ? "1" : "0");
+  } catch {
+    /* fine */
+  }
+}
+
 const AGENT_ENGINE_OPTIONS = [
   { value: "ollama", label: "Ollama (local)" },
   { value: "claude", label: "Claude Code" },
@@ -82,6 +102,8 @@ export function createAgentPanel(deps) {
   let palette = { items: [], index: 0 };
   let wired = false;
   let forceNewSession = false;
+  let keepContext = readKeepContext();
+  let readOnly = false;
   const applying = new Set();
 
   // ---------- Tabs (side chat: chat vs settings; Tools lives in the quick bar) ----------
@@ -186,6 +208,16 @@ export function createAgentPanel(deps) {
   let warmState = "idle"; // idle | warming | ready | failed
   let warmKey = "";
 
+  function paintWarmDot() {
+    const dot = $("agentWarmDot");
+    if (!dot) return;
+    const show = currentEngine() === "ollama" && warmState !== "idle";
+    dot.hidden = !show;
+    dot.className = `aiWarmDot ${warmState}`;
+    dot.title = { warming: "Ollama is starting", ready: "Ollama is ready", failed: "Ollama didn't start" }[warmState] || "";
+    dot.setAttribute("aria-label", dot.title || "Agent status");
+  }
+
   function warmUp() {
     const api = typeof window !== "undefined" ? window.electronAPI : null;
     if (!api?.agentWarmOllama || currentEngine() !== "ollama" || controller) return;
@@ -193,6 +225,7 @@ export function createAgentPanel(deps) {
     if (warmState === "warming" || (warmState === "ready" && warmKey === model)) return;
     warmState = "warming";
     warmKey = model;
+    paintWarmDot();
     setAgentStatus("Starting Ollama…");
     api
       .agentWarmOllama(model, (p) => {
@@ -200,6 +233,7 @@ export function createAgentPanel(deps) {
       })
       .then((res) => {
         warmState = res?.ok ? "ready" : "failed";
+        paintWarmDot();
         if (controller) return;
         if (res?.ok && res.model) setAgentStatus(`${res.model} is ready.`);
         else if (res?.ok) setAgentStatus("Ollama is running, but it has no models yet.");
@@ -207,6 +241,7 @@ export function createAgentPanel(deps) {
       })
       .catch(() => {
         warmState = "failed";
+        paintWarmDot();
       });
   }
 
@@ -276,8 +311,18 @@ export function createAgentPanel(deps) {
 
   // ---------- Brainstorm ----------
 
+  function setAccess(value) {
+    const v = ["edit", "read", "talk"].includes(value) ? value : "edit";
+    readOnly = v === "read";
+    const sel = $("agentAccessSelect");
+    if (sel && sel.value !== v) sel.value = v;
+    setBrainstorm(v === "talk");
+  }
+
   function setBrainstorm(on) {
     brainstorm = Boolean(on);
+    const sel = $("agentAccessSelect");
+    if (sel) sel.value = brainstorm ? "talk" : readOnly ? "read" : "edit";
     const box = $("agentBrainstormToggle");
     if (box) box.checked = brainstorm;
     const composer = $("agentComposer");
@@ -287,9 +332,90 @@ export function createAgentPanel(deps) {
     setAgentStatus(brainstorm ? "Tools off: the agent can only talk and can't read or change files." : "");
   }
 
+  function setKeepContext(on, announce = false) {
+    keepContext = Boolean(on);
+    writeKeepContext(keepContext);
+    const box = $("agentKeepContextToggle");
+    if (box) box.checked = keepContext;
+    if (announce) {
+      systemMessage(keepContext ? "Keeping the conversation: the agent remembers earlier messages." : "One-off mode: every message starts fresh, the agent remembers nothing.");
+    }
+  }
+
   function setAgentStatus(text) {
     const el = $("agentStatus");
     if (el) el.textContent = text || "";
+  }
+
+  // ---------- Live status line: what the agent is doing right now, with a timer ----------
+
+  let live = null; // { line, started, timer }
+
+  function paintLive() {
+    if (!live) return;
+    const queued = queue.length ? ` · ${queue.length} message${queue.length > 1 ? "s" : ""} waiting` : "";
+    setAgentStatus(`${live.line} · ${formatElapsed(Date.now() - live.started)}${queued}`);
+  }
+
+  function startLive(line) {
+    stopLive();
+    live = { line, started: Date.now(), timer: null, st: { steps: 0 } };
+    live.timer = setInterval(paintLive, 1000);
+    paintLive();
+  }
+
+  function updateLive(ev) {
+    if (!live) return;
+    const line = describeEvent(ev, live.st);
+    if (line && line !== live.line) {
+      live.line = line;
+      paintLive();
+    }
+  }
+
+  function stopLive() {
+    if (live?.timer) clearInterval(live.timer);
+    live = null;
+  }
+
+  // ---------- Messages typed while the agent is busy wait their turn ----------
+
+  const queue = [];
+
+  function renderQueue() {
+    const el = $("agentQueue");
+    if (!el) return;
+    el.hidden = !queue.length;
+    el.replaceChildren(
+      ...queue.map((text, i) =>
+        h(
+          "span",
+          { class: "aiAgentQueued" },
+          h("span", { class: "mini" }, `Waiting: ${text.length > 40 ? `${text.slice(0, 40)}…` : text}`),
+          h("button", { type: "button", class: "aiAgentChip", title: "Stop the agent now and send this next", onclick: () => sendNow(i) }, "Send now"),
+          h("button", { type: "button", class: "aiAgentChip", title: "Remove from the queue", onclick: () => unqueue(i) }, "×"),
+        ),
+      ),
+    );
+    paintLive();
+  }
+
+  function unqueue(i) {
+    queue.splice(i, 1);
+    renderQueue();
+  }
+
+  function sendNow(i) {
+    const [text] = queue.splice(i, 1);
+    queue.unshift(text);
+    renderQueue();
+    stop(); // the finally in send() sends the first queued message
+  }
+
+  function drainQueue() {
+    const next = queue.shift();
+    renderQueue();
+    if (next) setTimeout(() => send(next), 0);
   }
 
   // ---------- Transcript ----------
@@ -393,6 +519,7 @@ export function createAgentPanel(deps) {
           el.append(h("div", { class: "mini" }, "Working…"));
         }
         if (m.plan) el.append(planBlock(m));
+        if (m.usage) el.append(h("div", { class: "mini aiAgentUsage", title: "Tokens in and out, cost, time" }, m.usage));
         return el;
       }),
     );
@@ -533,6 +660,42 @@ export function createAgentPanel(deps) {
         getHost().clearSession?.();
         systemMessage("Next message starts a new recorded session (new task_id).");
         return true;
+      case "access": {
+        const v = /^(talk|off)/i.test(slash.arg) ? "talk" : /^read/i.test(slash.arg) ? "read" : /^edit/i.test(slash.arg) ? "edit" : "";
+        if (!v) {
+          systemMessage(`Access is "${brainstorm ? "talk" : readOnly ? "read" : "edit"}". Use /access edit, read or talk.`);
+          return true;
+        }
+        setAccess(v);
+        systemMessage(`Access set to ${v}.`);
+        return true;
+      }
+      case "context":
+        setKeepContext(slash.arg ? !/^(off|no|false|oneoff|one-off)$/i.test(slash.arg) : !keepContext, true);
+        return true;
+      case "resume": {
+        const host = getHost();
+        if (!host.searchSessions || !host.resumeSession) {
+          systemMessage("Resuming conversations isn't available in this build.");
+          return true;
+        }
+        const pick = /^\d+$/.test(slash.arg) ? Number(slash.arg) : 0;
+        Promise.resolve(host.searchSessions(pick ? "" : slash.arg || ""))
+          .then(async (res) => {
+            const list = res?.sessions || [];
+            const s = pick ? list[pick - 1] : list[0];
+            if (!s) return systemMessage("No recorded conversation matches. /sessions lists them.");
+            const got = await host.resumeSession({ path: s.path || "" });
+            if (!got?.ok) return systemMessage(got?.error || "Couldn't reopen that conversation.");
+            transcript.clear();
+            openState.clear();
+            for (const t of got.turns || []) transcript.add(t.role === "user" ? "user" : "agent", t.content);
+            setKeepContext(true);
+            systemMessage(`Resumed "${got.title || s.title || "conversation"}". New messages continue it.`);
+          })
+          .catch((err) => systemMessage(err?.message || String(err)));
+        return true;
+      }
       case "sessions": {
         const host = getHost();
         if (!host.searchSessions) {
@@ -572,7 +735,7 @@ export function createAgentPanel(deps) {
   function setBusy(busy) {
     show("agentStopBtn", busy);
     const send = $("agentSendBtn");
-    if (send) send.disabled = busy;
+    if (send) send.title = busy ? "Queue this message for after the agent finishes" : "Send";
   }
 
   function show(id, visible) {
@@ -582,8 +745,16 @@ export function createAgentPanel(deps) {
 
   async function send(raw) {
     const text = String(raw ?? $("agentComposer")?.value ?? "").trim();
-    if (!text || controller) return;
+    if (!text) return;
     const composer = $("agentComposer");
+    if (controller) {
+      // Busy: slash commands that only change settings still work; anything else waits its turn.
+      if (parseSlash(text)) return systemMessage("Wait for the agent to finish (or press Stop) before using a command.");
+      queue.push(text);
+      if (composer) composer.value = "";
+      renderQueue();
+      return;
+    }
     const slash = parseSlash(text);
     if (slash) {
       if (handleSlash(slash)) {
@@ -607,9 +778,10 @@ export function createAgentPanel(deps) {
     }
     controller = new AbortController();
     setBusy(true);
-    setAgentStatus(brainstorm ? "Thinking (tools off)…" : "Working…");
+    startLive(brainstorm ? "Thinking (tools off)…" : "Sending to the agent…");
     const emit = (ev) => {
       if (brainstorm && ev?.type === "plan") return; // tools off: no changes can be proposed
+      updateLive(ev);
       transcript.applyEvent(reply.id, ev);
     };
     try {
@@ -619,6 +791,8 @@ export function createAgentPanel(deps) {
         engine: currentEngine(),
         model: $("agentModelSelect")?.value || "",
         goal,
+        keepContext,
+        readOnly,
         rules: rules.filter((r) => r.active).map((r) => r.id),
         context: getContext(),
         forceNewSession,
@@ -631,9 +805,16 @@ export function createAgentPanel(deps) {
       else transcript.applyEvent(reply.id, { type: "token", text: `${reply.text ? "\n\n" : ""}${err?.message || String(err)}` });
     } finally {
       transcript.applyEvent(reply.id, { type: "done" });
+      const took = live ? formatElapsed(Date.now() - live.started) : "";
+      stopLive();
       controller = null;
       setBusy(false);
-      setAgentStatus(brainstorm ? "Tools off: the agent can only talk and can't read or change files." : "Turns are recorded to the vault session file.");
+      setAgentStatus(
+        queue.length
+          ? ""
+          : `${took ? `Done in ${took}. ` : ""}${brainstorm ? "Tools off: the agent can only talk and can't read or change files." : "Turns are recorded to the vault session file."}`,
+      );
+      drainQueue();
     }
   }
 
@@ -651,6 +832,21 @@ export function createAgentPanel(deps) {
     $("agentEngineSelect")?.addEventListener("change", onEngineChosen);
     $("agentModelSelect")?.addEventListener("change", onModelChosen);
     $("agentBrainstormToggle")?.addEventListener("change", (e) => setBrainstorm(e.target.checked));
+    $("agentAccessSelect")?.addEventListener("change", (e) => {
+      setAccess(e.target.value);
+      systemMessage(
+        e.target.value === "talk"
+          ? "Just talk: tools are off."
+          : e.target.value === "read"
+            ? "Read only: the agent can look things up but can't change anything."
+            : "Edit: the agent can propose changes; nothing is applied until you confirm.",
+      );
+    });
+    const keepBox = $("agentKeepContextToggle");
+    if (keepBox) {
+      keepBox.checked = keepContext;
+      keepBox.addEventListener("change", (e) => setKeepContext(e.target.checked));
+    }
     $("agentGoalChip")?.addEventListener("click", () => {
       const composer = $("agentComposer");
       if (!composer) return;
@@ -659,7 +855,11 @@ export function createAgentPanel(deps) {
       updatePalette();
     });
     $("agentSendBtn")?.addEventListener("click", () => send());
-    $("agentStopBtn")?.addEventListener("click", stop);
+    $("agentStopBtn")?.addEventListener("click", () => {
+      queue.length = 0;
+      renderQueue();
+      stop();
+    });
     const composer = $("agentComposer");
     composer?.addEventListener("input", updatePalette);
     composer?.addEventListener("blur", () => setTimeout(closePalette, 120));
@@ -721,6 +921,7 @@ export function createAgentPanel(deps) {
     onClose() {
       closePalette(); // a running turn keeps going; reopen the tab to see it
       warmState = "idle"; // the model unloads itself after a quiet spell; warm it again on reopen
+      paintWarmDot();
     },
     send,
     stop,

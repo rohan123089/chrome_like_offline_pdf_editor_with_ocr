@@ -120,6 +120,9 @@ await test("parsers: claude line shapes", () => {
   const res = parseClaudeAgentLine(JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "a", is_error: true, content: "boom" }] } }))[0].toolResult;
   assertEq(res.ok, false);
   assertEq(parseClaudeAgentLine("not json").length, 0);
+  const done = parseClaudeAgentLine(JSON.stringify({ type: "result", subtype: "success", result: "ok", total_cost_usd: 0.01, duration_ms: 2000, usage: { input_tokens: 10, output_tokens: 4, cache_read_input_tokens: 90 } }));
+  assertEq(done.find((r) => r.usage).usage.inputTokens, 100);
+  assertEq(parseCodexLine(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 7, output_tokens: 3 } }))[0].usage.outputTokens, 3);
   assert(parseClaudeAgentLine(JSON.stringify({ type: "result", subtype: "success", result: "done", session_id: "s" })).some((r) => r.final === "done"));
 });
 
@@ -442,6 +445,11 @@ await test("codex: exec --json with prompt on stdin, read-only sandbox, register
   assertEq(seen.args.at(-1), "-");
   assert(seen.stdin.includes("look"));
   assertEq(registerCalls.filter((c) => c.target === "codex-cli").length, 1);
+  assert(!seen.args.includes("resume"), "no session id: fresh run");
+  const again = JSON.parse((await agent.runCodexAgentTurn({ prompt: "more", mode: "edit", sessionId: "019abc12-3456" })).text);
+  const r = again.args.indexOf("resume");
+  assert(r > 0 && again.args[r + 1] === "019abc12-3456" && again.args.at(-1) === "-", again.args.join(" "));
+  assert(again.args.indexOf("--sandbox") < r, "global options come before resume");
   await mcp.stop();
 }));
 
@@ -466,6 +474,25 @@ await test("registration failure stops the engine before it runs", withFake("cla
 
 await mcp.stop();
 fs.rmSync(tmp, { recursive: true, force: true });
+await test("terminal agents: vault access is verified and the begin_task instructions are written into the workspace", withFake("claude", "ok", async () => {
+  const ws = path.join(tmp, "instr-ws");
+  fs.mkdirSync(ws, { recursive: true });
+  const agent = createAgentHost(cliDeps());
+  const access = await agent.checkVaultAccess();
+  assertEq(access.ok, true);
+  assertEq(access.hasBeginTask, true);
+  const events = [];
+  await agent.runClaudeAgentTurn({ prompt: "hi", mode: "read", workspace: ws, onEvent: (e) => events.push(e) });
+  const md = fs.readFileSync(path.join(ws, "CLAUDE.md"), "utf8");
+  assert(md.includes("begin_task"), "CLAUDE.md names begin_task");
+  assert(fs.existsSync(path.join(ws, "AGENTS.md")), "AGENTS.md for Codex and Cursor");
+  assert(events.some((e) => e.type === "status" && /vault/i.test(e.text)));
+  const blocked = createAgentHost(cliDeps("claude", "ok", { checkVaultAccess: async () => ({ ok: false, error: "no folders" }) }));
+  let msg = "";
+  await blocked.runClaudeAgentTurn({ prompt: "x", workspace: ws }).catch((e) => (msg = e.message));
+  assertEq(msg, "no folders");
+}));
+
 await test("warmOllama loads the model; releaseOllama unloads what is loaded", async () => {
   const calls = [];
   const server = http.createServer((req, res) => {

@@ -237,6 +237,7 @@ export function parseSession(text, ctx = {}) {
       open_path: pack.open_path,
       page: pack.page,
       selection: pack.selection,
+      cli_session_id: String(meta.cli_session_id || "").trim(),
       pack_updated: String(meta.pack_updated || meta.updated || "").trim(),
       created: String(meta.created || "").trim(),
       updated: String(meta.updated || "").trim(),
@@ -314,6 +315,7 @@ export function mergePackIntoSession(text, pack, opts = {}) {
     created: parsed.meta.created || nowIso,
     updated: nowIso,
     body: parsed.body,
+    extraMeta: parsed.meta.cli_session_id ? { cli_session_id: parsed.meta.cli_session_id } : undefined,
   });
 }
 
@@ -340,6 +342,7 @@ export function appendTranscriptTurn(text, role, content, opts = {}) {
     created: parsed.meta.created || nowIso,
     updated: nowIso,
     body: newBody,
+    extraMeta: parsed.meta.cli_session_id ? { cli_session_id: parsed.meta.cli_session_id } : undefined,
   });
 }
 

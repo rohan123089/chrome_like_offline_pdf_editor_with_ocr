@@ -1,5 +1,6 @@
 /** Minimal stateless MCP over Streamable HTTP (JSON responses). Enough for claude.ai, Claude Code and Desktop. */
 import { TOOLS, callTool } from "./tools.js";
+import { nowInfo } from "./helpers.js";
 
 const SERVER = { name: "kula", version: "0.1.0" };
 const INSTRUCTIONS =
@@ -22,7 +23,7 @@ async function one(msg, mirror) {
         protocolVersion: params?.protocolVersion || "2025-06-18",
         capabilities: { tools: { listChanged: false } },
         serverInfo: SERVER,
-        instructions: INSTRUCTIONS,
+        instructions: `${INSTRUCTIONS} The time now is ${nowInfo().local} UTC (call kula_now for the live clock or another time zone). Files in lists have an "ago" age.`,
       });
     case "ping": return rpc(id, {});
     case "tools/list": return rpc(id, { tools: TOOLS });

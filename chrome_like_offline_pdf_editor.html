@@ -849,6 +849,13 @@ body.narrow-ui #aiPanel,body.tablet-ui #aiPanel{
 .aiAgentRuleChips{display:contents}
 .aiAgentChip{font-size:12px;padding:3px 10px;border-radius:999px;border:1px solid var(--color-divider);background:var(--color-surface);color:var(--color-text);cursor:pointer}
 .aiAgentChip.on{border-color:var(--color-accent-300);background:var(--color-accent-100);color:var(--color-accent-700)}
+.aiWarmDot{width:9px;height:9px;border-radius:50%;background:var(--color-divider);display:inline-block;align-self:center}
+.aiWarmDot.warming{background:var(--color-terracotta)}
+.aiWarmDot.ready{background:var(--color-green-olive)}
+.aiWarmDot.failed{background:var(--color-red-600)}
+.aiAgentQueue{display:flex;flex-direction:column;gap:4px;padding:4px 0}
+.aiAgentQueued{display:flex;align-items:center;gap:6px}
+.aiAgentUsage{opacity:.65;margin-top:4px}
 .aiAgentTranscript{
   flex:1;min-height:0;overflow:auto;padding:4px 2px 8px;display:flex;flex-direction:column;gap:12px;
 }
@@ -3173,6 +3180,17 @@ body.libraryHome:not(.note-doc-open) .floatHomeBtn,body.note-doc-open .floatHome
         <div class="panelRow aiAgentTop">
           <label class="mini aiSelectLabel">Engine <select id="agentEngineSelect" aria-label="Agent engine"></select></label>
           <label class="mini aiSelectLabel">Model <select id="agentModelSelect" aria-label="Agent model"></select></label>
+          <span id="agentWarmDot" class="aiWarmDot" role="img" aria-label="Agent status" title="" hidden></span>
+          <label class="mini aiSelectLabel" title="What the agent may do with your notes">Access
+            <select id="agentAccessSelect" aria-label="Agent access">
+              <option value="edit">Edit (you confirm)</option>
+              <option value="read">Read only</option>
+              <option value="talk">Just talk</option>
+            </select>
+          </label>
+          <label class="mini aiAgentBrainstorm" title="On: the agent remembers earlier messages (like Claude Desktop). Off: each message is a one-off.">
+            <input id="agentKeepContextToggle" type="checkbox" checked /> Keep conversation
+          </label>
         </div>
         <details class="aiRulesDetails">
           <summary id="agentRulesSummary">Rules</summary>
@@ -3258,6 +3276,7 @@ body.libraryHome:not(.note-doc-open) .floatHomeBtn,body.note-doc-open .floatHome
       <div id="agentSlashPalette" class="aiAgentPalette" role="listbox" aria-label="Commands" hidden></div>
       <div class="aiComposerDock">
         <div class="aiComposerBox">
+          <div id="agentQueue" class="aiAgentQueue" hidden></div>
           <textarea id="agentComposer" rows="2" placeholder="Ask anything" aria-label="Message to the agent"></textarea>
           <div class="aiComposerMeta">
             <select id="aiScope" class="aiComposerChip" aria-label="Text to use">

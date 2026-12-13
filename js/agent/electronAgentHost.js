@@ -22,7 +22,10 @@ function mapEvent(ev, emit, state) {
   if (ev.type === "delta" && ev.text) {
     state.streamed = true;
     emit({ type: "token", text: ev.text });
-  } else if (ev.type === "status" && ev.text) emit({ type: "thinking", text: `${ev.text}\n` });
+  } else if (ev.type === "status" && ev.text) {
+    emit({ type: "thinking", text: `${ev.text}\n` });
+    emit({ type: "status", text: ev.text });
+  } else if (ev.type === "usage") emit(ev);
   else if (ev.type === "stderr" && ev.text) emit({ type: "activity", text: ev.text });
   else if (ev.type === "tool") {
     emit({
@@ -73,6 +76,13 @@ export function wireElectronAgentHost(opts = {}) {
   /** CLI session id for --resume (Claude / Cursor). */
   let cliSessionId = "";
   let lastSessionMeta = null;
+  /** Plain-text chat so far, for engines that have no session of their own (Ollama). */
+  let history = [];
+  const HISTORY_MAX_CHARS = 12000;
+  const trimHistory = () => {
+    let total = history.reduce((n, m) => n + m.content.length, 0);
+    while (history.length > 2 && total > HISTORY_MAX_CHARS) total -= history.shift().content.length;
+  };
 
   registerAgentHost({
     available: true,
@@ -83,7 +93,12 @@ export function wireElectronAgentHost(opts = {}) {
     ],
     async sendTurn(turn) {
       const engine = resolveEngine(turn.engine);
-      const mode = turn.brainstorm ? "read" : "edit";
+      const keep = turn.keepContext !== false;
+      if (!keep) {
+        cliSessionId = "";
+        history = [];
+      }
+      const mode = turn.brainstorm || turn.readOnly ? "read" : "edit";
       const ctx = { ...(getContext() || {}), ...(turn.context || {}) };
       const goalLine = turn.goal ? `Goal: ${turn.goal}\n` : "";
       const active = Array.isArray(turn.rules) ? turn.rules : starterRules.filter((r) => r.active).map((r) => r.id);
@@ -168,13 +183,14 @@ export function wireElectronAgentHost(opts = {}) {
             model: turn.model || "",
             mode,
             workspace: turn.workspace || ctx.vaultRoot || "",
-            sessionId: cliSessionId || "",
+            sessionId: keep ? cliSessionId || "" : "",
+            history: keep && engine === "ollama" ? history.slice() : [],
             requestId,
           },
           (ev) => mapEvent(ev, emit, state),
         );
-        if (state.cliSessionId) cliSessionId = state.cliSessionId;
-        if (res?.sessionId) cliSessionId = String(res.sessionId);
+        if (keep && state.cliSessionId) cliSessionId = state.cliSessionId;
+        if (keep && res?.sessionId) cliSessionId = String(res.sessionId);
         if (res?.aborted) {
           const err = new Error("Stopped.");
           err.name = "AbortError";
@@ -187,6 +203,10 @@ export function wireElectronAgentHost(opts = {}) {
         }
         if (res?.fallback === "cursor-app") {
           emit({ type: "token", text: res.message || "Opened Cursor. Paste your question there." });
+        }
+        if (keep && replyText.trim()) {
+          history.push({ role: "user", content: String(turn.text || "") }, { role: "assistant", content: replyText.trim() });
+          trimHistory();
         }
       } finally {
         turn.signal?.removeEventListener?.("abort", onAbort);
@@ -209,8 +229,19 @@ export function wireElectronAgentHost(opts = {}) {
       /* pending dryRun batches expire on their own */
     },
     getSessionMeta: () => lastSessionMeta,
+    /** Continue a recorded conversation: restores the agent's own session id and the chat history. */
+    resumeSession: async (payload) => {
+      const res = await api.agentSessionResume?.(payload);
+      if (res?.ok) {
+        cliSessionId = res.cliSessionId || "";
+        history = (res.turns || []).map((t) => ({ role: t.role, content: t.content }));
+        trimHistory();
+      }
+      return res;
+    },
     clearSession: async () => {
       cliSessionId = "";
+      history = [];
       lastSessionMeta = null;
       return api.agentSessionClear?.();
     },

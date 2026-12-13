@@ -13,6 +13,10 @@ import {
   confirmPlan,
   createTranscript,
   demoPlanEvent,
+  describeEvent,
+  formatElapsed,
+  formatUsage,
+  friendlyToolName,
   filterSlashCommands,
   parseSlash,
   planToReviseText,
@@ -164,6 +168,29 @@ await test("#aiPanel: side chat keeps Door B ids; settings stay separate from ch
   assert(settings.includes('id="aiSettings"') && settings.includes('id="aiSettingsOnlineSlot"'));
   const ids = [...panel.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
   assertEq(new Set(ids).size, ids.length, "duplicate ids in #aiPanel");
+});
+
+await test("live status: plain-language steps, failures, usage and elapsed time", () => {
+  const st = { steps: 0 };
+  assertEq(describeEvent({ type: "status", text: "Loading qwen3:4b…" }, st), "Loading qwen3:4b…");
+  assertEq(describeEvent({ type: "tool", name: "md_read" }, st), "Reading a note… (step 1)");
+  assertEq(describeEvent({ type: "tool", name: "pdf_read_text" }, st), "Reading a PDF… (step 2)");
+  assert(/didn't work: \[not_found\]/.test(describeEvent({ type: "tool-result", ok: false, text: "[not_found] x.md" }, st)));
+  assertEq(describeEvent({ type: "token", text: "hi" }, st), "Writing the answer…");
+  assertEq(describeEvent({ type: "thinking", text: "x" }, st), null);
+  assertEq(friendlyToolName("some_new_tool"), "Using some new tool");
+  assertEq(formatElapsed(8400), "8s");
+  assertEq(formatElapsed(65000), "1m 05s");
+  assertEq(formatUsage({ inputTokens: 1204, outputTokens: 310, costUsd: 0.0123, durationMs: 8000 }), "1,204 in · 310 out · $0.0123 · 8s");
+  const tr = createTranscript();
+  const m = tr.add("agent", "");
+  tr.applyEvent(m.id, { type: "usage", inputTokens: 5, outputTokens: 2 });
+  assertEq(m.usage, "5 in · 2 out");
+});
+
+await test("Agent tab markup has the queue area and the keep-conversation toggle", () => {
+  const html = fs.readFileSync(path.join(ROOT, "chrome_like_offline_pdf_editor.html"), "utf8");
+  assert(html.includes('id="agentQueue"') && html.includes('id="agentKeepContextToggle"') && html.includes('id="agentAccessSelect"'));
 });
 
 finish();

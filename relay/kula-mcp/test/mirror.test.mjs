@@ -10,6 +10,11 @@ assert.ok(TOOLS.length >= 8 && TOOLS.every((t) => t.name.startsWith("kula_") && 
 const req = (b) => new Request("https://x/mcp", { method: "POST", body: JSON.stringify(b) });
 let r = await (await handleMcp(req({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } }), fake)).json();
 assert.equal(r.result.serverInfo.name, "kula");
+assert.match(r.result.instructions, /The time now is/, "initialize tells the agent the date");
+const nowRes = JSON.parse((await callTool("kula_now", { timezone: "America/Chicago" }, fake)).content[0].text);
+assert.equal(nowRes.timezone, "America/Chicago");
+assert.ok(nowRes.iso && nowRes.local);
+assert.equal(JSON.parse((await callTool("kula_now", { timezone: "Not/AZone" }, fake)).content[0].text).timezone, "UTC");
 r = await (await handleMcp(req({ jsonrpc: "2.0", id: 2, method: "tools/list" }), fake)).json();
 assert.equal(r.result.tools.length, TOOLS.length);
 assert.equal((await handleMcp(req({ jsonrpc: "2.0", method: "notifications/initialized" }), fake)).status, 202);
