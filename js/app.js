@@ -12885,9 +12885,15 @@ function notifyQuizScreen() {
 studyPanel = createStudyPanel({
   $,
   quizEnv,
-  practiceLog: (q) => {
-    const p = quizAbsPath(q?.noteEntry);
-    return p && window.electronAPI?.practiceAttemptsForNote ? window.electronAPI.practiceAttemptsForNote(p) : Promise.resolve({});
+  sharedProgress: {
+    forNote: (q) => {
+      const p = quizAbsPath(q?.noteEntry);
+      return p && window.electronAPI?.practiceProgressForNote ? window.electronAPI.practiceProgressForNote(p) : Promise.resolve(null);
+    },
+    seed: (q, items) => {
+      const p = quizAbsPath(q?.noteEntry);
+      return p && window.electronAPI?.practiceProgressSeed ? window.electronAPI.practiceProgressSeed(p, items) : Promise.resolve(null);
+    },
   },
   onNoteGraded: (q, correct, at) => {
     const p = quizAbsPath(q?.noteEntry);

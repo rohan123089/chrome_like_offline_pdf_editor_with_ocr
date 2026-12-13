@@ -31,7 +31,7 @@ import {
   statsOf,
   toggleSource,
   toCard,
-  applyMapLog,
+  applySharedProgress,
   withSource,
   withoutSource,
 } from "../js/core/quizSources.js";
@@ -148,19 +148,12 @@ test("progress made via a pinned folder shows up when the same note is opened by
   assert.equal(q2.box, 4);
 });
 
-test("map log answers fill in a question Study thinks is new, and never overwrite Study's own", () => {
-  const now = new Date(2026, 11, 13);
-  const fresh = () => ({ box: 0, right: 0, wrong: 0, last: "", due: "" });
-  const q = fresh();
-  assert.equal(applyMapLog(q, { right: 2, wrong: 1, t: Date.UTC(2026, 11, 10, 18), ok: 1 }, now), true);
-  assert.equal(q.box, 2);
-  assert.equal(q.right, 2);
-  assert.equal(q.wrong, 1);
-  assert.equal(q.due, "2026-12-13");
-  const known = { ...fresh(), box: 3, right: 4 };
-  assert.equal(applyMapLog(known, { right: 1, wrong: 0, t: 1, ok: 1 }, now), false);
-  assert.equal(known.box, 3);
-  assert.equal(applyMapLog(fresh(), null, now), false);
+test("the shared record replaces Study's own copy of a practice question", () => {
+  const q = { box: 0, right: 0, wrong: 0, last: "", due: "" };
+  assert.equal(applySharedProgress(q, { box: 3, right: 2, wrong: 1, last: "2026-12-10", due: "2026-12-13" }), true);
+  assert.deepEqual([q.box, q.right, q.wrong, q.due], [3, 2, 1, "2026-12-13"]);
+  assert.equal(applySharedProgress({ ...q }, null), false);
+  assert.equal(applySharedProgress({ ...q }, { right: 0, wrong: 0 }), false);
 });
 
 test("a manual toggle clears the automatic switch-off flag", () => {

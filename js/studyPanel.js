@@ -100,7 +100,7 @@ export function createStudyPanel(deps) {
         },
         getContext: () => ({ pdfKey: stableDocKey(), legacyPdfKey: docKey(), hasPdf: hasPdf(), screenKind: deps.quizEnv.screenKind?.() || "none", screenKey: deps.quizEnv.screenKey?.() || "" }),
         onNoteGraded: (q, correct, t) => deps.onNoteGraded?.(q, correct, t),
-        practiceLog: (q) => deps.practiceLog?.(q),
+        sharedProgress: deps.sharedProgress,
         onActiveChange: (active) => {
           panel.classList.toggle("quizMode", active);
           document.body.classList.toggle("quiz-open", active && isOpen);

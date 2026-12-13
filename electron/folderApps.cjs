@@ -164,7 +164,42 @@ function bridgeScript(token) {
     practiceIndex:function(){return call("practiceIndex",{});},
     practiceTidyPlan:function(){return call("practiceTidyPlan",{});},
     practiceTidyApply:function(){return call("practiceTidyApply",{});},
-    studyOpen:function(rels,replace){return call("studyOpen",{rels:rels,replace:!!replace});}
+    studyOpen:function(rels,replace){return call("studyOpen",{rels:rels,replace:!!replace});},
+    progressAll:function(){return call("progressAll",{});},
+    progressRev:function(){return call("progressRev",{});},
+    progressRecord:function(id,ok,t){return call("progressRecord",{id:id,ok:!!ok,t:t});},
+    progressClear:function(id){return call("progressClear",{id:id});}
+  };
+  /* window.kula: the documented surface for vault apps (docs/vault-apps.md). Same data Study uses. */
+  var B=window.kulaBridge;
+  function jsonFile(rel,fallback){
+    return {
+      get:function(){return B.read(rel).then(function(r){try{return JSON.parse(r.text||"null")}catch(e){return fallback}}).catch(function(){return fallback});},
+      set:function(v){return B.write(rel,JSON.stringify(v));}
+    };
+  }
+  window.kula={
+    version:1,
+    /* needs: practice-index */
+    questions:function(){return B.practiceIndex();},
+    study:function(rels,replace){return B.studyOpen(rels,replace);},
+    /* needs: progress. One record per question id, shared with Study: {box,right,wrong,last,due,t,ok,hist}. */
+    progress:{
+      all:function(){return B.progressAll();},
+      record:function(id,ok,t){return B.progressRecord(id,ok,t);},
+      clear:function(id){return B.progressClear(id);},
+      onChange:function(cb,ms){
+        var rev=null,stop=false;
+        (function tick(){
+          if(stop) return;
+          B.progressRev().then(function(r){if(rev!==null&&r.rev!==rev) cb();rev=r.rev;}).catch(function(){}).then(function(){if(!stop) setTimeout(tick,ms||2000);});
+        })();
+        return function(){stop=true;};
+      }
+    },
+    /* The app's own small settings and layout, kept in a file inside the app folder. Never put question data here. */
+    store:function(name){return jsonFile(String(name||"app").replace(/[^A-Za-z0-9_-]/g,"")+".json",null);},
+    read:B.read,write:B.write,list:B.list,open:B.open
   };
   /* Understory helper-compatible /api/* over the bridge (dashboard-data.js still fetch()s). */
   var realFetch=window.fetch.bind(window);
@@ -368,6 +403,19 @@ async function bridgeOp(token, op, args = {}) {
     if (op === "studyOpen") return pi.resolveStudyPaths(realRoot, args.rels, !!args.replace);
     if (op === "practiceTidyPlan") return pi.summarizeTidy(pi.planTidy(realRoot));
     return pi.applyTidy(realRoot, findVaultRootSync(realRoot));
+  }
+  if (op === "progressAll" || op === "progressRev" || op === "progressRecord" || op === "progressClear") {
+    // Opt-in: `needs: progress` in space.md (apps that already asked for practice-index get it too).
+    let spaceText = "";
+    try { spaceText = await fsp.readFile(path.join(realRoot, "space.md"), "utf8"); } catch { /* none */ }
+    if (!/^needs:.*\b(progress|practice-index)\b/m.test(spaceText)) throw new Error("This app hasn't asked for shared progress (needs: progress in space.md).");
+    const ps = require("./progressStore.cjs");
+    const vault = findVaultRootSync(realRoot);
+    await ps.importLegacyOnce(vault, ps.medRootsFor(vault, path.dirname(realRoot))).catch(() => {});
+    if (op === "progressRecord") return ps.record(vault, { q: args.id, ok: args.ok, t: args.t, src: "app:" + path.basename(realRoot) });
+    if (op === "progressClear") return ps.clear(vault, args.id);
+    const { rev, states } = await ps.load(vault);
+    return op === "progressRev" ? { rev } : { rev, states };
   }
   if (op === "open") {
     let real;

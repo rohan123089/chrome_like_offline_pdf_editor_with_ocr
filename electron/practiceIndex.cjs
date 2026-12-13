@@ -9,6 +9,8 @@ const fs = require("fs");
 const fsp = fs.promises;
 const path = require("path");
 const core = require("./practiceCore.cjs");
+const progress = require("./progressStore.cjs");
+const { findVaultRootSync } = require("./kulaIgnore.cjs");
 
 const WATCH_DEBOUNCE_MS = 1200;
 const caches = new Map(); // medRoot -> { text, mtimeMs, sig, dirty, watchers, timer }
@@ -210,50 +212,53 @@ function resolveStudyPaths(appRoot, rels, replace) {
   return { paths, replace };
 }
 
-/** A graded Study question on a practice note -> one line in the Practice Map's attempts.jsonl (the app folds it into its ledger). */
-async function recordAttempt({ path: notePath, n, ok, t } = {}) {
-  if (typeof notePath !== "string" || !/^[0-9A-Za-z.-]{1,8}$/.test(String(n ?? ""))) return { ok: false };
+/** Where a practice note's questions live in the shared record: <path under Practice Questions>#<n>. */
+function practiceNoteInfo(notePath) {
+  if (typeof notePath !== "string") return null;
   const abs = path.resolve(notePath);
   const marker = path.sep + "Practice Questions" + path.sep;
   const at = abs.indexOf(marker);
-  if (at < 0 || !abs.endsWith(".md")) return { ok: false };
+  if (at < 0 || !abs.endsWith(".md")) return null;
   const med = abs.slice(0, at);
-  const appDir = path.join(med, "Practice Map");
-  if (!fs.existsSync(path.join(appDir, "space.md"))) return { ok: false };
-  const id = abs.slice(at + marker.length).split(path.sep).join("/") + "#" + n;
-  await fsp.appendFile(path.join(appDir, "attempts.jsonl"), JSON.stringify({ id, ok: ok ? 1 : 0, t: Number.isFinite(t) ? t : Date.now(), src: "study" }) + "\n", "utf8");
-  return { ok: true };
+  return { med, vault: findVaultRootSync(med), prefix: abs.slice(at + marker.length).split(path.sep).join("/") + "#" };
 }
 
-/** What the Practice Map has logged for one practice note: { [questionNumber]: { right, wrong, t, ok } } (t/ok = the latest answer). */
-async function attemptsForNote(notePath) {
-  if (typeof notePath !== "string") return {};
-  const abs = path.resolve(notePath);
-  const marker = path.sep + "Practice Questions" + path.sep;
-  const at = abs.indexOf(marker);
-  if (at < 0 || !abs.endsWith(".md")) return {};
-  const file = path.join(abs.slice(0, at), "Practice Map", "attempts.jsonl");
-  let text;
-  try { text = await fsp.readFile(file, "utf8"); } catch { return {}; }
-  const prefix = abs.slice(at + marker.length).split(path.sep).join("/") + "#";
+async function ensureMapImported(info) {
+  await progress.importLegacyOnce(info.vault, progress.medRootsFor(info.vault, info.med)).catch(() => {});
+}
+
+/** A graded Study question on a practice note -> the shared record. */
+async function recordAttempt({ path: notePath, n, ok, t } = {}) {
+  const info = practiceNoteInfo(notePath);
+  if (!info || !/^[0-9A-Za-z.-]{1,8}$/.test(String(n ?? ""))) return { ok: false };
+  await ensureMapImported(info);
+  return progress.record(info.vault, { q: info.prefix + n, ok, t, src: "study" });
+}
+
+/** The shared record for one practice note: { [questionNumber]: { box, right, wrong, last, due } }. */
+async function progressForNote(notePath) {
+  const info = practiceNoteInfo(notePath);
+  if (!info) return {};
+  await ensureMapImported(info);
+  const { states } = await progress.load(info.vault);
   const out = {};
-  for (const line of text.split("\n")) {
-    if (!line.includes(prefix.slice(0, 40))) continue;
-    let r;
-    try { r = JSON.parse(line); } catch { continue; }
-    if (typeof r?.id !== "string" || !r.id.startsWith(prefix)) continue;
-    const n = r.id.slice(prefix.length);
-    const o = out[n] || (out[n] = { right: 0, wrong: 0, t: 0, ok: 0 });
-    if (r.ok) o.right += 1; else o.wrong += 1;
-    const t = Number(r.t) || 0;
-    if (t >= o.t) { o.t = t; o.ok = r.ok ? 1 : 0; }
-  }
+  for (const [q, s] of Object.entries(states)) if (q.startsWith(info.prefix)) out[q.slice(info.prefix.length)] = s;
   return out;
 }
 
-function registerPracticeIpc() {
-  require("electron").ipcMain.handle("practice-attempts-for-note", (_e, notePath) => attemptsForNote(notePath).catch(() => ({})));
-  require("electron").ipcMain.handle("practice-attempt", (_e, payload) => recordAttempt(payload).catch(() => ({ ok: false })));
+/** Study's own saved progress for a note's questions, carried over once where it is richer. items: [{ n, rec }] */
+async function seedForNote(notePath, items) {
+  const info = practiceNoteInfo(notePath);
+  if (!info) return { seeded: 0 };
+  await ensureMapImported(info);
+  return progress.seed(info.vault, (items || []).filter((x) => /^[0-9A-Za-z.-]{1,8}$/.test(String(x?.n ?? ""))).map((x) => ({ q: info.prefix + x.n, rec: x.rec })));
 }
 
-module.exports = { attemptsForNote, resolveStudyPaths, recordAttempt, registerPracticeIpc, getIndex, buildIndex, planTidy, summarizeTidy, applyTidy, releaseWatchers, medRootFor };
+function registerPracticeIpc() {
+  const { ipcMain } = require("electron");
+  ipcMain.handle("practice-progress-for-note", (_e, notePath) => progressForNote(notePath).catch(() => ({})));
+  ipcMain.handle("practice-progress-seed", (_e, notePath, items) => seedForNote(notePath, items).catch(() => ({ seeded: 0 })));
+  ipcMain.handle("practice-attempt", (_e, payload) => recordAttempt(payload).catch(() => ({ ok: false })));
+}
+
+module.exports = { progressForNote, seedForNote, resolveStudyPaths, recordAttempt, registerPracticeIpc, getIndex, buildIndex, planTidy, summarizeTidy, applyTidy, releaseWatchers, medRootFor };
