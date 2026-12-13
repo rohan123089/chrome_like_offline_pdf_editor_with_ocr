@@ -191,6 +191,11 @@ function createSyncKitHost({
     if (defaultUrl) {
       const relayUrl = assertSafeRelayUrl(defaultUrl, { allowLoopback: false });
       const token = String(settings.relayToken || baked.token || "");
+      if (!token) {
+        throw new Error(
+          "The built-in cloud relay has no password yet, so sharing is switched off. In Settings → Sync Kit, run Deploy cloud relay (it sets a password), or paste your relay's password.",
+        );
+      }
       return { relayUrl, local: false, token, urls: [relayUrl], source: "default" };
     }
     if (localRelayInfo?.primaryUrl && localRelayInfo?.token) {
@@ -699,12 +704,19 @@ function createSyncKitHost({
       const relay = await resolveRelay();
       const { request } = require("./syncKit/relayClient.cjs");
       const base = String(relay.relayUrl || "").replace(/\/+$/, "");
-      await request("GET", `${base}/health`);
+      const health = await request("GET", `${base}/health`);
+      let open = false;
+      try {
+        open = Boolean(JSON.parse(health.buf.toString("utf8"))?.open);
+      } catch {
+        /* older relays have no flag */
+      }
       return {
         ok: true,
         relayUrl: relay.relayUrl,
         local: Boolean(relay.local),
         token: Boolean(relay.token),
+        open,
       };
     } catch (err) {
       return { ok: false, error: String(err?.message || err) };

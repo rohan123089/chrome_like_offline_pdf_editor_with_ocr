@@ -403,7 +403,8 @@ export function createSettingsPage(deps) {
     const probe = async () => {
       try {
         const res = await api.syncKitRelayProbe?.();
-        if (res?.ok) deps.status(`Share path OK${res.local ? " (same Wi‑Fi)" : ""}`);
+        if (res?.ok && res.open) deps.status("Share path works, but it has no password. Run Deploy cloud relay again to lock it.");
+        else if (res?.ok) deps.status(`Share path OK${res.local ? " (same Wi‑Fi)" : ""}`);
         else deps.status(res?.error || "Share path not reachable.");
       } catch (err) {
         deps.status(String(err?.message || err));

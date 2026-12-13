@@ -534,6 +534,62 @@ try {
     host.setRelayToken("");
     await host.stop({ force: true });
   });
+
+  await test("relay Worker fails closed without a token, and /health reports it", async () => {
+    const src = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), "..", "relay", "cloudflare", "src", "index.js"), "utf8");
+    const file = path.join(tmp, "relay-worker.mjs");
+    fs.writeFileSync(file, src);
+    const worker = (await import(new URL(`file://${file.replace(/\\/g, "/")}`).href)).default;
+    const stub = { fetch: async () => new Response("{}", { status: 200 }) };
+    const mkEnv = (extra = {}) => ({ RELAY: { idFromName: (n) => n, get: () => stub }, ...extra });
+    const call = (env, headers = {}) =>
+      worker.fetch(new Request("https://r.example/v1/workspaces/ws1/meta", { headers }), env);
+    // no token configured: refuse
+    let res = await call(mkEnv());
+    assertEq(res.status, 401);
+    assertEq((await res.json()).error, "relay-needs-token");
+    // token configured: needs the bearer
+    res = await call(mkEnv({ RELAY_TOKEN: "s3cret" }));
+    assertEq(res.status, 401);
+    res = await call(mkEnv({ RELAY_TOKEN: "s3cret" }), { authorization: "Bearer s3cret" });
+    assertEq(res.status, 200);
+    // explicit opt-out still works
+    res = await call(mkEnv({ ALLOW_OPEN_RELAY: "1" }));
+    assertEq(res.status, 200);
+    // /health tells the app whether the relay is locked
+    const health = async (env) => (await worker.fetch(new Request("https://r.example/health"), env)).json();
+    assertEq((await health(mkEnv({ RELAY_TOKEN: "x" }))).secured, true);
+    assertEq((await health(mkEnv())).secured, false);
+    assertEq((await health(mkEnv({ ALLOW_OPEN_RELAY: "1" }))).open, true);
+  });
+
+  await test("baked cloud relay with no password refuses to share", async () => {
+    const u = path.join(tmp, "baked-user");
+    const d = path.join(tmp, "baked-docs");
+    fs.mkdirSync(u, { recursive: true });
+    fs.mkdirSync(d, { recursive: true });
+    const api = createWorkspaceApi({ userDataDir: u, documentsDir: d, getPinnedRoots: () => [], getSyncthingPaths: async () => [] });
+    const host = createSyncKitHost({
+      userDataDir: u,
+      documentsDir: d,
+      workspaceApi: api,
+      encryptString: (x) => x,
+      decryptString: (x) => String(x),
+      encryptionAvailable: () => true,
+      getDefaultRelay: () => ({ url: "https://relay.example.workers.dev", token: "" }),
+    });
+    let msg = "";
+    try {
+      await host.resolveRelay?.();
+      const probe = await host.probeRelay();
+      msg = String(probe.error || "");
+    } catch (err) {
+      msg = String(err.message || err);
+    }
+    assert(/no password/i.test(msg), `expected a no-password message, got: ${msg}`);
+    host.setRelayToken("pw");
+    await host.stop({ force: true });
+  });
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }

@@ -28,9 +28,17 @@ function tokenFrom(request, url) {
   return url.searchParams.get("token") || "";
 }
 
+/**
+ * Fail closed: without a RELAY_TOKEN secret the relay refuses workspace traffic, so a deployed
+ * Worker is never an open storage bucket by accident. Set ALLOW_OPEN_RELAY=1 (wrangler var) to opt out.
+ */
+function isOpenRelay(env) {
+  return !String(env.RELAY_TOKEN || "").trim() && String(env.ALLOW_OPEN_RELAY || "") === "1";
+}
+
 function authorized(request, url, env) {
   const required = String(env.RELAY_TOKEN || "").trim();
-  if (!required) return true;
+  if (!required) return isOpenRelay(env);
   return tokenFrom(request, url) === required;
 }
 
@@ -176,7 +184,8 @@ export default {
     if (request.method === "OPTIONS") return empty(204);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return json(200, { ok: true, role: "kula-sync-kit-relay", ws: true, host: "cloudflare" });
+      const secured = Boolean(String(env.RELAY_TOKEN || "").trim());
+      return json(200, { ok: true, role: "kula-sync-kit-relay", ws: true, host: "cloudflare", secured, open: isOpenRelay(env) });
     }
 
     const parts = url.pathname.split("/").filter(Boolean);
@@ -184,7 +193,10 @@ export default {
       return json(404, { error: "not-found" });
     }
 
-    if (!authorized(request, url, env)) return json(401, { error: "unauthorized" });
+    if (!authorized(request, url, env)) {
+      const needsSetup = !String(env.RELAY_TOKEN || "").trim();
+      return json(401, { error: needsSetup ? "relay-needs-token" : "unauthorized" });
+    }
 
     let workspaceId;
     try {
