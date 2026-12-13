@@ -160,3 +160,24 @@ export function folderCounts(paths, prefix = "") {
   }
   return { folder: pre, folders: [...folders.values()].sort((a, b) => a.name.localeCompare(b.name)), files: files.sort((a, b) => a.name.localeCompare(b.name)) };
 }
+
+/** "3 days ago" / "just now" / "in 2 hours". */
+export function agoText(ms, now = Date.now()) {
+  const diff = Math.round((now - Number(ms)) / 1000);
+  if (!Number.isFinite(diff) || !ms) return "";
+  const abs = Math.abs(diff);
+  if (abs < 60) return "just now";
+  const [unit, size] = abs < 3600 ? ["minute", 60] : abs < 86400 ? ["hour", 3600] : abs < 86400 * 60 ? ["day", 86400] : abs < 86400 * 730 ? ["month", 86400 * 30.44] : ["year", 86400 * 365.25];
+  const n = Math.max(1, Math.round(abs / size));
+  const label = `${n} ${unit}${n === 1 ? "" : "s"}`;
+  return diff >= 0 ? `${label} ago` : `in ${label}`;
+}
+
+/** The current time. The worker has no idea where the user is, so it is UTC unless the caller names an IANA zone. */
+export function nowInfo(timeZone, date = new Date()) {
+  let tz = timeZone || "UTC";
+  let local;
+  try { local = new Intl.DateTimeFormat("en-US", { timeZone: tz, dateStyle: "full", timeStyle: "short" }).format(date); }
+  catch { tz = "UTC"; local = new Intl.DateTimeFormat("en-US", { timeZone: tz, dateStyle: "full", timeStyle: "short" }).format(date); }
+  return { iso: date.toISOString(), local, timezone: tz, note: tz === "UTC" ? "UTC, because this online copy does not know your time zone. Pass timezone (for example America/Chicago) to see local time." : undefined };
+}

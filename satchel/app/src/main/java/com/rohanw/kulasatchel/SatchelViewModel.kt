@@ -26,6 +26,7 @@ import com.rohanw.kulasatchel.vault.InboxActions
 import com.rohanw.kulasatchel.vault.KeepFormat
 import com.rohanw.kulasatchel.vault.LinkPreview
 import com.rohanw.kulasatchel.vault.OfflineQueue
+import com.rohanw.kulasatchel.vault.Routing
 import com.rohanw.kulasatchel.vault.SafeEdit
 import com.rohanw.kulasatchel.vault.SavedFormat
 import com.rohanw.kulasatchel.vault.TodoFormat
@@ -72,6 +73,11 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
     var todoLists by mutableStateOf<List<TodoFormat.ListDef>>(TodoFormat.parseListsNote(""))
     var selectedListId by mutableStateOf("st")
     var inbox by mutableStateOf<List<InboxRow>>(emptyList())
+    /** Destination notes (`Destinations/`), starters included until their note exists. */
+    var destinations by mutableStateOf(Routing.merge(emptyList()))
+    private var filingRules: List<Routing.FilingRule> = emptyList()
+    private var routeNoteRels: List<String> = emptyList()
+    private var routeFolderRels: List<String> = emptyList()
     var saved by mutableStateOf<List<SavedRow>>(emptyList())
     var shareDraft by mutableStateOf<ShareDraft?>(null)
     var plusOpen by mutableStateOf(false)
@@ -291,6 +297,17 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                             snapshot = SafeEdit.Snapshot(text),
                         )
                     }
+                    val destSaved = vault.listMarkdown(Routing.DEST_DIR).mapNotNull { f ->
+                        vault.readText(f.rel)?.let { Routing.parseDestination(f.rel, it) }
+                    }
+                    val rulesRead = vault.listMarkdown(Routing.FILING_DIR).mapNotNull { f ->
+                        vault.readText(f.rel)?.let { Routing.parseFilingRule(f.rel, it) }
+                    }
+                    val skipTop = setOf("Inbox", "Keep", "Sorted", "Saved", "Rules", "Destinations", "Todo", "_Quarantine")
+                    val linkable = vault.listLinkable(1500).map { it.rel }.filter { r ->
+                        r.endsWith(".md", true) && r.substringBefore('/') !in skipTop && r.split('/').none { it.startsWith(".") || it.startsWith("_") }
+                    }
+                    val folders = linkable.map { it.substringBeforeLast('/', "") }.filter { it.isNotEmpty() }.distinct()
                     val savedRows = listSaved()
                     val starsText = vault.readText(TodoStarsFormat.PATH).orEmpty()
                     val todayStrStars = TodoFormat.today()
@@ -321,6 +338,10 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                         }
                         todos = taskRows
                         inbox = inboxRows
+                        destinations = Routing.merge(destSaved)
+                        filingRules = rulesRead
+                        routeNoteRels = linkable
+                        routeFolderRels = folders
                         saved = savedRows
                         starKeys = mergedStars
                         loading = false
@@ -1770,6 +1791,34 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                 vault.moveTo(row.rel, destDir, reason = "file in folder") != null
             }
             message = if (ok) "Filed in $destDir" else "Could not file it"
+            refresh()
+        }
+    }
+
+    /** Up to three places this capture could go, each with a reason (built-in rules plus your approved filing rules). */
+    fun suggestionsFor(row: InboxRow): List<Routing.Suggestion> =
+        Routing.suggest(CaptureFormat.parseCaptureItem(row.snapshot.text, row.rel), destinations, routeNoteRels, routeFolderRels, filingRules)
+
+    /** Send a capture to a destination note (made on first use): trail, out of the Inbox, then the entry with a link back. */
+    fun sendToDestination(row: InboxRow, dest: Routing.Destination) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                val capture = vault.readText(row.rel) ?: return@withContext false
+                val today = TodoFormat.today()
+                val existing = vault.readText(dest.rel)
+                val before = existing ?: Routing.destinationNoteText(dest, today)
+                val moved = sortCapture(row.rel, capture, dest.name, dest.asKind, "send to ${dest.name}") ?: return@withContext false
+                val entry = Routing.entryTextFor(dest, capture, moved, today)
+                val after = if (dest.entry == "append-section") InboxActions.appendBlock(before, entry) else before.trimEnd() + "\n" + entry + "\n"
+                val wrote = if (existing == null) {
+                    vault.createNew(dest.rel, after, reason = "send to ${dest.name}")
+                } else {
+                    vault.writeExisting(dest.rel, after, reason = "send to ${dest.name}", before = existing)
+                }
+                if (!wrote) vault.moveTo(moved, "Inbox", reason = "send to ${dest.name} (put back)")
+                wrote
+            }
+            message = if (ok) "Sent to ${dest.name}" else "Could not send it there"
             refresh()
         }
     }

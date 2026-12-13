@@ -178,7 +178,7 @@ function createMcpHost(opts) {
   }
 
   async function newSession(connection) {
-    const server = new McpServer({ name: "kula", title: "Kula", version: opts.version }, { instructions: INSTRUCTIONS });
+    const server = new McpServer({ name: "kula", title: "Kula", version: opts.version }, { instructions: `${INSTRUCTIONS}\n\n${require("./clock.cjs").clockLine()} (This is the time when this connection started; call current_time for the live clock.)` });
     const entry = { transport: null, server, connectionId: connection.id, clientName: "", lastAt: Date.now() };
     registerTools(server, {
       connectionId: connection.id,
@@ -414,7 +414,7 @@ function createMcpHost(opts) {
     const { Client } = require("@modelcontextprotocol/sdk/client/index.js");
     const { InMemoryTransport } = require("@modelcontextprotocol/sdk/inMemory.js");
     if (!store.find(connectionId)) throw new Error("That connection no longer exists.");
-    const server = new McpServer({ name: "kula", title: "Kula", version: opts.version }, { instructions: INSTRUCTIONS });
+    const server = new McpServer({ name: "kula", title: "Kula", version: opts.version }, { instructions: `${INSTRUCTIONS}\n\n${require("./clock.cjs").clockLine()} (This is the time when this connection started; call current_time for the live clock.)` });
     registerTools(server, {
       connectionId,
       store,
