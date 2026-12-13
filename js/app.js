@@ -14524,6 +14524,29 @@ function paintDocChromeTabPreview(el, tab) {
   });
 }
 
+/** The start of a note as a small text card (properties block and blank lines dropped). */
+function paintNoteSnippet(el, item, path) {
+  const show = (text) => {
+    if (!el.isConnected) return;
+    const body = String(text || "").replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)/, "");
+    const lines = body.split(/\r?\n/).map((l) => l.replace(/^#{1,6}\s+/, "").replace(/[*_`>]/g, "").trim()).filter(Boolean).slice(0, 7);
+    const box = document.createElement("div");
+    box.className = "dcnSnippet";
+    box.textContent = lines.join("\n") || "Empty note";
+    for (const kid of [...el.childNodes]) {
+      if (kid.nodeType === 1 && kid.classList?.contains("dcnFlags")) continue;
+      kid.remove();
+    }
+    el.prepend(box);
+  };
+  const openNow = item.tab && noteSurfaces.isDocOpen() ? noteSurfaces.view("doc") : null;
+  if (openNow?.path && openNow.path === path && openNow.liveText) return show(openNow.liveText());
+  if (path && window.electronAPI?.readTextFile) {
+    el.textContent = "MD";
+    window.electronAPI.readTextFile(path).then((r) => show(r?.text)).catch(() => {});
+  } else el.textContent = "MD";
+}
+
 /** Card tile for Open / Recent / Folder / Pinned — Home thumbs when the path is in a pinned folder. */
 function paintDocChromeItemPreview(el, item) {
   el.replaceChildren();
@@ -14531,16 +14554,26 @@ function paintDocChromeItemPreview(el, item) {
   const path = item.path || item.recent?.sourcePath || item.tab?.sourcePath || "";
   const type = item.type || (item.tab?.kind === "note" ? "note" : "pdf");
 
-  if (item.kind === "tab" && item.tab?.kind !== "note" && item.tab.id === docTabs.activeId && state.pdfDoc) {
-    const bmp = takeCachedThumb(thumbCacheKey(1));
-    if (bmp) {
+  // A PDF tab previews the page you were last looking at, not page 1.
+  if (item.kind === "tab" && item.tab?.kind !== "note") {
+    const live = item.tab.id === docTabs.activeId && state.pdfDoc ? captureViewSnapshot() : null;
+    const src = (live || item.tab.snapshot)?.pages;
+    const first = src ? [...src.entries()].sort((x, y) => x[0] - y[0])[0]?.[1] : null;
+    if (first?.width) {
       const canvas = document.createElement("canvas");
-      canvas.width = bmp.width;
-      canvas.height = bmp.height;
-      canvas.getContext("2d").drawImage(bmp, 0, 0);
+      const k = Math.min(1, 260 / first.width);
+      canvas.width = Math.max(1, Math.round(first.width * k));
+      canvas.height = Math.max(1, Math.round(first.height * k));
+      canvas.getContext("2d").drawImage(first, 0, 0, canvas.width, canvas.height);
       el.append(canvas);
       return;
     }
+  }
+
+  // A note previews its first lines, read fresh so it matches what you last wrote.
+  if (type === "note") {
+    paintNoteSnippet(el, item, path);
+    return;
   }
 
   const putImg = (url) => {
