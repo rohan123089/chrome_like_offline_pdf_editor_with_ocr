@@ -11,6 +11,7 @@ import { acceptsKind } from "./destinations.js";
 const STOP = new Set(["the", "and", "for", "with", "this", "that", "from", "about", "have", "into", "your", "http", "https", "www", "com", "note", "notes"]);
 const words = (s) => (String(s || "").toLowerCase().match(/[a-z][a-z0-9]{3,}/g) || []).filter((w) => !STOP.has(w));
 const REMEMBER = /\b(remember|recommend(ed|ation)?|don'?t forget|idea|quote)\b/i;
+const STUDY = /\b(exam|quiz|lecture|flashcards?|anki|usmle|step ?[12]|boards?|pathway|mechanism|study|questions?)\b/i;
 const SOCIAL = new Set(["instagram", "tiktok", "youtube", "x"]);
 
 /**
@@ -45,10 +46,13 @@ export function suggestPlaces(info, ctx = {}) {
     if (rem) add({ action: "dest", value: rem, label: rem.name, reason: "It reads like something to remember.", score: 0.7 });
   }
 
+  const study = destFor("Study questions");
+  if (study && STUDY.test(text)) add({ action: "dest", value: study, label: study.name, reason: "It looks like study material. Queue it for Make questions.", score: 0.72 });
+
   // Your own destinations: by kind, and by their name appearing in the capture.
   const textWords = new Set(words(text));
   for (const d of destinations) {
-    if (["Things to remember", "Reading list", "Liked"].includes(d.name)) continue;
+    if (["Things to remember", "Reading list", "Liked", "Study questions"].includes(d.name)) continue;
     const named = words(d.name).some((w) => textWords.has(w));
     if (named) add({ action: "dest", value: d, label: d.name, reason: `It mentions “${d.name}”.`, score: 0.8 });
     else if (!d.accepts.includes("any") && acceptsKind(d, kind)) add({ action: "dest", value: d, label: d.name, reason: `${d.name} takes ${kind}s.`, score: 0.5 });
