@@ -38,6 +38,9 @@ const mcpCli = require("./mcpCli.cjs");
 const OLLAMA_LOCAL = "http://127.0.0.1:11434";
 const AGENT_CONNECTION_NAME = "Kula Agent";
 const ENGINES = ["ollama", "claude", "cursor", "codex"];
+/** How long a warmed model stays in memory with nobody using it. */
+const WARM_KEEP_ALIVE = "10m";
+const IDLE_RELEASE_MS = 10 * 60 * 1000;
 const ENGINE_TARGET = { claude: "claude-cli", cursor: "cursor-file", codex: "codex-cli" };
 const MODE_PERMISSIONS = {
   read: { read: true, write: false, annotate: false, images: false },
@@ -680,6 +683,60 @@ function createAgentHost(deps = {}) {
     return (deps.ensureOllama || (() => require("./aiBridge.cjs").ensureOllamaRunning()))();
   }
 
+  /**
+   * Start Ollama if needed and load the model into memory so the first message answers at once.
+   * Only called when the person opens the Agent tab. Never throws: resolves { ok, stage, model?, ms?, error? }.
+   * `emit` gets { stage: "starting"|"loading", text } so the panel can say what is happening.
+   */
+  async function warmOllama({ model = "", emit } = {}) {
+    try {
+      emit?.({ stage: "starting", text: "Starting Ollama…" });
+      const up = await ensureOllama();
+      if (!up?.running) {
+        if (up?.installed === false) return { ok: false, stage: "missing", error: "Ollama isn't installed on this computer." };
+        return { ok: false, stage: "failed", error: up?.error || "Ollama isn't running." };
+      }
+      const state = await ollamaState();
+      const want = String(model || "");
+      const chosen = state.models.find((m) => m === want) || state.models.find((m) => want && m.startsWith(want)) || state.models[0] || "";
+      if (!chosen) return { ok: true, stage: "no-model", model: "" };
+      emit?.({ stage: "loading", text: `Loading ${chosen}…`, model: chosen });
+      const t0 = Date.now();
+      const r = await doFetch(`${ollamaUrl}/api/generate`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: chosen, prompt: "", stream: false, keep_alive: WARM_KEEP_ALIVE }),
+        signal: AbortSignal.timeout(180000),
+      });
+      if (!r.ok) return { ok: false, stage: "failed", model: chosen, error: `Ollama couldn't load ${chosen} (HTTP ${r.status}).` };
+      return { ok: true, stage: "ready", model: chosen, ms: Date.now() - t0, started: Boolean(up.started) };
+    } catch (error) {
+      return { ok: false, stage: "failed", error: error?.message || String(error) };
+    }
+  }
+
+  /** Unload whatever Ollama has in memory (idle cleanup). Ollama itself keeps running; it is small when empty. */
+  async function releaseOllama() {
+    try {
+      const ps = await doFetch(`${ollamaUrl}/api/ps`, { signal: AbortSignal.timeout(2000) });
+      if (!ps.ok) return { ok: true, released: [] };
+      const loaded = ((await ps.json()).models || []).map((m) => String(m.name || m.model || "")).filter(Boolean);
+      await Promise.all(
+        loaded.map((model) =>
+          doFetch(`${ollamaUrl}/api/generate`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ model, prompt: "", stream: false, keep_alive: 0 }),
+            signal: AbortSignal.timeout(5000),
+          }).catch(() => {}),
+        ),
+      );
+      return { ok: true, released: loaded };
+    } catch {
+      return { ok: true, released: [] };
+    }
+  }
+
   // ----- Ollama -----
 
   /**
@@ -890,7 +947,7 @@ function createAgentHost(deps = {}) {
     }
   }
 
-  return { detect, ensureOllama, ensureRegistered, applyMode, ensureAgentConnection, applyBatch, runOllamaAgentTurn, runClaudeAgentTurn, runCursorAgentTurn, runCodexAgentTurn, runAgentTurn };
+  return { detect, ensureOllama, warmOllama, releaseOllama, ensureRegistered, applyMode, ensureAgentConnection, applyBatch, runOllamaAgentTurn, runClaudeAgentTurn, runCursorAgentTurn, runCodexAgentTurn, runAgentTurn };
 }
 
 // ---------- IPC ----------
@@ -899,6 +956,27 @@ function registerAgentHost(deps = {}) {
   const { ipcMain, app } = require("electron");
   const host = createAgentHost({ userDataDir: app.getPath("userData"), ...deps });
   const running = new Map();
+  let idleTimer = null;
+  const bumpIdle = () => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      if (!running.size) host.releaseOllama();
+      else bumpIdle();
+    }, deps.idleReleaseMs || IDLE_RELEASE_MS);
+    idleTimer.unref?.();
+  };
+  ipcMain.handle("agent-warm-ollama", async (event, payload = {}) => {
+    const sender = event.sender;
+    const res = await host.warmOllama({
+      model: payload.model,
+      emit: (p) => {
+        if (!sender.isDestroyed()) sender.send("agent-warm-progress", p);
+      },
+    });
+    if (res.ok) bumpIdle();
+    return res;
+  });
+  ipcMain.handle("agent-release-ollama", () => host.releaseOllama());
   ipcMain.handle("agent-detect", () => host.detect());
   ipcMain.handle("agent-ensure-ollama", () => host.ensureOllama());
   ipcMain.handle("agent-register", async (_e, payload = {}) => {
@@ -916,6 +994,7 @@ function registerAgentHost(deps = {}) {
     const sender = event.sender;
     const controller = new AbortController();
     running.set(requestId, controller);
+    bumpIdle();
     const onGone = () => controller.abort();
     sender.once("destroyed", onGone);
     try {
@@ -940,6 +1019,7 @@ function registerAgentHost(deps = {}) {
       return { ok: false, engine, requestId, error: error?.message || String(error) };
     } finally {
       running.delete(requestId);
+      bumpIdle();
       sender.removeListener("destroyed", onGone);
     }
   });

@@ -1021,6 +1021,19 @@ contextBridge.exposeInMainWorld("electronAPI", {
   agentDetect() {
     return ipcRenderer.invoke("agent-detect");
   },
+  /** Start Ollama and load the model (Agent tab opened). onProgress gets { stage, text }. */
+  async agentWarmOllama(model, onProgress) {
+    const handler = (_event, msg) => onProgress?.(msg);
+    ipcRenderer.on("agent-warm-progress", handler);
+    try {
+      return await ipcRenderer.invoke("agent-warm-ollama", { model: model || "" });
+    } finally {
+      ipcRenderer.removeListener("agent-warm-progress", handler);
+    }
+  },
+  agentReleaseOllama() {
+    return ipcRenderer.invoke("agent-release-ollama");
+  },
   agentEnsureOllama() {
     return ipcRenderer.invoke("agent-ensure-ollama");
   },

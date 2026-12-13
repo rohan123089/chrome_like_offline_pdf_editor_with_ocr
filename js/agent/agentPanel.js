@@ -32,6 +32,24 @@ function h(tag, attrs = {}, ...children) {
   return el;
 }
 
+const LAST_ENGINE_KEY = "kula.agent.lastEngine";
+
+function readLastEngine() {
+  try {
+    return globalThis.localStorage?.getItem(LAST_ENGINE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function rememberEngine(value) {
+  try {
+    globalThis.localStorage?.setItem(LAST_ENGINE_KEY, value);
+  } catch {
+    /* private mode: fine */
+  }
+}
+
 const AGENT_ENGINE_OPTIONS = [
   { value: "ollama", label: "Ollama (local)" },
   { value: "claude", label: "Claude Code" },
@@ -122,6 +140,8 @@ export function createAgentPanel(deps) {
   function currentEngine() {
     const sel = $("agentEngineSelect")?.value;
     if (sel && AGENT_ENGINE_OPTIONS.some((o) => o.value === sel)) return sel;
+    const last = readLastEngine();
+    if (AGENT_ENGINE_OPTIONS.some((o) => o.value === last)) return last;
     const mirrored = $("aiEngineSelect")?.value || "auto";
     if (mirrored === "claude") return "claude";
     if (mirrored === "ollama" || mirrored === "auto" || mirrored === "builtin") return "ollama";
@@ -156,7 +176,38 @@ export function createAgentPanel(deps) {
   }
 
   function onEngineChosen() {
+    rememberEngine($("agentEngineSelect")?.value || "");
     refreshEngineRow();
+    warmUp();
+  }
+
+  // ---------- Warm start: Ollama + model load only while the Agent tab is open ----------
+
+  let warmState = "idle"; // idle | warming | ready | failed
+  let warmKey = "";
+
+  function warmUp() {
+    const api = typeof window !== "undefined" ? window.electronAPI : null;
+    if (!api?.agentWarmOllama || currentEngine() !== "ollama" || controller) return;
+    const model = $("agentModelSelect")?.value || "";
+    if (warmState === "warming" || (warmState === "ready" && warmKey === model)) return;
+    warmState = "warming";
+    warmKey = model;
+    setAgentStatus("Starting Ollama…");
+    api
+      .agentWarmOllama(model, (p) => {
+        if (warmState === "warming" && !controller && p?.text) setAgentStatus(p.text);
+      })
+      .then((res) => {
+        warmState = res?.ok ? "ready" : "failed";
+        if (controller) return;
+        if (res?.ok && res.model) setAgentStatus(`${res.model} is ready.`);
+        else if (res?.ok) setAgentStatus("Ollama is running, but it has no models yet.");
+        else setAgentStatus(res?.error || "Ollama didn't start.");
+      })
+      .catch(() => {
+        warmState = "failed";
+      });
   }
 
   function onModelChosen() {
@@ -662,12 +713,14 @@ export function createAgentPanel(deps) {
     /** aiPanel calls this each time the main view (with tabs) is shown. */
     onMainShown(opts = {}) {
       setTab(opts.tab || "agent");
+      if ((opts.tab || "agent") === "agent") warmUp();
     },
     toggleSettings() {
       setTab(tab === "settings" ? "agent" : "settings");
     },
     onClose() {
       closePalette(); // a running turn keeps going; reopen the tab to see it
+      warmState = "idle"; // the model unloads itself after a quiet spell; warm it again on reopen
     },
     send,
     stop,
