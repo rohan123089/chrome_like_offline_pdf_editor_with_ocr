@@ -587,7 +587,8 @@ await test("suggestPlaces: plain link to Reading list; social recipe link to Lik
   assertEq(plain[0].label, "Reading list");
   const recipe = captureNoteText("https://instagram.com/reel/x", { now: NOW, kind: "link", url: "https://instagram.com/reel/x", labels: ["instagram", "recipe"] });
   const r = suggestPlaces(parseCaptureItem(recipe), { destinations: DESTS, now: NOW });
-  assertEq(r[0].label, "Liked");
+  assertEq(r[0].label, "Recipes");
+  assert(r.some((x) => x.label === "Liked"), "Liked still offered");
   for (const x of [...plain, ...r]) assert(x.reason && x.score > 0, "has a reason");
   assert(r.length <= 3, "at most 3");
 });
@@ -597,9 +598,9 @@ await test("suggestPlaces: similar note name, remember words, custom destination
   const s = suggestPlaces(cap, { destinations: DESTS, noteRels: ["School/Gut paper notes.md"], now: NOW });
   assert(s.some((x) => x.action === "note" && x.value === "School/Gut paper notes.md"), "similar note");
   assert(s.some((x) => x.label === "Things to remember"), "remember");
-  const custom = [...DESTS, { name: "Recipes", rel: destRel("Recipes"), accepts: ["link"], entry: "append-section", as: "recipe" }];
-  const c = suggestPlaces(parseCaptureItem(captureNoteText("recipes to try this week", { now: NOW })), { destinations: custom, now: NOW });
-  assertEq(c[0].label, "Recipes");
+  const custom = [...DESTS, { name: "Travel", rel: destRel("Travel"), accepts: ["link"], entry: "append-section", as: "travel" }];
+  const c = suggestPlaces(parseCaptureItem(captureNoteText("travel plans for spring", { now: NOW })), { destinations: custom, now: NOW });
+  assertEq(c[0].label, "Travel");
   const none = suggestPlaces(parseCaptureItem(captureNoteText("hmm", { now: NOW })), { destinations: [], now: NOW });
   assertEq(none.length, 1);
   assertEq(none[0].action, "keep");
@@ -671,6 +672,52 @@ await test("learning never breaks filing; turning off and removing keep a trail"
 await test("inbox screen wires learning", () => {
   const src = fs.readFileSync(new URL("../js/inbox/inboxScreen.js", import.meta.url), "utf8");
   assert(src.includes("recordDecision") && src.includes("Remember this?") && src.includes("Learned rules"), "wired");
+});
+
+// ---------- Recipes book ----------
+const KEYINFO_LINK = captureNoteText("https://www.instagram.com/reel/abc\n\n## Summary\nQuick dal.\n\n## Recipe\n### Ingredients\n- 1 cup lentils\n- 2 cups water\n\n### Steps\n1. Boil lentils.\n2. Season.", { now: NOW, kind: "link", url: "https://www.instagram.com/reel/abc", labels: ["instagram", "recipe"] });
+
+await test("Recipes: a recipe capture becomes one note in Books/Recipes, filled from key-info; undo takes it back out", async () => {
+  const d = dest("Recipes");
+  assertEq(d.entry, "new-note");
+  const { ops, fsMap, journal } = fakeVault({ "Inbox/r.md": KEYINFO_LINK });
+  const res = await routeToDestination(ops, "Inbox/r.md", d, { now: NOW });
+  const entryRel = [...fsMap.keys()].find((k) => k.startsWith("Books/Recipes/"));
+  assert(entryRel, "recipe note made in the book folder");
+  const note = fsMap.get(entryRel);
+  assert(note.includes("type: recipe") && note.includes("source: \"https://www.instagram.com/reel/abc\"") && note.includes("[[Sorted/r]]"), "shared fields and link back");
+  assert(/## Ingredients\n- 1 cup lentils/.test(note) && /## Steps\n1\. Boil lentils/.test(note), "ingredients and steps filled");
+  assert(!note.includes("tags: [recipe, instagram]") && note.includes("tags: [recipe]"), "platform label is not a tag");
+  assert(fsMap.has(destRel("Recipes")) && fsMap.get(destRel("Recipes")).includes("entry: new-note") && fsMap.get(destRel("Recipes")).includes("folder: Books/Recipes"), "book config note made");
+  assert(!fsMap.has("Inbox/r.md") && fsMap.has("Sorted/r.md"), "capture left Inbox");
+  assert(journal.some((j) => j.op === "create" && j.rel === entryRel), "journaled");
+  await res.undo();
+  assertEq(fsMap.get("Inbox/r.md"), KEYINFO_LINK);
+  assert(![...fsMap.keys()].some((k) => k.startsWith("Books/Recipes/") || k === destRel("Recipes")), "recipe and new book note quarantined");
+});
+
+await test("Recipes: a plain capture keeps its text under Notes; a taken name is numbered; suggestion ranks first for recipe labels", async () => {
+  const plain = captureNoteText("Grandma's chana masala: soak chickpeas overnight", { now: NOW });
+  const { ops, fsMap } = fakeVault({ "Inbox/p.md": plain, "Inbox/q.md": plain });
+  await routeToDestination(ops, "Inbox/p.md", dest("Recipes"), { now: NOW });
+  await routeToDestination(ops, "Inbox/q.md", dest("Recipes"), { now: NOW });
+  const rels = [...fsMap.keys()].filter((k) => k.startsWith("Books/Recipes/"));
+  assertEq(rels.length, 2);
+  assert(rels.some((r) => r.includes("(2)")), "second one numbered");
+  assert(fsMap.get(rels[0]).includes("soak chickpeas overnight"), "text kept under Notes");
+  const s = suggestPlaces(parseCaptureItem(KEYINFO_LINK), { destinations: DESTS, now: NOW });
+  assertEq(s[0].label, "Recipes");
+});
+
+await test("Recipes: a failed write puts the capture back and leaves nothing behind", async () => {
+  const { ops, fsMap } = fakeVault({ "Inbox/r.md": KEYINFO_LINK });
+  const real = ops.createFile;
+  ops.createFile = async (rel, ...a) => { if (rel.startsWith("Books/")) throw new Error("disk full"); return real(rel, ...a); };
+  let threw = false;
+  try { await routeToDestination(ops, "Inbox/r.md", dest("Recipes"), { now: NOW }); } catch { threw = true; }
+  assert(threw, "throws");
+  assertEq(fsMap.get("Inbox/r.md"), KEYINFO_LINK);
+  assert(![...fsMap.keys()].some((k) => k === destRel("Recipes")), "no stray book note");
 });
 
 await test("Study questions: a starter destination; study words suggest it; entry is a linked queue line", async () => {
