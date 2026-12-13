@@ -4,7 +4,8 @@ compatibility_date = "2024-11-01"
 workers_dev = true
 
 # Optional shared Bearer token (set via: npx wrangler secret put RELAY_TOKEN).
-# When unset, workspace ids + E2E encryption are the only gate (fine for a few classmates).
+# When unset the Worker REFUSES workspace traffic (fail closed). To allow an open relay on purpose,
+# add:  [vars]  ALLOW_OPEN_RELAY = "1"
 
 [[durable_objects.bindings]]
 name = "RELAY"
