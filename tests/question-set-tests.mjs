@@ -6,6 +6,7 @@
 
 import assert from "node:assert/strict";
 import {
+  queuedStems,
   combineSources,
   defaultTitle,
   notePages,
@@ -147,6 +148,13 @@ await test("prompt: instructions are quoted and kept short", () => {
   assert.ok(p.includes("The student's instructions for these questions: \"Use 'vignettes'"));
   assert.ok(p.length < 2000 + PROMPTS.questions(5, 2).length);
   assert.ok(!PROMPTS.questions(5, 2).includes("student's instructions"));
+});
+
+test("queuedStems: the notes a study queue links to (aliases, headings, .md and case ignored)", () => {
+  const queue = "# Study questions\n\n- 2026-12-13 Krebs cycle ([[Sorted/k]])\n- 2026-12-14 Pathway ([[Sorted/Path Way.md|the note]])\n- no link here\n- [[Sorted/k#top]]";
+  const stems = queuedStems(queue);
+  assert.deepEqual([...stems].sort(), ["sorted/k", "sorted/path way"]);
+  assert.equal(queuedStems("").size, 0);
 });
 
 console.log(`\nquestion-set: ${passed} passed, ${failed} failed`);

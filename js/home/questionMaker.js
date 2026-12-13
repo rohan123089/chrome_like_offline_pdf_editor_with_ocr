@@ -8,7 +8,7 @@ import { el, iconSpan } from "./homeView.js";
 import * as model from "./homeModel.js";
 import { isAbortError, preferredEngine, requireConsent, runAiAction, sendsTextOnline } from "../core/ai.js";
 import { MAX_INSTRUCTIONS } from "../core/aiPrompts.js";
-import { combineSources, defaultTitle, questionSetFileName, serializeQuestionSet, traceQuestions } from "../core/questionSet.js";
+import { combineSources, defaultTitle, queuedStems, questionSetFileName, serializeQuestionSet, traceQuestions } from "../core/questionSet.js";
 
 const MAX_FILES = 40;
 const RESULT_ROWS = 30;
@@ -178,6 +178,23 @@ export function createQuestionMaker(deps) {
     const files = deps.folderFiles(pick.rootId, pick.rel);
     const n = add(files);
     say(n ? `Added ${plural(n, "file")} from that folder.` : usable(files).length ? "Those files are already in the list." : "That folder has no PDFs or notes.");
+  }
+
+  /** Add every capture queued in "Study questions" (the Inbox exit): the notes its lines link to. */
+  async function addStudyQueue() {
+    const all = deps.listFiles();
+    const queue = all.find((f) => /^Destinations\/Study questions\.md$/i.test(f.rel));
+    if (!queue) return say("Nothing queued yet. Send captures to Study questions from the Inbox first.");
+    let pages = [];
+    try {
+      pages = await deps.readSource(queue);
+    } catch {
+      return say("Couldn't read the study queue.");
+    }
+    const stems = queuedStems(pages.map((p) => p.text).join("\n"));
+    const files = all.filter((f) => stems.has(f.rel.replace(/\.md$/i, "").toLowerCase()));
+    const n = add(files);
+    say(n ? `Added ${plural(n, "queued capture")}.` : stems.size ? "Those queued captures are already in the list." : "Nothing queued yet. Send captures to Study questions from the Inbox first.");
   }
 
   async function changeSaveAt() {
@@ -383,7 +400,7 @@ export function createQuestionMaker(deps) {
         "div",
         { class: "qmBody" },
         el("section", { class: "qmSection" }, el("div", { class: "qmSectionHead" }, el("span", { class: "qmStep", text: "1" }), el("span", { text: "Files" }), countEl, clear), chips,
-          el("div", { class: "qmAddBar" }, el("div", { class: "qmSearchWrap" }, iconSpan("search", "qmSearchIco"), search), el("button", { type: "button", class: "qmFolderBtn", onclick: () => addFolder() }, iconSpan("folder", "qmBtnIco"), "Add a folder…")),
+          el("div", { class: "qmAddBar" }, el("div", { class: "qmSearchWrap" }, iconSpan("search", "qmSearchIco"), search), el("button", { type: "button", class: "qmFolderBtn", onclick: () => addFolder() }, iconSpan("folder", "qmBtnIco"), "Add a folder…"), el("button", { type: "button", class: "qmFolderBtn", title: "Add the captures you sent to Study questions", onclick: () => void addStudyQueue() }, iconSpan("folder", "qmBtnIco"), "Study queue")),
           el("div", { class: "qmPickRow" }, resultsHead, kindChips),
           results),
         el("section", { class: "qmSection" }, el("div", { class: "qmSectionHead" }, el("span", { class: "qmStep", text: "2" }), el("span", { text: "Questions" })), el("div", { class: "qmFields" }, count.wrap, order.wrap, types.wrap, answers.wrap)),
