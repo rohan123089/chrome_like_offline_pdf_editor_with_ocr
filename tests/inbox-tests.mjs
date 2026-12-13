@@ -12,6 +12,8 @@ import { clearNetLog, netCall, readNetLog } from "../js/capture/net.js";
 import { addToNote, createUndoStack, fileInFolder, keepIt, makeTodos, previewAttachmentRels, rewriteInboxAttachmentsToKeep, throwAway, todoLinesFor } from "../js/inbox/actions.js";
 import { nextRank, rankAfter } from "../js/inbox/rank.js";
 import { routedEntry, waitingLabel } from "../js/inbox/trail.js";
+import { destRel, mergeDestinations, parseDestination, routeToDestination } from "../js/inbox/destinations.js";
+import { suggestPlaces } from "../js/inbox/suggest.js";
 
 const { test, finish, assert, assertEq, assertThrows } = createNodeHarness("inbox");
 const NO_LISTS = [];
@@ -525,6 +527,87 @@ await test("triage detail shows the stored preview image when present", () => {
   assert(src.includes("info.image"), "uses capture image field");
   assert(src.includes("ixPreview"), "preview frame class");
   assert(src.includes("createObjectURL"), "blob URL for img");
+});
+
+// ---------- Destinations and suggestions ----------
+const DESTS = mergeDestinations([]);
+const dest = (n) => DESTS.find((d) => d.name === n);
+
+await test("send to a destination: made on first use, capture leaves Inbox, trail written, undo restores", async () => {
+  const { ops, fsMap, journal } = fakeVault({ "Inbox/a.md": LINK });
+  const res = await routeToDestination(ops, "Inbox/a.md", dest("Reading list"), { now: NOW });
+  assert(!fsMap.has("Inbox/a.md"), "left Inbox");
+  assert(fsMap.has("Sorted/a.md"), "in Sorted");
+  const note = fsMap.get("Reading list".replace(/^/, "Destinations/") + ".md");
+  assert(note.includes("type: destination") && note.includes("https://example.org/a") && note.includes("[[Sorted/a]]"), "destination note has the entry");
+  const fm = readFrontmatter(fsMap.get("Sorted/a.md")).fm;
+  assertEq(fm.status, "routed");
+  assertEq(fm.routed.at(-1).to, "Reading list");
+  assert(journal.some((j) => j.op === "create" && j.rel === destRel("Reading list")), "journaled create");
+  const u = await res.undo();
+  assert(u.ok, "undo ok");
+  assertEq(fsMap.get("Inbox/a.md"), LINK);
+  assert(![...fsMap.keys()].some((k) => k === destRel("Reading list")), "new destination note taken out again");
+});
+
+await test("send to an existing destination appends and undo removes only that line", async () => {
+  const existing = "---\ntype: destination\naccepts: [link]\nentry: append-line\n---\n\n# Reading list\n\n- old\n";
+  const { ops, fsMap } = fakeVault({ "Inbox/a.md": LINK, [destRel("Reading list")]: existing });
+  const d = parseDestination(destRel("Reading list"), existing);
+  assert(d && d.accepts[0] === "link", "parsed");
+  const res = await routeToDestination(ops, "Inbox/a.md", d, { now: NOW });
+  assert(fsMap.get(destRel("Reading list")).includes("- old") && fsMap.get(destRel("Reading list")).includes("example.org/a"), "appended");
+  await res.undo();
+  assertEq(fsMap.get(destRel("Reading list")), existing);
+});
+
+await test("a failed destination write puts the capture back", async () => {
+  const { ops, fsMap } = fakeVault({ "Inbox/a.md": LINK });
+  ops.createFile = async () => { throw new Error("disk full"); };
+  let threw = false;
+  try {
+    await routeToDestination(ops, "Inbox/a.md", dest("Liked"), { now: NOW });
+  } catch {
+    threw = true;
+  }
+  assert(threw, "throws");
+  assertEq(fsMap.get("Inbox/a.md"), LINK);
+});
+
+await test("suggestPlaces: checklist and dated notes go to to-dos, first", () => {
+  const s = suggestPlaces(parseCaptureItem(LIST), { destinations: DESTS, now: NOW });
+  assertEq(s[0].action, "todo");
+  const dated = suggestPlaces(parseCaptureItem(captureNoteText("call the bank tomorrow", { now: NOW })), { destinations: DESTS, now: NOW });
+  assertEq(dated[0].action, "todo");
+});
+
+await test("suggestPlaces: plain link to Reading list; social recipe link to Liked; always at most 3 with reasons", () => {
+  const plain = suggestPlaces(parseCaptureItem(LINK), { destinations: DESTS, now: NOW });
+  assertEq(plain[0].label, "Reading list");
+  const recipe = captureNoteText("https://instagram.com/reel/x", { now: NOW, kind: "link", url: "https://instagram.com/reel/x", labels: ["instagram", "recipe"] });
+  const r = suggestPlaces(parseCaptureItem(recipe), { destinations: DESTS, now: NOW });
+  assertEq(r[0].label, "Liked");
+  for (const x of [...plain, ...r]) assert(x.reason && x.score > 0, "has a reason");
+  assert(r.length <= 3, "at most 3");
+});
+
+await test("suggestPlaces: similar note name, remember words, custom destination by name; Keep only as fallback", () => {
+  const cap = parseCaptureItem(captureNoteText("Remember to ask about the gut paper", { now: NOW }));
+  const s = suggestPlaces(cap, { destinations: DESTS, noteRels: ["School/Gut paper notes.md"], now: NOW });
+  assert(s.some((x) => x.action === "note" && x.value === "School/Gut paper notes.md"), "similar note");
+  assert(s.some((x) => x.label === "Things to remember"), "remember");
+  const custom = [...DESTS, { name: "Recipes", rel: destRel("Recipes"), accepts: ["link"], entry: "append-section", as: "recipe" }];
+  const c = suggestPlaces(parseCaptureItem(captureNoteText("recipes to try this week", { now: NOW })), { destinations: custom, now: NOW });
+  assertEq(c[0].label, "Recipes");
+  const none = suggestPlaces(parseCaptureItem(captureNoteText("hmm", { now: NOW })), { destinations: [], now: NOW });
+  assertEq(none.length, 1);
+  assertEq(none[0].action, "keep");
+});
+
+await test("inbox screen wires Send to and suggestions", () => {
+  const src = fs.readFileSync(new URL("../js/inbox/inboxScreen.js", import.meta.url), "utf8");
+  assert(src.includes("routeToDestination") && src.includes("suggestPlaces") && src.includes('"S"'), "wired");
+  assert(!src.includes("Suggestions will wait in Approvals"), "placeholder gone");
 });
 
 finish();

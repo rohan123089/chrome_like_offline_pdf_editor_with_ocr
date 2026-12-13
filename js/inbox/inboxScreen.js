@@ -1,6 +1,6 @@
 /**
  * Inbox triage screen: the list (filter by source), the capture as saved with its "why" line,
- * and the actions. One key each: K Keep it, N Add to a note, T Make to-dos, F File in a folder,
+ * and the actions. One key each: K Keep it, S Send to a destination, N Add to a note, T Make to-dos, F File in a folder,
  * X Throw away, arrows move, Z undo. Every action goes through actions.js (journaled edits, the
  * routing trail, undo). Nothing is deleted; Throw away goes to quarantine for 30 days.
  *
@@ -13,6 +13,8 @@ import { openExternalUrl, readNoteImage, readRootText } from "../home/folderSour
 import { placePage, toolClosed, toolOpened } from "../ui/tools.js";
 import { flip, prefersReducedMotion, readDuration } from "../ui/motion.js";
 import { addToNote, createUndoStack, fileInFolder, keepIt, makeTodos, throwAway } from "./actions.js";
+import { DEST_DIR, destRel, mergeDestinations, parseDestination, routeToDestination } from "./destinations.js";
+import { suggestPlaces } from "./suggest.js";
 import { isOpenStatus, waitingLabel } from "./trail.js";
 import { createVaultOps } from "./vaultOps.js";
 
@@ -152,7 +154,7 @@ export function openInboxScreen(opts) {
   const folders = (opts.folders || []).filter((f) => f && !/^inbox(\/|$)/i.test(f));
   const ops = createVaultOps(root, { getFiles: () => files });
   const stack = createUndoStack();
-  const state = { items: [], filter: "all", selected: "", picker: null, busy: false, loading: true, undoCount: 0 };
+  const state = { items: [], filter: "all", selected: "", picker: null, busy: false, loading: true, undoCount: 0, dests: mergeDestinations([]) };
   let alive = true;
   let previewObjectUrl = "";
   const revokePreview = () => {
@@ -231,7 +233,21 @@ export function openInboxScreen(opts) {
     else state.items.unshift(next);
   }
 
+  async function loadDestinations() {
+    const saved = [];
+    for (const f of files.filter((x) => new RegExp(`^${DEST_DIR}/[^/]+\\.md$`, "i").test(x.rel)).slice(0, 100)) {
+      try {
+        const d = parseDestination(f.rel, (await readRootText(root, f.rel, { maxBytes: 16 * 1024 })).text);
+        if (d) saved.push(d);
+      } catch {
+        /* an unreadable destination note is just not offered */
+      }
+    }
+    state.dests = mergeDestinations(saved);
+  }
+
   (async () => {
+    await loadDestinations();
     const base = inboxItemsFrom(files).slice(0, MAX_ITEMS);
     state.items = base.map((b) => ({ ...b, info: null, error: "" }));
     renderAll();
@@ -354,6 +370,34 @@ export function openInboxScreen(opts) {
     return h("button", { type: "button", class: `ixBtn k-lift${primary ? " primary" : ""}`, disabled: disabled ? "" : null, "data-key": key, onclick: run }, label, h("span", { class: "ixKey", "aria-hidden": "true", text: key }));
   }
 
+  function currentSuggestions() {
+    const item = infoOf(state.selected);
+    if (!item?.info || !isOpenStatus(item.info.status)) return [];
+    return suggestPlaces(item.info, { destinations: state.dests, noteRels: noteChoices(files), folders });
+  }
+
+  function suggestionsEl(info) {
+    const sec = h("section", { class: "ixSlot", "data-slot": "suggestions", "aria-label": "Suggested places" }, h("div", { class: "ixLabel", text: "Suggested" }));
+    if (!info) return sec.append(h("div", { class: "ixMeta", text: "Pick a capture to see where it could go." })), sec;
+    currentSuggestions().forEach((sg, i) => {
+      sec.append(
+        h("button", { type: "button", class: `ixBtn k-lift${i === 0 ? " primary" : ""}`, disabled: state.busy ? "" : null, "data-suggest": String(i), onclick: () => void accept(sg) }, h("span", {}, sg.label, h("span", { class: "ixMeta", style: "display:block;color:inherit;opacity:.8", text: sg.reason })), i === 0 ? h("span", { class: "ixKey", "aria-hidden": "true", text: "↵" }) : null),
+      );
+    });
+    sec.append(h("div", { class: "ixMeta", text: "Suggestions are rules, not guesses from an AI. One tap files it and Z undoes it." }));
+    return sec;
+  }
+
+  function accept(sg) {
+    const by = "suggested-accepted";
+    if (state.busy) return;
+    if (sg.action === "keep") return run("keep", (rel) => keepIt(ops, rel, { by }));
+    if (sg.action === "todo") return openPicker("todo");
+    if (sg.action === "note") return run("note", (rel) => addToNote(ops, rel, sg.value, { by }));
+    if (sg.action === "folder") return run("file", (rel) => fileInFolder(ops, rel, sg.value, { by }));
+    return run("dest", (rel) => routeToDestination(ops, rel, sg.value, { by }));
+  }
+
   function renderActions() {
     actionsEl.replaceChildren();
     const item = infoOf(state.selected);
@@ -361,6 +405,7 @@ export function openInboxScreen(opts) {
     put(actionsEl, 
       h("div", { class: "ixLabel", text: "Sort it" }),
       actionButton("Keep it", "K", () => void act("keep"), { primary: true, disabled: !can }),
+      actionButton("Send to…", "S", () => void act("dest"), { disabled: !can }),
       actionButton("Add to a note", "N", () => void act("note"), { disabled: !can }),
       actionButton("Make to-dos", "T", () => void act("todo"), { disabled: !can }),
       actionButton("File in a folder", "F", () => void act("file"), { disabled: !can }),
@@ -368,15 +413,7 @@ export function openInboxScreen(opts) {
       actionButton(stack.size ? `Undo: ${stack.peek()}` : "Undo", "Z", () => void undo(), { disabled: !stack.size || state.busy }),
     );
     if (state.picker) put(actionsEl, pickerEl());
-    put(actionsEl, 
-      h(
-        "section",
-        { class: "ixSlot", "data-slot": "claude-suggestions", "aria-label": "Claude suggestions" },
-        h("div", { class: "ixLabel", text: "Claude" }),
-        h("button", { type: "button", class: "ixBtn", disabled: "" }, "Suggest places"),
-        h("div", { class: "ixMeta", text: "Suggestions will wait in Approvals. Nothing is filed for you." }),
-      ),
-    );
+    put(actionsEl, suggestionsEl(can ? item.info : null));
   }
 
   function renderAll() {
@@ -421,6 +458,9 @@ export function openInboxScreen(opts) {
     if (kind === "note") {
       label = "Add to which note?";
       options = noteChoices(files).map((rel) => ({ value: rel, text: rel }));
+    } else if (kind === "dest") {
+      label = "Send to which destination?";
+      options = state.dests.map((d) => ({ value: d.name, text: d.name, dest: d }));
     } else if (kind === "file") {
       label = "File in which folder?";
       options = folders.map((f) => ({ value: f, text: f }));
@@ -443,7 +483,10 @@ export function openInboxScreen(opts) {
   function pickerOptions() {
     const p = state.picker;
     const q = p.query.trim().toLowerCase();
-    return p.options.filter((o) => !q || o.text.toLowerCase().includes(q)).slice(0, 40);
+    const shown = p.options.filter((o) => !q || o.text.toLowerCase().includes(q)).slice(0, 40);
+    const name = p.query.trim();
+    if (p.kind === "dest" && name && !p.options.some((o) => o.text.toLowerCase() === name.toLowerCase())) shown.push({ text: `+ New destination “${name}”`, create: name });
+    return shown;
   }
 
   function pickerEl() {
@@ -494,7 +537,16 @@ export function openInboxScreen(opts) {
     const kind = state.picker?.kind;
     state.picker = null;
     if (kind === "note") await run("note", (rel) => addToNote(ops, rel, option.value));
-    else if (kind === "file") await run("file", (rel) => fileInFolder(ops, rel, option.value));
+    else if (kind === "dest") {
+      const dest = option.create ? { name: option.create.replace(/[\\/:*?"<>|#^[\]]+/g, " ").trim(), accepts: ["any"], entry: "append-line", as: "remember", exists: false } : option.dest;
+      if (!dest.name) return say("Give the destination a name.");
+      dest.rel = dest.rel || destRel(dest.name);
+      await run("dest", async (rel) => {
+        const res = await routeToDestination(ops, rel, dest);
+        if (!state.dests.some((d) => d.name.toLowerCase() === dest.name.toLowerCase())) state.dests.push({ ...dest, exists: true });
+        return res;
+      });
+    } else if (kind === "file") await run("file", (rel) => fileInFolder(ops, rel, option.value));
     else await run("todo", (rel) => makeTodos(ops, rel, { noteRel: `Todo/${option.list.name}.md`, listId: option.list.id, listName: option.list.name }));
   }
 
@@ -622,10 +674,16 @@ export function openInboxScreen(opts) {
     else if (e.key === "ArrowUp") move(-1);
     else if (k === "k") void act("keep");
     else if (k === "n") void act("note");
+    else if (k === "s") void act("dest");
     else if (k === "t") void act("todo");
     else if (k === "f") void act("file");
     else if (k === "x") void act("throw");
     else if (k === "z") void undo();
+    else if (e.key === "Enter" && !(t?.tagName === "BUTTON")) {
+      const top = currentSuggestions()[0];
+      if (!top) return;
+      void accept(top);
+    }
     else return;
     e.preventDefault();
     e.stopPropagation();
