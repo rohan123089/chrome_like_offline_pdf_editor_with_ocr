@@ -141,6 +141,10 @@ test("progress made via a pinned folder shows up when the same note is opened by
   const prog = { "r:root1:a.md#h": { box: 2, right: 1, wrong: 0, last: "", due: "" } };
   const q = toCard(parsed, { source: { id: "s" }, note: { key: "p:c:\\v\\a.md", altKey: "r:root1:a.md", name: "a", title: "a", entry: null }, ord: 1, progress: prog });
   assert.equal(q.box, 2);
+  // Both routes have progress: the one with more answers wins, so nothing already done is lost.
+  const both = { ...prog, "p:c:\\v\\a.md#h": { box: 4, right: 5, wrong: 1, last: "", due: "" } };
+  const q2 = toCard(parsed, { source: { id: "s" }, note: { key: "p:c:\\v\\a.md", altKey: "r:root1:a.md", name: "a", title: "a", entry: null }, ord: 1, progress: both });
+  assert.equal(q2.box, 4);
 });
 
 test("a manual toggle clears the automatic switch-off flag", () => {

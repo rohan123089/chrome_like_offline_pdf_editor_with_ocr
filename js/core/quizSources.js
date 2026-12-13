@@ -214,6 +214,13 @@ export function saveQuestionProgress(storage, q) {
   safeStore(storage, PROGRESS_KEY, all);
 }
 
+function richerRecord(a, b) {
+  if (!a || !b) return a || b;
+  const n = (r) => (Number(r.right) || 0) + (Number(r.wrong) || 0);
+  if (n(a) !== n(b)) return n(a) > n(b) ? a : b;
+  return String(b.last || "") > String(a.last || "") ? b : a;
+}
+
 export function applyProgress(q, rec) {
   if (!rec) return q;
   q.box = Math.max(0, Math.min(5, Number(rec.box) || 0));
@@ -290,9 +297,10 @@ export function toCard(parsed, { source, note, ord, progress = {} }) {
     related: [],
     line: parsed.line,
   };
-  // The same note can be reached by pinned-folder path or absolute path (Study Journey vs Practice Map): same progress.
+  // The same note can be reached by pinned-folder path or absolute path (Study Journey vs Practice Map).
+  // If both routes saved progress, keep whichever has more answers (ties: the more recent one).
   const alt = note.altKey ? progress[`${note.altKey}#${parsed.key}`] : undefined;
-  return applyProgress(q, progress[q.uid] ?? alt ?? progress[parsed.key]);
+  return applyProgress(q, richerRecord(progress[q.uid], alt) ?? progress[parsed.key]);
 }
 
 async function resolveRefs(parsed, note, env) {
