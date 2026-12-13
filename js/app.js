@@ -10033,9 +10033,55 @@ function pdfLibLoadOptions() {
 }
 
 
+/** A dropped file (from the desktop or Home) as a payload the replace / split drop zones understand. */
+function dropPayloadFromOutside(dt) {
+  if (!dt) return null;
+  try {
+    const home = JSON.parse(dt.getData("application/x-pdf-editor-home-file") || "null");
+    if (home?.rel) {
+      const root = listRoots().find((r) => r.id === home.rootId && r.path);
+      if (root) return { kind: "chapter-file", sourcePath: joinPath(root.path, home.rel), name: String(home.rel).split("/").pop() };
+    }
+  } catch {
+    /* not a Home drag */
+  }
+  const file = dt.files?.[0];
+  const path = file ? window.electronAPI?.getPathForFile?.(file) || "" : "";
+  if (path) return { kind: "chapter-file", sourcePath: path, name: file.name };
+  // No path to place it by (browser): open it the old way.
+  if (file) void openDroppedFiles(dt);
+  return null;
+}
+
+async function openDroppedFiles(dt) {
+  try {
+    const picked = await fileFromDataTransfer(
+      dt,
+      (f) => isPdfFile(f) || isHtmlFile(f) || isNoteFile(f) || isDocxFile(f) || isViewerFileName(f.name),
+    );
+    if (!picked?.file) return status("Drop a PDF, Office, image, media, Markdown, text or HTML file to open.");
+    const droppedPath = window.electronAPI?.getPathForFile?.(picked.file) || "";
+    if (droppedPath && window.electronAPI?.readPdfFile) {
+      const read = await window.electronAPI.readPdfFile(droppedPath);
+      if (read?.buffer) {
+        await openDocumentFromElectronRead(read, droppedPath);
+        return;
+      }
+    }
+    await openDocumentFromFile(picked.file, "", { fileHandle: picked.handle || null, sourcePath: "" });
+  } catch (error) {
+    handleError(error, "Failed to open dropped file.");
+  }
+}
+
 function setupDropZone() {
   const root = $("app");
-  const isDocChromeDrag = (event) => Boolean(event?.dataTransfer?.types && [...event.dataTransfer.types].includes(DOC_CHROME_DRAG_MIME));
+  // Drops the replace / split overlay takes: the Documents sheet's own, plus files from the desktop or Home.
+  const isDocChromeDrag = (event) => {
+    const types = event?.dataTransfer?.types ? [...event.dataTransfer.types] : [];
+    if (types.includes(DOC_CHROME_DRAG_MIME)) return true;
+    return Boolean(docChromeNav) && !isBoardMode() && (types.includes("Files") || types.includes("application/x-pdf-editor-home-file"));
+  };
   ["dragenter", "dragover"].forEach((evt) => {
     root.addEventListener(evt, (event) => {
       if (isDocChromeDrag(event)) return;
@@ -10052,31 +10098,10 @@ function setupDropZone() {
       document.body.classList.remove("dropActive");
     });
   });
-  root.addEventListener("drop", async (event) => {
+  root.addEventListener("drop", (event) => {
     if (isDocChromeDrag(event)) return;
     if (isBoardMode()) return; // board handles its own drop/paste
-    try {
-      const picked = await fileFromDataTransfer(
-        event.dataTransfer,
-        (f) => isPdfFile(f) || isHtmlFile(f) || isNoteFile(f) || isDocxFile(f) || isViewerFileName(f.name),
-      );
-      if (!picked?.file) return status("Drop a PDF, Office, image, media, Markdown, text or HTML file to open.");
-      const droppedPath = window.electronAPI?.getPathForFile?.(picked.file) || "";
-      if (droppedPath && window.electronAPI?.readPdfFile) {
-        // Reading through main registers the path for in-place saves and gives the mtime.
-        const read = await window.electronAPI.readPdfFile(droppedPath);
-        if (read?.buffer) {
-          await openDocumentFromElectronRead(read, droppedPath);
-          return;
-        }
-      }
-      await openDocumentFromFile(picked.file, "", {
-        fileHandle: picked.handle || null,
-        sourcePath: "",
-      });
-    } catch (error) {
-      handleError(error, "Failed to open dropped file.");
-    }
+    void openDroppedFiles(event.dataTransfer);
   });
 }
 
@@ -14974,6 +14999,8 @@ async function handleDocChromeNavAction(action) {
       paintTabPreview: paintDocChromeTabPreview,
       paintItemPreview: paintDocChromeItemPreview,
       dropRoot: $("app") || document.body,
+      canDropOther: () => !isBoardMode(),
+      resolveDrop: dropPayloadFromOutside,
       getFileActions: (path, opts) => homeBrowser?.fileActionsForPath?.(path, opts) || null,
       prefetch: (sourcePath) => prefetchTabFile({ sourcePath }),
       getLinks: async () => {

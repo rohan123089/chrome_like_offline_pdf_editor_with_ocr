@@ -113,7 +113,7 @@ function whenLabel(ms, now = Date.now()) {
  * }} deps
  */
 export function createDocChromeNavPanel(deps) {
-  const { mount, trigger, getSnapshot, onAction, paintTabPreview, paintItemPreview, getFolder, getTrail, searchAll, searchInside, dropRoot, getFileActions, getDropContext, getLinks, prefetch } = deps;
+  const { mount, trigger, getSnapshot, onAction, paintTabPreview, paintItemPreview, getFolder, getTrail, searchAll, searchInside, dropRoot, getFileActions, getDropContext, getLinks, prefetch, resolveDrop, canDropOther } = deps;
   const ui = { ...loadUi(), tag: "", query: "", folderRel: null, folderRootId: "", trailOpen: false };
   const sr = { q: "", names: [], inside: [], busy: false, insideBusy: false };
   let searchSeq = 0;
@@ -742,6 +742,11 @@ export function createDocChromeNavPanel(deps) {
     if (hint) b.append(el("span", { class: "dcnLinkHint", text: hint }));
     if (typeof prefetch === "function") b.addEventListener("pointerenter", () => prefetch(item.path));
     b.addEventListener("click", () => void onAction({ type: "openPath", path: item.path, name: item.name }));
+    if (item.path) {
+      b.draggable = true;
+      b.addEventListener("dragstart", (e) => beginDrag(e, { kind: "chapter-file", sourcePath: item.path, name: item.name }, item.name));
+      b.addEventListener("dragend", () => endDrag(false));
+    }
     return b;
   }
 
@@ -840,6 +845,11 @@ export function createDocChromeNavPanel(deps) {
       for (const s of st.siblings) {
         const b = el("button", { type: "button", class: "dcnSib", title: s.name, text: s.name });
         b.addEventListener("click", () => void onAction({ type: "openPath", path: s.path, name: s.name }));
+        if (s.path) {
+          b.draggable = true;
+          b.addEventListener("dragstart", (e) => beginDrag(e, { kind: "chapter-file", sourcePath: s.path, name: s.name }, s.name));
+          b.addEventListener("dragend", () => endDrag(false));
+        }
         chips.append(b);
       }
       sib.append(chips);
@@ -852,6 +862,11 @@ export function createDocChromeNavPanel(deps) {
       for (const b of st.backlinks) {
         const chip = el("button", { type: "button", class: "dcnSib", title: b.count > 1 ? `${b.name} (${b.count} links)` : b.name, text: b.name });
         chip.addEventListener("click", () => openNote(b.path, b.name));
+        if (b.path) {
+          chip.draggable = true;
+          chip.addEventListener("dragstart", (e) => beginDrag(e, { kind: "chapter-file", sourcePath: b.path, name: b.name }, b.name));
+          chip.addEventListener("dragend", () => endDrag(false));
+        }
         chips.append(chip);
       }
       back.append(chips);
@@ -1252,9 +1267,20 @@ export function createDocChromeNavPanel(deps) {
   function isDocChromeDragEvent(e) {
     return Boolean(e?.dataTransfer?.types && [...e.dataTransfer.types].includes(DOC_CHROME_DRAG_MIME));
   }
+  /** Files from the desktop, or a file dragged out of Home: they get the same replace / split drop zones. */
+  function isOtherDragEvent(e) {
+    if (typeof resolveDrop !== "function" || (typeof canDropOther === "function" && !canDropOther())) return false;
+    const types = e?.dataTransfer?.types ? [...e.dataTransfer.types] : [];
+    return types.includes("Files") || types.includes("application/x-pdf-editor-home-file");
+  }
+  const isAcceptedDrag = (e) => isDocChromeDragEvent(e) || isOtherDragEvent(e);
+  /** The drop's payload: the one the sheet wrote, or one made from an outside file. */
+  function payloadFromDrop(e) {
+    return readDocChromeDrag(e.dataTransfer) || (isOtherDragEvent(e) ? resolveDrop(e.dataTransfer) : null);
+  }
 
   function handleOverlayDragOver(e) {
-    if (!isDocChromeDragEvent(e)) return;
+    if (!isAcceptedDrag(e)) return;
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = "copy";
@@ -1264,11 +1290,15 @@ export function createDocChromeNavPanel(deps) {
   }
 
   function handleOverlayDrop(e) {
-    const payload = readDocChromeDrag(e.dataTransfer);
-    if (!payload) return;
+    if (!isAcceptedDrag(e)) return;
     e.preventDefault();
     e.stopPropagation();
     const zone = resolveOverlayZone(e.clientX, e.clientY);
+    const payload = payloadFromDrop(e);
+    if (!payload) {
+      endDrag(true);
+      return;
+    }
     endDrag(true);
     void onAction({ type: "dropSplit", payload, zone });
   }
@@ -1278,23 +1308,31 @@ export function createDocChromeNavPanel(deps) {
 
   const dropEl = dropRoot || document.getElementById("viewer") || document.body;
   dropEl.addEventListener("dragover", (e) => {
-    if (!isDocChromeDragEvent(e)) return;
+    if (!isAcceptedDrag(e)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "copy";
-    if (dropOverlay.hidden && dragging) showDropOverlay();
+    if (dropOverlay.hidden && (dragging || isOtherDragEvent(e))) showDropOverlay();
     if (!dropOverlay.hidden) setActiveDropZone(resolveOverlayZone(e.clientX, e.clientY));
     setDropHighlight(true);
   });
   dropEl.addEventListener("drop", (e) => {
-    const payload = readDocChromeDrag(e.dataTransfer);
-    if (!payload) return;
+    if (!isAcceptedDrag(e)) return;
     e.preventDefault();
     const zone = !dropOverlay.hidden ? resolveOverlayZone(e.clientX, e.clientY) : "right";
+    const payload = payloadFromDrop(e);
     endDrag(true);
+    if (!payload) return;
     void onAction({ type: "dropSplit", payload, zone });
   });
   window.addEventListener("blur", () => {
     if (dragging) endDrag(false);
+  });
+  // An outside drag that leaves the window or is cancelled never reaches a drop: put the overlay away.
+  document.addEventListener("dragleave", (e) => {
+    if (!dropOverlay.hidden && !dragging && e.relatedTarget === null) hideDropOverlay();
+  });
+  document.addEventListener("dragend", () => {
+    if (!dropOverlay.hidden && !dragging) hideDropOverlay();
   });
 
   return {
