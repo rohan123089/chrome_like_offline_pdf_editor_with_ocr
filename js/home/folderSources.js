@@ -29,6 +29,16 @@ export function canShowInFolder() {
   return Boolean(electron()?.showInFolder);
 }
 
+export function canOpenTerminal() {
+  return Boolean(electron()?.openTerminalHere);
+}
+
+/** Open the computer's terminal in a desktop folder (rel "" is the folder itself). */
+export async function openTerminal(root, rel = "") {
+  if (root?.kind !== "electron" || !canOpenTerminal()) throw new Error("Opening a terminal needs the desktop app.");
+  await electron().openTerminalHere(absPathFor(root, rel));
+}
+
 function makeId() {
   if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
   return `r-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;

@@ -840,6 +840,7 @@ const aiAccess = registerAiAccess({
   ensureAgentSession: (opts) => agentSessions.ensureSession(opts || {}),
 });
 
+require("./terminalHost.cjs").registerTerminal({ ipcMain, insideHomeRoot: require("./homeFileOps.cjs").insideHomeRoot });
 require("./todoHost.cjs").registerTodo({ ipcMain, getFiles: () => aiAccess.host?.files });
 // P3c Keep wall (js/keep): cards, previews, Google Takeout import.
 require("../js/keep/keepHost.cjs").registerKeep({

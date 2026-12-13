@@ -45,6 +45,8 @@ import {
   clearPreloaded,
   canPickFolders,
   canShowInFolder,
+  canOpenTerminal,
+  openTerminal,
   canOpenWithDefaultApp,
   openWithDefaultApp,
   canOpenInObsidian,
@@ -2608,6 +2610,21 @@ export function initHome(hooks) {
     });
   }
 
+  function terminalItem(root, rel) {
+    if (!canOpenTerminal() || root?.kind !== "electron") return null;
+    return {
+      label: "Open terminal here",
+      icon: "terminal",
+      title: "Opens the computer's terminal inside this folder",
+      onClick: () => {
+        void openTerminal(root, rel).then(
+          () => hooks.status(`Terminal opened in “${rel ? model.baseName(rel) : root.name || "this folder"}”.`),
+          (error) => hooks.handleError(error, "Couldn't open a terminal."),
+        );
+      },
+    };
+  }
+
   function rootMenu(root, anchor) {
     const canLink = hooks.getDriveState().connected && (linkChoices(root).length || root.linkId);
     const wired = openAsFor(root.id, "");
@@ -2616,6 +2633,7 @@ export function initHome(hooks) {
       { label: "Browse folder", icon: "folder", onClick: () => openFolder("", { browse: true }) },
       { label: "Rescan now", icon: "layers", onClick: () => ensureTree(root, { force: true, interactive: true }) },
       canShowInFolder() ? { label: "Show in Explorer", icon: "folder", onClick: () => showInFolder(root, "") } : null,
+      terminalItem(root, ""),
       { label: "Set color or emoji…", icon: "palette", onClick: () => pickStyle(anchor, root, "") },
       {
         label: wired ? "Change app file…" : "Make this an app…",
@@ -5184,6 +5202,7 @@ export function initHome(hooks) {
           : null,
         batchOcrMenuItem(root, rel),
         canShowInFolder() && onDisk ? { label: "Show in Explorer", icon: "folder", onClick: () => showInFolder(root, rel) } : null,
+        onDisk ? terminalItem(root, rel) : null,
         ...(onDisk ? fileOpMenuItems(root, [{ rel, isDir: true }]) : []),
       ].filter(Boolean));
       return;
@@ -5366,6 +5385,7 @@ export function initHome(hooks) {
         : null,
       currentRoot() && canMakeFolders(currentRoot()) ? { divider: true } : null,
       currentRoot() && canMakeFolders(currentRoot()) ? { label: "New folder", icon: "folder", onClick: () => newFolder() } : null,
+      terminalItem(currentRoot(), currentRoot() ? currentLocation(currentRoot()) : ""),
     ].filter(Boolean));
   });
   rootEl.addEventListener("click", (event) => {
