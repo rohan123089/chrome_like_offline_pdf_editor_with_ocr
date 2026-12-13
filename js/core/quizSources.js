@@ -271,6 +271,7 @@ export function toCard(parsed, { source, note, ord, progress = {} }) {
     ...blankQuestion(),
     id: `n${ord}`,
     uid: `${note.key}#${parsed.key}`,
+    altUid: note.altKey ? `${note.altKey}#${parsed.key}` : "",
     key: parsed.key,
     ord,
     noteN: String(parsed.n ?? ""),
