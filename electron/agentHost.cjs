@@ -63,12 +63,16 @@ const COLLABORATE_NOTE = [
   "When proposing vault edits, always call the write tool with dryRun: true first. Do NOT call md_apply — Kula shows a Confirm button that applies the batchId. Describe what you will do and wait.",
 ].join(" ");
 
+/** Tells every engine it is in a vault and how to start. Kept short: small models read all of it. */
+const VAULT_NOTE =
+  "You are working in the user's Kula vault (their notes and PDFs). Use the kula tools to look things up; do not guess what the notes say. Start a task by calling begin_task with the user's goal, follow what it returns, cite the notes you used, and call end_task when done. If the notes don't have the answer, say so.";
+
 function modeNote(mode) {
   const modeLine =
     mode === "edit"
       ? "You may change the user's notes and PDF annotations through the kula tools. Prefer small edits. For every vault write: dryRun: true only; never md_apply."
       : "Read-only: look things up and answer, but do not change any note, annotation or file.";
-  return `${COLLABORATE_NOTE}\n\n${modeLine}`;
+  return `${VAULT_NOTE}\n\n${COLLABORATE_NOTE}\n\n${modeLine}`;
 }
 
 /** Pull a Confirm plan out of a dryRun tool-result payload (JSON text). */
@@ -639,6 +643,61 @@ function createAgentHost(deps = {}) {
     return { ok: true, already: false, message: result.message || "" };
   }
 
+  /**
+   * Make sure a terminal agent can really see the vault before it starts: Kula's MCP server is on, the agent
+   * connection can list at least one folder, and the tools the instructions mention exist.
+   * Resolves { ok, folders, tools, hasBeginTask } or { ok: false, error } with a message the person can act on.
+   */
+  async function checkVaultAccess() {
+    let opened = null;
+    try {
+      const host = needHost();
+      const conn = ensureAgentConnection(host);
+      if (!host.status().enabled) await host.update({ enabled: true });
+      opened = await host.openInProcess(conn.id);
+      const broker = createHostTools(opened.client);
+      const names = (await broker.list()).map((t) => t.name);
+      const roots = await broker.invoke("list_folders", {});
+      const folders = String(roots.text || "")
+        .split("\n")
+        .filter((l) => /^\s*[-*]\s|^\s*\d+\.\s|[A-Za-z]:\\|^\//.test(l)).length;
+      if (roots.isError || !String(roots.text || "").trim() || /no folders/i.test(roots.text)) {
+        return { ok: false, tools: names.length, hasBeginTask: names.includes("begin_task"), error: "Kula isn't sharing any vault folder with agents yet. Pin your notes folder on Home or add it under Settings > AI access." };
+      }
+      return { ok: true, folders, tools: names.length, hasBeginTask: names.includes("begin_task"), roots: String(roots.text).slice(0, 1500) };
+    } catch (error) {
+      return { ok: false, error: error?.message || String(error) };
+    } finally {
+      try {
+        await opened?.close?.();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  /** Put Kula's begin_task block in the folder's CLAUDE.md / AGENTS.md so the agent reads it itself. */
+  function prepareInstructions(cwd) {
+    try {
+      return (deps.writeAgentInstructions || require("./guideHost.cjs").writeAgentInstructions)(cwd);
+    } catch {
+      return [];
+    }
+  }
+
+  /** Shared start for Claude Code / Cursor / Codex: register Kula's MCP, check vault access, write the instructions. */
+  async function prepareCliTurn({ label, target, mode, workspace, onEvent }) {
+    onEvent?.({ type: "status", text: `Connecting ${label} to your vault…` });
+    await ensureRegistered(target);
+    applyMode(needHost(), mode);
+    const access = await (deps.checkVaultAccess || checkVaultAccess)();
+    if (!access.ok) throw new Error(access.error || "Kula can't reach your vault right now.");
+    const cwd = workspaceFor({ workspace });
+    const wrote = prepareInstructions(cwd);
+    if (wrote.length) onEvent?.({ type: "status", text: `Added Kula instructions to ${wrote.join(" and ")}.` });
+    return { cwd, access };
+  }
+
   function workspaceFor(payload) {
     const dir = payload?.workspace && path.isAbsolute(payload.workspace) ? payload.workspace : deps.defaultWorkspace || path.join(os.tmpdir(), "kula-agent");
     fs.mkdirSync(dir, { recursive: true });
@@ -854,10 +913,7 @@ function createAgentHost(deps = {}) {
     if ((await (deps.claudeSignedIn || claudeSignedIn)(file)) === false) {
       throw new Error("Claude Code isn't signed in. Open a terminal, run `claude`, and sign in with your Claude account.");
     }
-    onEvent?.({ type: "status", text: "Setting up Kula for Claude Code…" });
-    await ensureRegistered(ENGINE_TARGET.claude);
-    applyMode(needHost(), m);
-    const cwd = workspaceFor({ workspace });
+    const { cwd } = await prepareCliTurn({ label: "Claude Code", target: ENGINE_TARGET.claude, mode: m, workspace, onEvent });
     const args = [
       "-p",
       "--output-format",
@@ -883,10 +939,7 @@ function createAgentHost(deps = {}) {
     if (!String(prompt || "").trim()) throw new Error("Ask something first.");
     const m = normalMode(mode);
     const file = find.cursor();
-    const cwd = workspaceFor({ workspace });
-    onEvent?.({ type: "status", text: "Setting up Kula for Cursor…" });
-    await ensureRegistered(ENGINE_TARGET.cursor);
-    applyMode(needHost(), m);
+    const { cwd } = await prepareCliTurn({ label: "Cursor", target: ENGINE_TARGET.cursor, mode: m, workspace, onEvent });
     if (!file) {
       const opened = (deps.openCursorApp || openCursorApp)(cwd);
       if (!opened) throw new Error("Cursor isn't installed on this computer.");
@@ -916,10 +969,7 @@ function createAgentHost(deps = {}) {
     const file = find.codex();
     if (!file) throw new Error("Codex isn't installed on this computer.");
     const m = normalMode(mode);
-    onEvent?.({ type: "status", text: "Setting up Kula for Codex…" });
-    await ensureRegistered(ENGINE_TARGET.codex);
-    applyMode(needHost(), m);
-    const cwd = workspaceFor({ workspace });
+    const { cwd } = await prepareCliTurn({ label: "Codex", target: ENGINE_TARGET.codex, mode: m, workspace, onEvent });
     // The sandbox stays read-only: note and annotation edits go through Kula's tools, not the shell.
     const args = ["exec", "--json", "--skip-git-repo-check", "-C", cwd, "--sandbox", "read-only", ...(model && /^[\w.:-]{1,60}$/.test(model) ? ["-m", model] : []), "-"];
     return runProcess({ engine: "codex", file, args, cwd, stdin: `${modeNote(m)}\n\n${String(prompt)}`, parse: parseCodexLine, signal, onEvent, idleMs: deps.idleMs, messagesAsDelta: true });
@@ -947,7 +997,7 @@ function createAgentHost(deps = {}) {
     }
   }
 
-  return { detect, ensureOllama, warmOllama, releaseOllama, ensureRegistered, applyMode, ensureAgentConnection, applyBatch, runOllamaAgentTurn, runClaudeAgentTurn, runCursorAgentTurn, runCodexAgentTurn, runAgentTurn };
+  return { detect, checkVaultAccess, ensureOllama, warmOllama, releaseOllama, ensureRegistered, applyMode, ensureAgentConnection, applyBatch, runOllamaAgentTurn, runClaudeAgentTurn, runCursorAgentTurn, runCodexAgentTurn, runAgentTurn };
 }
 
 // ---------- IPC ----------
@@ -978,6 +1028,7 @@ function registerAgentHost(deps = {}) {
   });
   ipcMain.handle("agent-release-ollama", () => host.releaseOllama());
   ipcMain.handle("agent-detect", () => host.detect());
+  ipcMain.handle("agent-check-vault", () => host.checkVaultAccess());
   ipcMain.handle("agent-ensure-ollama", () => host.ensureOllama());
   ipcMain.handle("agent-register", async (_e, payload = {}) => {
     const target = String(payload.target || "");

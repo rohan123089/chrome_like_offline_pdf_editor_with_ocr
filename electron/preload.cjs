@@ -1034,6 +1034,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
   agentReleaseOllama() {
     return ipcRenderer.invoke("agent-release-ollama");
   },
+  /** { ok, folders, tools, hasBeginTask } or { ok: false, error }: can agents see the vault right now? */
+  agentCheckVault() {
+    return ipcRenderer.invoke("agent-check-vault");
+  },
   agentEnsureOllama() {
     return ipcRenderer.invoke("agent-ensure-ollama");
   },
