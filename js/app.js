@@ -10525,6 +10525,13 @@ const cmdPalette = createCommandPalette({
       run: () => homeBrowser?.newPlan(),
     },
     {
+      id: "new-questions",
+      label: "New questions…",
+      keywords: "new create make questions quiz study practice from notes pdfs",
+      when: () => Boolean(homeBrowser?.openQuestionMaker),
+      run: () => homeBrowser.openQuestionMaker([]),
+    },
+    {
       id: "new-from-template",
       label: "New from template…",
       keywords: "new create template capture class-note project goal rule log transcript plan",
