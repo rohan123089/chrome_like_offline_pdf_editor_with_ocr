@@ -13,7 +13,7 @@ import { openExternalUrl, readNoteImage, readRootText } from "../home/folderSour
 import { placePage, toolClosed, toolOpened } from "../ui/tools.js";
 import { flip, prefersReducedMotion, readDuration } from "../ui/motion.js";
 import { addToNote, createUndoStack, fileInFolder, keepIt, makeTodos, throwAway } from "./actions.js";
-import { DEST_DIR, destRel, mergeDestinations, parseDestination, routeToDestination } from "./destinations.js";
+import { DEST_DIR, destRel, mergeDestinations, newBook, parseDestination, routeToDestination } from "./destinations.js";
 import { FILING_DIR, describeRule, parseFilingRule, recordDecision, removeFilingRule, ruleSuggestions, setFilingStatus } from "./filingRules.js";
 import { suggestPlaces } from "./suggest.js";
 import { isOpenStatus, waitingLabel } from "./trail.js";
@@ -546,7 +546,10 @@ export function openInboxScreen(opts) {
     const q = p.query.trim().toLowerCase();
     const shown = p.options.filter((o) => !q || o.text.toLowerCase().includes(q)).slice(0, 40);
     const name = p.query.trim();
-    if (p.kind === "dest" && name && !p.options.some((o) => o.text.toLowerCase() === name.toLowerCase())) shown.push({ text: `+ New destination “${name}”`, create: name });
+    if (p.kind === "dest" && name && !p.options.some((o) => o.text.toLowerCase() === name.toLowerCase())) {
+      shown.push({ text: `+ New destination “${name}”`, create: name });
+      shown.push({ text: `+ New book “${name}” (one note per item)`, book: name });
+    }
     return shown;
   }
 
@@ -599,7 +602,7 @@ export function openInboxScreen(opts) {
     state.picker = null;
     if (kind === "note") await run("note", (rel) => addToNote(ops, rel, option.value), { action: "note", target: option.value });
     else if (kind === "dest") {
-      const dest = option.create ? { name: option.create.replace(/[\\/:*?"<>|#^[\]]+/g, " ").trim(), accepts: ["any"], entry: "append-line", as: "remember", exists: false } : option.dest;
+      const dest = option.book ? newBook(option.book) : option.create ? { name: option.create.replace(/[\\/:*?"<>|#^[\]]+/g, " ").trim(), accepts: ["any"], entry: "append-line", as: "remember", exists: false } : option.dest;
       if (!dest.name) return say("Give the destination a name.");
       dest.rel = dest.rel || destRel(dest.name);
       await run("dest", async (rel) => {

@@ -12,7 +12,7 @@ import { clearNetLog, netCall, readNetLog } from "../js/capture/net.js";
 import { addToNote, createUndoStack, fileInFolder, keepIt, makeTodos, previewAttachmentRels, rewriteInboxAttachmentsToKeep, throwAway, todoLinesFor } from "../js/inbox/actions.js";
 import { nextRank, rankAfter } from "../js/inbox/rank.js";
 import { routedEntry, waitingLabel } from "../js/inbox/trail.js";
-import { destRel, mergeDestinations, parseDestination, routeToDestination } from "../js/inbox/destinations.js";
+import { destRel, newBook, mergeDestinations, parseDestination, routeToDestination } from "../js/inbox/destinations.js";
 import { suggestPlaces } from "../js/inbox/suggest.js";
 import { ASK_AT, filingRel, matchingRules, parseFilingRule, recordDecision, removeFilingRule, ruleSuggestions, setFilingStatus, traitsOf } from "../js/inbox/filingRules.js";
 
@@ -732,6 +732,24 @@ await test("Study questions: a starter destination; study words suggest it; entr
   assertEq(readFrontmatter(fsMap.get("Sorted/k.md")).fm.routed.at(-1).as, "study");
   await res.undo();
   assertEq(fsMap.get("Inbox/k.md"), cap);
+});
+
+await test("New book: one note per capture in Books/<Name>, shared fields, config note re-readable, undo", async () => {
+  const book = newBook("Gift ideas");
+  assertEq(book.folder, "Books/Gift ideas");
+  const cap = captureNoteText("https://shop.example/mug\n\nblue one for Dad", { now: NOW, kind: "link", url: "https://shop.example/mug", labels: ["gifts"] });
+  const { ops, fsMap } = fakeVault({ "Inbox/g.md": cap });
+  const res = await routeToDestination(ops, "Inbox/g.md", book, { now: NOW });
+  const entry = [...fsMap.keys()].find((k) => k.startsWith("Books/Gift ideas/"));
+  assert(entry, "entry made in the book folder");
+  const note = fsMap.get(entry);
+  assert(note.includes('book: "Gift ideas"') && note.includes("source:") && note.includes("tags: [gifts]") && note.includes("blue one for Dad") && note.includes("[[Sorted/g]]"), "shared fields and text kept");
+  const again = parseDestination(destRel("Gift ideas"), fsMap.get(destRel("Gift ideas")));
+  assertEq(again.entry, "new-note");
+  assertEq(again.folder, "Books/Gift ideas");
+  await res.undo();
+  assertEq(fsMap.get("Inbox/g.md"), cap);
+  assert(![...fsMap.keys()].some((k) => k.startsWith("Books/")), "entry quarantined");
 });
 
 finish();
