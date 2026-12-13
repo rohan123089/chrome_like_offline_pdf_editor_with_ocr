@@ -13122,7 +13122,6 @@ const openQuestionMakerForCurrent = studyAction(async () => {
   await homeBrowser.openQuestionMaker(src ? [src] : []);
 }, "Couldn't open Make questions.");
 $("studyMultiBtn").onclick = openQuestionMakerForCurrent;
-if ($("studyMakeQuestionsBtn")) $("studyMakeQuestionsBtn").onclick = openQuestionMakerForCurrent;
 $("studyShowAnswerBtn").onclick = () => studyPanel.showAnswer();
 $("studyMissedBtn").onclick = () => studyPanel.missed();
 $("studyGotItBtn").onclick = () => studyPanel.gotIt();

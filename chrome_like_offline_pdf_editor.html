@@ -1918,6 +1918,8 @@ body.dark .quizResult.wrong{color:var(--color-red-peach)}
 .quizFlag{color:var(--muted);font-style:italic}
 .quizLookList{margin:4px 0 6px;padding-left:20px;display:flex;flex-direction:column;gap:3px}
 .quizLookList li::marker{font-weight:700}
+.quizLookItem>summary{cursor:pointer}
+.quizLookAnswer{margin:4px 0 2px 14px;color:var(--muted)}
 .quizRefsBody .obsEmbedNote{border-left:2px solid var(--color-divider);padding-left:10px}
 .quizRefsBody a,.quizExplain a,.quizPrompt a,.quizAnswerBox a{color:var(--color-accent-600);text-underline-offset:2px}
 body.dark .quizRefsBody a,body.dark .quizExplain a,body.dark .quizPrompt a,body.dark .quizAnswerBox a{color:var(--color-accent-400)}
@@ -2989,7 +2991,6 @@ body.libraryHome:not(.note-doc-open) .floatHomeBtn,body.note-doc-open .floatHome
       <h2 id="studyTitle">Study</h2>
       <div id="studySub" class="mini"></div>
     </div>
-    <button type="button" id="studyMakeQuestionsBtn" class="studyChip" title="Make a new set of questions from any PDFs and notes, saved as one .md">+ Make questions</button>
     <button type="button" id="studyCloseBtn" class="icon-btn" title="Close Study (Esc)" aria-label="Close Study"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button>
   </header>
   <div id="studyProgress" class="studyProgress empty" aria-hidden="true"><span data-seg="mastered" class="mastered"></span><span data-seg="learning" class="learning"></span><span data-seg="missed" class="missed"></span><span data-seg="new" class="new"></span></div>

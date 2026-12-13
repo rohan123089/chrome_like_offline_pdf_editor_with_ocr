@@ -112,7 +112,8 @@
 }
 body.dark{
   --color-bg:#2e2b25;--color-surface:#3a362f;--color-text:#f5ead8;--color-divider:color-mix(in srgb,#f5ead8 18%,transparent);
-  --color-neutral-100:#3a362f;--color-neutral-200:#474238;--color-neutral-300:#645c50;
+  --color-neutral-50:#332f29;--color-neutral-100:#3a362f;--color-neutral-200:#474238;--color-neutral-300:#645c50;
+  --color-neutral-400:#82796a;--color-neutral-500:#a19786;--color-neutral-600:#b3a998;--color-neutral-700:#c9bfae;--color-neutral-800:#e6dccb;--color-neutral-900:#f5ead8;
   --panel:#3a362f;--surface:#3a362f;--surface-2:#474238;--ink:#f5ead8;
   --muted:#c0b6a5;--faint:#a19786;--border:var(--color-divider);--line:var(--color-divider);
   --blue2:#643312;--note:#4a3d12;--shadow:0 12px 32px rgba(0,0,0,.45);
