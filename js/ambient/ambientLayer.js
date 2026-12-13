@@ -12,7 +12,6 @@ import { EMOJI, PACKS, makeGlyph } from "./ambientGlyphs.js";
 import { buildPassages } from "./ambientSource.js";
 import { extractNoteHighlights, firstDefinition } from "./ambientVault.js";
 
-const MAX_CHIPS = 2;
 const Z_LAYER = 55;
 const Z_CHIPS = 56;
 const Z_CARD = 210; // below menus (220) and dialogs
@@ -136,6 +135,7 @@ export function createAmbientLayer(deps) {
   };
 
   const S = () => getSettings();
+  const maxChips = () => Math.max(0, Math.min(6, Number.isFinite(Number(S().questions)) ? Number(S().questions) : 2));
   const reduced = () => document.body.classList.contains("prefers-reduced-motion") || Boolean(globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
   const baseOpacity = () => 0.14 + (S().intensity / 100) * 0.2; // 0.14 to 0.34
   const targetRate = () => (0.7 + (S().intensity / 100) * 0.6) * (waking && !reduced() ? 1.8 : 1);
@@ -187,10 +187,15 @@ export function createAmbientLayer(deps) {
     const out = [L, R].filter((m) => m[1] > m[0]);
     return out.length ? out : null;
   }
-  function pickX(width, { marginOnly = false, marginBias = 0.7 } = {}) {
+  function pickX(width, { marginOnly = false, marginBias = 1 } = {}) {
     const m = margins(width);
     const free = [6, Math.max(7, W() - width - 6)];
-    if (!m) return marginOnly ? null : rnd(free[0], free[1]);
+    if (!m) {
+      if (marginOnly) return null;
+      // No clear margin (split view, narrow window): hug the far left or right edge, never the middle.
+      const strip = Math.min(28, (free[1] - free[0]) / 4);
+      return Math.random() < 0.5 ? rnd(free[0], free[0] + strip) : rnd(free[1] - strip, free[1]);
+    }
     if (!marginOnly && Math.random() > marginBias) return rnd(free[0], free[1]);
     const total = m.reduce((acc, r) => acc + (r[1] - r[0]), 0);
     let t = Math.random() * total;
@@ -212,7 +217,7 @@ export function createAmbientLayer(deps) {
     const theme = S().theme;
     const kinds = theme === "mix" ? PACKS : [theme];
     const size = Math.round(rnd(32, 56));
-    const g = makeGlyph(kinds[i % kinds.length], size);
+    const g = makeGlyph(kinds[i % kinds.length], size, S().emojis);
     const el = document.createElement("div");
     el.className = "amItem";
     el.innerHTML = g.html;
@@ -447,7 +452,7 @@ export function createAmbientLayer(deps) {
     tag.textContent = chipTag(p);
     if (streak) {
       const emoji = document.createElement("i");
-      emoji.textContent = pick(EMOJI);
+      emoji.textContent = pick(S().emojis?.length ? S().emojis : EMOJI);
       el.append(emoji, label, tag);
     } else el.append(label, tag);
     return el;
@@ -468,7 +473,7 @@ export function createAmbientLayer(deps) {
   const liveDrifting = () => [...chips].filter((c) => !c.streak).length;
 
   function spawnChip() {
-    if (!running || !S().terms || liveDrifting() >= MAX_CHIPS || W() < 420) return;
+    if (!running || !S().terms || liveDrifting() >= maxChips() || W() < 420) return;
     const p = nextItem();
     if (!p) return;
     const x = pickX(220, { marginOnly: false, marginBias: 1 });
@@ -826,7 +831,11 @@ export function createAmbientLayer(deps) {
     if (!running) return;
     applyOpacity();
     rampTo(targetRate(), 400);
-    if ("theme" in changed || "intensity" in changed) buildItems();
+    if ("theme" in changed || "intensity" in changed || "emojis" in changed) buildItems();
+    if ("questions" in changed) {
+      const drifting = [...chips].filter((c) => !c.streak);
+      for (const c of drifting.slice(maxChips())) removeChip(c);
+    }
     if ("streak" in changed) nextStreakAt = performance.now() + (S().streak === "often" ? 25000 : 120000);
     if ("terms" in changed) {
       if (!S().terms) clearChips();

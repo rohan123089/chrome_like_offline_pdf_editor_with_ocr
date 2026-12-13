@@ -10,7 +10,7 @@ import { createAmbientStats } from "./ambientStats.js";
 
 export const AMBIENT_KEY = "chromeLikePdf.ambient.v1";
 
-const DEFAULTS = { on: false, theme: "mix", intensity: 40, stall: 60, terms: true, streak: "rare", offered: false };
+const DEFAULTS = { on: false, theme: "mix", intensity: 40, stall: 60, terms: true, streak: "rare", questions: 2, emojis: [], offered: false };
 export const STREAKS = ["off", "rare", "often"];
 const STREAK_LABELS = { off: "off", rare: "now and then", often: "often" };
 export const QUESTIONS_KEY = "chromeLikePdf.ambient.questions.v1";
@@ -27,6 +27,8 @@ export function loadAmbientSettings(storage = globalThis.localStorage) {
       stall: num(raw.stall, 8, 300, DEFAULTS.stall),
       terms: raw.terms !== false,
       streak: STREAKS.includes(raw.streak) ? raw.streak : DEFAULTS.streak,
+      questions: Math.round(num(raw.questions, 0, 6, DEFAULTS.questions)),
+      emojis: Array.isArray(raw.emojis) ? raw.emojis.filter((e) => typeof e === "string" && e.trim() && e.length <= 16).slice(0, 40) : [],
       offered: raw.offered === true,
     };
   } catch {
