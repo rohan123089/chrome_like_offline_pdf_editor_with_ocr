@@ -442,6 +442,11 @@ await test("codex: exec --json with prompt on stdin, read-only sandbox, register
   assertEq(seen.args.at(-1), "-");
   assert(seen.stdin.includes("look"));
   assertEq(registerCalls.filter((c) => c.target === "codex-cli").length, 1);
+  assert(!seen.args.includes("resume"), "no session id: fresh run");
+  const again = JSON.parse((await agent.runCodexAgentTurn({ prompt: "more", mode: "edit", sessionId: "019abc12-3456" })).text);
+  const r = again.args.indexOf("resume");
+  assert(r > 0 && again.args[r + 1] === "019abc12-3456" && again.args.at(-1) === "-", again.args.join(" "));
+  assert(again.args.indexOf("--sandbox") < r, "global options come before resume");
   await mcp.stop();
 }));
 

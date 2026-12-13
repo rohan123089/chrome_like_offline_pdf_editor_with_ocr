@@ -964,14 +964,14 @@ function createAgentHost(deps = {}) {
 
   // ----- Codex -----
 
-  async function runCodexAgentTurn({ prompt, model = "", mode = "read", workspace, signal, onEvent } = {}) {
+  async function runCodexAgentTurn({ prompt, model = "", mode = "read", sessionId = "", workspace, signal, onEvent } = {}) {
     if (!String(prompt || "").trim()) throw new Error("Ask something first.");
     const file = find.codex();
     if (!file) throw new Error("Codex isn't installed on this computer.");
     const m = normalMode(mode);
     const { cwd } = await prepareCliTurn({ label: "Codex", target: ENGINE_TARGET.codex, mode: m, workspace, onEvent });
     // The sandbox stays read-only: note and annotation edits go through Kula's tools, not the shell.
-    const args = ["exec", "--json", "--skip-git-repo-check", "-C", cwd, "--sandbox", "read-only", ...(model && /^[\w.:-]{1,60}$/.test(model) ? ["-m", model] : []), "-"];
+    const args = ["exec", "--json", "--skip-git-repo-check", "-C", cwd, "--sandbox", "read-only", ...(model && /^[\w.:-]{1,60}$/.test(model) ? ["-m", model] : []), ...(sessionId && /^[\w-]{8,80}$/.test(String(sessionId)) ? ["resume", String(sessionId)] : []), "-"];
     return runProcess({ engine: "codex", file, args, cwd, stdin: `${modeNote(m)}\n\n${String(prompt)}`, parse: parseCodexLine, signal, onEvent, idleMs: deps.idleMs, messagesAsDelta: true });
   }
 

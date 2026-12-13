@@ -218,6 +218,41 @@ async function searchSessions({ query = "", limit = 25, vaultRoot = "" } = {}) {
   return { ok: true, sessions };
 }
 
+/** "### user — 2026-…\n\ntext" blocks, newest first in the file → oldest first here. Activity logs are skipped. */
+function parseTranscriptTurns(transcript) {
+  const turns = [];
+  const re = /^###\s+(\w+)\s+—\s+\S+\s*$/gm;
+  const marks = [];
+  let m;
+  while ((m = re.exec(transcript))) marks.push({ role: m[1].toLowerCase(), start: m.index, bodyStart: m.index + m[0].length });
+  marks.forEach((k, i) => {
+    const text = transcript
+      .slice(k.bodyStart, i + 1 < marks.length ? marks[i + 1].start : undefined)
+      .replace(/\n*_Transcript turns are stored here[^\n]*_\s*$/, "")
+      .trim();
+    if (text && (k.role === "user" || k.role === "assistant")) turns.push({ role: k.role, content: text });
+  });
+  return turns.reverse();
+}
+
+/** Re-open a recorded session (a file inside a known vault) so the next message continues it. */
+async function resumeSession({ absPath = "", path: rel = "", vaultRoot = "" } = {}) {
+  const P = await pack();
+  const root = String(vaultRoot || state.vaultRoot || "").trim();
+  const file = path.resolve(absPath ? String(absPath) : path.join(root || ".", String(rel || "")));
+  if (!root || !P.isAgentSessionFileName(path.basename(file)) || !fs.existsSync(file) || path.relative(path.resolve(root), file).startsWith("..")) {
+    return { ok: false, error: "That conversation isn't in your vault anymore." };
+  }
+  const parsed = P.parseSession(fs.readFileSync(file, "utf8"), { path: file });
+  state.vaultRoot = path.resolve(root);
+  state.absPath = file;
+  state.kulaSessionId = parsed.meta.session_id;
+  state.task_id = parsed.meta.task_id || state.task_id || "";
+  state.rules_version = parsed.meta.rules_version || "";
+  state.cliSessionId = String(parsed.meta.cli_session_id || "").trim();
+  return { ok: true, title: parsed.meta.title, cliSessionId: state.cliSessionId, turns: parseTranscriptTurns(parsed.transcript) };
+}
+
 function registerAgentSessionIpc(ipcMain, deps = {}) {
   const getVaultHint = typeof deps.getVaultRoot === "function" ? deps.getVaultRoot : () => "";
   ipcMain.handle("agent-session-ensure", async (_e, payload = {}) => {
@@ -237,6 +272,13 @@ function registerAgentSessionIpc(ipcMain, deps = {}) {
   ipcMain.handle("agent-session-search", async (_e, payload = {}) => {
     try {
       return await searchSessions({ ...payload, vaultRoot: payload.vaultRoot || getVaultHint() });
+    } catch (error) {
+      return { ok: false, error: error?.message || String(error) };
+    }
+  });
+  ipcMain.handle("agent-session-resume", async (_e, payload = {}) => {
+    try {
+      return await resumeSession({ ...payload, vaultRoot: payload.vaultRoot || getVaultHint() });
     } catch (error) {
       return { ok: false, error: error?.message || String(error) };
     }
@@ -263,6 +305,8 @@ module.exports = {
   ensureSession,
   appendTurn,
   searchSessions,
+  resumeSession,
+  parseTranscriptTurns,
   getActiveAgentTask,
   setCliSessionId,
   getCliSessionId,

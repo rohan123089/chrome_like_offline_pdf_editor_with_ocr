@@ -17,6 +17,8 @@ const {
   clearSession,
   setCliSessionId,
   getCliSessionId,
+  resumeSession,
+  parseTranscriptTurns,
 } = requireCjs("../electron/agentSessionHost.cjs");
 
 const { test, finish, assert, assertEq } = createNodeHarness("agent-session-host");
@@ -72,4 +74,23 @@ await test("reuse session keeps task_id unless forceNewTask", async () => {
 });
 
 clearSession();
+await test("resumeSession reopens a recorded conversation: turns oldest first, cli id restored", async () => {
+  clearSession();
+  await ensureSession({ vaultRoot: vault, openPath: pdf, goal: "resume test" });
+  setCliSessionId("cli-xyz");
+  await requireCjs("../electron/agentSessionHost.cjs").saveCliSessionId("cli-xyz");
+  await appendTurn({ role: "user", content: "first question" });
+  await appendTurn({ role: "assistant", content: "first answer" });
+  await appendTurn({ role: "system", content: "Activity\n\n→ tool" });
+  const { absPath, vaultRoot } = { ...getActiveAgentTask(), vaultRoot: vault };
+  const out = await resumeSession({ absPath, vaultRoot });
+  assert(out.ok, out.error);
+  const roles = out.turns.map((x) => x.role + ":" + x.content);
+  assert(roles.join("|").endsWith("user:first question|assistant:first answer"), roles.join("|"));
+  assertEq(out.cliSessionId, "cli-xyz");
+  const bad = await resumeSession({ absPath: path.join(os.tmpdir(), "x - Agent.md"), vaultRoot });
+  assertEq(bad.ok, false);
+  assertEq(parseTranscriptTurns("### user — t\n\nhi\n").length, 1);
+});
+
 finish();
