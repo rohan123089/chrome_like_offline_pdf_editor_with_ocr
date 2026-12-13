@@ -25,6 +25,7 @@ const INSTRUCTIONS = `You're connected to **Kula** (MCP server name: kula — no
 - Vault: vault_check (broken links + orphans), md_links / md_backlinks / md_broken_links. vault_broken_links = how many broken links, grouped by name, where they are, with suggested targets; vault_fix_broken_links { name, linkTo } fixes every link using that name at once (dryRun first). **Atlas (where to look):** call \`where\` before vault-wide grep — short path list. \`related\` for neighbors of a path. **Evidence (what to cite):** find_evidence (ranked paragraph blocks — not a map).
 - **Note history (already kept):** every vault note write is snapshotted into \`.journal\` + blobs. Use journal_history(path) for the timeline (metadata + batch_id), journal_version to read a past version's full text, journal_undo(batchId) to revert a batch, journal_list / changes_since for recent activity. Do NOT create side backup notes, copy files, or a parallel backup folder — history is already there.
 - Undo and rules: journal_undo; rules_list / rules_propose (proposals wait for the user in approvals_list).
+- **Time:** you do not know today's date by yourself. The date is in these instructions (when this connection started) and current_time gives the live clock and time zone. Lists show how old notes are ("age"). Use them when judging what is recent, overdue or stale.
 - **Goal-guided tasks:** start a task by calling begin_task with the user's goal. It returns the rules that apply and the matching guide (a short checklist and the tools to use). For tier small or medium it also returns one prepared step: do only that step, send your raw reply with task_step, and Kula checks it and gives the next step. Finish with end_task.
 - Approvals: most writes apply at once (undoable). Writes into Rules/ (and, if the user chose it, edits to existing notes) return pendingApproval: true with an inboxId: nothing was written; the user decides in Kula.
 - Snips: user Copy image stages a PNG — snip_list / snip_get / snip_to_clipboard.
@@ -679,7 +680,7 @@ function registerTools(server, ctx) {
     { title: "List notes", description: "Markdown notes in the reachable folders, newest first. Filter by part of the path. To find a note by name, md_find_files ranks better.", permission: "read", readOnly: true, input: { folder: folderArg, query: z.string().optional(), limit: z.number().int().min(1).max(1000).optional() } },
     async ({ folder, query, limit }, c) => {
       const res = await ctx.files.mdList(c, { folder, query, limit: limit || 200 });
-      return text({ folders: res.roots, notes: res.notes.map((n) => ({ path: n.path, rel: n.rel, modified: new Date(n.mtimeMs).toISOString() })), truncated: res.truncated });
+      return text({ folders: res.roots, notes: res.notes.map((n) => ({ path: n.path, rel: n.rel, modified: new Date(n.mtimeMs).toISOString(), age: require("./clock.cjs").agoText(n.mtimeMs) })), truncated: res.truncated });
     },
   );
 
@@ -1769,6 +1770,17 @@ function registerTools(server, ctx) {
   });
 
   tool(
+    "current_time",
+    {
+      title: "Current date and time",
+      description: "The computer's current date, time and time zone. Use it whenever how long ago something happened matters (study schedules, due dates, 'what did I change recently'). Note ages in lists are relative to this.",
+      permission: "read",
+      readOnly: true,
+    },
+    async () => text(require("./clock.cjs").nowInfo()),
+  );
+
+  tool(
     "begin_task",
     {
       title: "Begin a task from a goal",
@@ -1785,6 +1797,7 @@ function registerTools(server, ctx) {
       const guides = require("./guideHost.cjs");
       const vault = await vaultFor(c);
       const out = await guides.beginTask({ vault: vault || "", goal, question, tier }, guideDeps());
+      out.now = require("./clock.cjs").nowInfo();
       return { result: text(out), summary: `began task: ${out.guide?.id || out.guide?.title || "no matching guide"}` };
     },
   );

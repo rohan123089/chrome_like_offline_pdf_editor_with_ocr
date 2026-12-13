@@ -72,7 +72,7 @@ function modeNote(mode) {
     mode === "edit"
       ? "You may change the user's notes and PDF annotations through the kula tools. Prefer small edits. For every vault write: dryRun: true only; never md_apply."
       : "Read-only: look things up and answer, but do not change any note, annotation or file.";
-  return `${VAULT_NOTE}\n\n${COLLABORATE_NOTE}\n\n${modeLine}`;
+  return `${require("./clock.cjs").clockLine()}\n\n${VAULT_NOTE}\n\n${COLLABORATE_NOTE}\n\n${modeLine}`;
 }
 
 /** Pull a Confirm plan out of a dryRun tool-result payload (JSON text). */
