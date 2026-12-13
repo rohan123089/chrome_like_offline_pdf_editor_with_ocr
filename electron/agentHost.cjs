@@ -279,6 +279,15 @@ function parseClaudeAgentLine(line) {
   }
   if (msg.type === "result") {
     const out = msg.session_id ? [{ session: String(msg.session_id) }] : [];
+    const u = msg.usage || {};
+    const usage = {
+      inputTokens: Number(u.input_tokens || 0) + Number(u.cache_read_input_tokens || 0) + Number(u.cache_creation_input_tokens || 0),
+      outputTokens: Number(u.output_tokens || 0),
+      costUsd: Number(msg.total_cost_usd || 0),
+      durationMs: Number(msg.duration_ms || 0),
+      turns: Number(msg.num_turns || 0),
+    };
+    if (usage.inputTokens || usage.outputTokens || usage.costUsd) out.push({ usage });
     if (msg.is_error || (msg.subtype && msg.subtype !== "success")) out.push({ error: String(msg.result || msg.error || msg.subtype || "Claude Code failed.") });
     else out.push({ final: String(msg.result ?? "") });
     return out;
@@ -321,6 +330,7 @@ function parseCodexLine(line) {
   const msg = parseJson(line);
   if (!msg) return [];
   if (msg.type === "thread.started" && msg.thread_id) return [{ session: String(msg.thread_id) }];
+  if (msg.type === "turn.completed" && msg.usage) return [{ usage: { inputTokens: Number(msg.usage.input_tokens || 0), outputTokens: Number(msg.usage.output_tokens || 0) } }];
   if (msg.type === "turn.failed") return [{ error: String(msg.error?.message || "Codex failed.") }];
   if (msg.type === "error") return [{ error: String(msg.message || "Codex failed.") }];
   const item = msg.item || {};
@@ -407,6 +417,7 @@ function runProcess({ engine, file, args, cwd, stdin = "", parse, signal, onEven
             emit({ type: "delta", text });
           }
         }
+        if (r.usage) emit({ type: "usage", ...r.usage });
         if (r.tool) emit({ type: "tool", ...r.tool });
         if (r.toolResult) {
           emit({ type: "tool-result", ...r.toolResult });

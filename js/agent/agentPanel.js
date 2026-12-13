@@ -4,6 +4,8 @@ import {
   STUB_COMMANDS,
   confirmPlan,
   createTranscript,
+  describeEvent,
+  formatElapsed,
   demoPlanEvent,
   filterSlashCommands,
   parseSlash,
@@ -321,6 +323,77 @@ export function createAgentPanel(deps) {
     if (el) el.textContent = text || "";
   }
 
+  // ---------- Live status line: what the agent is doing right now, with a timer ----------
+
+  let live = null; // { line, started, timer }
+
+  function paintLive() {
+    if (!live) return;
+    const queued = queue.length ? ` · ${queue.length} message${queue.length > 1 ? "s" : ""} waiting` : "";
+    setAgentStatus(`${live.line} · ${formatElapsed(Date.now() - live.started)}${queued}`);
+  }
+
+  function startLive(line) {
+    stopLive();
+    live = { line, started: Date.now(), timer: null, st: { steps: 0 } };
+    live.timer = setInterval(paintLive, 1000);
+    paintLive();
+  }
+
+  function updateLive(ev) {
+    if (!live) return;
+    const line = describeEvent(ev, live.st);
+    if (line && line !== live.line) {
+      live.line = line;
+      paintLive();
+    }
+  }
+
+  function stopLive() {
+    if (live?.timer) clearInterval(live.timer);
+    live = null;
+  }
+
+  // ---------- Messages typed while the agent is busy wait their turn ----------
+
+  const queue = [];
+
+  function renderQueue() {
+    const el = $("agentQueue");
+    if (!el) return;
+    el.hidden = !queue.length;
+    el.replaceChildren(
+      ...queue.map((text, i) =>
+        h(
+          "span",
+          { class: "aiAgentQueued" },
+          h("span", { class: "mini" }, `Waiting: ${text.length > 40 ? `${text.slice(0, 40)}…` : text}`),
+          h("button", { type: "button", class: "aiAgentChip", title: "Stop the agent now and send this next", onclick: () => sendNow(i) }, "Send now"),
+          h("button", { type: "button", class: "aiAgentChip", title: "Remove from the queue", onclick: () => unqueue(i) }, "×"),
+        ),
+      ),
+    );
+    paintLive();
+  }
+
+  function unqueue(i) {
+    queue.splice(i, 1);
+    renderQueue();
+  }
+
+  function sendNow(i) {
+    const [text] = queue.splice(i, 1);
+    queue.unshift(text);
+    renderQueue();
+    stop(); // the finally in send() sends the first queued message
+  }
+
+  function drainQueue() {
+    const next = queue.shift();
+    renderQueue();
+    if (next) setTimeout(() => send(next), 0);
+  }
+
   // ---------- Transcript ----------
 
   function stickToBottom(box) {
@@ -422,6 +495,7 @@ export function createAgentPanel(deps) {
           el.append(h("div", { class: "mini" }, "Working…"));
         }
         if (m.plan) el.append(planBlock(m));
+        if (m.usage) el.append(h("div", { class: "mini aiAgentUsage", title: "Tokens in and out, cost, time" }, m.usage));
         return el;
       }),
     );
@@ -627,7 +701,7 @@ export function createAgentPanel(deps) {
   function setBusy(busy) {
     show("agentStopBtn", busy);
     const send = $("agentSendBtn");
-    if (send) send.disabled = busy;
+    if (send) send.title = busy ? "Queue this message for after the agent finishes" : "Send";
   }
 
   function show(id, visible) {
@@ -637,8 +711,16 @@ export function createAgentPanel(deps) {
 
   async function send(raw) {
     const text = String(raw ?? $("agentComposer")?.value ?? "").trim();
-    if (!text || controller) return;
+    if (!text) return;
     const composer = $("agentComposer");
+    if (controller) {
+      // Busy: slash commands that only change settings still work; anything else waits its turn.
+      if (parseSlash(text)) return systemMessage("Wait for the agent to finish (or press Stop) before using a command.");
+      queue.push(text);
+      if (composer) composer.value = "";
+      renderQueue();
+      return;
+    }
     const slash = parseSlash(text);
     if (slash) {
       if (handleSlash(slash)) {
@@ -662,9 +744,10 @@ export function createAgentPanel(deps) {
     }
     controller = new AbortController();
     setBusy(true);
-    setAgentStatus(brainstorm ? "Thinking (tools off)…" : "Working…");
+    startLive(brainstorm ? "Thinking (tools off)…" : "Sending to the agent…");
     const emit = (ev) => {
       if (brainstorm && ev?.type === "plan") return; // tools off: no changes can be proposed
+      updateLive(ev);
       transcript.applyEvent(reply.id, ev);
     };
     try {
@@ -687,9 +770,16 @@ export function createAgentPanel(deps) {
       else transcript.applyEvent(reply.id, { type: "token", text: `${reply.text ? "\n\n" : ""}${err?.message || String(err)}` });
     } finally {
       transcript.applyEvent(reply.id, { type: "done" });
+      const took = live ? formatElapsed(Date.now() - live.started) : "";
+      stopLive();
       controller = null;
       setBusy(false);
-      setAgentStatus(brainstorm ? "Tools off: the agent can only talk and can't read or change files." : "Turns are recorded to the vault session file.");
+      setAgentStatus(
+        queue.length
+          ? ""
+          : `${took ? `Done in ${took}. ` : ""}${brainstorm ? "Tools off: the agent can only talk and can't read or change files." : "Turns are recorded to the vault session file."}`,
+      );
+      drainQueue();
     }
   }
 
@@ -720,7 +810,11 @@ export function createAgentPanel(deps) {
       updatePalette();
     });
     $("agentSendBtn")?.addEventListener("click", () => send());
-    $("agentStopBtn")?.addEventListener("click", stop);
+    $("agentStopBtn")?.addEventListener("click", () => {
+      queue.length = 0;
+      renderQueue();
+      stop();
+    });
     const composer = $("agentComposer");
     composer?.addEventListener("input", updatePalette);
     composer?.addEventListener("blur", () => setTimeout(closePalette, 120));
