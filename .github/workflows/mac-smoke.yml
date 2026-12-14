@@ -4,29 +4,11 @@
 
 name: Mac smoke test
 
+# macOS runners bill at 10x, so this only runs on release tags or by hand
+# (Actions > Mac smoke test > Run workflow), never on every PR or push.
 on:
-  pull_request:
-    paths:
-      - "*.html"
-      - "*.css"
-      - "sw.js"
-      - "package.json"
-      - "package-lock.json"
-      - "js/**"
-      - "libs/**"
-      - "icons/**"
-      - "electron/**"
-      - "build/**"
-      - "tests/mac-smoke.cjs"
-      - ".github/workflows/mac-smoke.yml"
   push:
-    branches: [main]
-    paths:
-      - "electron/**"
-      - "package.json"
-      - "package-lock.json"
-      - "tests/mac-smoke.cjs"
-      - ".github/workflows/mac-smoke.yml"
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:

@@ -8,6 +8,12 @@ name: Deploy PWA to Pages
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "satchel/**"
+      - "tablet/**"
+      - "docs/**"
+      - "relay/**"
+      - "**.md"
   workflow_dispatch:
 
 permissions:

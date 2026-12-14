@@ -6,6 +6,7 @@ name: Build desktop app
 on:
   push:
     branches: [main]
+    tags: ["v*"]
     paths:
       - "*.html"
       - "theme.css"
@@ -22,6 +23,7 @@ on:
       - "scripts/fetch-syncthing.cjs"
       - "relay/cloudflare/**"
       - ".github/workflows/build-desktop.yml"
+  # Mac zips are built only for release tags or by hand (macOS minutes cost 10x).
   workflow_dispatch:
 
 permissions:
@@ -97,6 +99,7 @@ jobs:
           gh release edit desktop-latest --title "Desktop app (Windows)" --notes-file notes.md
 
   build-mac:
+    if: github.event_name != 'push' || github.ref_type == 'tag'
     name: build-mac (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     strategy:

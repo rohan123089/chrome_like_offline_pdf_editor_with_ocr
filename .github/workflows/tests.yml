@@ -1,0 +1,39 @@
+# Node test suites on every desktop-side PR. Free on a public repo. Satchel-only and docs-only
+# changes skip it. Non-blocking for now: ai-access has one failure on Linux
+# (pdf_image_to_note extract) that needs a look.
+name: Tests
+
+on:
+  pull_request:
+    paths:
+      - "*.html"
+      - "*.css"
+      - "js/**"
+      - "electron/**"
+      - "relay/**"
+      - "scripts/**"
+      - "tests/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run test:node
