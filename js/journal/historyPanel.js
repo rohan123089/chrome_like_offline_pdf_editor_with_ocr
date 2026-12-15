@@ -1,4 +1,4 @@
-import { approvalKindLabel, approvalTs, coalesceVersions, conflictHelp, groupApprovals, shortDir, splitPath, entryTs, filterBatches, findCollisions, groupBatches, normalizeActor, pendingCount, readLastSeen, sortApprovals, writeLastSeen } from "./journalModel.js";
+import { approvalKindLabel, approvalTs, coalesceVersions, conflictHelp, groupApprovals, shortDir, splitPath, toolLabel, entryTs, filterBatches, findCollisions, groupBatches, normalizeActor, pendingCount, readLastSeen, sortApprovals, writeLastSeen } from "./journalModel.js";
 
 /**
  * History + Changes panel (J3). Framework-free; no DOM access at import time.
@@ -41,7 +41,7 @@ export function createHistoryPanel({ api, getOpenPath = () => "", onOpenPath = (
   }
   const state = {
     tab: "note", entries: [], truncated: false, health: null, status: "", conflict: null,
-    approvals: [], pending: 0, apprShown: {}, apprNotes: {}, apprProgress: "", showResolved: false, policy: "", apprBusy: "", filter: "all", client: "", taskId: "", text: "", lastSeen: readLastSeen(store), notePath: "", busy: false, expanded: new Set(),
+    approvals: [], pending: 0, failOpen: false, apprShown: {}, apprNotes: {}, apprProgress: "", showResolved: false, policy: "", apprBusy: "", filter: "all", client: "", taskId: "", text: "", lastSeen: readLastSeen(store), notePath: "", busy: false, expanded: new Set(),
     /** id → { loading, text, diff, error, hash } for Docs-style snapshot panes */
     snapshots: {},
   };
@@ -314,8 +314,8 @@ export function createHistoryPanel({ api, getOpenPath = () => "", onOpenPath = (
     return h("ul", { class: "kj-list" }, rows.map((r) => {
       const open = state.expanded.has(r.id);
       const snap = state.snapshots[r.id];
-      const label = r.coalesced && r.count > 1 ? "Editing" : (r.op === "restore" ? "Restored" : (r.op || "change"));
-      const reason = r.coalesced && r.count > 1 ? `${r.count} saves` : r.reason;
+      const label = r.coalesced && r.count > 1 ? "Editing" : toolLabel(r.op === "restore" ? "restore" : (r.tool || r.op), { created: r.created });
+      const reason = r.coalesced && r.count > 1 ? `${r.count} saves` : (r.reason && !/^md_|^file_/.test(r.reason) ? r.reason : "");
       return h("li", { class: "kj-row" },
         h("button", {
           type: "button", class: "kj-rowhead", "aria-expanded": String(open),
@@ -440,7 +440,7 @@ export function createHistoryPanel({ api, getOpenPath = () => "", onOpenPath = (
       h("div", { class: "kj-sub" },
         actorChip(normalizeActor(it.actor)),
         ts ? h("time", { class: "kj-time", title: new Date(ts).toLocaleString() }, ago(ts)) : null,
-        it.reason ? h("span", { class: "kj-why", title: it.reason }, it.reason) : null,
+        it.reason && !/needs per-item approval/i.test(it.reason) ? h("span", { class: "kj-why", title: it.reason }, it.reason) : null,
         hasMore ? h("button", { type: "button", class: "kj-link", "aria-expanded": String(open), onclick: () => { open ? state.expanded.delete(it.id) : state.expanded.add(it.id); render(); } }, open ? "Hide" : (it.kind === "rule" ? "Show rule" : "Show changes")) : null),
       note ? h("div", { class: "kj-note", role: "status" },
         h("span", {}, note.text),
@@ -532,14 +532,7 @@ export function createHistoryPanel({ api, getOpenPath = () => "", onOpenPath = (
       el.append(h("p", { class: "kj-empty" }, "History is available in the desktop app. Nothing to show in the browser."));
       return;
     }
-    const top = h("div", { class: "kj-top" },
-      h("button", { type: "button", class: "kj-btn", disabled: state.busy, onclick: undoLastAi }, "Undo last AI batch"));
-    el.append(top);
     const failures = Number(state.health?.failures) || 0;
-    if (failures > 0) {
-      el.append(h("div", { class: "kj-banner kj-warn", role: "status" }, `${plural(failures, "history write")} failed${state.health?.lastError ? ` - latest: ${state.health.lastError}` : ""}`));
-    }
-    if (state.status) el.append(h("div", { class: "kj-status", role: "status", "aria-live": "polite" }, state.status));
     const tabs = h("div", { class: "kj-tabs", role: "tablist" });
     const tabList = [["note", "This note"], ["changes", "Changes"]];
     if (api.approvals) tabList.push(["approvals", "Approvals"]);
@@ -557,7 +550,17 @@ export function createHistoryPanel({ api, getOpenPath = () => "", onOpenPath = (
         },
       }, label, id === "approvals" && state.pending > 0 ? h("span", { class: "kj-badge", "aria-label": `${state.pending} pending` }, String(state.pending)) : null));
     }
+    tabs.append(h("button", { type: "button", class: "kj-btn kj-sm kj-ghost kj-undo", title: "Undo everything the AI changed in its most recent batch", disabled: state.busy, onclick: undoLastAi }, "Undo last AI batch"));
     el.append(tabs);
+    if (failures > 0 && !state.failDismissed) {
+      const err = state.health?.lastError || "";
+      el.append(h("div", { class: "kj-banner kj-warn kj-fail", role: "status" },
+        h("button", { type: "button", class: "kj-failhead", "aria-expanded": String(state.failOpen), onclick: () => { state.failOpen = !state.failOpen; render(); } },
+          `⚠ ${plural(failures, "history write")} failed`, h("span", { class: "kj-failtoggle" }, state.failOpen ? "Hide" : "Details")),
+        h("button", { type: "button", class: "kj-x", "aria-label": "Dismiss", title: "Dismiss", onclick: () => { state.failDismissed = true; render(); } }, "×"),
+        state.failOpen ? h("div", { class: "kj-failbody" }, err ? `Latest: ${err}` : "No details were recorded.") : null));
+    }
+    if (state.status) el.append(h("div", { class: "kj-status", role: "status", "aria-live": "polite" }, state.status));
     const body = h("div", { id: "kj-body", class: "kj-body", role: "tabpanel", "aria-labelledby": `kj-tab-${state.tab}` });
     if (state.error) body.append(h("p", { class: "kj-empty" }, state.error));
     else if (state.conflict) body.append(renderConflict());

@@ -110,3 +110,26 @@
   .kula-journal .kj-why{display:none}
   .kula-journal .kj-panes{grid-template-columns:1fr}
 }
+
+/* Polished buttons: clear secondary / primary / soft-danger, readable in dark and light */
+.kula-journal .kj-btn{display:inline-flex;align-items:center;justify-content:center;min-height:28px;padding:3px 12px;font-size:12.5px;font-weight:600;line-height:1.2;border-radius:8px;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);white-space:nowrap}
+.kula-journal .kj-btn.kj-sm{min-height:26px;padding:2px 10px;font-size:12px}
+.kula-journal .kj-btn.kj-primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.kula-journal .kj-btn.kj-danger{background:color-mix(in srgb,var(--danger) 16%,transparent);border-color:color-mix(in srgb,var(--danger) 40%,transparent);color:color-mix(in srgb,var(--danger) 45%,var(--ink))}
+.kula-journal .kj-btn.kj-danger:hover:not(:disabled){background:color-mix(in srgb,var(--danger) 26%,transparent)}
+.kula-journal .kj-btn.kj-ghost{background:transparent;border-color:transparent;color:var(--muted)}
+.kula-journal .kj-btn.kj-ghost:hover:not(:disabled){background:var(--surface);color:var(--ink)}
+
+/* Sticky tab bar (with Undo at its right) and sticky group headers */
+.kula-journal .kj-tabs{position:sticky;top:0;z-index:3;align-items:center;margin:0 -2px;padding:0 2px;background:var(--color-neutral-50,var(--bg));min-height:38px}
+.kula-journal .kj-tab{padding:var(--s-2) 0;min-height:36px}
+.kula-journal .kj-undo{margin-left:auto}
+.kula-journal .kj-ghead{top:38px;background:var(--color-neutral-50,var(--bg));z-index:2}
+
+/* Collapsible, dismissible failure notice */
+.kula-journal .kj-fail{display:flex;flex-wrap:wrap;align-items:center;padding:2px var(--s-2);font-size:12px}
+.kula-journal .kj-failhead{flex:1;display:flex;justify-content:space-between;gap:var(--s-2);font:inherit;font-weight:600;color:inherit;background:none;border:0;padding:4px 0;cursor:pointer;text-align:left}
+.kula-journal .kj-failtoggle{font-weight:500;color:var(--muted);text-decoration:underline;text-underline-offset:2px}
+.kula-journal .kj-x{font:inherit;font-size:16px;line-height:1;background:none;border:0;color:var(--muted);cursor:pointer;padding:2px 6px}
+.kula-journal .kj-failbody{flex:1 1 100%;padding:0 0 6px;color:var(--muted);overflow-wrap:anywhere}
+@container (max-width: 420px){ .kula-journal .kj-undo{display:none} }

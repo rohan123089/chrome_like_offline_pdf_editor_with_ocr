@@ -266,3 +266,21 @@ export function conflictHelp(res, item) {
   if (r.reason === "exists") return { text: `${name} was created by someone else since the AI proposed it.`, fix: "force" };
   return { text: `You edited ${name} after the AI proposed this, in the same spot, so the two edits can't be combined automatically.`, fix: "force" };
 }
+
+const TOOL_LABELS = {
+  md_write: "Wrote the note", md_edit: "Edited text", md_append: "Added to the end", md_prepend: "Added to the top",
+  md_insert: "Inserted text", md_replace: "Replaced text", md_batch: "Edited several places", md_write_many: "Wrote several notes",
+  md_set_property: "Changed a property", md_move: "Moved the note", md_rename: "Renamed the note", md_delete: "Deleted the note",
+  quarantine: "Moved to quarantine", file_write: "Saved the file", json_set: "Changed a setting",
+  create: "Created the note", edit: "Edited", restore: "Restored an earlier version", move: "Moved the note", rename: "Renamed the note",
+  save: "Saved", change: "Changed",
+};
+
+/** Plain-words label for a journal tool/op name ("md_edit" → "Edited text"). */
+export function toolLabel(name, { created = false } = {}) {
+  const key = String(name || "").toLowerCase();
+  if (created && (key === "md_write" || key === "create" || !key)) return "Created the note";
+  if (TOOL_LABELS[key]) return TOOL_LABELS[key];
+  const words = key.replace(/^md_/, "").replace(/_/g, " ").trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : "Changed";
+}
