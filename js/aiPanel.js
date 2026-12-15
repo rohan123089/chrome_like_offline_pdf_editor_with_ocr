@@ -192,6 +192,7 @@ export function createAiPanel(deps) {
     }
     show("aiOllamaPullRow", offerPull || Boolean($("aiOllamaPullBtn")?.disabled));
     show("aiOllamaHelp", !info?.installed);
+    agent.refresh?.();
   }
 
   async function pullSuggestedModel() {
@@ -391,6 +392,16 @@ export function createAiPanel(deps) {
     return state;
   }
 
+  async function signInClaude() {
+    const api = window.electronAPI;
+    if (!api?.agentClaudeSignIn) return setText("aiClaudeStatus", "Open a terminal and run: claude auth login");
+    const btn = $("aiClaudeSignInBtn");
+    if (btn) btn.disabled = true;
+    const res = await api.agentClaudeSignIn().catch((e) => ({ ok: false, error: e?.message || String(e) }));
+    setText("aiClaudeStatus", res?.ok ? `${res.message} Then press Test.` : res?.error || "Couldn't open the sign-in window.");
+    if (btn) btn.disabled = false;
+  }
+
   async function testClaude() {
     const btn = $("aiClaudeTestBtn");
     if (btn) btn.disabled = true;
@@ -399,7 +410,7 @@ export function createAiPanel(deps) {
       const reply = await makeClaudeEngine({ model: cfg().aiClaudeModel || "" }).chat({ system: "Answer in one word.", user: "Reply with the single word OK." });
       setText("aiClaudeStatus", `Claude answered: ${String(reply).trim().slice(0, 60)}`);
     } catch (e) {
-      setText("aiClaudeStatus", e?.message || String(e));
+      setText("aiClaudeStatus", `${e?.message || String(e)}`);
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -822,6 +833,7 @@ export function createAiPanel(deps) {
       renderUsing();
     });
     $("aiClaudeTestBtn")?.addEventListener("click", testClaude);
+    $("aiClaudeSignInBtn")?.addEventListener("click", signInClaude);
 
     $("aiOllamaRefreshBtn")?.addEventListener("click", () => refreshOllama().then(renderUsing));
     $("aiOllamaModelSelect")?.addEventListener("change", (e) => {

@@ -22,10 +22,13 @@ function mapEvent(ev, emit, state) {
   if (ev.type === "delta" && ev.text) {
     state.streamed = true;
     emit({ type: "token", text: ev.text });
+  } else if (ev.type === "reasoning" && ev.text) {
+    emit({ type: "thinking", text: ev.text });
   } else if (ev.type === "status" && ev.text) {
-    emit({ type: "thinking", text: `${ev.text}\n` });
+    emit({ type: "details", text: `${ev.text}\n` });
     emit({ type: "status", text: ev.text });
-  } else if (ev.type === "usage") emit(ev);
+  } else if (ev.type === "timing") emit(ev);
+  else if (ev.type === "usage") emit(ev);
   else if (ev.type === "stderr" && ev.text) emit({ type: "activity", text: ev.text });
   else if (ev.type === "tool") {
     emit({
@@ -98,7 +101,7 @@ export function wireElectronAgentHost(opts = {}) {
         cliSessionId = "";
         history = [];
       }
-      const mode = turn.brainstorm || turn.readOnly ? "read" : "edit";
+      const mode = turn.brainstorm ? "talk" : turn.readOnly ? "read" : "edit";
       const ctx = { ...(getContext() || {}), ...(turn.context || {}) };
       const goalLine = turn.goal ? `Goal: ${turn.goal}\n` : "";
       const active = Array.isArray(turn.rules) ? turn.rules : starterRules.filter((r) => r.active).map((r) => r.id);
@@ -123,14 +126,14 @@ export function wireElectronAgentHost(opts = {}) {
             lastSessionMeta = session;
             if (session.cliSessionId) cliSessionId = session.cliSessionId;
             turn.emit?.({
-              type: "thinking",
+              type: "details",
               text: `Session ${session.kulaSessionId || ""} · task ${session.task_id || ""}\nRecording to ${session.vaultRel || session.absPath || ""}\n`,
             });
           } else if (session?.error) {
-            turn.emit?.({ type: "thinking", text: `Session not recorded: ${session.error}\n` });
+            turn.emit?.({ type: "details", text: `Session not recorded: ${session.error}\n` });
           }
         } catch (err) {
-          turn.emit?.({ type: "thinking", text: `Session not recorded: ${err?.message || err}\n` });
+          turn.emit?.({ type: "details", text: `Session not recorded: ${err?.message || err}\n` });
         }
       }
 
@@ -185,6 +188,8 @@ export function wireElectronAgentHost(opts = {}) {
             workspace: turn.workspace || ctx.vaultRoot || "",
             sessionId: keep ? cliSessionId || "" : "",
             history: keep && engine === "ollama" ? history.slice() : [],
+            numCtx: turn.numCtx || 0,
+            think: Boolean(turn.think),
             requestId,
           },
           (ev) => mapEvent(ev, emit, state),
@@ -196,7 +201,11 @@ export function wireElectronAgentHost(opts = {}) {
           err.name = "AbortError";
           throw err;
         }
-        if (res?.ok === false) throw new Error(res.error || "The agent stopped without an answer.");
+        if (res?.ok === false) {
+          const err = new Error(res.error || "The agent stopped without an answer.");
+          if (res.code) err.code = res.code;
+          throw err;
+        }
         if (res?.text && !state.streamed) {
           replyText += res.text;
           emit({ type: "token", text: res.text });

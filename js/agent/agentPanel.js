@@ -1,5 +1,7 @@
 import {
+  ACCESS_CHOICES,
   BASE_COMMANDS,
+  accessLabel,
   MODEL_SOURCES,
   STUB_COMMANDS,
   confirmPlan,
@@ -70,12 +72,25 @@ function writeKeepContext(on) {
   }
 }
 
-const AGENT_ENGINE_OPTIONS = [
-  { value: "ollama", label: "Ollama (local)" },
-  { value: "claude", label: "Claude Code" },
-  { value: "cursor", label: "Cursor Agent" },
-  { value: "codex", label: "Codex" },
-];
+const AGENT_ENGINES = ["ollama", "claude", "cursor", "codex"];
+const THINK_KEY = "kula.agent.think";
+
+function readFlag(key, fallback) {
+  try {
+    const v = globalThis.localStorage?.getItem(key);
+    return v === null || v === undefined ? fallback : v === "1";
+  } catch {
+    return fallback;
+  }
+}
+
+function writeFlag(key, on) {
+  try {
+    globalThis.localStorage?.setItem(key, on ? "1" : "0");
+  } catch {
+    /* fine */
+  }
+}
 
 /**
  * Tools | Agent | Settings tabs plus the Agent conversation, all inside #aiMainView.
@@ -104,6 +119,7 @@ export function createAgentPanel(deps) {
   let forceNewSession = false;
   let keepContext = readKeepContext();
   let readOnly = false;
+  let think = readFlag(THINK_KEY, false);
   const applying = new Set();
 
   // ---------- Tabs (side chat: chat vs settings; Tools lives in the quick bar) ----------
@@ -134,7 +150,7 @@ export function createAgentPanel(deps) {
     }
     if (settingsOn && $("aiSettings")) $("aiSettings").open = true;
     if (!settingsOn) {
-      refreshEngineRow();
+      refreshPicker();
       refreshRules();
       renderTranscript();
     }
@@ -157,50 +173,87 @@ export function createAgentPanel(deps) {
     });
   }
 
-  // ---------- Engine + model row (mirrors the Settings controls) ----------
+  // ---------- One picker for every engine and model ----------
+
+  let detected = null; // agentDetect() result: what is installed / signed in
+  let pickValue = ""; // "engine|model"
+
+  const splitPick = (v) => {
+    const i = String(v || "").indexOf("|");
+    return i < 0 ? [String(v || ""), ""] : [v.slice(0, i), v.slice(i + 1)];
+  };
 
   function currentEngine() {
-    const sel = $("agentEngineSelect")?.value;
-    if (sel && AGENT_ENGINE_OPTIONS.some((o) => o.value === sel)) return sel;
-    const last = readLastEngine();
-    if (AGENT_ENGINE_OPTIONS.some((o) => o.value === last)) return last;
+    const [e] = splitPick(pickValue || $("agentPicker")?.value || readLastEngine());
+    if (AGENT_ENGINES.includes(e)) return e;
     const mirrored = $("aiEngineSelect")?.value || "auto";
-    if (mirrored === "claude") return "claude";
-    if (mirrored === "ollama" || mirrored === "auto" || mirrored === "builtin") return "ollama";
-    return "claude";
+    return mirrored === "claude" ? "claude" : "ollama";
   }
 
-  function refreshEngineRow() {
-    const sel = $("agentEngineSelect");
+  function currentModel() {
+    const [e, m] = splitPick(pickValue || $("agentPicker")?.value || "");
+    return AGENT_ENGINES.includes(e) ? m : "";
+  }
+
+  function refreshPicker() {
+    const sel = $("agentPicker");
     if (!sel) return;
-    const engine = currentEngine();
-    const prev = sel.value;
-    sel.innerHTML = "";
-    for (const opt of AGENT_ENGINE_OPTIONS) {
-      sel.appendChild(h("option", { value: opt.value }, opt.label));
-    }
-    sel.value = AGENT_ENGINE_OPTIONS.some((o) => o.value === (prev || engine)) ? prev || engine : "claude";
-
-    const modelSel = $("agentModelSelect");
-    if (!modelSel) return;
-    modelSel.innerHTML = "";
-    const sourceKey = sel.value === "claude" ? "claude" : sel.value === "ollama" ? "ollama" : "";
-    const source = sourceKey && MODEL_SOURCES[sourceKey] ? $(MODEL_SOURCES[sourceKey]) : null;
-    if (source?.tagName === "SELECT") {
-      for (const opt of source.options) modelSel.appendChild(h("option", { value: opt.value }, opt.textContent));
-      modelSel.value = source.value;
-      modelSel.disabled = false;
-    } else {
-      modelSel.appendChild(h("option", { value: "" }, "Automatic"));
-      modelSel.disabled = true;
-      modelSel.title = "Model is chosen by the engine CLI";
-    }
+    const saved = pickValue || readLastEngine();
+    sel.replaceChildren();
+    const group = (label, items) => {
+      const g = h("optgroup", { label });
+      for (const it of items) g.append(h("option", { value: it.value, disabled: it.disabled ? true : null }, it.label));
+      sel.append(g);
+    };
+    const ollamaOpts = $("aiOllamaModelSelect") ? [...$("aiOllamaModelSelect").options] : [];
+    const ollamaGone = detected && detected.ollama && !detected.ollama.installed && !detected.ollama.running;
+    group(
+      "Ollama · runs on this PC, private",
+      ollamaOpts.length
+        ? ollamaOpts.map((o) => ({ value: `ollama|${o.value}`, label: o.value ? o.textContent : o.textContent.replace(/^Best available/, "Best available model") }))
+        : [{ value: "ollama|", label: ollamaGone ? "Ollama (not installed)" : "Ollama · best available model", disabled: Boolean(ollamaGone) }],
+    );
+    const claudeOpts = $("aiClaudeModelSelect") ? [...$("aiClaudeModelSelect").options] : [{ value: "", textContent: "Default" }];
+    const claudeGone = detected && detected.claude && !detected.claude.found;
+    const claudeSign = detected?.claude?.signedIn === false ? " · sign in needed" : "";
+    group(
+      "Claude Code · your Claude account, online",
+      claudeOpts.map((o) => ({ value: `claude|${o.value}`, label: `Claude ${o.value ? o.textContent : "(default)"}${claudeGone ? " (not installed)" : claudeSign}`, disabled: Boolean(claudeGone) })),
+    );
+    const other = [];
+    if (!detected || detected.codex?.found) other.push({ value: "codex|", label: "Codex" });
+    if (!detected || detected.cursor?.agent?.found || detected.cursor?.app?.found) other.push({ value: "cursor|", label: "Cursor Agent" });
+    if (other.length) group("Other agents installed here", other);
+    const values = [...sel.querySelectorAll("option")].filter((o) => !o.disabled).map((o) => o.value);
+    const wanted = values.includes(saved) ? saved : values.find((v) => v.startsWith(`${splitPick(saved)[0]}|`)) || values[0] || "ollama|";
+    sel.value = wanted;
+    pickValue = wanted;
   }
 
-  function onEngineChosen() {
-    rememberEngine($("agentEngineSelect")?.value || "");
-    refreshEngineRow();
+  function onPickChosen() {
+    pickValue = $("agentPicker")?.value || pickValue;
+    rememberEngine(pickValue);
+    // Keep Settings in step so the other AI buttons use the same model.
+    const [engine, model] = splitPick(pickValue);
+    const src = MODEL_SOURCES[engine] ? $(MODEL_SOURCES[engine]) : null;
+    if (src?.tagName === "SELECT" && src.value !== model) {
+      src.value = model;
+      src.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    paintWarmDot();
+    clearFix();
     warmUp();
+  }
+
+  async function detectEngines() {
+    const api = typeof window !== "undefined" ? window.electronAPI : null;
+    if (!api?.agentDetect) return;
+    try {
+      detected = await api.agentDetect();
+      refreshPicker();
+    } catch {
+      /* the picker still works without install hints */
+    }
   }
 
   // ---------- Warm start: Ollama + model load only while the Agent tab is open ----------
@@ -221,16 +274,20 @@ export function createAgentPanel(deps) {
   function warmUp() {
     const api = typeof window !== "undefined" ? window.electronAPI : null;
     if (!api?.agentWarmOllama || currentEngine() !== "ollama" || controller) return;
-    const model = $("agentModelSelect")?.value || "";
+    const model = currentModel();
     if (warmState === "warming" || (warmState === "ready" && warmKey === model)) return;
     warmState = "warming";
     warmKey = model;
     paintWarmDot();
     setAgentStatus("Starting Ollama…");
     api
-      .agentWarmOllama(model, (p) => {
-        if (warmState === "warming" && !controller && p?.text) setAgentStatus(p.text);
-      })
+      .agentWarmOllama(
+        model,
+        (p) => {
+          if (warmState === "warming" && !controller && p?.text) setAgentStatus(p.text);
+        },
+        agentNumCtx(),
+      )
       .then((res) => {
         warmState = res?.ok ? "ready" : "failed";
         paintWarmDot();
@@ -245,18 +302,17 @@ export function createAgentPanel(deps) {
       });
   }
 
-  function onModelChosen() {
-    const source = MODEL_SOURCES[currentEngine()] ? $(MODEL_SOURCES[currentEngine()]) : null;
-    if (!source || source.tagName !== "SELECT") return;
-    source.value = $("agentModelSelect").value;
-    source.dispatchEvent(new Event("change", { bubbles: true }));
+  /** Same context size for the warm-up and every message, or Ollama reloads the model. Never below 4096. */
+  function agentNumCtx() {
+    const v = Number($("aiOllamaContextSelect")?.value) || 4096;
+    return Math.max(4096, v);
   }
 
-  // ---------- Goal + rules chips ----------
+  // ---------- Goal, rules, access: small chips; the choices live in the "/" menu ----------
 
   function goalLabel() {
     if (!goal) return "Goal: none";
-    return `Goal: ${goal.length > 48 ? `${goal.slice(0, 47)}…` : goal}`;
+    return `Goal: ${goal.length > 28 ? `${goal.slice(0, 27)}…` : goal}`;
   }
 
   async function refreshRules() {
@@ -280,71 +336,97 @@ export function createAgentPanel(deps) {
     if (goalChip) {
       goalChip.textContent = goalLabel();
       goalChip.classList.toggle("on", Boolean(goal));
-      goalChip.title = goal || "Set the goal for this session (/goal <text>)";
+      goalChip.title = goal || "Say what this chat is for (/goal <text>)";
     }
-    const onCount = rules.filter((r) => r.active).length;
-    const summary = $("agentRulesSummary");
-    if (summary) summary.textContent = rules.length ? `Rules ${onCount} on` : "Rules";
-    const holder = $("agentRuleChips");
-    if (!holder) return;
-    holder.replaceChildren(
-      ...(rules.length
-        ? rules.map((r) =>
-            h(
-              "button",
-              {
-                class: `aiAgentChip${r.active ? " on" : ""}`,
-                type: "button",
-                "aria-pressed": r.active ? "true" : "false",
-                title: "Rule: click to turn on or off for this session",
-                onclick: () => {
-                  r.active = !r.active;
-                  renderChips();
-                },
-              },
-              r.title,
-            ),
-          )
-        : [h("span", { class: "mini" }, "No rules loaded")]),
-    );
+    const chip = $("agentAccessChip");
+    if (chip) {
+      const a = brainstorm ? "talk" : readOnly ? "read" : "edit";
+      chip.textContent = accessLabel(a);
+      chip.title = ACCESS_CHOICES.find((c) => c.value === a)?.hint || "";
+      chip.classList.toggle("on", a !== "edit");
+    }
   }
 
-  // ---------- Brainstorm ----------
+  // ---------- Access: just chat | look things up | edit notes ----------
+
+  function accessValue() {
+    return brainstorm ? "talk" : readOnly ? "read" : "edit";
+  }
 
   function setAccess(value) {
     const v = ["edit", "read", "talk"].includes(value) ? value : "edit";
     readOnly = v === "read";
-    const sel = $("agentAccessSelect");
-    if (sel && sel.value !== v) sel.value = v;
-    setBrainstorm(v === "talk");
+    brainstorm = v === "talk";
+    const composer = $("agentComposer");
+    if (composer) composer.placeholder = brainstorm ? "Just chat: your notes stay closed" : transcript.messages.length ? "Reply" : "Ask anything. Type / for options";
+    renderChips();
   }
 
   function setBrainstorm(on) {
-    brainstorm = Boolean(on);
-    const sel = $("agentAccessSelect");
-    if (sel) sel.value = brainstorm ? "talk" : readOnly ? "read" : "edit";
-    const box = $("agentBrainstormToggle");
-    if (box) box.checked = brainstorm;
-    const composer = $("agentComposer");
-    if (composer) {
-      composer.placeholder = brainstorm ? "Brainstorm — talking only, no file changes" : "Ask anything";
-    }
-    setAgentStatus(brainstorm ? "Tools off: the agent can only talk and can't read or change files." : "");
+    setAccess(on ? "talk" : "edit");
   }
 
   function setKeepContext(on, announce = false) {
     keepContext = Boolean(on);
     writeKeepContext(keepContext);
-    const box = $("agentKeepContextToggle");
-    if (box) box.checked = keepContext;
-    if (announce) {
-      systemMessage(keepContext ? "Keeping the conversation: the agent remembers earlier messages." : "One-off mode: every message starts fresh, the agent remembers nothing.");
-    }
+    if (announce) setAgentStatus(keepContext ? "Remembering earlier messages in this chat." : "Every message now starts fresh.");
+  }
+
+  function setThink(on) {
+    think = Boolean(on);
+    writeFlag(THINK_KEY, think);
+    setAgentStatus(think ? "Thinking is on: you'll see the model's thoughts, answers take longer." : "Thinking is off: faster answers.");
   }
 
   function setAgentStatus(text) {
     const el = $("agentStatus");
     if (el) el.textContent = text || "";
+  }
+
+  // ---------- A problem the person can fix with one button ----------
+
+  function clearFix() {
+    const el = $("agentFix");
+    if (el) {
+      el.hidden = true;
+      el.replaceChildren();
+    }
+  }
+
+  function showFix(kind, message) {
+    const el = $("agentFix");
+    if (!el) return;
+    el.replaceChildren();
+    if (kind === "claude-auth") {
+      const note = h("span", {}, message || "Claude's sign-in has expired.");
+      const btn = h("button", { type: "button", class: "primary", onclick: () => signInClaude(note, btn) }, "Sign in again");
+      el.append(note, btn);
+    }
+    el.hidden = !el.childNodes.length;
+  }
+
+  async function signInClaude(noteEl, btn) {
+    const api = typeof window !== "undefined" ? window.electronAPI : null;
+    if (!api?.agentClaudeSignIn) {
+      if (noteEl) noteEl.textContent = "Open a terminal and run: claude auth login";
+      return;
+    }
+    if (btn) btn.disabled = true;
+    const res = await api.agentClaudeSignIn().catch((e) => ({ ok: false, error: e?.message || String(e) }));
+    if (noteEl) noteEl.textContent = res?.ok ? res.message : res?.error || "Couldn't open the sign-in window. Run `claude auth login` in a terminal.";
+    if (btn) btn.disabled = false;
+    if (res?.ok) {
+      // Re-check every few seconds so the picker stops saying "sign in needed" once it worked.
+      let tries = 0;
+      const timer = setInterval(async () => {
+        tries += 1;
+        await detectEngines();
+        if (detected?.claude?.signedIn === true || tries > 40) {
+          clearInterval(timer);
+          if (detected?.claude?.signedIn === true && noteEl) noteEl.textContent = "Signed in. Send your message again.";
+        }
+      }, 4000);
+    }
   }
 
   // ---------- Live status line: what the agent is doing right now, with a timer ----------
@@ -354,7 +436,9 @@ export function createAgentPanel(deps) {
   function paintLive() {
     if (!live) return;
     const queued = queue.length ? ` · ${queue.length} message${queue.length > 1 ? "s" : ""} waiting` : "";
-    setAgentStatus(`${live.line} · ${formatElapsed(Date.now() - live.started)}${queued}`);
+    const elapsed = Date.now() - live.started;
+    const slow = elapsed > 60000 && !live.gotText && !live.thinking ? " · taking long, press Stop if you don't want to wait" : "";
+    setAgentStatus(`${live.line} · ${formatElapsed(elapsed)}${slow}${queued}`);
   }
 
   function startLive(line) {
@@ -366,6 +450,14 @@ export function createAgentPanel(deps) {
 
   function updateLive(ev) {
     if (!live) return;
+    if (ev?.type === "token") live.gotText = true;
+    if (ev?.type === "thinking" && !live.thinking) {
+      live.thinking = true;
+      live.line = "Thinking… (open “Thinking” to watch)";
+      paintLive();
+      return;
+    }
+    if (ev?.type === "tool" || ev?.type === "status") live.thinking = false;
     const line = describeEvent(ev, live.st);
     if (line && line !== live.line) {
       live.line = line;
@@ -495,7 +587,7 @@ export function createAgentPanel(deps) {
     const home = $("aiHomeActions");
     if (home) home.hidden = !empty;
     const composer = $("agentComposer");
-    if (composer && !brainstorm) composer.placeholder = empty ? "Ask anything" : "Reply";
+    if (composer && !brainstorm) composer.placeholder = empty ? "Ask anything. Type / for options" : "Reply";
   }
 
   function renderTranscript() {
@@ -510,7 +602,12 @@ export function createAgentPanel(deps) {
     box.replaceChildren(
       ...transcript.messages.map((m) => {
         const el = h("div", { class: `aiAgentMsg ${m.role}`, "data-msg-id": m.id });
-        if (m.thinking) el.append(detailsBlock(m, "thinking", "Session / status", h("pre", {}, m.thinking), false));
+        if (m.thinking) {
+          const secs = m.thinkMs ? ` · ${formatElapsed(m.thinkMs)}` : m.thinkStartedAt && !m.done ? ` · ${formatElapsed(Date.now() - m.thinkStartedAt)}` : "";
+          const block = detailsBlock(m, "thinking", `Thinking${secs}`, h("pre", {}, m.thinking), !m.done && !m.text);
+          if (!m.done && !m.text) block.classList.add("live");
+          el.append(block);
+        }
         const toolsEl = toolCards(m);
         if (toolsEl) el.append(toolsEl);
         if (m.activity) el.append(detailsBlock(m, "activity", "Terminal output", h("pre", {}, m.activity), false));
@@ -519,10 +616,18 @@ export function createAgentPanel(deps) {
           el.append(h("div", { class: "mini" }, "Working…"));
         }
         if (m.plan) el.append(planBlock(m));
-        if (m.usage) el.append(h("div", { class: "mini aiAgentUsage", title: "Tokens in and out, cost, time" }, m.usage));
+        if (m.usage) el.append(h("div", { class: "mini aiAgentUsage", title: "Tokens in and out, speed, time" }, m.usage));
+        if (m.details) {
+          const key = `${m.id}:details`;
+          const d = h("details", { class: "aiAgentDetails" }, h("summary", {}, "Details"), h("pre", {}, m.details.trim()));
+          d.open = openState.get(key) || false;
+          d.addEventListener("toggle", () => openState.set(key, d.open));
+          el.append(d);
+        }
         return el;
       }),
     );
+    for (const pre of box.querySelectorAll(".aiAgentThinking.live pre")) pre.scrollTop = pre.scrollHeight;
     if (stick) box.scrollTop = box.scrollHeight;
   }
 
@@ -566,7 +671,9 @@ export function createAgentPanel(deps) {
     }
   }
 
-  // ---------- Slash palette ----------
+  // ---------- "/" menu: access, rules, thinking, and the other commands ----------
+
+  let menu = ""; // "" | "access" | "rules": a list of choices instead of typed commands
 
   function allCommands(query) {
     const host = getHost();
@@ -580,47 +687,115 @@ export function createAgentPanel(deps) {
     return [...BASE_COMMANDS, ...(host.available ? [] : STUB_COMMANDS), ...extra];
   }
 
+  function commandState(c) {
+    if (c.name === "access") return accessLabel(accessValue());
+    if (c.name === "rules") return rules.length ? `${rules.filter((r) => r.active).length} of ${rules.length} on` : "";
+    if (c.name === "think") return think ? "On" : "Off";
+    if (c.name === "context") return keepContext ? "On" : "Off";
+    if (c.name === "goal") return goal ? "Set" : "";
+    return "";
+  }
+
+  function menuItems() {
+    if (menu === "access") {
+      return ACCESS_CHOICES.map((c) => ({ label: c.label, hint: c.hint, state: c.value === accessValue() ? "✓" : "", choose: () => setAccess(c.value) }));
+    }
+    if (menu === "rules") {
+      if (!rules.length) return [{ label: "No rules loaded", hint: "", state: "" }];
+      return rules.map((r) => ({
+        label: r.title,
+        hint: "",
+        state: r.active ? "On" : "Off",
+        keepOpen: true,
+        choose: () => {
+          r.active = !r.active;
+        },
+      }));
+    }
+    return [];
+  }
+
+  const MENU_TITLES = { access: "What can the agent do with your notes?", rules: "Rules for this chat (click to turn on or off)" };
+
   function renderPalette() {
     const el = $("agentSlashPalette");
     if (!el) return;
     el.hidden = !palette.items.length;
-    el.replaceChildren(
-      ...palette.items.map((c, i) =>
-        h(
-          "button",
-          {
-            type: "button",
-            role: "option",
-            class: i === palette.index ? "active" : "",
-            "aria-selected": i === palette.index ? "true" : "false",
-            // mousedown, so the composer keeps focus
-            onmousedown: (e) => {
-              e.preventDefault();
-              pickCommand(i);
-            },
+    const rows = palette.items.map((c, i) =>
+      h(
+        "button",
+        {
+          type: "button",
+          role: "option",
+          class: i === palette.index ? "active" : "",
+          "aria-selected": i === palette.index ? "true" : "false",
+          // mousedown, so the composer keeps focus
+          onmousedown: (e) => {
+            e.preventDefault();
+            pickCommand(i);
           },
-          h("b", {}, `/${c.name}`),
-          h("span", { class: "hint" }, c.hint || ""),
-        ),
+        },
+        h("b", { class: "label" }, c.label || `/${c.name}`),
+        h("span", { class: "hint" }, c.hint || ""),
+        c.state ? h("span", { class: "state" }, c.state) : null,
       ),
     );
+    el.replaceChildren(...(menu && rows.length ? [h("span", { class: "aiPaletteHead" }, MENU_TITLES[menu] || ""), ...rows] : rows));
   }
 
   function updatePalette() {
     const value = $("agentComposer")?.value || "";
-    palette = { items: filterSlashCommands(allCommands(value.slice(1)), value), index: 0 };
+    menu = "";
+    palette = { items: filterSlashCommands(allCommands(value.slice(1)), value).map((c) => ({ ...c, state: commandState(c) })), index: 0 };
     renderPalette();
   }
 
+  async function openMenu(which) {
+    if (which === "rules") await refreshRules();
+    menu = which;
+    palette = { items: menuItems(), index: 0 };
+    renderPalette();
+    $("agentComposer")?.focus();
+  }
+
   function closePalette() {
+    menu = "";
     palette = { items: [], index: 0 };
     renderPalette();
+  }
+
+  function toggleCommand(name) {
+    if (name === "think") setThink(!think);
+    else if (name === "context") setKeepContext(!keepContext, true);
   }
 
   function pickCommand(i) {
     const c = palette.items[i];
     const composer = $("agentComposer");
     if (!c || !composer) return;
+    if (menu) {
+      c.choose?.();
+      if (c.keepOpen) {
+        const idx = palette.index;
+        palette = { items: menuItems(), index: idx };
+        renderPalette();
+      } else closePalette();
+      renderChips();
+      composer.focus();
+      return;
+    }
+    if (c.menu) {
+      composer.value = "";
+      openMenu(c.menu);
+      return;
+    }
+    if (c.toggle) {
+      composer.value = "";
+      toggleCommand(c.name);
+      closePalette();
+      composer.focus();
+      return;
+    }
     composer.value = `/${c.name} `;
     closePalette();
     composer.focus();
@@ -638,19 +813,19 @@ export function createAgentPanel(deps) {
           goal = slash.arg;
           systemMessage(`Goal set: ${goal}`);
         } else {
-          systemMessage(goal ? `Current goal: ${goal}` : "No goal yet. Use /goal <what this session is for>.");
+          systemMessage(goal ? `Current goal: ${goal}` : "No goal yet. Use /goal <what this chat is for>.");
         }
         renderChips();
         return true;
       case "brainstorm":
         setBrainstorm(slash.arg ? !/^(off|no|false)$/i.test(slash.arg) : !brainstorm);
-        systemMessage(brainstorm ? "Brainstorm on: tools are off." : "Brainstorm off: tools are on.");
         return true;
-      case "rules": {
-        const on = rules.filter((r) => r.active);
-        systemMessage(rules.length ? `Rules on: ${on.map((r) => r.title).join(", ") || "none"}.` : "No rules loaded yet.");
+      case "rules":
+        openMenu("rules");
         return true;
-      }
+      case "think":
+        setThink(slash.arg ? !/^(off|no|false|fast)$/i.test(slash.arg) : !think);
+        return true;
       case "clear":
         transcript.clear();
         openState.clear();
@@ -661,13 +836,9 @@ export function createAgentPanel(deps) {
         systemMessage("Next message starts a new recorded session (new task_id).");
         return true;
       case "access": {
-        const v = /^(talk|off)/i.test(slash.arg) ? "talk" : /^read/i.test(slash.arg) ? "read" : /^edit/i.test(slash.arg) ? "edit" : "";
-        if (!v) {
-          systemMessage(`Access is "${brainstorm ? "talk" : readOnly ? "read" : "edit"}". Use /access edit, read or talk.`);
-          return true;
-        }
-        setAccess(v);
-        systemMessage(`Access set to ${v}.`);
+        const v = /^(talk|chat|off)/i.test(slash.arg) ? "talk" : /^(read|look)/i.test(slash.arg) ? "read" : /^edit/i.test(slash.arg) ? "edit" : "";
+        if (!v) openMenu("access");
+        else setAccess(v);
         return true;
       }
       case "context":
@@ -759,7 +930,7 @@ export function createAgentPanel(deps) {
     if (slash) {
       if (handleSlash(slash)) {
         if (composer) composer.value = "";
-        closePalette();
+        if (!menu) closePalette();
         return;
       }
       systemMessage(`Unknown command: /${slash.name}`);
@@ -778,7 +949,8 @@ export function createAgentPanel(deps) {
     }
     controller = new AbortController();
     setBusy(true);
-    startLive(brainstorm ? "Thinking (tools off)…" : "Sending to the agent…");
+    clearFix();
+    startLive("Sending…");
     const emit = (ev) => {
       if (brainstorm && ev?.type === "plan") return; // tools off: no changes can be proposed
       updateLive(ev);
@@ -789,7 +961,9 @@ export function createAgentPanel(deps) {
         text,
         brainstorm,
         engine: currentEngine(),
-        model: $("agentModelSelect")?.value || "",
+        model: currentModel(),
+        think,
+        numCtx: agentNumCtx(),
         goal,
         keepContext,
         readOnly,
@@ -802,7 +976,10 @@ export function createAgentPanel(deps) {
       forceNewSession = false;
     } catch (err) {
       if (err?.name === "AbortError" || controller?.signal.aborted) transcript.applyEvent(reply.id, { type: "token", text: reply.text ? "\n\n[Stopped]" : "[Stopped]" });
-      else transcript.applyEvent(reply.id, { type: "token", text: `${reply.text ? "\n\n" : ""}${err?.message || String(err)}` });
+      else {
+        transcript.applyEvent(reply.id, { type: "token", text: `${reply.text ? "\n\n" : ""}${err?.message || String(err)}` });
+        if (err?.code === "claude-auth") showFix("claude-auth", err.message);
+      }
     } finally {
       transcript.applyEvent(reply.id, { type: "done" });
       const took = live ? formatElapsed(Date.now() - live.started) : "";
@@ -812,7 +989,9 @@ export function createAgentPanel(deps) {
       setAgentStatus(
         queue.length
           ? ""
-          : `${took ? `Done in ${took}. ` : ""}${brainstorm ? "Tools off: the agent can only talk and can't read or change files." : "Turns are recorded to the vault session file."}`,
+          : took
+            ? `Done in ${took}.`
+            : "",
       );
       drainQueue();
     }
@@ -829,24 +1008,8 @@ export function createAgentPanel(deps) {
     wired = true;
     wireTabs();
     transcript.subscribe(renderTranscript);
-    $("agentEngineSelect")?.addEventListener("change", onEngineChosen);
-    $("agentModelSelect")?.addEventListener("change", onModelChosen);
-    $("agentBrainstormToggle")?.addEventListener("change", (e) => setBrainstorm(e.target.checked));
-    $("agentAccessSelect")?.addEventListener("change", (e) => {
-      setAccess(e.target.value);
-      systemMessage(
-        e.target.value === "talk"
-          ? "Just talk: tools are off."
-          : e.target.value === "read"
-            ? "Read only: the agent can look things up but can't change anything."
-            : "Edit: the agent can propose changes; nothing is applied until you confirm.",
-      );
-    });
-    const keepBox = $("agentKeepContextToggle");
-    if (keepBox) {
-      keepBox.checked = keepContext;
-      keepBox.addEventListener("change", (e) => setKeepContext(e.target.checked));
-    }
+    $("agentPicker")?.addEventListener("change", onPickChosen);
+    $("agentAccessChip")?.addEventListener("click", () => openMenu("access"));
     $("agentGoalChip")?.addEventListener("click", () => {
       const composer = $("agentComposer");
       if (!composer) return;
@@ -898,9 +1061,10 @@ export function createAgentPanel(deps) {
     // Engine/model changes made in Settings (or by aiPanel) show up here.
     for (const id of ["aiEngineSelect", ...Object.values(MODEL_SOURCES)]) {
       $(id)?.addEventListener("change", () => {
-        if (tab === "agent") refreshEngineRow();
+        if (tab === "agent") refreshPicker();
       });
     }
+    refreshPicker();
     renderChips();
     renderTranscript();
   }
@@ -913,7 +1077,10 @@ export function createAgentPanel(deps) {
     /** aiPanel calls this each time the main view (with tabs) is shown. */
     onMainShown(opts = {}) {
       setTab(opts.tab || "agent");
-      if ((opts.tab || "agent") === "agent") warmUp();
+      if ((opts.tab || "agent") === "agent") {
+        detectEngines();
+        warmUp();
+      }
     },
     toggleSettings() {
       setTab(tab === "settings" ? "agent" : "settings");
@@ -926,7 +1093,7 @@ export function createAgentPanel(deps) {
     send,
     stop,
     refresh() {
-      refreshEngineRow();
+      refreshPicker();
       return refreshRules();
     },
     setBrainstorm,

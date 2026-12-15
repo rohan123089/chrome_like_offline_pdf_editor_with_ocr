@@ -835,16 +835,6 @@ body.narrow-ui #aiPanel,body.tablet-ui #aiPanel{
 #aiSettingsToggleBtn.active{background:var(--color-accent-100);color:var(--color-accent-700)}
 .aiSideMain{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
 .aiChatView{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px}
-.aiAgentTopWrap{display:flex;flex-direction:column;gap:4px}
-.aiAgentTopWrap .aiAgentTop{display:flex;flex-wrap:wrap;gap:8px;margin:0;align-items:center}
-.aiSelectLabel{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}
-.aiSelectLabel select{max-width:160px;font-size:12px;border-radius:999px;padding:4px 10px;border:1px solid var(--color-divider);background:var(--color-surface)}
-.aiRulesDetails{border:0;padding:0;margin:0}
-.aiRulesDetails>summary{cursor:pointer;list-style:none;font-size:12px;font-weight:600;color:var(--color-accent-700);width:fit-content}
-.aiRulesDetails>summary::-webkit-details-marker{display:none}
-.aiRulesDetails>summary::after{content:" ▾";opacity:.7}
-.aiRulesDetails[open]>summary::after{content:" ▴"}
-.aiAgentBrainstorm{display:flex;align-items:center;gap:6px;margin:6px 0 0}
 .aiAgentChips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:6px}
 .aiAgentRuleChips{display:contents}
 .aiAgentChip{font-size:12px;padding:3px 10px;border-radius:999px;border:1px solid var(--color-divider);background:var(--color-surface);color:var(--color-text);cursor:pointer}
@@ -935,6 +925,20 @@ body.narrow-ui #aiPanel,body.tablet-ui #aiPanel{
   background:transparent;font:15px/1.4 var(--font-body);color:inherit
 }
 .aiComposerMeta{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.aiComposerPick{display:flex;align-items:center;gap:6px;min-width:0}
+.aiComposerPick .aiPickerSelect{flex:1 1 auto;min-width:0;max-width:none}
+.aiComposerPick .aiAgentChip{flex:0 0 auto;white-space:nowrap}
+.aiAgentPalette .aiPaletteHead{display:block;padding:6px 10px 2px;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
+.aiAgentPalette button .state{margin-left:auto;font-size:12px;font-weight:600;color:var(--color-accent-700);white-space:nowrap}
+.aiAgentPalette button .label{font-weight:600;white-space:nowrap}
+.aiAgentFix{margin:0;padding:8px 10px;border:1px solid var(--color-divider);border-radius:12px;background:var(--color-surface);font-size:12.5px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.aiAgentFix[hidden]{display:none}
+.aiAgentDetails{margin:0 0 8px;border:0;padding:0}
+.aiAgentDetails summary{cursor:pointer;font-size:11.5px;color:var(--muted);width:fit-content}
+.aiAgentDetails pre{margin:4px 0;white-space:pre-wrap;font:11.5px/1.4 ui-monospace,Consolas,monospace;color:var(--muted)}
+.aiAgentThinking.live summary::after{content:" …";animation:aiThinkPulse 1.2s ease-in-out infinite}
+@keyframes aiThinkPulse{50%{opacity:.3}}
+.aiAgentThinking pre{max-height:240px;overflow:auto}
 .aiComposerChip{
   border:1px solid var(--color-divider);background:var(--color-neutral-100);border-radius:999px;
   padding:4px 10px;font:600 12px/1.2 var(--font-body);color:inherit;max-width:46%;cursor:pointer
@@ -2052,6 +2056,11 @@ body.sidebar-collapsed .sidePane{margin-left:14px}
 #sidePane .noteArticle{padding:18px 24px 40px;font-size:14px}
 body.narrow-ui .sidePane,body.tablet-ui .sidePane{position:fixed;top:0;right:0;bottom:0;width:min(440px,92vw);z-index:49;margin:0;border-radius:var(--radius-lg) 0 0 var(--radius-lg)}
 body.narrow-ui .sidePaneResizer,body.tablet-ui .sidePaneResizer{display:none}
+/* The note/second document sits next to the PDF; the AI and Study panels stay on the far edge where the person put them. */
+#sidePane,#splitPane{order:2}
+#studyPanel,#aiPanel{order:3}
+/* Home (no pages sidebar) with a note beside AND the AI/Study panel: page 1fr, note, then the panel. Without this the 1fr track landed on the panel and it drifted left. */
+body.libraryHome.side-open.ai-open #workspace,body.libraryHome.side-open.study-open #workspace{grid-template-columns:minmax(0,1fr) minmax(0,auto) minmax(0,auto)}
 #splitPane{--side-w:min(48vw,960px);animation:splitPaneIn var(--dur-base) var(--ease-out)}
 @keyframes splitPaneIn{from{opacity:0;transform:translateX(14px)}to{opacity:1;transform:none}}
 body.split-flipped #splitPane{animation-name:splitPaneInLeft}
@@ -2061,7 +2070,8 @@ body.split-flipped.sidebar-collapsed #workspace{grid-template-columns:0fr minmax
 body.split-flipped #sidebar{order:0}
 body.split-flipped #splitPane{order:1}
 body.split-flipped #viewer{order:2}
-body.split-flipped #aiPanel,body.split-flipped #studyPanel,body.split-flipped #sidePane{order:3}
+body.split-flipped #sidePane{order:3}
+body.split-flipped #aiPanel,body.split-flipped #studyPanel{order:4}
 body.split-flipped.sidebar-collapsed #splitPane{margin-left:0;margin-right:0}
 body.split-flipped #splitPaneResizer{left:auto;right:0}
 #splitPane.splitKindNote #splitDiffBtn,#splitPane.splitKindNote .splitSync{display:none}
@@ -3181,32 +3191,6 @@ body.libraryHome:not(.note-doc-open) .floatHomeBtn,body.note-doc-open .floatHome
   <section id="aiSetupView" hidden><p class="mini docOpsHint">Optional backup of PDFs in your Drive folder “Kula”. Live co-edit with classmates uses Settings → Sharing &amp; sync, not Drive.</p><div id="aiSetupChoices" class="aiChoiceList" role="radiogroup" aria-label="AI engine"><label class="aiChoice" id="aiChoiceOnline" data-engine="online"><input type="radio" name="aiSetupEngine" value="online" /><span><b id="aiChoiceOnlineTitle">Online AI</b> <span class="capabilityTag online">Sends text online</span><br /><span class="mini">Needs internet and a key (Google Gemini keys are free). Your document's text goes to the company you pick.</span></span></label><label class="aiChoice" id="aiChoiceOllama" data-engine="ollama" hidden><input type="radio" name="aiSetupEngine" value="ollama" /><span><b>Use Ollama</b> <span class="capabilityTag local">Private</span><br /><span class="mini" id="aiChoiceOllamaHint">Already on this computer. Real answers; nothing leaves your PC.</span></span></label><label class="aiChoice" id="aiChoiceSmarter" data-engine="builtin" data-model="smarter" hidden><input type="radio" name="aiSetupEngine" value="builtin-smarter" /><span><b>Smarter built-in model</b> <span class="capabilityTag local">Private</span><br /><span class="mini">One-time download of about 1 GB. Works offline after that.</span></span></label><label class="aiChoice" id="aiChoiceSmart" data-engine="builtin" data-model="smart" hidden><input type="radio" name="aiSetupEngine" value="builtin-smart" /><span><b>Smart built-in model</b> <span class="capabilityTag local">Private</span><br /><span class="mini">One-time download of about 500 MB. Works offline after that.</span></span></label><label class="aiChoice" id="aiChoiceClaude" data-engine="claude" hidden><input type="radio" name="aiSetupEngine" value="claude" /><span><b>Claude</b> <span class="capabilityTag online">Sends text online</span><br /><span class="mini">Uses Claude Code on this computer with your Claude account. No key needed; your document's text goes to Anthropic.</span></span></label><label class="aiChoice" id="aiChoiceBasic" data-engine="basic"><input type="radio" name="aiSetupEngine" value="basic" /><span><b>Quick (no download)</b> <span class="capabilityTag local">Private</span><br /><span class="mini">Instant keyword-based summaries and answers. Simple, but works everywhere.</span></span></label></div><p id="aiSetupHint" class="mini aiHint"></p><div id="aiSetupOnlineSlot"></div><div class="panelRow"><button id="aiSetupContinueBtn" class="primary">Continue</button><button id="aiSetupCancelBtn" hidden>Back</button></div><p class="mini">Continuing means you agree to let AI Tools read the text of documents you use it on.</p></section>
   <section id="aiMainView" class="aiSideMain">
     <div id="aiChatView" class="aiChatView is-empty">
-      <div class="aiAgentTopWrap">
-        <div class="panelRow aiAgentTop">
-          <label class="mini aiSelectLabel">Engine <select id="agentEngineSelect" aria-label="Agent engine"></select></label>
-          <label class="mini aiSelectLabel">Model <select id="agentModelSelect" aria-label="Agent model"></select></label>
-          <span id="agentWarmDot" class="aiWarmDot" role="img" aria-label="Agent status" title="" hidden></span>
-          <label class="mini aiSelectLabel" title="What the agent may do with your notes">Access
-            <select id="agentAccessSelect" aria-label="Agent access">
-              <option value="edit">Edit (you confirm)</option>
-              <option value="read">Read only</option>
-              <option value="talk">Just talk</option>
-            </select>
-          </label>
-          <label class="mini aiAgentBrainstorm" title="On: the agent remembers earlier messages (like Claude Desktop). Off: each message is a one-off.">
-            <input id="agentKeepContextToggle" type="checkbox" checked /> Keep conversation
-          </label>
-        </div>
-        <details class="aiRulesDetails">
-          <summary id="agentRulesSummary">Rules</summary>
-          <div id="agentChips" class="aiAgentChips" aria-label="Rules">
-            <span id="agentRuleChips" class="aiAgentRuleChips"></span>
-          </div>
-          <label class="mini aiAgentBrainstorm" title="Brainstorm: the agent only talks; it can't read or change your files">
-            <input id="agentBrainstormToggle" type="checkbox" /> Brainstorm (tools off)
-          </label>
-        </details>
-      </div>
       <div id="agentTranscript" class="aiAgentTranscript" role="log" aria-live="polite" aria-label="Agent conversation"></div>
       <div id="aiHomeActions" class="aiHomeActions">
         <h3 class="aiHomeTitle">What would you like to do?</h3>
@@ -3282,7 +3266,12 @@ body.libraryHome:not(.note-doc-open) .floatHomeBtn,body.note-doc-open .floatHome
       <div class="aiComposerDock">
         <div class="aiComposerBox">
           <div id="agentQueue" class="aiAgentQueue" hidden></div>
-          <textarea id="agentComposer" rows="2" placeholder="Ask anything" aria-label="Message to the agent"></textarea>
+          <textarea id="agentComposer" rows="2" placeholder="Ask anything. Type / for options" aria-label="Message to the agent"></textarea>
+          <div class="aiComposerPick">
+            <select id="agentPicker" class="aiComposerChip aiPickerSelect" aria-label="Which AI answers" title="Which AI answers. Models are listed under their engine."></select>
+            <span id="agentWarmDot" class="aiWarmDot" role="img" aria-label="Agent status" title="" hidden></span>
+            <button id="agentAccessChip" class="aiComposerChip aiAgentChip" type="button" title="What the agent may do with your notes (also under /)">Edit notes</button>
+          </div>
           <div class="aiComposerMeta">
             <select id="aiScope" class="aiComposerChip" aria-label="Text to use">
               <option value="document">Whole document</option>
@@ -3296,6 +3285,7 @@ body.libraryHome:not(.note-doc-open) .floatHomeBtn,body.note-doc-open .floatHome
         </div>
       </div>
       <p id="agentStatus" class="mini" aria-live="polite"></p>
+      <p id="agentFix" class="aiAgentFix" hidden></p>
     </div>
     <div id="aiTabBar" class="aiTabBar" role="tablist" aria-label="AI sections" hidden>
       <button id="aiTabBtnTools" class="aiTabBtn" type="button" role="tab" aria-selected="false" aria-controls="aiTabTools" data-ai-tab="tools" tabindex="-1">Tools</button>
@@ -3304,7 +3294,7 @@ body.libraryHome:not(.note-doc-open) .floatHomeBtn,body.note-doc-open .floatHome
     </div>
     <div id="aiTabTools" class="aiTabPanel" role="tabpanel" hidden></div>
     <div id="aiTabAgent" class="aiTabPanel" role="tabpanel" hidden></div>
-    <div id="aiTabSettings" class="aiTabPanel" role="tabpanel" aria-labelledby="aiTabBtnSettings" hidden><details id="aiSettings" class="docOpsMore aiSettings" open><summary>AI settings</summary><div class="panelRow"><label>Engine <select id="aiEngineSelect"><option value="auto">Auto (best private option on this device)</option><option value="ollama">Ollama (on this computer)</option><option value="builtin">Built-in model</option><option value="online">Online AI</option><option value="claude" hidden disabled>Claude (Claude Code)</option><option value="basic">Quick (no download)</option></select></label></div><fieldset id="aiOllamaFields" class="aiFieldset"><legend>Ollama</legend><div class="panelRow"><span id="aiOllamaStatus" class="mini">Not checked yet.</span><button id="aiOllamaRefreshBtn" type="button">Check again</button></div><div class="panelRow"><label>Model <select id="aiOllamaModelSelect"><option value="">Best available</option></select></label><label>Memory <select id="aiOllamaContextSelect"><option value="4096">Standard (fits 4 GB graphics cards)</option><option value="8192">Long documents (needs 8 GB+ graphics memory)</option></select></label></div><div class="panelRow"><label><input id="aiOllamaAutoStart" type="checkbox" /> Start Ollama automatically when needed</label></div><div class="panelRow" id="aiOllamaPullRow" hidden><span id="aiOllamaRecText" class="mini"></span><button id="aiOllamaPullBtn" type="button">Install</button><progress id="aiOllamaPullProgress" max="100" value="0" hidden></progress><span id="aiOllamaPullMsg" class="mini"></span></div><p id="aiOllamaHelp" class="mini">Ollama is a free app that runs AI privately on your computer. Get it from <a href="https://ollama.com/download" data-external="1">ollama.com/download</a>, then reopen AI Tools.</p><details class="aiRemote"><summary class="mini">Use Ollama running on another computer</summary><div class="panelRow"><label>Address <input id="aiOllamaUrlInput" type="url" placeholder="http://127.0.0.1:11434" style="min-width:220px" /></label><button id="aiOllamaTestBtn" type="button">Test connection</button></div><p id="aiOllamaTestMsg" class="mini"></p><div class="mini aiGuide"><p><b>To use your PC's Ollama from a tablet on the same Wi-Fi:</b></p><ol><li>On the PC, set the Windows environment variable <code>OLLAMA_HOST</code> to <code>0.0.0.0</code>, then quit and reopen Ollama.</li><li>Allow it only on private networks. In an administrator PowerShell: <code>New-NetFirewallRule -DisplayName "Ollama (private)" -Direction Inbound -Protocol TCP -LocalPort 11434 -Action Allow -Profile Private</code></li><li>Enter <code>http://&lt;PC address&gt;:11434</code> above (find the address with <code>ipconfig</code>).</li></ol><p class="aiWarn"><b>Warning:</b> Ollama has no password. With <code>OLLAMA_HOST=0.0.0.0</code>, anyone on the same network can use it, so only do this on your home Wi-Fi and keep the network set to Private, not on dorm, hospital or café Wi-Fi. Works in the Android app, not the browser version.</p></div></details></fieldset><fieldset id="aiBuiltinFields" class="aiFieldset"><legend>Built-in model</legend><div class="panelRow"><select id="aiBuiltinModelSelect"><option value="smart">Smart (about 500 MB)</option><option value="smarter">Smarter (about 1 GB)</option></select><button id="aiBuiltinDownloadBtn" type="button">Download</button><button id="aiBuiltinCancelBtn" type="button" hidden>Cancel</button><button id="aiBuiltinDeleteBtn" type="button">Delete</button></div><div class="panelRow"><progress id="aiBuiltinProgress" max="100" value="0" hidden></progress><span id="aiBuiltinStatus" class="mini">Not downloaded.</span></div></fieldset><fieldset id="aiClaudeFields" class="aiFieldset" hidden><legend>Claude</legend><p class="mini">Runs Claude Code in the background with your Claude account (no API key). It only answers: it can't open or change files. Your document's text goes to Anthropic.</p><div class="panelRow"><label>Model <select id="aiClaudeModelSelect"><option value="">Claude Code's default</option><option value="sonnet">Sonnet</option><option value="opus">Opus</option><option value="haiku">Haiku (fastest)</option></select></label><button id="aiClaudeTestBtn" type="button">Test</button></div><p id="aiClaudeStatus" class="mini" aria-live="polite"></p></fieldset><div id="aiSettingsOnlineSlot"><fieldset id="aiOnlineFields" class="aiFieldset"><legend>Online AI</legend><div class="panelRow"><label>Provider <select id="aiOnlineProviderSelect"><option value="gemini">Google Gemini (suggested, free key)</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic Claude</option><option value="openrouter">OpenRouter</option><option value="custom">Custom (OpenAI-compatible)</option></select></label><button id="aiGetKeyBtn" type="button">Get a free key</button></div><p id="aiOnlineWarning" class="mini aiWarn"></p><div class="panelRow" id="aiOnlineUrlRow" hidden><label>Endpoint URL <input id="aiOnlineUrlInput" type="url" placeholder="https://example.com/v1/chat/completions" style="min-width:260px" /></label></div><div class="panelRow"><label>API key <input id="aiOnlineKeyInput" type="password" autocomplete="off" placeholder="Paste your key" style="min-width:220px" /></label><span id="aiOnlineKeyState" class="mini"></span></div><div class="panelRow"><label>Model <input id="aiOnlineModelInput" type="text" placeholder="default" /></label><button id="aiTestKeyBtn" type="button">Test key</button><button id="aiSaveOnlineBtn" type="button" class="primary">Save</button><button id="aiClearKeyBtn" type="button">Remove key</button></div><p id="aiOnlineTestMsg" class="mini"></p></fieldset></div><div class="panelRow"><button id="aiRerunSetupBtn" type="button">Show the setup screen again</button></div></details></div>
+    <div id="aiTabSettings" class="aiTabPanel" role="tabpanel" aria-labelledby="aiTabBtnSettings" hidden><details id="aiSettings" class="docOpsMore aiSettings" open><summary>AI settings</summary><div class="panelRow"><label>Engine <select id="aiEngineSelect"><option value="auto">Auto (best private option on this device)</option><option value="ollama">Ollama (on this computer)</option><option value="builtin">Built-in model</option><option value="online">Online AI</option><option value="claude" hidden disabled>Claude (Claude Code)</option><option value="basic">Quick (no download)</option></select></label></div><fieldset id="aiOllamaFields" class="aiFieldset"><legend>Ollama</legend><div class="panelRow"><span id="aiOllamaStatus" class="mini">Not checked yet.</span><button id="aiOllamaRefreshBtn" type="button">Check again</button></div><div class="panelRow"><label>Model <select id="aiOllamaModelSelect"><option value="">Best available</option></select></label><label>Memory <select id="aiOllamaContextSelect"><option value="4096">Standard (fits 4 GB graphics cards)</option><option value="8192">Long documents (needs 8 GB+ graphics memory)</option></select></label></div><div class="panelRow"><label><input id="aiOllamaAutoStart" type="checkbox" /> Start Ollama automatically when needed</label></div><div class="panelRow" id="aiOllamaPullRow" hidden><span id="aiOllamaRecText" class="mini"></span><button id="aiOllamaPullBtn" type="button">Install</button><progress id="aiOllamaPullProgress" max="100" value="0" hidden></progress><span id="aiOllamaPullMsg" class="mini"></span></div><p id="aiOllamaHelp" class="mini">Ollama is a free app that runs AI privately on your computer. Get it from <a href="https://ollama.com/download" data-external="1">ollama.com/download</a>, then reopen AI Tools.</p><details class="aiRemote"><summary class="mini">Use Ollama running on another computer</summary><div class="panelRow"><label>Address <input id="aiOllamaUrlInput" type="url" placeholder="http://127.0.0.1:11434" style="min-width:220px" /></label><button id="aiOllamaTestBtn" type="button">Test connection</button></div><p id="aiOllamaTestMsg" class="mini"></p><div class="mini aiGuide"><p><b>To use your PC's Ollama from a tablet on the same Wi-Fi:</b></p><ol><li>On the PC, set the Windows environment variable <code>OLLAMA_HOST</code> to <code>0.0.0.0</code>, then quit and reopen Ollama.</li><li>Allow it only on private networks. In an administrator PowerShell: <code>New-NetFirewallRule -DisplayName "Ollama (private)" -Direction Inbound -Protocol TCP -LocalPort 11434 -Action Allow -Profile Private</code></li><li>Enter <code>http://&lt;PC address&gt;:11434</code> above (find the address with <code>ipconfig</code>).</li></ol><p class="aiWarn"><b>Warning:</b> Ollama has no password. With <code>OLLAMA_HOST=0.0.0.0</code>, anyone on the same network can use it, so only do this on your home Wi-Fi and keep the network set to Private, not on dorm, hospital or café Wi-Fi. Works in the Android app, not the browser version.</p></div></details></fieldset><fieldset id="aiBuiltinFields" class="aiFieldset"><legend>Built-in model</legend><div class="panelRow"><select id="aiBuiltinModelSelect"><option value="smart">Smart (about 500 MB)</option><option value="smarter">Smarter (about 1 GB)</option></select><button id="aiBuiltinDownloadBtn" type="button">Download</button><button id="aiBuiltinCancelBtn" type="button" hidden>Cancel</button><button id="aiBuiltinDeleteBtn" type="button">Delete</button></div><div class="panelRow"><progress id="aiBuiltinProgress" max="100" value="0" hidden></progress><span id="aiBuiltinStatus" class="mini">Not downloaded.</span></div></fieldset><fieldset id="aiClaudeFields" class="aiFieldset" hidden><legend>Claude</legend><p class="mini">Runs Claude Code in the background with your Claude account (no API key). It only answers: it can't open or change files. Your document's text goes to Anthropic.</p><div class="panelRow"><label>Model <select id="aiClaudeModelSelect"><option value="">Claude Code's default</option><option value="sonnet">Sonnet</option><option value="opus">Opus</option><option value="haiku">Haiku (fastest)</option></select></label><button id="aiClaudeTestBtn" type="button">Test</button><button id="aiClaudeSignInBtn" type="button" title="Opens a window that signs Claude Code in again with your Claude account">Sign in again</button></div><p id="aiClaudeStatus" class="mini" aria-live="polite"></p></fieldset><div id="aiSettingsOnlineSlot"><fieldset id="aiOnlineFields" class="aiFieldset"><legend>Online AI</legend><div class="panelRow"><label>Provider <select id="aiOnlineProviderSelect"><option value="gemini">Google Gemini (suggested, free key)</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic Claude</option><option value="openrouter">OpenRouter</option><option value="custom">Custom (OpenAI-compatible)</option></select></label><button id="aiGetKeyBtn" type="button">Get a free key</button></div><p id="aiOnlineWarning" class="mini aiWarn"></p><div class="panelRow" id="aiOnlineUrlRow" hidden><label>Endpoint URL <input id="aiOnlineUrlInput" type="url" placeholder="https://example.com/v1/chat/completions" style="min-width:260px" /></label></div><div class="panelRow"><label>API key <input id="aiOnlineKeyInput" type="password" autocomplete="off" placeholder="Paste your key" style="min-width:220px" /></label><span id="aiOnlineKeyState" class="mini"></span></div><div class="panelRow"><label>Model <input id="aiOnlineModelInput" type="text" placeholder="default" /></label><button id="aiTestKeyBtn" type="button">Test key</button><button id="aiSaveOnlineBtn" type="button" class="primary">Save</button><button id="aiClearKeyBtn" type="button">Remove key</button></div><p id="aiOnlineTestMsg" class="mini"></p></fieldset></div><div class="panelRow"><button id="aiRerunSetupBtn" type="button">Show the setup screen again</button></div></details></div>
   </section>
 </aside>
 <aside id="sidePane" class="sidePane" aria-label="Note beside the PDF" tabindex="-1" hidden>

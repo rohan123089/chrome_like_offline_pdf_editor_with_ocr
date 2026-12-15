@@ -16,7 +16,7 @@ const requireCjs = createRequire(import.meta.url);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
 const FAKE = path.join(HERE, "fixtures", "fake-agent-cli.cjs");
-const { createAgentHost, parseClaudeAgentLine, parseCursorAgentLine, parseCodexLine, planFromToolResultText, MODE_PERMISSIONS } = requireCjs("../electron/agentHost.cjs");
+const { createAgentHost, isChatModel, pickChatModel, slimToolList, parseToolCallText, invalidPathArg, parseClaudeAgentLine, parseCursorAgentLine, parseCodexLine, planFromToolResultText, MODE_PERMISSIONS } = requireCjs("../electron/agentHost.cjs");
 const { createMcpHost } = requireCjs("../electron/mcpServer.cjs");
 const { test, finish, assert, assertEq } = createNodeHarness("agent-host");
 
@@ -28,11 +28,11 @@ fs.writeFileSync(path.join(vault, "Adrenal.md"), "# Adrenal\nCortisol notes.\n")
 // ---------- fake Ollama ----------
 
 /** script(body, n) → { content?, tool_calls? } for the n-th /api/chat call. */
-function fakeOllama(script) {
+function fakeOllama(script, tagNames = ["qwen3:8b", "llama3.1"]) {
   const seen = [];
   const server = http.createServer((req, res) => {
     if (req.url === "/api/version") return res.end(JSON.stringify({ version: "0.0.0" }));
-    if (req.url === "/api/tags") return res.end(JSON.stringify({ models: [{ name: "qwen3:8b" }, { name: "llama3.1" }] }));
+    if (req.url === "/api/tags") return res.end(JSON.stringify({ models: tagNames.map((name) => ({ name })) }));
     if (req.url === "/api/chat" && req.method === "POST") {
       let raw = "";
       req.on("data", (c) => (raw += c));
@@ -46,8 +46,9 @@ function fakeOllama(script) {
         }
         res.writeHead(200, { "content-type": "application/x-ndjson" });
         const text = out.content || "";
+        if (out.thinking) res.write(`${JSON.stringify({ message: { role: "assistant", content: "", thinking: out.thinking }, done: false })}\n`);
         for (const piece of text.match(/.{1,6}/gs) || []) res.write(`${JSON.stringify({ message: { role: "assistant", content: piece }, done: false })}\n`);
-        res.write(`${JSON.stringify({ message: { role: "assistant", content: "", tool_calls: out.tool_calls }, done: true })}\n`);
+        res.write(`${JSON.stringify({ message: { role: "assistant", content: "", tool_calls: out.tool_calls }, done: true, load_duration: 2e9, prompt_eval_count: 321, prompt_eval_duration: 4e9, eval_count: 40, eval_duration: 2e9, total_duration: 8e9 })}\n`);
         res.end();
       });
       return;
@@ -525,6 +526,182 @@ await test("warmOllama loads the model; releaseOllama unloads what is loaded", a
   } finally {
     server.close();
   }
+});
+
+// ---------- speed, thinking, model choice, raw JSON tool calls ----------
+
+await test("model choice: embedding models are never chat models or the automatic pick", () => {
+  assertEq(isChatModel("qwen3-embedding:0.6b"), false);
+  assertEq(isChatModel("nomic-embed-text:latest"), false);
+  assertEq(isChatModel("qwen3:4b"), true);
+  assertEq(pickChatModel(["qwen3-embedding:0.6b", "qwen3:4b"], ""), "qwen3:4b");
+  assertEq(pickChatModel(["qwen3-embedding:0.6b", "llama3.1:8b"], "qwen3-embedding:0.6b"), "llama3.1:8b");
+  assertEq(pickChatModel(["qwen3-embedding:0.6b"], ""), "");
+});
+
+await test("ollama: 'best available' skips the embedding model; asking for one by name is a clear error", async () => {
+  const fake = await fakeOllama(() => ({ content: "hi" }), ["qwen3-embedding:0.6b", "qwen3:4b"]);
+  try {
+    const agent = createAgentHost({ ...noOllamaCheck, ollamaUrl: fake.url });
+    const out = await agent.runOllamaAgentTurn({ prompt: "hello", tools: { list: async () => [], invoke: async () => ({}) }, system: "" });
+    assertEq(out.model, "qwen3:4b");
+    let msg = "";
+    await agent.runOllamaAgentTurn({ prompt: "hello", model: "qwen3-embedding:0.6b", tools: { list: async () => [], invoke: async () => ({}) }, system: "" }).catch((e) => (msg = e.message));
+    assert(/not a chat model/.test(msg), msg);
+  } finally {
+    fake.server.close();
+  }
+});
+
+await test("ollama: thoughts stream as reasoning events; think and num_ctx go to Ollama; timings are reported", async () => {
+  const fake = await fakeOllama(() => ({ thinking: "Calcium stabilises the membrane.", content: "Because of the membrane." }));
+  try {
+    const events = [];
+    const agent = createAgentHost({ ...noOllamaCheck, ollamaUrl: fake.url });
+    const none = { list: async () => [], invoke: async () => ({}) };
+    await agent.runOllamaAgentTurn({ prompt: "why", model: "qwen3:8b", think: true, numCtx: 6144, tools: none, system: "", onEvent: (e) => events.push(e) });
+    assertEq(fake.seen[0].think, true);
+    assertEq(fake.seen[0].options.num_ctx, 6144);
+    assertEq(fake.seen[0].keep_alive, "10m");
+    assert(events.some((e) => e.type === "reasoning" && /membrane/.test(e.text)), "reasoning streamed");
+    const timing = events.find((e) => e.type === "timing");
+    assertEq(timing.promptTokens, 321);
+    assertEq(timing.loadMs, 2000);
+    const usage = events.find((e) => e.type === "usage");
+    assertEq(usage.inputTokens, 321);
+    assertEq(usage.outputTokens, 40);
+    await agent.runOllamaAgentTurn({ prompt: "why", model: "qwen3:8b", tools: none, system: "" });
+    assertEq(fake.seen[1].think, false, "thinking is off unless asked");
+    assertEq(fake.seen[1].options.num_ctx, 4096);
+    await agent.runOllamaAgentTurn({ prompt: "why", model: "llama3.1", think: true, tools: none, system: "" });
+    assertEq("think" in fake.seen[2], false, "a model without a thinking mode gets no think option");
+  } finally {
+    fake.server.close();
+  }
+});
+
+await test("ollama: a tool call printed as text (even with the wrong key names) runs as a real call and is never shown as the answer", async () => {
+  const printed = JSON.stringify({ function: "md_read", arguments: { path: "Adrenal.md" } });
+  const fake = await fakeOllama((body, n) => (n === 1 ? { content: printed } : { content: "Done." }));
+  try {
+    const invoked = [];
+    const tools = { list: async () => [{ name: "md_read", description: "Read", inputSchema: { type: "object", properties: { path: { type: "string" } } } }], invoke: async (name, args) => (invoked.push({ name, args }), { text: "# Adrenal" }) };
+    const events = [];
+    const agent = createAgentHost({ ...noOllamaCheck, ollamaUrl: fake.url });
+    const out = await agent.runOllamaAgentTurn({ prompt: "read it", model: "qwen3:8b", tools, system: "", onEvent: (e) => events.push(e) });
+    assertEq(invoked.length, 1);
+    assertEq(invoked[0].args.path, "Adrenal.md");
+    assertEq(out.text, "Done.");
+    assert(!events.some((e) => e.type === "delta" && /function/.test(e.text)), "the JSON text never reaches the chat");
+  } finally {
+    fake.server.close();
+  }
+  assertEq(parseToolCallText('```json\n{"name":"md_read","parameters":{"path":"a.md"}}\n```', ["md_read"]).function.arguments.path, "a.md");
+  assertEq(parseToolCallText('{"function":"nope","arguments":{}}', ["md_read"]), null);
+  assertEq(parseToolCallText("Here is the answer", ["md_read"]), null);
+  assertEq(parseToolCallText('{"answer": 42}', ["md_read"]), null);
+});
+
+await test("ollama: a made-up file path is refused with a hint instead of reaching the tool", async () => {
+  const bad = process.platform === "win32" ? "C:\\Users\\nobody\\Documents\\EKG.pdf" : "/home/nobody/Documents/EKG.pdf";
+  assert(/not_found/.test(invalidPathArg({ pdfPath: bad })));
+  assertEq(invalidPathArg({ pdfPath: "Cardiology/EKG.pdf" }), "", "relative paths are the tool's business");
+  const real = path.join(tmp, "real.pdf");
+  fs.writeFileSync(real, "x");
+  assertEq(invalidPathArg({ pdfPath: real }), "", "a real path passes");
+  const fake = await fakeOllama((body, n) => (n === 1 ? { tool_calls: [{ function: { name: "link_to_pdf_page", arguments: { pdfPath: bad, title: "x" } } }] } : { content: "ok" }));
+  try {
+    const invoked = [];
+    const tools = { list: async () => [{ name: "link_to_pdf_page", description: "", inputSchema: { type: "object", properties: {} } }], invoke: async (n) => (invoked.push(n), { text: "x" }) };
+    const agent = createAgentHost({ ...noOllamaCheck, ollamaUrl: fake.url });
+    await agent.runOllamaAgentTurn({ prompt: "link it", model: "qwen3:8b", tools, system: "" });
+    assertEq(invoked.length, 0);
+    assert(/Never invent file paths/.test(fake.seen[1].messages.at(-1).content));
+  } finally {
+    fake.server.close();
+  }
+});
+
+await test("ollama: Kula's 77 tools shrink to a small set; just-chat sends none", async () => {
+  const conn = createAgentHost({ getHost: () => mcp, userDataDir: userData }).applyMode(mcp, "edit");
+  const opened = await mcp.openInProcess(conn.id);
+  try {
+    const all = [];
+    let cursor;
+    do {
+      const page = await opened.client.listTools(cursor ? { cursor } : undefined);
+      all.push(...page.tools);
+      cursor = page.nextCursor;
+    } while (cursor);
+    assert(all.length > 50, `real tool count ${all.length}`);
+    const list = all.map((t) => ({ name: t.name, description: t.description || "", inputSchema: t.inputSchema }));
+    const read = slimToolList(list, "read");
+    const edit = slimToolList(list, "edit");
+    assert(read.length >= 10 && read.length <= 20, `read tools ${read.length}`);
+    assert(edit.length > read.length && edit.length <= 30, `edit tools ${edit.length}`);
+    const chars = JSON.stringify(edit).length;
+    assert(chars < 14000, `edit tool JSON is ${chars} chars (all tools were ~58000)`);
+    assert(read.some((t) => t.name === "begin_task") && read.some((t) => t.name === "md_read"));
+    assert(!read.some((t) => t.name === "md_write"), "no writing tools in read mode");
+    assertEq(slimToolList(list, "talk").length, 0);
+  } finally {
+    await opened.close();
+  }
+});
+
+await test("ollama: just chat sends no tools and no vault note", async () => {
+  const fake = await fakeOllama(() => ({ content: "Calcium stabilises the cardiac membrane." }));
+  try {
+    const tools = { list: async () => [{ name: "md_read", description: "", inputSchema: { type: "object", properties: {} } }], invoke: async () => ({ text: "x" }) };
+    const agent = createAgentHost({ ...noOllamaCheck, ollamaUrl: fake.url });
+    await agent.runOllamaAgentTurn({ prompt: "why calcium", model: "qwen3:8b", mode: "talk", tools });
+    assertEq("tools" in fake.seen[0], false);
+    assert(/just chat/i.test(fake.seen[0].messages[0].content));
+  } finally {
+    fake.server.close();
+  }
+});
+
+await test("ollama: history is trimmed to the context window, newest kept", async () => {
+  const fake = await fakeOllama(() => ({ content: "ok" }));
+  try {
+    const history = [];
+    for (let i = 0; i < 12; i += 1) history.push({ role: "user", content: `question ${i} ${"x".repeat(1500)}` }, { role: "assistant", content: `answer ${i} ${"y".repeat(1500)}` });
+    const agent = createAgentHost({ ...noOllamaCheck, ollamaUrl: fake.url });
+    await agent.runOllamaAgentTurn({ prompt: "next", model: "llama3.1", history, numCtx: 4096, tools: { list: async () => [], invoke: async () => ({}) } });
+    const sent = fake.seen[0].messages;
+    const chars = sent.reduce((n, m) => n + m.content.length, 0);
+    assert(chars < 4096 * 3.3, `prompt is ${chars} chars`);
+    assertEq(sent[1].role, "user", "history starts with a user message");
+    assert(sent.some((m) => m.content.startsWith("answer 11")), "newest turn kept");
+    assert(!sent.some((m) => m.content.startsWith("question 0 ")), "oldest turn dropped");
+  } finally {
+    fake.server.close();
+  }
+});
+
+await test("claude: an expired sign-in carries the claude-auth code and a plain fix", async () => {
+  const claudeHost = requireCjs("../electron/claudeCodeHost.cjs");
+  const expired = "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs";
+  assert(claudeHost.isAuthProblem(expired));
+  assert(/expired/.test(claudeHost.friendlyError(expired)), claudeHost.friendlyError(expired));
+  assert(!claudeHost.isAuthProblem("usage limit reached"));
+  const agent = createAgentHost(cliDeps());
+  process.env.FAKE_AGENT_SIGNED_IN = "0";
+  let err = null;
+  await agent.runClaudeAgentTurn({ prompt: "hi" }).catch((e) => (err = e));
+  delete process.env.FAKE_AGENT_SIGNED_IN;
+  assertEq(err?.code, "claude-auth");
+});
+
+await test("claude sign-in: opens a real terminal that runs logout then login, per platform", () => {
+  const { planSignIn } = requireCjs("../electron/claudeSignIn.cjs");
+  const win = planSignIn("win32", "C:\\Users\\r\\.local\\bin\\claude.exe")[0];
+  assertEq(win.cmd, "cmd.exe");
+  assert(win.args.join(" ").includes("auth logout") && win.args.join(" ").includes("auth login") && win.args.includes("/k"), win.args.join(" "));
+  assert(/Terminal/.test(planSignIn("darwin", "/usr/local/bin/claude")[0].args.join(" ")));
+  assertEq(planSignIn("linux", "/usr/bin/claude", (c) => c === "xterm")[0].cmd, "xterm");
+  assertEq(planSignIn("linux", "/usr/bin/claude", () => false).length, 0);
 });
 
 finish();
