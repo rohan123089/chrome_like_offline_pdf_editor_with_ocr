@@ -5,7 +5,7 @@
 
 import { splitFrontmatter, parseFrontmatter } from "../home/homeModel.js";
 import { openImageZoom } from "./imageZoom.js";
-import { setupReadingTable } from "./mdTableColumns.js";
+import { markWideTable, setupReadingTable } from "./mdTableColumns.js";
 
 // ---------- parsing (pure) ----------
 
@@ -570,20 +570,23 @@ export function layoutWideTables(container) {
       wrap.style.setProperty("max-width", "0px");
       wrap.style.setProperty("overflow", "hidden");
       const prev = table.style.width;
+      const prevMax = table.style.maxWidth;
       table.style.width = "max-content";
-      rows.push({ wrap, table, prev, natural: table.scrollWidth });
+      table.style.maxWidth = "none";
+      rows.push({ wrap, table, prev, prevMax, natural: table.scrollWidth });
     }
     if (pane) pane.style.setProperty("--pane-w", `${pane.clientWidth}px`);
   } finally {
-    for (const { wrap, table, prev, natural } of rows) {
+    for (const { wrap, table, prev, prevMax, natural } of rows) {
       table.style.width = prev;
+      table.style.maxWidth = prevMax;
       wrap.style.removeProperty("width");
       wrap.style.removeProperty("max-width");
       wrap.style.removeProperty("overflow");
       setupReadingTable(table);
       const wideBasis =
         table.dataset.colsSized === "1" ? parseFloat(table.style.width) || 0 : natural;
-      wrap.classList.toggle("is-wide", wideBasis > readingColumnLimit(wrap) + 8);
+      markWideTable(wrap, wideBasis > readingColumnLimit(wrap) + 8);
     }
   }
 }
