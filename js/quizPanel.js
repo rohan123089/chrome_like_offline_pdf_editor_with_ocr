@@ -95,6 +95,13 @@ export function createQuizPanel(deps) {
 
   const picker = createSourcePicker({ $, storage, env, status, apply: (list) => setSources(list) });
 
+  // Picture object URLs for the question on screen; freed when the next question is drawn.
+  let imageUrls = [];
+  const revokeImages = () => {
+    for (const u of imageUrls) URL.revokeObjectURL(u);
+    imageUrls = [];
+  };
+
   async function setRich(el, text) {
     if (!el) return;
     const src = String(text || "");
@@ -102,9 +109,24 @@ export function createQuizPanel(deps) {
       el.textContent = src;
       return;
     }
+    const q = current;
+    const entry = q?.noteEntry;
     const { html } = await renderObsidianHtml(src);
+    if (q !== current) return;
     el.innerHTML = html;
-    await enhanceObsidian(el, {});
+    // Pictures in the note (![[x.png]], ![](x.png)) load from beside the note; clicking one enlarges it.
+    await enhanceObsidian(el, {
+      loadImage:
+        env.loadImage && entry
+          ? async (imgSrc) => {
+              const blob = await env.loadImage(entry, imgSrc).catch(() => null);
+              if (!blob || q !== current) return null;
+              const url = URL.createObjectURL(blob);
+              imageUrls.push(url);
+              return url;
+            }
+          : null,
+    });
   }
 
   // ---------- sources ----------
@@ -456,6 +478,7 @@ export function createQuizPanel(deps) {
       step.textContent = [stop, q.stepTitle].filter(Boolean).join("  ›  ");
       step.hidden = !step.textContent;
     }
+    revokeImages();
     setRich($("quizPrompt"), q.prompt);
     const box = $("quizChoices");
     box.replaceChildren();
