@@ -91,3 +91,22 @@
 .kula-journal .kj-note{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2);margin-top:var(--s-1);padding:var(--s-2);border-radius:var(--r-md);border:1px solid var(--warn);background:color-mix(in srgb,var(--warn) 12%,var(--panel));line-height:1.4}
 .kula-journal .kj-note span{flex:1 1 100%}
 .kula-journal .kj-appr{content-visibility:auto;contain-intrinsic-size:auto 52px}
+
+/* Narrow windows / side panel: no horizontal scroll, actions drop under the text */
+.kula-journal{container-type:inline-size;overflow-x:hidden;box-sizing:border-box;max-width:100%}
+.kula-journal .kj-tabs{flex-wrap:wrap;gap:var(--s-1) var(--s-3)}
+.kula-journal .kj-top{flex-wrap:wrap}
+.kula-journal .kj-path{display:inline-block;max-width:100%;white-space:nowrap}
+.kula-journal .kj-cpath,.kula-journal .kj-banner,.kula-journal .kj-status{overflow-wrap:anywhere}
+.kula-journal .kj-diff,.kula-journal .kj-pane{max-width:100%;box-sizing:border-box}
+@container (max-width: 420px){
+  .kula-journal{padding:var(--s-2);gap:var(--s-2)}
+  .kula-journal .kj-line{flex-direction:column;align-items:stretch;gap:var(--s-1)}
+  .kula-journal .kj-rowact{justify-content:flex-end}
+  .kula-journal .kj-rowact .kj-btn{flex:1 1 0;max-width:120px}
+  .kula-journal .kj-ghead{flex-wrap:wrap}
+  .kula-journal .kj-ghead .kj-rowact{width:100%}
+  .kula-journal .kj-ghead .kj-rowact .kj-btn{max-width:none}
+  .kula-journal .kj-why{display:none}
+  .kula-journal .kj-panes{grid-template-columns:1fr}
+}
