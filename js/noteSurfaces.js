@@ -140,6 +140,7 @@ export function createNoteSurfaces({
       api,
       outline,
       editable: true,
+      inkBar: false,
       onState: (s) => {
         showSaveState(
           {
