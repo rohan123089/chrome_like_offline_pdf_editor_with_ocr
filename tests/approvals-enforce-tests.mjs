@@ -188,6 +188,28 @@ try {
     assert(rej.ok);
   });
 
+  await test("approve after an unrelated hand edit rebases the AI edit instead of blocking", async () => {
+    write("Rules/r.md", "top\nl1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nTARGET old\nm1\nm2\nm3\nm4\nm5\nm6\n");
+    const res = await files.mdEdit(note("Rules/r.md"), "TARGET old", "TARGET new", conn, { actor: AI });
+    assertEq(res.pendingApproval, true);
+    write("Rules/r.md", "top EDITED\nl1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nTARGET old\nm1\nm2\nm3\nm4\nm5\nm6\n");
+    const r = await api.resolveApproval({ id: res.inboxId, vaultRoot: vault, state: "approved" });
+    assert(r.ok, JSON.stringify(r));
+    assert(read("Rules/r.md").startsWith("top EDITED\n") && read("Rules/r.md").includes("TARGET new"), read("Rules/r.md"));
+  });
+
+  await test("a conflicting edit reports why, and force applies the AI version", async () => {
+    write("Rules/f.md", "f v1\n");
+    const res = await files.mdEdit(note("Rules/f.md"), "v1", "v2", conn, { actor: AI });
+    write("Rules/f.md", "f by hand\n");
+    const r = await api.resolveApproval({ id: res.inboxId, vaultRoot: vault, state: "approved" });
+    assertEq(r.ok, false);
+    assertEq(r.reasons[0].reason, "changed");
+    const forced = await api.resolveApproval({ id: res.inboxId, vaultRoot: vault, state: "approved", force: true });
+    assert(forced.ok, JSON.stringify(forced));
+    assertEq(read("Rules/f.md"), "f v2\n");
+  });
+
   await test("a created plan conflicts when the file now exists", async () => {
     const res = await files.mdWrite(note("Rules/z.md"), "ai z\n", conn, { actor: AI });
     write("Rules/z.md", "human z\n");
@@ -267,6 +289,35 @@ try {
     assert(r.ok, JSON.stringify(r));
     assertEq(read("Notes/Q.md"), null);
     assert(fs.existsSync(note("_Quarantine/Notes/Q.md")), "quarantined");
+  });
+
+  await test("approve a pending move (results is an object), into a new folder; gone source is explained", async () => {
+    write("Notes/Mv.md", "# Mv\n");
+    fs.mkdirSync(note("Notes/Sub/Deep"), { recursive: true });
+    fs.mkdirSync(note("Notes/Sub"), { recursive: true });
+    const res = await files.mdMove(note("Notes/Mv.md"), note("Notes/Sub/Deep"), conn, { actor: AI });
+    assert(res.pendingApproval, JSON.stringify(res));
+    const listed = (await api.approvals({})).items.find((x) => x.id === res.inboxId);
+    assertEq(listed.opStatus, "ready");
+    fs.rmSync(note("Notes/Sub"), { recursive: true }); // destination folder vanished before approval
+    const r = await api.resolveApproval({ id: res.inboxId, state: "approved" });
+    assert(r.ok, JSON.stringify(r));
+    assertEq(read("Notes/Mv.md"), null);
+    assertEq(read("Notes/Sub/Deep/Mv.md"), "# Mv\n");
+
+    write("Notes/Gone.md", "# G\n");
+    fs.mkdirSync(note("Notes/Sub"), { recursive: true });
+    const res2 = await files.mdMove(note("Notes/Gone.md"), note("Notes/Sub"), conn, { actor: AI });
+    fs.rmSync(note("Notes/Gone.md"));
+    const r2 = await api.resolveApproval({ id: res2.inboxId, state: "approved" });
+    assertEq(r2.ok, false);
+    assertEq(r2.reasons[0].reason, "missing");
+    // Moved by hand to where the AI wanted it: nothing left to do, so approving just clears it.
+    write("Notes/Hand.md", "# H\n");
+    const res3 = await files.mdMove(note("Notes/Hand.md"), note("Notes/Sub"), conn, { actor: AI });
+    fs.renameSync(note("Notes/Hand.md"), note("Notes/Sub/Hand.md"));
+    const r3 = await api.resolveApproval({ id: res3.inboxId, state: "approved" });
+    assert(r3.ok && r3.alreadyDone, JSON.stringify(r3));
   });
 
   await test("human writes never wait (Rules/ via the file layer, and vaultWrite)", async () => {

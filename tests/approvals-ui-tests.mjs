@@ -1,6 +1,6 @@
 /** Approvals model + panel smoke. Run: node tests/approvals-ui-tests.mjs */
 import { createNodeHarness } from "./node-harness.mjs";
-import { approvalKindLabel, sortApprovals, pendingCount } from "../js/journal/journalModel.js";
+import { approvalKindLabel, sortApprovals, pendingCount, groupApprovals, splitPath, shortDir, conflictHelp } from "../js/journal/journalModel.js";
 
 const { test, finish, assert, assertEq } = createNodeHarness("approvals-ui");
 try {
@@ -30,6 +30,17 @@ try {
   await test("pendingCount", () => {
     assertEq(pendingCount([{ state: "pending" }, { state: "approved" }, {}, null]), 2);
     assertEq(pendingCount(undefined), 0);
+  });
+  await test("groupApprovals: moves group by destination folder", () => {
+    const mv = (id, to) => ({ id, kind: "vault_op", payload: { op: "move" }, op: "move", from: "Inbox/a.md", to });
+    const g = groupApprovals([mv("1", "Notes/Cardio/a.md"), mv("2", "Notes/Cardio/b.md"), mv("3", "Notes/Renal/c.md"), { id: "4", kind: "rule" }]);
+    assertEq(g.map((x) => x.items.length).join(","), "2,1,1");
+    assertEq(splitPath("A/B/c.md").name, "c.md");
+    assertEq(shortDir("a/b/c/d", 2), "…/c/d");
+  });
+  await test("conflictHelp explains in plain words", () => {
+    assertEq(conflictHelp({ reasons: [{ path: "N/a.md", reason: "changed" }] }, {}).fix, "force");
+    assertEq(conflictHelp({ reasons: [{ path: "N/a.md", reason: "missing" }] }, {}).fix, "reject");
   });
 } finally {
   finish();

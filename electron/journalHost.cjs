@@ -186,6 +186,20 @@ function createJournalApi({ getVaultRoots = () => [], getLiveNote = () => null, 
             const conflict = it.state === "pending" && (p.created ? cur.text != null : cur.text == null || mods().sha256(cur.text) !== p.base_hash);
             row.diffs.push({ path: p.path, created: Boolean(p.created), conflict, diff: unifiedDiff(cur.text ?? "", next.replace(/\r\n?/g, "\n"), p.path) });
           }
+        } else if (it.kind === "vault_op" && payload) {
+          const norm = (x) => String(x || "").replace(/\\/g, "/");
+          row.op = String(payload.op || "").toLowerCase();
+          row.from = norm(payload.from);
+          row.to = norm(payload.to);
+          if (it.state === "pending") {
+            const exists = async (rel) => {
+              const abs = rel ? path.join(v, ...norm(rel).split("/")) : "";
+              return abs ? Boolean(await fs.promises.stat(abs).catch(() => null)) : false;
+            };
+            const fromOk = await exists(payload.from);
+            const toOk = row.op === "quarantine" ? false : await exists(payload.to);
+            row.opStatus = !fromOk ? (toOk ? "done" : "missing") : toOk ? "blocked" : "ready";
+          }
         } else if (it.kind === "rule" && payload?.slug) {
           const file = path.join(v, "Rules", `${payload.slug}.md`);
           row.body = await fs.promises.readFile(file, "utf8").catch(() => "");
@@ -199,13 +213,13 @@ function createJournalApi({ getVaultRoots = () => [], getLiveNote = () => null, 
   }
 
   /** Approve or reject one item (the human, from the app). */
-  async function resolveApproval({ id = "", vaultRoot = "", state = "" } = {}) {
+  async function resolveApproval({ id = "", vaultRoot = "", state = "", force = false } = {}) {
     const { inbox, apply } = approvalMods();
     const empty = { ok: false, applied: [], conflicts: [], vaultRoot: "" };
     if (state !== "approved" && state !== "rejected") return { ...empty, error: "bad_state" };
     for (const v of await targetVaults({ vaultRoot })) {
       if (!inbox.getItem(v, String(id || ""))) continue;
-      const res = await apply.resolveApproval(v, String(id), { state, by: HUMAN_UI, liveNote: liveNow(), journal: getJournal() });
+      const res = await apply.resolveApproval(v, String(id), { state, by: HUMAN_UI, liveNote: liveNow(), journal: getJournal(), force: Boolean(force) });
       const { item: _item, ...rest } = res;
       return { ...rest, vaultRoot: v };
     }

@@ -214,3 +214,73 @@ export function sortApprovals(items) {
 export function pendingCount(items) {
   return (items || []).filter((i) => i && (i.state || "pending") === "pending").length;
 }
+
+const normPath = (p) => String(p || "").replace(/\\/g, "/");
+
+/** "Notes/Cardio/heart.md" → { name: "heart.md", dir: "Notes/Cardio" }. */
+export function splitPath(p) {
+  const s = normPath(p).replace(/\/+$/, "");
+  const i = s.lastIndexOf("/");
+  return i < 0 ? { name: s, dir: "" } : { name: s.slice(i + 1), dir: s.slice(0, i) };
+}
+
+/** Last two folders of a path, so long vault paths stay readable: "a/b/c/d" → "…/c/d". */
+export function shortDir(dir, keep = 2) {
+  const parts = normPath(dir).split("/").filter(Boolean);
+  if (parts.length <= keep) return parts.join("/");
+  return `…/${parts.slice(-keep).join("/")}`;
+}
+
+/**
+ * Group pending approvals so they can be scanned and cleared in bulk: moves/renames by their
+ * destination folder, quarantines together, note edits and rules in their own groups.
+ * Returns [{ key, title, items }] in first-seen order of the (already sorted) items.
+ */
+export function groupApprovals(items) {
+  const groups = new Map();
+  for (const it of items || []) {
+    if (!it) continue;
+    const label = approvalKindLabel(it);
+    let key = label;
+    let title = label;
+    if (label === "Rename/move") {
+      const dir = it.kind === "vault_op" && it.to ? splitPath(it.to).dir : splitPath((it.paths || [])[1] || (it.paths || [])[0] || "").dir;
+      key = `move:${dir}`;
+      title = dir ? `Rename / move into ${shortDir(dir, 3)}` : "Rename / move to the vault root";
+    } else if (label === "AI note edit") title = "AI note edits";
+    else if (label === "Rule proposal") title = "Rule proposals";
+    else if (label === "AI change to rules") title = "AI changes to rules";
+    else if (label === "Quarantine") title = "Move to quarantine";
+    if (!groups.has(key)) groups.set(key, { key, title, items: [] });
+    groups.get(key).items.push(it);
+  }
+  return [...groups.values()];
+}
+
+/** A plain-words explanation for an approval that could not be applied, plus what to do. */
+export function conflictHelp(res, item) {
+  const r = (res?.reasons && res.reasons[0]) || {};
+  const name = splitPath(r.path || (res?.conflicts || [])[0] || "").name || "that file";
+  if (r.reason === "missing") return { text: `${name} is no longer where the AI expected it, and nothing is at the new place either, so there is nothing to apply. It was probably moved or deleted since.`, fix: "reject" };
+  if (r.reason === "exists" && item?.kind === "vault_op") return { text: `A file named ${name} already exists at the destination, so Kula won't overwrite it.`, fix: "reject" };
+  if (r.reason === "exists") return { text: `${name} was created by someone else since the AI proposed it.`, fix: "force" };
+  return { text: `You edited ${name} after the AI proposed this, in the same spot, so the two edits can't be combined automatically.`, fix: "force" };
+}
+
+const TOOL_LABELS = {
+  md_write: "Wrote the note", md_edit: "Edited text", md_append: "Added to the end", md_prepend: "Added to the top",
+  md_insert: "Inserted text", md_replace: "Replaced text", md_batch: "Edited several places", md_write_many: "Wrote several notes",
+  md_set_property: "Changed a property", md_move: "Moved the note", md_rename: "Renamed the note", md_delete: "Deleted the note",
+  quarantine: "Moved to quarantine", file_write: "Saved the file", json_set: "Changed a setting",
+  create: "Created the note", edit: "Edited", restore: "Restored an earlier version", move: "Moved the note", rename: "Renamed the note",
+  save: "Saved", change: "Changed",
+};
+
+/** Plain-words label for a journal tool/op name ("md_edit" → "Edited text"). */
+export function toolLabel(name, { created = false } = {}) {
+  const key = String(name || "").toLowerCase();
+  if (created && (key === "md_write" || key === "create" || !key)) return "Created the note";
+  if (TOOL_LABELS[key]) return TOOL_LABELS[key];
+  const words = key.replace(/^md_/, "").replace(/_/g, " ").trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : "Changed";
+}
