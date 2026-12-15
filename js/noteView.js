@@ -398,7 +398,8 @@ export function createNoteView(opts) {
     btn.addEventListener("click", () => setInkMode(modeName));
     inkBar.appendChild(btn);
   }
-  const article = el("article", { class: "noteArticle" }, inkBar, tagsEl, body, notice, playerDock, inkLayer);
+  // Hosts with a View menu (the main window) drive ink from there; the floating pill would cover text.
+  const article = el("article", { class: "noteArticle" }, opts.inkBar === false ? null : inkBar, tagsEl, body, notice, playerDock, inkLayer);
   const scroller = el("div", { class: "noteScroll", tabindex: "-1" }, article);
   const conflictMsg = el("span");
   const keepMineBtn = el("button", { type: "button", class: "primary", text: "Keep my version" });
@@ -2258,6 +2259,8 @@ export function createNoteView(opts) {
     },
     setInkMode,
     getInkMode: () => inkMode,
+    /** True while ink applies: reading a Markdown or text note. */
+    inkAvailable: () => mode === "preview" && (current.kind === "md" || current.kind === "txt"),
     destroy() {
       destroyed = true;
       unregisterLive();

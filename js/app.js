@@ -15214,12 +15214,29 @@ document.addEventListener("keydown", (e) => {
 initToolbarItems();
 applyToolbarPins();
 initEditBar({ $ });
+/** View menu: Note ink Off / Show / Draw, shown only while a note is being read. */
+function inkMenuView() {
+  const which = activeNote();
+  const v = which ? noteSurfaces.view(which) : null;
+  return v?.inkAvailable?.() ? v : null;
+}
+function syncInkMenuRows() {
+  const v = inkMenuView();
+  for (const row of document.querySelectorAll(".inkMenuRow")) {
+    row.hidden = !v;
+    row.setAttribute("aria-checked", String(Boolean(v) && v.getInkMode() === row.dataset.inkMode));
+  }
+}
+for (const row of document.querySelectorAll(".inkMenuRow")) {
+  row.addEventListener("click", () => inkMenuView()?.setInkMode(row.dataset.inkMode));
+}
 initTopBar({
   $,
   actions: {
     beforeOpen: () => {
       setToolsMenuOpen(false);
       setShapeMenuOpen(false);
+      syncInkMenuRows();
     },
     find: () => {
       if (!openFindBar()) status("Open a PDF or note to search it.");
