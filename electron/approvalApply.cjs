@@ -85,13 +85,44 @@ async function currentOf(abs, liveNote) {
 }
 
 /**
+ * Re-apply the AI's edit (base -> next) onto a note that changed since: find the lines the AI
+ * touched (plus a few lines of context) exactly once in the current text and swap in its version.
+ * Returns the merged text, or null when the edited spot moved or changed (a real conflict).
+ */
+function rebaseEdit(base, next, cur) {
+  const a = base.split("\n");
+  const b = next.split("\n");
+  let pre = 0;
+  while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre += 1;
+  let suf = 0;
+  while (suf < a.length - pre && suf < b.length - pre && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf += 1;
+  const CTX = 3;
+  const c0 = Math.max(0, pre - CTX);
+  const c1 = Math.min(a.length, a.length - suf + CTX);
+  const needle = a.slice(c0, c1);
+  const repl = [...a.slice(c0, pre), ...b.slice(pre, b.length - suf), ...a.slice(a.length - suf, c1)];
+  if (!needle.length) return null;
+  const hay = cur.split("\n");
+  let at = -1;
+  for (let i = 0; i + needle.length <= hay.length; i += 1) {
+    let ok = true;
+    for (let k = 0; k < needle.length; k += 1) if (hay[i + k] !== needle[k]) { ok = false; break; }
+    if (!ok) continue;
+    if (at >= 0) return null; // ambiguous
+    at = i;
+  }
+  if (at < 0) return null;
+  return [...hay.slice(0, at), ...repl, ...hay.slice(at + needle.length)].join("\n");
+}
+
+/**
  * Resolve one inbox item.
  * @param {string} vaultRoot
  * @param {string} id
- * @param {{ state: "approved"|"rejected", by?: object, liveNote?: object|null, journal?: object|null, now?: () => number }} opts
+ * @param {{ state: "approved"|"rejected", force?: boolean (apply over a note that changed), by?: object, liveNote?: object|null, journal?: object|null, now?: () => number }} opts
  * @returns {Promise<{ ok: boolean, applied: string[], conflicts: string[], error?: string, item?: object }>}
  */
-async function resolveApproval(vaultRoot, id, { state, by = null, liveNote = null, journal = null, now = () => Date.now() } = {}) {
+async function resolveApproval(vaultRoot, id, { state, by = null, liveNote = null, journal = null, now = () => Date.now(), force = false } = {}) {
   const out = { ok: false, applied: [], conflicts: [] };
   if (state !== "approved" && state !== "rejected") return { ...out, error: "bad_state" };
   const item = inbox.getItem(vaultRoot, id);
@@ -122,7 +153,13 @@ async function resolveApproval(vaultRoot, id, { state, by = null, liveNote = nul
     const op = String(payload.op || "").toLowerCase();
     const fromAbs = absIn(vaultRoot, payload.from) || (payload.fromAbs && path.resolve(payload.fromAbs));
     if (!fromAbs || !(await fs.promises.stat(fromAbs).catch(() => null))) {
-      return { ...out, error: "conflict", conflicts: [payload.from || ""] };
+      // Already moved (by hand, or applied earlier)? Then there is nothing left to do.
+      const doneAbs = payload.toAbs ? path.resolve(payload.toAbs) : absIn(vaultRoot, payload.to);
+      if (doneAbs && (await fs.promises.stat(doneAbs).catch(() => null))) {
+        const resolved = inbox.resolveItem(vaultRoot, id, { state: "approved", by: who, now: now() });
+        return { ok: true, applied: [], conflicts: [], alreadyDone: true, item: resolved };
+      }
+      return { ...out, error: "conflict", conflicts: [payload.from || ""], reasons: [{ path: payload.from || "", reason: "missing" }] };
     }
     const ts = new Date(now()).toISOString();
     const approval = { state: "approved", by: "human", ts, inbox_id: id };
@@ -160,11 +197,11 @@ async function resolveApproval(vaultRoot, id, { state, by = null, liveNote = nul
         out.applied.push(rel, toRel);
       } else if (op === "rename" || op === "move") {
         const { renameEntry, moveEntries } = require("./homeFileOps.cjs");
-        const toAbs = payload.toAbs ? path.resolve(payload.toAbs) : absIn(vaultRoot, payload.to);
+        let toAbs = payload.toAbs ? path.resolve(payload.toAbs) : absIn(vaultRoot, payload.to);
         if (!toAbs) return { ...out, error: "outside_vault" };
         const caseOnly = path.resolve(fromAbs).toLowerCase() === path.resolve(toAbs).toLowerCase() && fromAbs !== toAbs;
         if (!caseOnly && (await fs.promises.stat(toAbs).catch(() => null))) {
-          return { ...out, error: "conflict", conflicts: [payload.to || ""] };
+          return { ...out, error: "conflict", conflicts: [payload.to || ""], reasons: [{ path: payload.to || "", reason: "exists" }] };
         }
         const fromRel = toPosix(path.relative(vaultRoot, fromAbs));
         if (op === "rename") {
@@ -172,12 +209,14 @@ async function resolveApproval(vaultRoot, id, { state, by = null, liveNote = nul
           await renameEntry({ rootPath: vaultRoot, rel: fromRel, newName: stem }, { requireRoot: false });
         } else {
           const destDirRel = toPosix(path.relative(vaultRoot, path.dirname(toAbs)));
-          const results = await moveEntries(
+          await fs.promises.mkdir(path.dirname(toAbs), { recursive: true });
+          const { results } = await moveEntries(
             { rootPath: vaultRoot, items: [{ rel: fromRel }], destRootPath: vaultRoot, destDirRel: destDirRel === "." ? "" : destDirRel, onConflict: "ask" },
             { requireRoot: false },
           );
           const hit = results.find((r) => r.ok) || results[0];
           if (!hit?.ok) return { ...out, error: hit?.error || "move_failed" };
+          if (hit.toPath) toAbs = hit.toPath;
         }
         moved = true;
         if (payload.relink !== false) {
@@ -228,19 +267,39 @@ async function resolveApproval(vaultRoot, id, { state, by = null, liveNote = nul
   const plans = Array.isArray(item.payload?.plans) ? item.payload.plans : [];
   if (!plans.length) return { ...out, error: "empty" };
 
-  // 1) Check every plan before writing anything.
+  // 1) Check every plan before writing anything. A note that changed since the AI looked is
+  // still fine when the AI's edit can be re-applied cleanly onto the current text.
   const ready = [];
+  const reasons = [];
   for (const p of plans) {
     const abs = absIn(vaultRoot, p.path);
     if (!abs) return { ...out, error: "outside_vault" };
     const cur = await currentOf(abs, liveNote);
-    const next = await proposedText(vaultRoot, p);
-    if (next == null) return { ...out, error: "missing_proposed_text" };
-    const stale = p.created ? cur.text != null : cur.text == null || sha256(cur.text) !== p.base_hash;
-    if (stale) out.conflicts.push(p.path);
-    ready.push({ p, abs, cur, next: lf(next) });
+    const proposed = await proposedText(vaultRoot, p);
+    if (proposed == null) return { ...out, error: "missing_proposed_text" };
+    let next = lf(proposed);
+    const fresh = p.created ? cur.text == null : cur.text != null && sha256(cur.text) === p.base_hash;
+    let skip = false;
+    if (!fresh) {
+      if (cur.text != null && cur.text === next) skip = true; // already in place
+      else if (!p.created && cur.text != null && p.base_hash) {
+        const base = await getBlob(vaultRoot, p.base_hash).catch(() => null);
+        const merged = base == null ? null : rebaseEdit(lf(base), next, cur.text);
+        if (merged != null) next = merged;
+        else if (force) { /* overwrite on purpose; the journal keeps the before-text for Undo */ }
+        else { out.conflicts.push(p.path); reasons.push({ path: p.path, reason: "changed" }); }
+      } else if (!p.created && cur.text == null) {
+        out.conflicts.push(p.path);
+        reasons.push({ path: p.path, reason: "missing" });
+      } else if (!force) {
+        out.conflicts.push(p.path);
+        reasons.push({ path: p.path, reason: p.created ? "exists" : "changed" });
+      }
+    }
+    if (!skip) ready.push({ p, abs, cur, next });
+    else out.applied.push(p.path);
   }
-  if (out.conflicts.length) return { ...out, error: "conflict" };
+  if (out.conflicts.length) return { ...out, error: "conflict", reasons };
 
   // 2) Apply, same shape as mcpFiles.commitPlan.
   const ts = new Date(now()).toISOString();

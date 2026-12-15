@@ -70,3 +70,24 @@
   .kula-journal *,.kula-journal-drawer{animation:none!important;transition:none!important}
 }
 .kula-journal-drawer button{font-family:var(--font-ui)}
+
+/* Approvals: compact, grouped rows */
+.kula-journal .kj-group{display:flex;flex-direction:column;gap:var(--s-1)}
+.kula-journal .kj-ghead{display:flex;align-items:center;justify-content:space-between;gap:var(--s-2);padding:var(--s-1) 0;border-bottom:1px solid var(--line-strong);position:sticky;top:0;background:var(--bg);z-index:1}
+.kula-journal .kj-gtitle{margin:0;font-size:13px;font-weight:700;display:flex;align-items:center;gap:var(--s-2);min-width:0}
+.kula-journal .kj-gcount{font-size:11px;font-weight:700;padding:0 var(--s-2);border-radius:var(--r-pill);background:var(--surface);border:1px solid var(--line)}
+.kula-journal .kj-line{display:flex;align-items:center;justify-content:space-between;gap:var(--s-2);min-width:0}
+.kula-journal .kj-mv{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 var(--s-2);min-width:0;flex:1}
+.kula-journal .kj-mvname{font-weight:600;overflow-wrap:anywhere}
+.kula-journal .kj-arrow{color:var(--muted)}
+.kula-journal .kj-mvdir{color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.kula-journal .kj-rowact{display:flex;gap:var(--s-1);flex:none}
+.kula-journal .kj-btn.kj-sm{padding:2px var(--s-2);font-size:12px}
+.kula-journal .kj-sub{display:flex;align-items:center;gap:var(--s-2);margin-top:2px;min-width:0}
+.kula-journal .kj-sub .kj-time{margin-left:0}
+.kula-journal .kj-why{color:var(--muted);font-size:12px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kula-journal .kj-tag{font-size:11px;padding:0 var(--s-2);border-radius:var(--r-pill);background:var(--surface);border:1px solid var(--line)}
+.kula-journal .kj-tag-warn{border-color:var(--warn)}
+.kula-journal .kj-note{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2);margin-top:var(--s-1);padding:var(--s-2);border-radius:var(--r-md);border:1px solid var(--warn);background:color-mix(in srgb,var(--warn) 12%,var(--panel));line-height:1.4}
+.kula-journal .kj-note span{flex:1 1 100%}
+.kula-journal .kj-appr{content-visibility:auto;contain-intrinsic-size:auto 52px}

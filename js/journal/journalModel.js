@@ -214,3 +214,55 @@ export function sortApprovals(items) {
 export function pendingCount(items) {
   return (items || []).filter((i) => i && (i.state || "pending") === "pending").length;
 }
+
+const normPath = (p) => String(p || "").replace(/\\/g, "/");
+
+/** "Notes/Cardio/heart.md" → { name: "heart.md", dir: "Notes/Cardio" }. */
+export function splitPath(p) {
+  const s = normPath(p).replace(/\/+$/, "");
+  const i = s.lastIndexOf("/");
+  return i < 0 ? { name: s, dir: "" } : { name: s.slice(i + 1), dir: s.slice(0, i) };
+}
+
+/** Last two folders of a path, so long vault paths stay readable: "a/b/c/d" → "…/c/d". */
+export function shortDir(dir, keep = 2) {
+  const parts = normPath(dir).split("/").filter(Boolean);
+  if (parts.length <= keep) return parts.join("/");
+  return `…/${parts.slice(-keep).join("/")}`;
+}
+
+/**
+ * Group pending approvals so they can be scanned and cleared in bulk: moves/renames by their
+ * destination folder, quarantines together, note edits and rules in their own groups.
+ * Returns [{ key, title, items }] in first-seen order of the (already sorted) items.
+ */
+export function groupApprovals(items) {
+  const groups = new Map();
+  for (const it of items || []) {
+    if (!it) continue;
+    const label = approvalKindLabel(it);
+    let key = label;
+    let title = label;
+    if (label === "Rename/move") {
+      const dir = it.kind === "vault_op" && it.to ? splitPath(it.to).dir : splitPath((it.paths || [])[1] || (it.paths || [])[0] || "").dir;
+      key = `move:${dir}`;
+      title = dir ? `Rename / move into ${shortDir(dir, 3)}` : "Rename / move to the vault root";
+    } else if (label === "AI note edit") title = "AI note edits";
+    else if (label === "Rule proposal") title = "Rule proposals";
+    else if (label === "AI change to rules") title = "AI changes to rules";
+    else if (label === "Quarantine") title = "Move to quarantine";
+    if (!groups.has(key)) groups.set(key, { key, title, items: [] });
+    groups.get(key).items.push(it);
+  }
+  return [...groups.values()];
+}
+
+/** A plain-words explanation for an approval that could not be applied, plus what to do. */
+export function conflictHelp(res, item) {
+  const r = (res?.reasons && res.reasons[0]) || {};
+  const name = splitPath(r.path || (res?.conflicts || [])[0] || "").name || "that file";
+  if (r.reason === "missing") return { text: `${name} is no longer where the AI expected it, and nothing is at the new place either, so there is nothing to apply. It was probably moved or deleted since.`, fix: "reject" };
+  if (r.reason === "exists" && item?.kind === "vault_op") return { text: `A file named ${name} already exists at the destination, so Kula won't overwrite it.`, fix: "reject" };
+  if (r.reason === "exists") return { text: `${name} was created by someone else since the AI proposed it.`, fix: "force" };
+  return { text: `You edited ${name} after the AI proposed this, in the same spot, so the two edits can't be combined automatically.`, fix: "force" };
+}

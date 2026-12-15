@@ -1,4 +1,4 @@
-import { approvalKindLabel, approvalTs, coalesceVersions, entryTs, filterBatches, findCollisions, groupBatches, normalizeActor, pendingCount, readLastSeen, sortApprovals, writeLastSeen } from "./journalModel.js";
+import { approvalKindLabel, approvalTs, coalesceVersions, conflictHelp, groupApprovals, shortDir, splitPath, entryTs, filterBatches, findCollisions, groupBatches, normalizeActor, pendingCount, readLastSeen, sortApprovals, writeLastSeen } from "./journalModel.js";
 
 /**
  * History + Changes panel (J3). Framework-free; no DOM access at import time.
@@ -41,7 +41,7 @@ export function createHistoryPanel({ api, getOpenPath = () => "", onOpenPath = (
   }
   const state = {
     tab: "note", entries: [], truncated: false, health: null, status: "", conflict: null,
-    approvals: [], pending: 0, showResolved: false, policy: "", apprBusy: "", filter: "all", client: "", taskId: "", text: "", lastSeen: readLastSeen(store), notePath: "", busy: false, expanded: new Set(),
+    approvals: [], pending: 0, apprShown: {}, apprNotes: {}, apprProgress: "", showResolved: false, policy: "", apprBusy: "", filter: "all", client: "", taskId: "", text: "", lastSeen: readLastSeen(store), notePath: "", busy: false, expanded: new Set(),
     /** id → { loading, text, diff, error, hash } for Docs-style snapshot panes */
     snapshots: {},
   };
@@ -96,27 +96,60 @@ export function createHistoryPanel({ api, getOpenPath = () => "", onOpenPath = (
     } catch { /* badge is best-effort */ }
   }
 
-  async function resolveItem(item, decision) {
+  /** Apply or reject one item. Returns the result; the list is updated in place (no full reload). */
+  async function applyOne(item, decision, force = false) {
+    const r = await api.resolveApproval({ id: item.id, vaultRoot: item.vaultRoot, state: decision, force });
+    if (r?.ok === false && r.error !== "already_resolved") {
+      if (r.conflicts?.length) state.apprNotes[item.id] = conflictHelp(r, item);
+      else state.apprNotes[item.id] = { text: `Could not ${decision === "approved" ? "approve" : "reject"}: ${r.error || "unknown error"}`, fix: "" };
+      return r;
+    }
+    delete state.apprNotes[item.id];
+    if (state.showResolved) item.state = decision;
+    else state.approvals = state.approvals.filter((x) => x.id !== item.id);
+    state.pending = Math.max(0, state.pending - 1);
+    return r;
+  }
+
+  async function resolveItem(item, decision, force = false) {
     if (state.apprBusy || !api.resolveApproval) return;
     state.apprBusy = item.id;
-    state.status = decision === "approved" ? "Approving…" : "Rejecting…";
     render();
     try {
-      const r = await api.resolveApproval({ id: item.id, vaultRoot: item.vaultRoot, state: decision });
-      if (r?.conflicts?.length) {
-        state.status = "This note changed since the AI proposed it — nothing was applied. Reject it and ask the AI to redo it.";
-      } else if (r?.ok === false) {
-        state.status = r?.error ? `Could not ${decision === "approved" ? "approve" : "reject"}: ${r.error}` : "Could not resolve that item.";
-      } else if (decision === "approved") {
-        state.status = `Approved — applied ${plural(r?.applied?.length || 0, "file")}.`;
-      } else {
-        state.status = "Rejected — nothing was changed.";
-      }
+      const r = await applyOne(item, decision, force);
+      if (r?.ok !== false) {
+        state.status = decision === "rejected" ? "Rejected — nothing was changed." : r.alreadyDone ? "Already done — cleared." : `Approved — applied ${plural(r?.applied?.length || 0, "file")}.`;
+      } else state.status = "";
     } catch (err) {
-      state.status = `Failed: ${err?.message || err}`;
+      state.apprNotes[item.id] = { text: `Failed: ${err?.message || err}`, fix: "" };
     }
     state.apprBusy = "";
-    await load();
+    render();
+  }
+
+  /** Approve or reject a whole group, one at a time so a failure only stops that item. */
+  async function resolveGroup(group, decision) {
+    if (state.apprBusy || !api.resolveApproval) return;
+    const todo = group.items.filter((it) => (it.state || "pending") === "pending");
+    state.apprBusy = "group";
+    let ok = 0;
+    let failed = 0;
+    for (let i = 0; i < todo.length; i += 1) {
+      state.apprProgress = `${decision === "approved" ? "Approving" : "Rejecting"} ${i + 1} of ${todo.length}…`;
+      render();
+      try {
+        const r = await applyOne(todo[i], decision);
+        if (r?.ok === false) failed += 1; else ok += 1;
+      } catch (err) {
+        failed += 1;
+        state.apprNotes[todo[i].id] = { text: `Failed: ${err?.message || err}`, fix: "" };
+      }
+      await new Promise((res) => setTimeout(res, 0)); // let the UI breathe
+    }
+    state.apprProgress = "";
+    state.apprBusy = "";
+    state.status = `${decision === "approved" ? "Approved" : "Rejected"} ${ok}${failed ? `, ${failed} need a look (see the notes below)` : ""}.`;
+    render();
   }
 
   async function changePolicy(p) {
@@ -368,35 +401,78 @@ export function createHistoryPanel({ api, getOpenPath = () => "", onOpenPath = (
     return frag;
   }
 
+  const PAGE = 25;
+  const pathLink = (p) => h("button", { type: "button", class: "kj-path", title: p, onclick: () => onOpenPath(p) }, splitPath(p).name || p);
+
+  function apprRow(it) {
+    const open = state.expanded.has(it.id);
+    const pending = (it.state || "pending") === "pending";
+    const ts = approvalTs(it);
+    const diffs = Array.isArray(it.diffs) ? it.diffs : [];
+    const paths = Array.isArray(it.paths) ? it.paths : [];
+    const note = state.apprNotes[it.id];
+    const busy = Boolean(state.apprBusy);
+    const hasMore = diffs.length > 0 || Boolean(it.body);
+    let what;
+    if (it.kind === "vault_op" && it.from) {
+      const f = splitPath(it.from);
+      const t = it.to ? splitPath(it.to) : null;
+      what = h("div", { class: "kj-mv" },
+        h("span", { class: "kj-mvname", title: it.from }, f.name),
+        t ? h("span", { class: "kj-arrow", "aria-hidden": "true" }, "→") : null,
+        t ? h("span", { class: "kj-mvname", title: it.to }, t.name === f.name && t.dir !== f.dir ? `${shortDir(t.dir, 2) || "(vault root)"}/` : t.name) : null,
+        h("span", { class: "kj-mvdir", title: it.from }, f.dir ? `from ${shortDir(f.dir, 2)}` : "from the vault root"),
+        it.opStatus === "missing" ? h("span", { class: "kj-tag kj-tag-warn" }, "file gone") : null,
+        it.opStatus === "done" ? h("span", { class: "kj-tag" }, "already done") : null,
+        it.opStatus === "blocked" ? h("span", { class: "kj-tag kj-tag-warn" }, "name taken") : null);
+    } else {
+      what = h("div", { class: "kj-mv" },
+        h("span", { class: "kj-mvname" }, it.title || approvalKindLabel(it)),
+        paths.length ? h("span", { class: "kj-mvdir" }, paths.slice(0, 2).map(pathLink), paths.length > 2 ? ` +${paths.length - 2} more` : null) : null);
+    }
+    return h("li", { class: `kj-row kj-appr${pending ? "" : " kj-resolved"}` },
+      h("div", { class: "kj-line" },
+        what,
+        pending && api.resolveApproval ? h("div", { class: "kj-rowact" },
+          h("button", { type: "button", class: "kj-btn kj-sm kj-danger", disabled: busy, onclick: () => resolveItem(it, "rejected") }, "Reject"),
+          h("button", { type: "button", class: "kj-btn kj-sm kj-primary", disabled: busy, onclick: () => resolveItem(it, "approved") }, "Approve")) : h("span", { class: "kj-undone" }, it.state),
+        ),
+      h("div", { class: "kj-sub" },
+        actorChip(normalizeActor(it.actor)),
+        ts ? h("time", { class: "kj-time", title: new Date(ts).toLocaleString() }, ago(ts)) : null,
+        it.reason ? h("span", { class: "kj-why", title: it.reason }, it.reason) : null,
+        hasMore ? h("button", { type: "button", class: "kj-link", "aria-expanded": String(open), onclick: () => { open ? state.expanded.delete(it.id) : state.expanded.add(it.id); render(); } }, open ? "Hide" : (it.kind === "rule" ? "Show rule" : "Show changes")) : null),
+      note ? h("div", { class: "kj-note", role: "status" },
+        h("span", {}, note.text),
+        note.fix === "force" ? h("button", { type: "button", class: "kj-btn kj-sm", disabled: busy, title: "Writes the AI's version over the current note. Undo is still available in Changes.", onclick: () => resolveItem(it, "approved", true) }, "Apply anyway") : null,
+        note.fix ? h("button", { type: "button", class: "kj-btn kj-sm kj-danger", disabled: busy, onclick: () => resolveItem(it, "rejected") }, "Dismiss") : null) : null,
+      open && it.body ? h("pre", { class: "kj-diff" }, it.body) : null,
+      open ? diffs.map((d) => h("div", {}, h("div", { class: "kj-cpath" }, d.path), h("pre", { class: "kj-diff" }, d.diff || ""))) : null);
+  }
+
   function renderApprovals() {
     const wrap = h("div", { class: "kj-approvals" });
     const items = sortApprovals(state.approvals);
     if (!items.length) {
       wrap.append(h("p", { class: "kj-empty" }, "Nothing waiting. AI note edits apply right away — you can undo any of them in Changes. Only rule changes, renames and moves wait here."));
     } else {
-      wrap.append(h("ul", { class: "kj-list" }, items.map((it) => {
-        const open = state.expanded.has(it.id);
-        const pending = (it.state || "pending") === "pending";
-        const ts = approvalTs(it);
-        const diffs = Array.isArray(it.diffs) ? it.diffs : [];
-        const paths = Array.isArray(it.paths) ? it.paths : [];
-        const hasMore = diffs.length > 0 || Boolean(it.body);
-        return h("li", { class: `kj-row kj-appr${pending ? "" : " kj-resolved"}` },
-          h("div", { class: "kj-rowhead kj-static" },
-            h("span", { class: "kj-kind" }, approvalKindLabel(it)),
-            actorChip(normalizeActor(it.actor)),
-            pending ? null : h("span", { class: "kj-undone" }, it.state),
-            ts ? h("time", { class: "kj-time", title: new Date(ts).toLocaleString() }, ago(ts)) : null),
-          it.title ? h("div", { class: "kj-what" }, it.title) : null,
-          it.reason ? h("div", { class: "kj-meta" }, `Why: ${it.reason}`) : null,
-          paths.length ? h("div", { class: "kj-paths" }, paths.slice(0, 6).map((p) => h("button", { type: "button", class: "kj-path", onclick: () => onOpenPath(p) }, p)), paths.length > 6 ? h("span", { class: "kj-more" }, `+${paths.length - 6} more`) : null) : null,
-          hasMore ? h("button", { type: "button", class: "kj-link", "aria-expanded": String(open), onclick: () => { open ? state.expanded.delete(it.id) : state.expanded.add(it.id); render(); } }, open ? "Hide details" : (it.kind === "rule" ? "Show rule" : "Show changes")) : null,
-          open && it.body ? h("pre", { class: "kj-diff" }, it.body) : null,
-          open ? diffs.map((d) => h("div", {}, h("div", { class: "kj-cpath" }, d.path), h("pre", { class: "kj-diff" }, d.diff || ""))) : null,
-          pending && api.resolveApproval ? h("div", { class: "kj-actions" },
-            h("button", { type: "button", class: "kj-btn kj-danger", disabled: Boolean(state.apprBusy), onclick: () => resolveItem(it, "rejected") }, "Reject"),
-            h("button", { type: "button", class: "kj-btn kj-primary", disabled: Boolean(state.apprBusy), onclick: () => resolveItem(it, "approved") }, "Approve")) : null);
-      })));
+      const pendingItems = items.filter((i) => (i.state || "pending") === "pending");
+      const resolvedItems = items.filter((i) => (i.state || "pending") !== "pending");
+      const groups = groupApprovals(pendingItems);
+      if (resolvedItems.length) groups.push({ key: "resolved", title: "Resolved", items: resolvedItems, resolved: true });
+      if (state.apprProgress) wrap.append(h("div", { class: "kj-banner", role: "status" }, state.apprProgress));
+      for (const g of groups) {
+        const shown = state.apprShown[g.key] || PAGE;
+        const canBulk = !g.resolved && api.resolveApproval && g.items.length > 1;
+        wrap.append(h("section", { class: "kj-group" },
+          h("div", { class: "kj-ghead" },
+            h("h3", { class: "kj-gtitle" }, g.title, h("span", { class: "kj-gcount" }, String(g.items.length))),
+            canBulk ? h("div", { class: "kj-rowact" },
+              h("button", { type: "button", class: "kj-btn kj-sm kj-danger", disabled: Boolean(state.apprBusy), onclick: () => resolveGroup(g, "rejected") }, "Reject all"),
+              h("button", { type: "button", class: "kj-btn kj-sm kj-primary", disabled: Boolean(state.apprBusy), onclick: () => resolveGroup(g, "approved") }, "Approve all")) : null),
+          h("ul", { class: "kj-list" }, g.items.slice(0, shown).map(apprRow)),
+          g.items.length > shown ? h("button", { type: "button", class: "kj-link", onclick: () => { state.apprShown[g.key] = shown + PAGE; render(); } }, `Show ${Math.min(PAGE, g.items.length - shown)} more (${g.items.length - shown} hidden)`) : null));
+      }
     }
     wrap.append(h("label", { class: "kj-toggle" },
       h("input", { type: "checkbox", checked: state.showResolved ? "" : null, "aria-label": "Show resolved", onchange: (e) => { state.showResolved = e.target.checked; load(); } }),
