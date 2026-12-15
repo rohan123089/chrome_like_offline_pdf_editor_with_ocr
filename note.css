@@ -129,9 +129,15 @@ body.dark .noteOutlineRow.is-current .noteOutlineItem,body.dark .noteOutlineItem
 .noteView.outlineHidden .noteOutlineHead{padding:12px 6px 6px}
 .noteView.outlineHidden :is(.noteOutlineLabel,.noteOutlineFold,.noteOutlineList){display:none}
 .noteScroll{overflow-x:clip;overflow-y:auto;min-height:0;min-width:0;outline:none}
-/* Tables size to their columns. Ones wider than the 760px column break out, centered in the pane. */
-.obsMd .mdTableWrap{width:fit-content;max-width:100%;margin:0 0 .9em;overflow-x:auto;box-sizing:border-box}
-.obsMd .mdTableWrap table{margin:0;width:max-content;max-width:none}
+/* Tables fit the page by default: cells wrap. "Enlarge" (is-wide) breaks one out, centered in the pane. */
+.obsMd .mdTableWrap{position:relative;width:fit-content;max-width:100%;margin:0 0 .9em;overflow-x:auto;box-sizing:border-box}
+.obsMd .mdTableWrap table{margin:0;width:auto;max-width:100%;overflow-wrap:anywhere}
+.obsMd .mdTableWrap table :is(img,svg,video){max-width:100%;height:auto}
+.obsMd .mdTableWrap.is-wide table{width:max-content;max-width:none;overflow-wrap:normal}
+.obsMd .mdTableWrap.can-widen:not(.is-wide) table[data-cols-sized="1"]{max-width:none}
+.mdTableWrap .mdTableExpand{position:absolute;top:2px;right:2px;z-index:2;padding:1px 8px;border:1px solid var(--color-divider);border-radius:6px;background:var(--color-neutral-100);color:var(--muted);font:11.5px/1.5 var(--font-body);cursor:pointer;opacity:0;transition:opacity .12s}
+.mdTableWrap:is(:hover,:focus-within) .mdTableExpand,.mdTableWrap.is-wide .mdTableExpand{opacity:1}
+.mdTableWrap .mdTableExpand:hover{color:var(--color-text);border-color:var(--color-accent-500)}
 :is(.noteScroll,.homeQLBody,.cm-scroller) .obsMd .mdTableWrap.is-wide{
   max-width:calc(var(--pane-w) - 24px);
   margin:0 0 .9em;

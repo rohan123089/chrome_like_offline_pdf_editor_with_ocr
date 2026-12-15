@@ -84,7 +84,37 @@ function syncWideBreakout(table) {
     table.dataset.colsSized === "1"
       ? parseFloat(table.style.width) || table.getBoundingClientRect().width
       : Math.max(table.scrollWidth, table.getBoundingClientRect().width);
-  wrap.classList.toggle("is-wide", width > readingLimit(table) + 8);
+  markWideTable(wrap, width > readingLimit(table) + 8);
+}
+
+/**
+ * Tables fit the reading column by default. One that is naturally wider gets an "Enlarge" button
+ * that breaks it out to the pane (`is-wide`); the choice is kept on the wrap while it lives.
+ */
+export function markWideTable(wrap, canWiden) {
+  wrap.classList.toggle("can-widen", canWiden);
+  let btn = wrap.querySelector(":scope > .mdTableExpand");
+  if (!canWiden) {
+    btn?.remove();
+    wrap.classList.remove("is-wide");
+    return;
+  }
+  if (!btn) {
+    btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "mdTableExpand";
+    btn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      wrap.dataset.expanded = wrap.dataset.expanded === "1" ? "0" : "1";
+      markWideTable(wrap, true);
+    });
+    wrap.prepend(btn);
+  }
+  const open = wrap.dataset.expanded === "1";
+  wrap.classList.toggle("is-wide", open);
+  btn.textContent = open ? "Fit to page" : "Enlarge";
+  btn.title = open ? "Shrink this table back to the page width" : "Make this table wider than the page";
 }
 
 function syncTableWidth(table) {
