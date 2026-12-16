@@ -656,8 +656,8 @@ await test("ollama: inline <think> text goes to the thinking block, not the answ
     const agent = createAgentHost({ ...noOllamaCheck, ollamaUrl: fake.url });
     const out = await agent.runOllamaAgentTurn({ prompt: "why", model: "qwen3:8b", tools: { list: async () => [], invoke: async () => ({}) }, system: "", onEvent: (e) => events.push(e) });
     assertEq(out.text, "Because of the membrane.");
-    assert(events.some((e) => e.type === "reasoning" && /protects/.test(e.text)));
-    assert(!events.filter((e) => e.type === "delta").some((e) => /think/.test(e.text)));
+    assert(/protects the heart/.test(events.filter((e) => e.type === "reasoning").map((e) => e.text).join("")));
+    assert(!/think/.test(events.filter((e) => e.type === "delta").map((e) => e.text).join("")));
     assert(fake.seen[0].messages.at(-1).content.endsWith("/no_think"));
     assertEq(fake.seen[0].options.num_predict, 1200);
   } finally {
