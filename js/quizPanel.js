@@ -357,7 +357,8 @@ export function createQuizPanel(deps) {
     if (msg) {
       // One line saying what was found in the notes; click it for the per-note breakdown.
       const { short, full, ok } = healthLine(msgs);
-      msg.hidden = !short;
+      // All is well: say nothing (the counts live in the tooltip). Only problems get a line.
+      msg.hidden = !short || ok;
       msg.classList.remove("open");
       msg.classList.toggle("ok", ok);
       msg.dataset.short = short;
