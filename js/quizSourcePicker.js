@@ -5,7 +5,7 @@
  */
 
 import { parseQuizNote } from "./core/mdQuiz.js";
-import { dedupeSources, deleteSet, entryKey, linkTargetsFromNote, listSets, makeSource, previewNote, saveSet, shortSourceLabel, toggleSource, withSource, withoutSource } from "./core/quizSources.js";
+import { dedupeSources, deleteSet, entryKey, linkTargetsFromNote, listSets, makeSource, previewNote, saveSet, shortSourceLabel, withSource, withoutSource } from "./core/quizSources.js";
 
 const PRACTICE_RE = /practice[\s-]*questions?|question[\s-]*set|\bquiz\b|self[\s-]*test/i;
 const JOURNEY_RE = /study[\s-]*journey|\bjourney\b|\bSTOP\s*\d/i;
@@ -61,8 +61,8 @@ export function createSourcePicker({ storage, env, status, apply }) {
     ui.delSet = el("button", { type: "button", class: "studyChip", text: "Delete" });
     ui.setName = el("input", { type: "text", class: "quizPickerSetName", placeholder: "Name this selection…", maxlength: "80", "aria-label": "Name for the saved set" });
     ui.saveSet = el("button", { type: "button", class: "studyChip", text: "Save set" });
-    ui.draftHead = el("span", { class: "mini quizPickerDraftHead", text: "Questions from" });
-    ui.draft = el("ul", { class: "quizPickerDraftList", "aria-label": "Selected sources" });
+    ui.draftHead = el("div", { class: "quizPickerDraftHead", "aria-live": "polite", text: "Nothing picked yet" });
+    ui.draft = el("ul", { class: "quizPickerChips", "aria-label": "Picked sources" });
     ui.apply = el("button", { type: "button", class: "primary", text: "Use these" });
     ui.cancel = el("button", { type: "button", text: "Cancel" });
     const dialog = el(
@@ -72,10 +72,10 @@ export function createSourcePicker({ storage, env, status, apply }) {
       el("div", { class: "quizPickerBody" },
         el("section", {}, el("div", { class: "quizLabel", text: "On screen right now" }), ui.screen),
         el("section", {}, el("div", { class: "quizLabel", text: "Quick picks" }), ui.quick),
-        el("section", {}, el("div", { class: "quizLabel", text: "Notes in your folders" }), el("div", { class: "quizPickerFind" }, ui.search, ui.addFolder), ui.list, ui.listNote),
+        el("section", { class: "quizPickerNotes" }, el("div", { class: "quizLabel", text: "Notes in your folders" }), el("div", { class: "quizPickerSticky" }, el("div", { class: "quizPickerFind" }, ui.search, ui.addFolder), el("div", { class: "quizPickerChosen" }, ui.draftHead, ui.draft)), ui.list, ui.listNote),
         el("section", {}, el("div", { class: "quizLabel", text: "Saved sets" }), el("div", { class: "quizPickerRow" }, ui.sets, ui.useSet, ui.delSet), el("div", { class: "quizPickerRow" }, ui.setName, ui.saveSet)),
       ),
-      el("footer", { class: "quizPickerFoot" }, el("div", { class: "quizPickerDraft" }, ui.draftHead, ui.draft), el("div", { class: "quizPickerBtns" }, ui.cancel, ui.apply)),
+      el("footer", { class: "quizPickerFoot" }, el("div", { class: "quizPickerBtns" }, ui.cancel, ui.apply)),
     );
     overlay = el("div", { class: "quizPickerOverlay" }, dialog);
     document.body.append(overlay);
@@ -141,7 +141,6 @@ export function createSourcePicker({ storage, env, status, apply }) {
       const b = e.target.closest?.("[data-act]");
       if (!b) return;
       if (b.dataset.act === "remove") draft = withoutSource(draft, b.dataset.id);
-      else if (b.dataset.act === "toggle") draft = toggleSource(draft, b.dataset.id);
       draft = dedupeSources(draft);
       renderDraft();
       renderList();
@@ -238,26 +237,15 @@ export function createSourcePicker({ storage, env, status, apply }) {
   function renderDraft() {
     draft = dedupeSources(draft);
     ui.draft.replaceChildren();
-    const on = draft.filter((s) => s.enabled !== false).length;
-    ui.draftHead.textContent = draft.length ? `Questions from (${on}/${draft.length})` : "Questions from";
-    if (!draft.length) {
-      ui.draft.append(el("li", { class: "mini quizPickerDraftEmpty", text: "Nothing yet. Pick something above." }));
-    } else {
-      for (const s of draft) {
-        const full = s.kind === "current" ? "Current screen" : s.kind === "deck" ? "Lecture deck" : s.kind === "folder" ? `${s.label} (folder)` : s.label;
-        const short = shortSourceLabel(s, full);
-        const row = el("li", { class: `quizPickerDraftRow${s.enabled === false ? " off" : ""}` });
-        const cb = el("input", { type: "checkbox", "data-act": "toggle", "data-id": s.id, title: "Include or leave out" });
-        cb.checked = s.enabled !== false;
-        const name = el("button", { type: "button", class: "quizPickerDraftName", "data-act": "toggle", "data-id": s.id, text: full, title: `${full}\nClick to include or leave out` });
-        const x = el("button", { type: "button", class: "quizChipX", "data-act": "remove", "data-id": s.id, "aria-label": `Remove ${full}`, title: `Remove ${full}`, text: "×" });
-        row.append(cb, el("div", { class: "quizPickerDraftText" }, name), x);
-        ui.draft.append(row);
-      }
-      ui.draft.scrollTop = ui.draft.scrollHeight;
+    const n = draft.length;
+    ui.draftHead.textContent = n ? `${n} picked` : "Nothing picked yet. Tick notes below or use a quick pick.";
+    for (const s of draft) {
+      const full = s.kind === "current" ? "Current screen" : s.kind === "deck" ? "Lecture deck" : s.kind === "folder" ? `${s.label} (folder)` : s.label;
+      const x = el("button", { type: "button", class: "quizPickerChipX", "data-act": "remove", "data-id": s.id, "aria-label": `Remove ${full}`, title: `Remove ${full}`, text: "×" });
+      ui.draft.append(el("li", { class: "quizPickerChip", title: full }, el("span", { class: "quizPickerChipName", text: full }), x));
     }
-    ui.apply.disabled = !draft.length;
-    ui.apply.textContent = draft.length ? `Use ${on || draft.length} source${(on || draft.length) === 1 ? "" : "s"}` : "Use these";
+    ui.apply.disabled = !n;
+    ui.apply.textContent = n ? `Use ${n} source${n === 1 ? "" : "s"}` : "Use these";
   }
 
   function renderList() {
@@ -284,7 +272,7 @@ export function createSourcePicker({ storage, env, status, apply }) {
       const count = el("span", { class: `quizPickerCount${info && !info.count ? " none" : ""}`, text: info ? info.description : "" });
       count.dataset.key = key;
       ui.list.append(
-        el("li", {}, el("label", { for: cb.id }, cb, el("span", { class: "quizPickerName", text: (n.name || n.rel).replace(/\.md$/i, "") }), el("span", { class: "mini quizPickerWhere", text: [n.rootName, n.rel.includes("/") ? n.rel.slice(0, n.rel.lastIndexOf("/")) : ""].filter(Boolean).join(" / ") }), count)),
+        el("li", {}, el("label", { for: cb.id }, cb, el("span", { class: "quizPickerText" }, el("span", { class: "quizPickerName", text: (n.name || n.rel).replace(/\.md$/i, "") }), el("span", { class: "mini quizPickerWhere", text: [n.rootName, n.rel.includes("/") ? n.rel.slice(0, n.rel.lastIndexOf("/")) : ""].filter(Boolean).join(" / ") })), count)),
       );
     }
     ui.listNote.textContent = !notes.length
@@ -317,7 +305,7 @@ export function createSourcePicker({ storage, env, status, apply }) {
   async function open({ sources = [], hasPdf: pdf = false } = {}) {
     if (!overlay) build();
     returnFocus = document.activeElement;
-    draft = dedupeSources(sources.map((s) => ({ ...s })));
+    draft = dedupeSources(sources.filter((s) => s.enabled !== false).map((s) => ({ ...s, enabled: true })));
     hasPdf = pdf;
     query = "";
     ui.search.value = "";

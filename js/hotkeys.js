@@ -118,6 +118,8 @@ export const BUILT_IN_SHORTCUTS = Object.freeze(
     ["Ctrl+Shift+P", "Command palette"],
     ["Ctrl+Shift+O", "Documents panel"],
     ["F8", "Focus mode"],
+    ["F10", "Study full screen (questions left, document right)"],
+    ["S", "Study full screen: jump to the question's source"],
     ["Ctrl+F", "Find"],
     ["F3", "Find next"],
     ["Shift+F3", "Find previous"],

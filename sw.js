@@ -72,6 +72,7 @@ const SHELL_URLS = [
   "./js/core/fonts.js",
   "./js/core/writingComfort.js",
   "./js/core/focusMode.js",
+  "./js/core/studyFull.js",
   "./js/comfortUi.js",
   "./js/ambient/ambientControl.js",
   "./js/ambient/ambientGlyphs.js",
