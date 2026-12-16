@@ -1910,21 +1910,29 @@ body.narrow-ui #studyPanel.quizMode .quizRefs,body.tablet-ui #studyPanel.quizMod
 .quizRefsBody{flex:1;min-height:0;overflow:auto;font-size:14px;line-height:1.55;padding-right:4px}
 .quizRefsNote{color:var(--muted);margin:6px 0}
 .quizSources{display:flex;flex-direction:column;gap:6px;border:1px solid var(--color-divider);border-radius:12px;background:var(--color-neutral-100);padding:8px 10px;margin:6px 0 2px}
-.quizSourcesRow{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:10px;min-width:0}
 .quizSourcesLabel{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
-.quizSourcesActions{display:flex;align-items:center;gap:6px;flex:0 0 auto}
 .quizSourcesActions .linkBtn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:999px;text-decoration:none;font-size:16px;line-height:1}
 .quizSourcesActions .linkBtn:hover,.quizSourcesActions .linkBtn:focus-visible{background:color-mix(in srgb,var(--color-accent) 16%,transparent)}
 .quizSources{padding:10px 12px 10px;gap:8px}
-#studyPanel .quizSourcesMsg{padding-right:44px}
+
+/* From bar: a source summary on the left, Refresh + Change on the right (they drop under it when the pane is narrow), and one wrapped status line. */
+.quizSourcesRow{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 10px;min-width:0}
+.quizSourcesMain{display:flex;align-items:center;gap:8px;flex:1 1 150px;min-width:0}
+.quizSourcesMain .quizSourcesLabel{flex:0 0 auto}
+.quizSourcesActions{display:flex;align-items:center;gap:6px;flex:0 0 auto;margin-left:auto}
+.quizSourcesActions .quizChangeBtn{font-weight:600;padding:5px 14px}
+#studyPanel .quizSources{padding:10px 12px;gap:6px}
+#studyPanel .quizSourcesMsg{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow:hidden;padding-right:0;line-height:1.4}
+#studyPanel .quizSourcesMsg.open{display:block;-webkit-line-clamp:unset}
+.quizChip.quizChipMore{border-color:var(--color-accent);background:color-mix(in srgb,var(--color-accent) 12%,transparent)}
 /* The round tabs button floats at the window's bottom-right; keep the dock's last row clear of it. */
 body.study-open:not(.study-full):not(.narrow-ui):not(.tablet-ui) #studyPanel{padding-bottom:58px}
-#quizChips{display:flex;gap:6px;flex-wrap:nowrap;min-width:0;align-items:center;overflow:hidden}
+#quizChips{display:flex;gap:6px;flex-wrap:wrap;min-width:0;align-items:center}
 .quizChips{display:flex;gap:6px;flex-wrap:wrap;min-width:0;align-items:center}
 .quizChip{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--color-divider);background:var(--color-neutral-100);border-radius:999px;padding:2px 2px 2px 10px;font-size:12px;max-width:100%;flex:0 0 auto}
 .quizChip button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
 .quizChip .quizChipName{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 0}
-#quizChips .quizChip .quizChipName{max-width:140px}
+#quizChips .quizChip .quizChipName{max-width:min(220px,100%)}
 .quizChip .quizChipCount{opacity:.7;flex:0 0 auto}
 .quizChip .quizChipX{opacity:.75;flex:0 0 auto;min-width:28px;min-height:28px;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;font-size:16px;line-height:1}
 .quizChip .quizChipX:hover,.quizChip .quizChipX:focus-visible{opacity:1;background:color-mix(in srgb,var(--color-accent) 18%,transparent)}
@@ -3090,8 +3098,7 @@ body.libraryHome:not(.note-doc-open) .floatHomeBtn,body.note-doc-open .floatHome
   <div class="studySaveRow mini"><span id="studySaveMsg" aria-live="polite"></span><button type="button" id="studyDownloadBtn" class="linkBtn" title="Save the Study .md to your Downloads" hidden>Download .md</button><button type="button" id="studyOpenFileBtn" class="linkBtn" title="Open the Study .md in Obsidian" hidden>Open in Obsidian</button></div>
   <div id="studySources" class="quizSources" aria-label="Where questions come from">
     <div class="quizSourcesRow">
-      <span class="quizSourcesLabel">From</span>
-      <div id="quizChips" class="quizChips" role="list"></div>
+      <div class="quizSourcesMain"><span class="quizSourcesLabel">From</span><div id="quizChips" class="quizChips" role="list"></div></div>
       <span class="quizSourcesActions">
         <button type="button" id="quizReloadBtn" class="linkBtn" title="Read the notes again" aria-label="Refresh">↻</button>
         <button type="button" id="quizChangeBtn" class="studyChip quizChangeBtn" title="See every source, add or remove notes">Change…</button>
