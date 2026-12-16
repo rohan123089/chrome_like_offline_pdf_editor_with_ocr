@@ -1,6 +1,6 @@
 /** Study full screen logic. Run: node tests/study-full-tests.mjs */
 import { createNodeHarness } from "./node-harness.mjs";
-import { defaultLeft, clampLeft, fullKeyAction, MIN_LEFT, MIN_RIGHT } from "../js/core/studyFull.js";
+import { defaultLeft, clampLeft, fullKeyAction, nextRefsState, refsClasses, MIN_LEFT, MIN_RIGHT } from "../js/core/studyFull.js";
 import { readFileSync } from "node:fs";
 const { test, finish, assert, assertEq } = createNodeHarness("study-full");
 
@@ -24,6 +24,16 @@ await test("keys: F10 toggles anywhere; Esc and S only in full screen", () => {
   assertEq(fullKeyAction(k("s"), { full: true, typing: true }), "");
   assertEq(fullKeyAction(k("s"), { full: false, typing: false }), "");
   assertEq(fullKeyAction(k("s", { ctrlKey: true }), { full: true, typing: false }), "");
+});
+await test("References states: min and wide toggle back to docked; R toggles minimize", () => {
+  assertEq(nextRefsState("docked", "wide"), "wide");
+  assertEq(nextRefsState("wide", "wide"), "docked");
+  assertEq(nextRefsState("docked", "min"), "min");
+  assertEq(nextRefsState("min", "toggle"), "docked");
+  assertEq(nextRefsState("docked", "toggle"), "min");
+  assertEq(refsClasses("wide")["refs-wide"], true);
+  assertEq(refsClasses("min")["refs-wide"], false);
+  assertEq(fullKeyAction({ key: "r" }, { full: true, typing: false }), "refs");
 });
 await test("the page has the button, divider and layout rules", () => {
   const html = readFileSync(new URL("../chrome_like_offline_pdf_editor.html", import.meta.url), "utf8");

@@ -1865,6 +1865,22 @@ body.study-full #studyPanel.quizMode .quizRefs{order:2;flex:0 0 36%;max-height:3
 body.study-full:not(.narrow-ui):not(.tablet-ui) #docChromeNavTrigger{right:18px}
 body.narrow-ui.study-full #studyPanel,body.tablet-ui.study-full #studyPanel{height:min(58vh,620px)}
 body.narrow-ui .studyFullResizer,body.tablet-ui .studyFullResizer{display:none!important}
+
+/* Full screen: References live on the right over the document. Three states: docked (beside the page), wide (fills the right side), minimized (a small tab). */
+.quizRefsWinBtn,.studyRefsPill{display:none}
+body.study-full:not(.narrow-ui):not(.tablet-ui) #studyPanel.quizMode .quizRefs{
+  position:fixed;order:0;flex:none;max-height:none;z-index:40;
+  top:var(--sf-top,60px);bottom:var(--sf-bottom,10px);right:10px;
+  left:max(var(--sf-left,45vw),calc(100vw - min(520px,45vw) - 10px));
+  box-shadow:var(--shadow-lg);padding:12px 14px;
+}
+body.study-full:not(.narrow-ui):not(.tablet-ui) #studyPanel.quizMode .quizRefs:not([hidden]){display:flex}
+body.study-full:not(.narrow-ui):not(.tablet-ui) .quizRefsWinBtn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border:0;border-radius:999px;background:none;color:inherit;cursor:pointer;font-size:16px;line-height:1}
+body.study-full .quizRefsWinBtn:hover,body.study-full .quizRefsWinBtn:focus-visible{background:color-mix(in srgb,var(--color-accent) 18%,transparent)}
+body.study-full.refs-wide:not(.narrow-ui):not(.tablet-ui) #studyPanel.quizMode .quizRefs{left:var(--sf-left,45vw)}
+body.study-full.refs-min:not(.narrow-ui):not(.tablet-ui) #studyPanel.quizMode .quizRefs{display:none}
+body.study-full:not(.refs-min):not(.refs-wide):not(.narrow-ui):not(.tablet-ui).refs-shown #viewer{margin-right:calc(min(520px,45vw) + 10px)}
+body.study-full.refs-min:not(.narrow-ui):not(.tablet-ui) #studyRefs:not([hidden]) ~ .studyRefsPill{display:block;position:fixed;right:10px;top:50%;z-index:40;border:1px solid var(--color-divider);border-radius:999px;background:var(--color-neutral-100);color:inherit;box-shadow:var(--shadow-md,var(--shadow-sm));padding:6px 14px;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
 #studyFullBtn[aria-pressed="true"]{background:color-mix(in srgb,var(--color-accent) 20%,transparent)}
 /* Study: questions from notes. A references column opens to the left of the quiz. */
 .studyMain{display:flex;flex-direction:column;gap:6px;min-width:0;min-height:0;flex:1}
@@ -3049,6 +3065,8 @@ body.libraryHome:not(.note-doc-open) .floatHomeBtn,body.note-doc-open .floatHome
       <b id="quizRefsTitle">References</b>
       <span id="quizRefsSub" class="mini"></span>
       <span class="quizRefsActions">
+        <button type="button" id="quizRefsWideBtn" class="quizRefsWinBtn" title="Make References fill the whole right side (R)" aria-label="Fill the right side" aria-pressed="false">⤢</button>
+        <button type="button" id="quizRefsMinBtn" class="quizRefsWinBtn" title="Minimize References to look at other pages (R)" aria-label="Minimize References">–</button>
         <button type="button" id="quizRefsObsidianBtn" class="linkBtn" title="Open this note in Obsidian" hidden>Open in Obsidian</button>
         <button type="button" id="quizRefsSideBtn" class="linkBtn" title="Open this note beside the document" hidden>Side pane</button>
       </span>
@@ -3056,6 +3074,7 @@ body.libraryHome:not(.note-doc-open) .floatHomeBtn,body.note-doc-open .floatHome
     <div id="quizRefsTabs" class="quizRefsTabs" role="tablist" aria-label="Notes for this question"></div>
     <div id="quizRefsBody" class="obsMd quizRefsBody"></div>
   </section>
+  <button type="button" id="studyRefsPill" class="studyRefsPill" title="Show References (R)" hidden>References</button>
   <div class="studyMain">
   <header class="studyHead">
     <div class="studyTitles">
