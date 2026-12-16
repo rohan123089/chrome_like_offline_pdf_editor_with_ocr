@@ -1881,6 +1881,11 @@ body.study-full.refs-wide:not(.narrow-ui):not(.tablet-ui) #studyPanel.quizMode .
 body.study-full.refs-min:not(.narrow-ui):not(.tablet-ui) #studyPanel.quizMode .quizRefs{display:none}
 body.study-full:not(.refs-min):not(.refs-wide):not(.narrow-ui):not(.tablet-ui).refs-shown #viewer{margin-right:calc(min(520px,45vw) + 10px)}
 body.study-full.refs-min:not(.narrow-ui):not(.tablet-ui) #studyRefs:not([hidden]) ~ .studyRefsPill{display:block;position:fixed;right:10px;top:50%;z-index:40;border:1px solid var(--color-divider);border-radius:999px;background:var(--color-neutral-100);color:inherit;box-shadow:var(--shadow-md,var(--shadow-sm));padding:6px 14px;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
+/* Full screen: the question card spans the pane's whole height (actions pinned at the bottom) and images aren't capped at 340px. */
+body.study-full #studyPanel .studyScroll>.quizView:not([hidden]){flex:1 1 auto;min-height:0}
+body.study-full #studyPanel .quizCard:not([hidden]){flex:1 1 auto}
+body.study-full #studyPanel .quizCard>.studyCardActions:last-child{margin-top:auto}
+body.study-full #studyPanel :is(.quizPrompt,.quizExplain,.quizAnswerBox) img{max-height:calc(100vh - 240px)}
 #studyFullBtn[aria-pressed="true"]{background:color-mix(in srgb,var(--color-accent) 20%,transparent)}
 /* Study: questions from notes. A references column opens to the left of the quiz. */
 .studyMain{display:flex;flex-direction:column;gap:6px;min-width:0;min-height:0;flex:1}
