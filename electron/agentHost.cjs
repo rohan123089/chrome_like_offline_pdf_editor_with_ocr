@@ -687,6 +687,34 @@ async function streamOllamaChat({ fetchImpl, baseUrl, body, signal, onDelta, onT
   return { content, thinking, toolCalls, stats };
 }
 
+/** Older Ollama/Qwen builds put thoughts inline as <think>…</think>: route them to the thinking block, not the answer. */
+function makeThinkSplitter(onText, onThought) {
+  let inThink = false;
+  let buf = "";
+  return (chunk) => {
+    buf += chunk;
+    for (;;) {
+      const tag = inThink ? "</think>" : "<think>";
+      const at = buf.indexOf(tag);
+      if (at >= 0) {
+        const before = buf.slice(0, at);
+        if (before) (inThink ? onThought : onText)(before);
+        buf = buf.slice(at + tag.length);
+        inThink = !inThink;
+        continue;
+      }
+      // keep a possible partial tag at the end for the next chunk
+      const keep = Math.max(0, Math.min(buf.length, tag.length - 1));
+      let cut = buf.length;
+      for (let k = keep; k > 0; k -= 1) if (tag.startsWith(buf.slice(buf.length - k))) { cut = buf.length - k; break; }
+      const out = buf.slice(0, cut);
+      if (out) (inThink ? onThought : onText)(out);
+      buf = buf.slice(cut);
+      return;
+    }
+  };
+}
+
 // ---------- the host ----------
 
 /**
@@ -1003,7 +1031,9 @@ function createAgentHost(deps = {}) {
       if (sys) messages.push({ role: "system", content: sys });
       messages.push(...kept);
       const start = messages.length;
-      messages.push({ role: "user", content: String(prompt) });
+      // Qwen3 obeys /no_think and /think in the message even where the `think` option is ignored (older Ollama).
+      const canThink0 = isThinkingModel(chosen);
+      messages.push({ role: "user", content: canThink0 ? `${String(prompt)}\n${think ? "/think" : "/no_think"}` : String(prompt) });
 
       let loaded = true;
       try {
@@ -1031,17 +1061,21 @@ function createAgentHost(deps = {}) {
         let decided = ""; // "" | "stream" | "hold"
         let held = "";
         let turn;
+        const splitThink = (onText) => makeThinkSplitter(onText, (t) => {
+          firstAt ||= Date.now();
+          emit({ type: "reasoning", text: t });
+        });
         try {
           turn = await streamOllamaChat({
             fetchImpl: doFetch,
             baseUrl: ollamaUrl,
-            body: { model: chosen, messages, ...(defs.length ? { tools: defs } : {}), ...(canThink ? { think: Boolean(think) } : {}), options: { num_ctx: ctx }, keep_alive: WARM_KEEP_ALIVE },
+            body: { model: chosen, messages, ...(defs.length ? { tools: defs } : {}), ...(canThink ? { think: Boolean(think) } : {}), options: { num_ctx: ctx, num_predict: think ? 3000 : 1200 }, keep_alive: WARM_KEEP_ALIVE },
             signal,
             onThought: (t) => {
               firstAt ||= Date.now();
               emit({ type: "reasoning", text: t });
             },
-            onDelta: (t) => {
+            onDelta: splitThink((t) => {
               firstAt ||= Date.now();
               if (decided === "stream") return emit({ type: "delta", text: t });
               held += t;
@@ -1057,14 +1091,14 @@ function createAgentHost(deps = {}) {
               emit({ type: "delta", text: held });
               held = "";
               return undefined;
-            },
+            }),
           });
         } catch (err) {
           if (signal?.aborted) throw abortError();
           throw err;
         }
         let toolCalls = turn.toolCalls;
-        let content = turn.content;
+        let content = turn.content.replace(/<think>[\s\S]*?(<\/think>|$)/g, "").trim();
         if (!toolCalls.length && decided === "hold") {
           const parsed = parseToolCallText(content, offeredNames);
           if (parsed) {
@@ -1073,7 +1107,7 @@ function createAgentHost(deps = {}) {
             emit({ type: "status", text: "The model wrote a tool call as text; running it as a real tool call." });
           }
         }
-        if (decided === "hold" && content) emit({ type: "delta", text: held });
+        if (decided === "hold" && content) emit({ type: "delta", text: content });
         if (turn.stats) {
           totals.inputTokens += turn.stats.promptTokens;
           totals.outputTokens += turn.stats.outTokens;

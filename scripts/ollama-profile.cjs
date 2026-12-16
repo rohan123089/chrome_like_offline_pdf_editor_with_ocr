@@ -1,5 +1,6 @@
 /**
  * Times Kula's Ollama agent on this computer: node scripts/ollama-profile.cjs [model]
+ * Env: PROFILE_FULL=1 adds the all-tools case; PROFILE_ONLY=<text> runs only matching cases.
  * Runs the same question with the small tool set vs all tools, thinking off vs on, at two context sizes,
  * and prints load / reading / writing times plus how much of the model sits on the graphics card.
  * Needs Ollama running. Uses an empty throwaway vault; changes nothing.
@@ -34,8 +35,8 @@ async function ps() {
     { name: "small tool set, think off, ctx 4096", mode: "read", numCtx: 4096 },
     { name: "small tool set, think off, ctx 6144", mode: "read", numCtx: 6144 },
     { name: "small tool set, think ON, ctx 4096", mode: "read", numCtx: 4096, think: true },
-    { name: "ALL 77 tools (old behaviour), think off, ctx 4096", mode: "read", numCtx: 4096, fullTools: true },
-  ];
+    ...(process.env.PROFILE_FULL ? [{ name: "ALL 77 tools (old behaviour), think off, ctx 4096", mode: "read", numCtx: 4096, fullTools: true }] : []),
+  ].filter((c) => !process.env.PROFILE_ONLY || c.name.includes(process.env.PROFILE_ONLY));
   for (const c of cases) {
     const ev = [];
     const t0 = Date.now();

@@ -649,6 +649,22 @@ await test("ollama: Kula's 77 tools shrink to a small set; just-chat sends none"
   }
 });
 
+await test("ollama: inline <think> text goes to the thinking block, not the answer; qwen3 gets /no_think", async () => {
+  const fake = await fakeOllama(() => ({ content: "<think>Calcium protects the heart.</think>Because of the membrane." }));
+  try {
+    const events = [];
+    const agent = createAgentHost({ ...noOllamaCheck, ollamaUrl: fake.url });
+    const out = await agent.runOllamaAgentTurn({ prompt: "why", model: "qwen3:8b", tools: { list: async () => [], invoke: async () => ({}) }, system: "", onEvent: (e) => events.push(e) });
+    assertEq(out.text, "Because of the membrane.");
+    assert(events.some((e) => e.type === "reasoning" && /protects/.test(e.text)));
+    assert(!events.filter((e) => e.type === "delta").some((e) => /think/.test(e.text)));
+    assert(fake.seen[0].messages.at(-1).content.endsWith("/no_think"));
+    assertEq(fake.seen[0].options.num_predict, 1200);
+  } finally {
+    fake.server.close();
+  }
+});
+
 await test("ollama: just chat sends no tools and no vault note", async () => {
   const fake = await fakeOllama(() => ({ content: "Calcium stabilises the cardiac membrane." }));
   try {
