@@ -1011,7 +1011,8 @@ function createAgentHost(deps = {}) {
             /* tools layer unavailable in this process */
           }
         }
-        sys = `${base}\n\n${modeNote(m)}`.trim();
+        // A 4 GB card writes about 7-10 tokens a second, so every word costs a second: ask for short answers.
+        sys = `${base}\n\n${modeNote(m)}\n\nKeep answers short: at most about 8 sentences unless the user asks for more. Think briefly.`.trim();
       }
       // Fit the history into what is left of the context window (about 3.3 characters per token).
       const reserve = think ? 1800 : 900;
