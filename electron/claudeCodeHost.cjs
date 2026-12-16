@@ -91,9 +91,14 @@ function parseStreamLine(line) {
   return {};
 }
 
+/** Claude's sign-in is missing, expired or revoked. */
+function isAuthProblem(text) {
+  return /not logged in|please run \/login|invalid api key|authenticat|claude auth login|setup-token|oauth|token (has )?expired|time limit and cannot be renewed|\b401\b/i.test(String(text || ""));
+}
+
 function friendlyError(text) {
   const t = String(text || "").trim();
-  if (/not logged in|please run \/login|invalid api key|authentication/i.test(t)) return "Claude Code isn't signed in. Open a terminal, run `claude`, and sign in with your Claude account.";
+  if (isAuthProblem(t)) return /expired|time limit|cannot be renewed|revoked/i.test(t) ? "Claude's sign-in has expired. Press “Sign in again” (next to Test in AI settings, or in the chat), finish signing in in the window that opens, then try again. Or run `claude auth login` in a terminal." : "Claude Code isn't signed in. Press “Sign in again” (next to Test in AI settings, or in the chat), finish signing in in the window that opens, then try again. Or run `claude auth login` in a terminal.";
   if (/usage limit|rate limit|limit reached/i.test(t)) return `Claude usage limit reached: ${t.slice(0, 200)}`;
   return t.slice(0, 400) || "Claude Code stopped without an answer.";
 }
@@ -237,4 +242,4 @@ function registerClaudeCode() {
   });
 }
 
-module.exports = { registerClaudeCode, findClaude, detectClaude, runClaude, parseStreamLine, friendlyError };
+module.exports = { registerClaudeCode, findClaude, detectClaude, runClaude, parseStreamLine, friendlyError, isAuthProblem };

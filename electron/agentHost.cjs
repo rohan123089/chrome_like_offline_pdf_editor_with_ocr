@@ -41,8 +41,11 @@ const ENGINES = ["ollama", "claude", "cursor", "codex"];
 /** How long a warmed model stays in memory with nobody using it. */
 const WARM_KEEP_ALIVE = "10m";
 const IDLE_RELEASE_MS = 10 * 60 * 1000;
+const THINKING_MODEL = /^(qwen3|deepseek-r1|qwq|magistral|gpt-oss)/i;
+const isThinkingModel = (name) => THINKING_MODEL.test(String(name || ""));
 const ENGINE_TARGET = { claude: "claude-cli", cursor: "cursor-file", codex: "codex-cli" };
 const MODE_PERMISSIONS = {
+  talk: { read: false, write: false, annotate: false, images: false },
   read: { read: true, write: false, annotate: false, images: false },
   edit: { read: true, write: true, annotate: true, images: true },
 };
@@ -53,7 +56,97 @@ const CMD_PROMPT_MAX = 6000;
 // ---------- small helpers ----------
 
 function normalMode(mode) {
-  return mode === "edit" ? "edit" : "read";
+  return mode === "edit" ? "edit" : mode === "talk" ? "talk" : "read";
+}
+
+// ---------- Ollama model choice and a small tool set ----------
+
+/** Embedding / reranking models can't chat (Ollama answers 400 "does not support chat"). */
+function isChatModel(name) {
+  return !/embed|minilm|bge-|nomic|rerank|(^|[/:-])e5-|(^|[/:-])gte-|snowflake|mxbai|arctic-embed/i.test(String(name || ""));
+}
+
+const PREFERRED_CHAT_FAMILIES = ["qwen3", "llama3.2", "llama3.1", "qwen2.5", "gemma3", "mistral", "phi4", "phi3"];
+
+/** The asked-for model if it exists, else the best chat model Ollama has. Never an embedding model. */
+function pickChatModel(models, wanted = "") {
+  const chat = (models || []).filter(isChatModel);
+  const want = String(wanted || "");
+  if (want) {
+    const hit = chat.find((m) => m === want || m === `${want}:latest`) || chat.find((m) => m.startsWith(`${want}:`));
+    if (hit) return hit;
+  }
+  for (const family of PREFERRED_CHAT_FAMILIES) {
+    const hit = chat.find((m) => m === family || m.startsWith(`${family}:`));
+    if (hit) return hit;
+  }
+  return chat[0] || "";
+}
+
+/**
+ * Kula has ~77 tools; sending them all costs ~16,000 tokens per request, far more than a 4 GB card's context.
+ * A small model gets the handful it needs, with short descriptions. Edit adds the writing tools.
+ */
+const OLLAMA_CORE_TOOLS = [
+  "begin_task", "task_step", "end_task", "list_folders", "md_search", "md_find_files", "md_read", "md_outline",
+  "search_pdfs", "pdf_search", "pdf_read_text", "find_evidence", "md_open", "pdf_open", "link_to_pdf_page", "current_time",
+];
+const OLLAMA_EDIT_TOOLS = ["md_edit", "md_append", "md_write", "md_replace_section", "append_daily_note", "pdf_highlight"];
+
+function slimProps(props = {}) {
+  const out = {};
+  for (const [k, v] of Object.entries(props)) {
+    if (!v || typeof v !== "object") continue;
+    const o = {};
+    for (const key of ["type", "enum", "items", "minimum", "maximum"]) if (v[key] !== undefined) o[key] = v[key];
+    if (v.description) o.description = String(v.description).replace(/\s+/g, " ").slice(0, 70);
+    if (o.items && typeof o.items === "object" && o.items.properties) o.items = { type: "object" };
+    if (v.anyOf || v.oneOf) o.type = o.type || "string";
+    out[k] = o;
+  }
+  return out;
+}
+
+function slimToolList(list, mode) {
+  if (mode === "talk") return [];
+  const want = new Set([...OLLAMA_CORE_TOOLS, ...(mode === "edit" ? OLLAMA_EDIT_TOOLS : [])]);
+  return list
+    .filter((t) => want.has(t.name))
+    .map((t) => {
+      const sentence = String(t.description || "").replace(/\s+/g, " ").split(/(?<=[.!?])\s/)[0] || "";
+      const schema = t.inputSchema || {};
+      return { name: t.name, description: sentence.slice(0, 160), inputSchema: { type: "object", properties: slimProps(schema.properties), required: schema.required || [] } };
+    });
+}
+
+/** Small models sometimes print a tool call instead of making one: {"function":"x","arguments":{…}}. */
+function parseToolCallText(text, names) {
+  let raw = String(text || "").trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(raw);
+  if (fenced) raw = fenced[1].trim();
+  if (!raw.startsWith("{") && !raw.startsWith("[")) return null;
+  const j = parseJson(raw);
+  const one = Array.isArray(j) ? j[0] : j;
+  if (!one || typeof one !== "object") return null;
+  const inner = one.function && typeof one.function === "object" ? one.function : one;
+  const name = String(inner.name || (typeof one.function === "string" ? one.function : "") || one.tool || one.tool_name || "");
+  if (!name || !names.includes(name)) return null;
+  const args = toolArgs(inner.arguments ?? inner.parameters ?? inner.args ?? inner.input ?? one.arguments ?? one.parameters ?? {});
+  return { function: { name, arguments: args } };
+}
+
+/** A made-up absolute path is the commonest small-model mistake: refuse it before the tool runs. */
+function invalidPathArg(args) {
+  for (const [k, v] of Object.entries(args || {})) {
+    if (typeof v !== "string" || !/path$|^fromnote$|^from$/i.test(k)) continue;
+    if (!path.isAbsolute(v) && !/^[A-Za-z]:[\\/]/.test(v)) continue;
+    try {
+      fs.statSync(v);
+    } catch {
+      return `[not_found] "${v}" does not exist. Never invent file paths. Find the real path first with md_find_files or search_pdfs, then use exactly what they return.`;
+    }
+  }
+  return "";
 }
 
 /** Steers every engine: collaborate, clarify, don't fake a finish. */
@@ -65,9 +158,10 @@ const COLLABORATE_NOTE = [
 
 /** Tells every engine it is in a vault and how to start. Kept short: small models read all of it. */
 const VAULT_NOTE =
-  "You are working in the user's Kula vault (their notes and PDFs). Use the kula tools to look things up; do not guess what the notes say. Start a task by calling begin_task with the user's goal, follow what it returns, cite the notes you used, and call end_task when done. If the notes don't have the answer, say so.";
+  "You are working in the user's Kula vault (their notes and PDFs). Use the kula tools to look things up; do not guess what the notes say. Never make up a file path: find it with md_find_files or search_pdfs first and copy it exactly. Call tools with the tool-calling feature, never by printing JSON. Start a task by calling begin_task with the user's goal, follow what it returns, cite the notes you used, and call end_task when done. If the notes don't have the answer, say so.";
 
 function modeNote(mode) {
+  if (mode === "talk") return `${require("./clock.cjs").clockLine()}\n\nThe user chose "just chat": answer from what you know. You have no access to their notes or files in this chat, so don't pretend to read them; if they want that, tell them to switch to "Look things up".`;
   const modeLine =
     mode === "edit"
       ? "You may change the user's notes and PDF annotations through the kula tools. Prefer small edits. For every vault write: dryRun: true only; never md_apply."
@@ -343,6 +437,13 @@ function parseCodexLine(line) {
   return [];
 }
 
+/** An Error whose `.code` says what the panel can offer ("claude-auth" shows a Sign in again button). */
+function cliError(engine, text) {
+  const err = new Error(friendlyCliError(engine, text));
+  if (engine === "claude" && claudeHost.isAuthProblem(text)) err.code = "claude-auth";
+  return err;
+}
+
 function friendlyCliError(engine, text) {
   const t = String(text || "").trim();
   if (engine === "claude") return claudeHost.friendlyError(t);
@@ -453,9 +554,9 @@ function runProcess({ engine, file, args, cwd, stdin = "", parse, signal, onEven
     child.on("close", (code) => {
       handle(buf);
       finish(() => {
-        if (failure) return reject(new Error(friendlyCliError(engine, failure)));
+        if (failure) return reject(cliError(engine, failure));
         const text = streamed || (final != null && final !== "" ? final : messages.join("\n\n"));
-        if (!text.trim()) return reject(new Error(friendlyCliError(engine, stderr || `${engine} exited with code ${code}.`)));
+        if (!text.trim()) return reject(cliError(engine, stderr || `${engine} exited with code ${code}.`));
         if (!streamed) emit({ type: "delta", text });
         resolve({ text: final != null && final !== "" && !messagesAsDelta ? final : text, sessionId });
       });
@@ -517,18 +618,31 @@ function toolArgs(raw) {
   return {};
 }
 
-/** Ollama's streaming /api/chat: NDJSON lines { message: { content, tool_calls }, done }. */
-async function streamOllamaChat({ fetchImpl, baseUrl, body, signal, onDelta }) {
-  const res = await fetchImpl(`${baseUrl}/api/chat`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, stream: true }), signal });
+/** Ollama's streaming /api/chat: NDJSON lines { message: { content, thinking, tool_calls }, done, *_duration, *_count }. */
+async function streamOllamaChat({ fetchImpl, baseUrl, body, signal, onDelta, onThought }) {
+  let res = await fetchImpl(`${baseUrl}/api/chat`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, stream: true }), signal });
+  if (!res.ok && body.think !== undefined) {
+    // A model without a thinking mode refuses the `think` option: ask again without it.
+    const raw = await res.text().catch(() => "");
+    if (/think/i.test(parseJson(raw)?.error || raw)) {
+      const { think: _drop, ...rest } = body;
+      res = await fetchImpl(`${baseUrl}/api/chat`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...rest, stream: true }), signal });
+    } else {
+      res = { ok: false, status: res.status, text: async () => raw };
+    }
+  }
   if (!res.ok) {
     const raw = await res.text().catch(() => "");
     const detail = parseJson(raw)?.error || raw;
     if (/does not support tools/i.test(detail)) throw new Error(`The model "${body.model}" can't use tools. Pick a tool-capable Ollama model (for example qwen3 or llama3.1).`);
+    if (/does not support chat/i.test(detail)) throw new Error(`"${body.model}" is not a chat model (it is for search embeddings). Pick a different model in the box under the chat.`);
     if (/not found/i.test(detail)) throw new Error(`Ollama doesn't have the model "${body.model}". Pull it first (ollama pull ${body.model}).`);
     throw new Error(`Ollama answered ${res.status}: ${clip(detail, 300)}`);
   }
   let content = "";
+  let thinking = "";
   const toolCalls = [];
+  let stats = null;
   let pending = "";
   const take = (line) => {
     if (!line.trim()) return;
@@ -536,11 +650,19 @@ async function streamOllamaChat({ fetchImpl, baseUrl, body, signal, onDelta }) {
     if (!j) return;
     if (j.error) throw new Error(`Ollama: ${clip(j.error, 300)}`);
     const m = j.message || {};
+    if (m.thinking) {
+      thinking += m.thinking;
+      onThought?.(m.thinking);
+    }
     if (m.content) {
       content += m.content;
       onDelta?.(m.content);
     }
     for (const c of m.tool_calls || []) toolCalls.push(c);
+    if (j.done) {
+      const ms = (ns) => Math.round(Number(ns || 0) / 1e6);
+      stats = { loadMs: ms(j.load_duration), promptTokens: Number(j.prompt_eval_count || 0), promptMs: ms(j.prompt_eval_duration), outTokens: Number(j.eval_count || 0), outMs: ms(j.eval_duration), totalMs: ms(j.total_duration) };
+    }
   };
   const decoder = new TextDecoder();
   if (res.body?.getReader) {
@@ -562,7 +684,35 @@ async function streamOllamaChat({ fetchImpl, baseUrl, body, signal, onDelta }) {
     pending = pending.slice(pending.lastIndexOf("\n") + 1);
   }
   take(pending);
-  return { content, toolCalls };
+  return { content, thinking, toolCalls, stats };
+}
+
+/** Older Ollama/Qwen builds put thoughts inline as <think>…</think>: route them to the thinking block, not the answer. */
+function makeThinkSplitter(onText, onThought) {
+  let inThink = false;
+  let buf = "";
+  return (chunk) => {
+    buf += chunk;
+    for (;;) {
+      const tag = inThink ? "</think>" : "<think>";
+      const at = buf.indexOf(tag);
+      if (at >= 0) {
+        const before = buf.slice(0, at);
+        if (before) (inThink ? onThought : onText)(before);
+        buf = buf.slice(at + tag.length);
+        inThink = !inThink;
+        continue;
+      }
+      // keep a possible partial tag at the end for the next chunk
+      const keep = Math.max(0, Math.min(buf.length, tag.length - 1));
+      let cut = buf.length;
+      for (let k = keep; k > 0; k -= 1) if (tag.startsWith(buf.slice(buf.length - k))) { cut = buf.length - k; break; }
+      const out = buf.slice(0, cut);
+      if (out) (inThink ? onThought : onText)(out);
+      buf = buf.slice(cut);
+      return;
+    }
+  };
 }
 
 // ---------- the host ----------
@@ -723,7 +873,8 @@ function createAgentHost(deps = {}) {
       const v = await doFetch(`${ollamaUrl}/api/version`, { signal: AbortSignal.timeout(1500) });
       if (!v.ok) return { installed, running: false, models: [] };
       const tags = await doFetch(`${ollamaUrl}/api/tags`, { signal: AbortSignal.timeout(3000) }).then((r) => (r.ok ? r.json() : { models: [] })).catch(() => ({ models: [] }));
-      return { installed: true, running: true, models: (tags.models || []).map((m) => String(m.name || m.model || "")).filter(Boolean) };
+      const all = (tags.models || []).map((m) => String(m.name || m.model || "")).filter(Boolean);
+      return { installed: true, running: true, models: all.filter(isChatModel), embeddingModels: all.filter((m) => !isChatModel(m)) };
     } catch {
       return { installed, running: false, models: [] };
     }
@@ -758,7 +909,7 @@ function createAgentHost(deps = {}) {
    * Only called when the person opens the Agent tab. Never throws: resolves { ok, stage, model?, ms?, error? }.
    * `emit` gets { stage: "starting"|"loading", text } so the panel can say what is happening.
    */
-  async function warmOllama({ model = "", emit } = {}) {
+  async function warmOllama({ model = "", numCtx = 0, emit } = {}) {
     try {
       emit?.({ stage: "starting", text: "Starting Ollama…" });
       const up = await ensureOllama();
@@ -768,14 +919,15 @@ function createAgentHost(deps = {}) {
       }
       const state = await ollamaState();
       const want = String(model || "");
-      const chosen = state.models.find((m) => m === want) || state.models.find((m) => want && m.startsWith(want)) || state.models[0] || "";
+      const chosen = pickChatModel(state.models, want);
       if (!chosen) return { ok: true, stage: "no-model", model: "" };
       emit?.({ stage: "loading", text: `Loading ${chosen}…`, model: chosen });
       const t0 = Date.now();
       const r = await doFetch(`${ollamaUrl}/api/generate`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ model: chosen, prompt: "", stream: false, keep_alive: WARM_KEEP_ALIVE }),
+        // Same num_ctx as the chat requests, or Ollama unloads and reloads the model on the first message.
+        body: JSON.stringify({ model: chosen, prompt: "", stream: false, keep_alive: WARM_KEEP_ALIVE, ...(numCtx ? { options: { num_ctx: Number(numCtx) } } : {}) }),
         signal: AbortSignal.timeout(180000),
       });
       if (!r.ok) return { ok: false, stage: "failed", model: chosen, error: `Ollama couldn't load ${chosen} (HTTP ${r.status}).` };
@@ -812,22 +964,26 @@ function createAgentHost(deps = {}) {
   /**
    * One user turn on Ollama with a tool loop. `tools` is { list, invoke } (see createHostTools);
    * without it the in-process MCP layer is used. Resolves { text, messages, model, steps }.
+   *
+   * Speed: a small curated tool set (not all 77), a compact system prompt, history trimmed to the context window,
+   * the same num_ctx the warm-up used, and thinking off unless asked (`think: true`).
+   * Emits { type: "reasoning" } for the model's own thoughts and { type: "timing" } / { type: "usage" } for honest numbers.
    */
-  async function runOllamaAgentTurn({ prompt, model = "", mode = "read", history = [], tools, system, signal, onEvent, maxSteps = 8 } = {}) {
+  async function runOllamaAgentTurn({ prompt, model = "", mode = "read", history = [], tools, system, signal, onEvent, maxSteps = 8, numCtx = 0, think = false, fullTools = false } = {}) {
     const emit = (ev) => onEvent?.(ev);
     if (!String(prompt || "").trim()) throw new Error("Ask something first.");
     const m = normalMode(mode);
+    const t0 = Date.now();
     emit({ type: "status", text: "Starting Ollama…" });
     const up = await ensureOllama();
     if (!up?.running) {
       throw new Error(up?.installed === false ? "Ollama isn't installed on this computer." : up?.error || "Ollama isn't running.");
     }
-    let chosen = String(model || "");
-    if (!chosen) {
-      const state = await ollamaState();
-      chosen = state.models[0] || "";
-      if (!chosen) throw new Error("Ollama has no models yet. Pull one first (for example `ollama pull qwen3`).");
-    }
+    if (model && !isChatModel(model)) throw new Error(`"${model}" is not a chat model (it is for search embeddings). Pick a different model in the box under the chat.`);
+    const state = await ollamaState();
+    const chosen = pickChatModel(state.models, model) || String(model || "");
+    if (!chosen) throw new Error("Ollama has no chat models yet. Pull one first (for example `ollama pull qwen3:4b`).");
+    const ctx = Number(numCtx) > 0 ? Number(numCtx) : 4096;
 
     let opened = null;
     let broker = tools;
@@ -841,55 +997,149 @@ function createAgentHost(deps = {}) {
     }
     try {
       const list = await broker.list();
-      const defs = ollamaToolDefs(list);
+      const useSlim = !fullTools && list.some((t) => OLLAMA_CORE_TOOLS.includes(t.name));
+      const offered = m === "talk" ? [] : useSlim ? slimToolList(list, m) : list;
+      const offeredNames = offered.map((t) => t.name);
+      const defs = ollamaToolDefs(offered);
       let sys = system;
       if (sys == null) {
         let base = "";
-        try {
-          base = require("./mcpTools.cjs").INSTRUCTIONS;
-        } catch {
-          /* tools layer unavailable in this process */
+        if (fullTools && m !== "talk") {
+          try {
+            base = require("./mcpTools.cjs").INSTRUCTIONS;
+          } catch {
+            /* tools layer unavailable in this process */
+          }
         }
-        sys = `${base}\n\n${modeNote(m)}`.trim();
+        // A 4 GB card writes about 7-10 tokens a second, so every word costs a second: ask for short answers.
+        sys = `${base}\n\n${modeNote(m)}\n\nKeep answers short: at most about 8 sentences unless the user asks for more. Think briefly.`.trim();
       }
+      // Fit the history into what is left of the context window (about 3.3 characters per token).
+      const reserve = think ? 1800 : 900;
+      const fixedTokens = Math.ceil((sys.length + JSON.stringify(defs).length + String(prompt).length) / 3.3);
+      let budget = Math.max(0, Math.floor((ctx - fixedTokens - reserve) * 3.3));
+      const kept = [];
+      for (let i = history.length - 1; i >= 0; i -= 1) {
+        const h = history[i];
+        if (!((h?.role === "user" || h?.role === "assistant") && h.content)) continue;
+        const text = String(h.content);
+        if (text.length > budget) break;
+        budget -= text.length;
+        kept.unshift({ role: h.role, content: text });
+      }
+      while (kept.length && kept[0].role !== "user") kept.shift();
       const messages = [];
       if (sys) messages.push({ role: "system", content: sys });
-      for (const h of history) if ((h?.role === "user" || h?.role === "assistant") && h.content) messages.push({ role: h.role, content: String(h.content) });
+      messages.push(...kept);
       const start = messages.length;
-      messages.push({ role: "user", content: String(prompt) });
+      // Qwen3 obeys /no_think and /think in the message even where the `think` option is ignored (older Ollama).
+      const canThink0 = isThinkingModel(chosen);
+      messages.push({ role: "user", content: canThink0 ? `${String(prompt)}\n${think ? "/think" : "/no_think"}` : String(prompt) });
 
+      let loaded = true;
+      try {
+        const ps = await doFetch(`${ollamaUrl}/api/ps`, { signal: AbortSignal.timeout(1500) });
+        if (ps.ok) loaded = ((await ps.json()).models || []).some((x) => (x.name || x.model) === chosen);
+      } catch {
+        /* unknown: assume loaded */
+      }
+      const canThink = isThinkingModel(chosen);
+      const totals = { inputTokens: 0, outputTokens: 0, loadMs: 0, promptMs: 0, outMs: 0 };
       let text = "";
       let steps = 0;
+      const finishUsage = () => {
+        emit({ type: "usage", ...totals, durationMs: Date.now() - t0, model: chosen, numCtx: ctx, toolCount: defs.length });
+      };
       for (; steps < maxSteps; steps += 1) {
         if (signal?.aborted) throw abortError();
-        emit({ type: "status", text: steps ? "Thinking…" : `Asking ${chosen}…` });
+        const approx = Math.ceil(messages.reduce((n, x) => n + String(x.content || "").length, 0) / 3.3 + JSON.stringify(defs).length / 3.3);
+        emit({
+          type: "status",
+          text: steps === 0 && !loaded ? `Loading ${chosen} into memory (first message only), then reading your question…` : `${steps ? "Reading what the tool returned" : "Reading your question"} (about ${approx.toLocaleString("en-US")} tokens) with ${chosen}…`,
+        });
+        const sentAt = Date.now();
+        let firstAt = 0;
+        let decided = ""; // "" | "stream" | "hold"
+        let held = "";
         let turn;
+        const splitThink = (onText) => makeThinkSplitter(onText, (t) => {
+          firstAt ||= Date.now();
+          emit({ type: "reasoning", text: t });
+        });
         try {
           turn = await streamOllamaChat({
             fetchImpl: doFetch,
             baseUrl: ollamaUrl,
-            body: { model: chosen, messages, ...(defs.length ? { tools: defs } : {}) },
+            body: { model: chosen, messages, ...(defs.length ? { tools: defs } : {}), ...(canThink ? { think: Boolean(think) } : {}), options: { num_ctx: ctx, num_predict: think ? 3000 : 1200 }, keep_alive: WARM_KEEP_ALIVE },
             signal,
-            onDelta: (t) => emit({ type: "delta", text: t }),
+            onThought: (t) => {
+              firstAt ||= Date.now();
+              emit({ type: "reasoning", text: t });
+            },
+            onDelta: splitThink((t) => {
+              firstAt ||= Date.now();
+              if (decided === "stream") return emit({ type: "delta", text: t });
+              held += t;
+              if (decided === "hold") return undefined;
+              const trimmed = held.trimStart();
+              if (!trimmed) return undefined;
+              // Text that starts like JSON may be a tool call printed as words: wait to see.
+              if (/^[{[`]/.test(trimmed)) {
+                decided = "hold";
+                return undefined;
+              }
+              decided = "stream";
+              emit({ type: "delta", text: held });
+              held = "";
+              return undefined;
+            }),
           });
         } catch (err) {
           if (signal?.aborted) throw abortError();
           throw err;
         }
-        text += turn.content;
-        const assistant = { role: "assistant", content: turn.content };
-        if (turn.toolCalls.length) assistant.tool_calls = turn.toolCalls;
+        let toolCalls = turn.toolCalls;
+        let content = turn.content.replace(/<think>[\s\S]*?(<\/think>|$)/g, "").trim();
+        if (!toolCalls.length && decided === "hold") {
+          const parsed = parseToolCallText(content, offeredNames);
+          if (parsed) {
+            toolCalls = [parsed];
+            content = "";
+            emit({ type: "status", text: "The model wrote a tool call as text; running it as a real tool call." });
+          }
+        }
+        if (decided === "hold" && content) emit({ type: "delta", text: content });
+        if (turn.stats) {
+          totals.inputTokens += turn.stats.promptTokens;
+          totals.outputTokens += turn.stats.outTokens;
+          totals.loadMs += turn.stats.loadMs;
+          totals.promptMs += turn.stats.promptMs;
+          totals.outMs += turn.stats.outMs;
+          emit({ type: "timing", step: steps + 1, ...turn.stats, firstTokenMs: firstAt ? firstAt - sentAt : 0, wallMs: Date.now() - sentAt, thoughtChars: turn.thinking.length });
+        }
+        text += content;
+        const assistant = { role: "assistant", content };
+        if (toolCalls.length) assistant.tool_calls = toolCalls;
         messages.push(assistant);
-        if (!turn.toolCalls.length) {
+        if (!toolCalls.length) {
+          if (!content.trim() && turn.thinking.trim()) {
+            const note = think ? "(The model stopped after thinking without writing an answer. Ask again, or pick a bigger model.)" : "(The model returned no answer. Ask again.)";
+            emit({ type: "delta", text: note });
+            text += note;
+          }
+          finishUsage();
           return { text, messages: messages.slice(start), model: chosen, steps: steps + 1 };
         }
-        for (const call of turn.toolCalls) {
+        for (const call of toolCalls) {
           const name = String(call?.function?.name || "");
           const args = toolArgs(call?.function?.arguments);
           const id = String(call?.id || `${name}-${steps}`);
           emit({ type: "tool", id, name, input: args });
           let out;
-          if (!list.some((t) => t.name === name)) out = { text: `[not_found] There is no tool named "${name}".`, isError: true };
+          const badPath = invalidPathArg(args);
+          if (!list.some((t) => t.name === name)) {
+            out = { text: `[not_found] There is no tool named "${name}". Tools you can use: ${offeredNames.join(", ")}.`, isError: true };
+          } else if (badPath) out = { text: badPath, isError: true };
           else {
             try {
               out = await broker.invoke(name, args);
@@ -907,6 +1157,7 @@ function createAgentHost(deps = {}) {
       }
       const note = "\n\n(Stopped: too many tool steps in one turn.)";
       emit({ type: "delta", text: note });
+      finishUsage();
       return { text: text + note, messages: messages.slice(start), model: chosen, steps, truncated: true };
     } finally {
       await opened?.close();
@@ -922,7 +1173,9 @@ function createAgentHost(deps = {}) {
     if (!file) throw new Error("Claude Code isn't installed on this computer.");
     const m = normalMode(mode);
     if ((await (deps.claudeSignedIn || claudeSignedIn)(file)) === false) {
-      throw new Error("Claude Code isn't signed in. Open a terminal, run `claude`, and sign in with your Claude account.");
+      const err = new Error("Claude Code isn't signed in. Press “Sign in again”, finish signing in in the window that opens, then send your message again.");
+      err.code = "claude-auth";
+      throw err;
     }
     const { cwd } = await prepareCliTurn({ label: "Claude Code", target: ENGINE_TARGET.claude, mode: m, workspace, onEvent });
     const args = [
@@ -933,8 +1186,7 @@ function createAgentHost(deps = {}) {
       "--include-partial-messages",
       "--tools",
       "",
-      "--allowedTools",
-      "mcp__kula",
+      ...(m === "talk" ? ["--disallowedTools", "mcp__kula"] : ["--allowedTools", "mcp__kula"]),
       "--append-system-prompt",
       modeNote(m),
       ...(sessionId ? ["--resume", String(sessionId)] : []),
@@ -966,7 +1218,7 @@ function createAgentHost(deps = {}) {
       "--workspace",
       cwd,
       "--approve-mcps",
-      ...(m === "read" ? ["--mode", "plan"] : []),
+      ...(m !== "edit" ? ["--mode", "plan"] : []),
       ...(model && /^[\w.:/-]{1,80}$/.test(model) ? ["--model", model] : []),
       ...(sessionId ? ["--resume", String(sessionId)] : []),
     ];
@@ -1030,6 +1282,7 @@ function registerAgentHost(deps = {}) {
     const sender = event.sender;
     const res = await host.warmOllama({
       model: payload.model,
+      numCtx: payload.numCtx,
       emit: (p) => {
         if (!sender.isDestroyed()) sender.send("agent-warm-progress", p);
       },
@@ -1078,11 +1331,18 @@ function registerAgentHost(deps = {}) {
       return { ok: true, engine, requestId, ...result };
     } catch (error) {
       if (error?.name === "AbortError") return { ok: false, aborted: true, engine, requestId };
-      return { ok: false, engine, requestId, error: error?.message || String(error) };
+      return { ok: false, engine, requestId, error: error?.message || String(error), ...(error?.code ? { code: error.code } : {}) };
     } finally {
       running.delete(requestId);
       bumpIdle();
       sender.removeListener("destroyed", onGone);
+    }
+  });
+  ipcMain.handle("agent-claude-signin", async () => {
+    try {
+      return await require("./claudeSignIn.cjs").openClaudeSignIn({ file: claudeHost.findClaude() });
+    } catch (error) {
+      return { ok: false, error: error?.message || String(error) };
     }
   });
   ipcMain.handle("agent-cancel", (_e, requestId) => {
@@ -1107,4 +1367,9 @@ module.exports = {
   parseCodexLine,
   planFromToolResultText,
   runProcess,
+  isChatModel,
+  pickChatModel,
+  slimToolList,
+  parseToolCallText,
+  invalidPathArg,
 };

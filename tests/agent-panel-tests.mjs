@@ -9,6 +9,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createNodeHarness } from "./node-harness.mjs";
 import {
+  ACCESS_CHOICES,
+  accessLabel,
   BASE_COMMANDS,
   confirmPlan,
   createTranscript,
@@ -190,7 +192,44 @@ await test("live status: plain-language steps, failures, usage and elapsed time"
 
 await test("Agent tab markup has the queue area and the keep-conversation toggle", () => {
   const html = fs.readFileSync(path.join(ROOT, "chrome_like_offline_pdf_editor.html"), "utf8");
-  assert(html.includes('id="agentQueue"') && html.includes('id="agentKeepContextToggle"') && html.includes('id="agentAccessSelect"'));
+  assert(html.includes('id="agentQueue"'));
+});
+
+await test("Agent tab: one picker under the chat box, no engine/model/access/rules rows on top", () => {
+  const html = fs.readFileSync(path.join(ROOT, "chrome_like_offline_pdf_editor.html"), "utf8");
+  assert(html.includes('id="agentPicker"') && html.includes('id="agentAccessChip"'));
+  for (const gone of ["agentEngineSelect", "agentModelSelect", "agentAccessSelect", "agentBrainstormToggle", "agentKeepContextToggle", "agentRulesSummary"]) {
+    assert(!html.includes(`id="${gone}"`), `${gone} is gone`);
+  }
+  assert(html.indexOf('id="agentPicker"') > html.indexOf('id="agentComposer"'), "picker sits under the chat box");
+  assert(html.includes('id="aiClaudeSignInBtn"'), "Sign in again sits next to Claude's Test button");
+});
+
+await test("panel layout: the note beside the PDF sits next to the PDF, the AI panel stays on the far edge", () => {
+  const html = fs.readFileSync(path.join(ROOT, "chrome_like_offline_pdf_editor.html"), "utf8");
+  assert(/#sidePane,#splitPane\{order:2\}/.test(html) && /#studyPanel,#aiPanel\{order:3\}/.test(html));
+});
+
+await test("access choices use plain words and the / menu lists them with the other commands", () => {
+  assertEq(ACCESS_CHOICES.map((c) => c.value).join(), "talk,read,edit");
+  assertEq(accessLabel("talk"), "Just chat");
+  const names = BASE_COMMANDS.map((c) => c.name);
+  for (const n of ["access", "rules", "think", "context"]) assert(names.includes(n), n);
+  assertEq(BASE_COMMANDS.find((c) => c.name === "access").menu, "access");
+  assertEq(filterSlashCommands(BASE_COMMANDS, "/th").map((c) => c.name)[0], "think");
+});
+
+await test("transcript: the model's thoughts and the session details stay in separate blocks", () => {
+  const t = createTranscript();
+  const m = t.add("agent", "");
+  t.applyEvent(m.id, { type: "details", text: "Session kula_sess_1 · task kula_task_1\n" });
+  t.applyEvent(m.id, { type: "thinking", text: "Calcium stabilises" });
+  t.applyEvent(m.id, { type: "timing", step: 1, loadMs: 2000, promptTokens: 3100, promptMs: 5200, outTokens: 220, outMs: 11000, firstTokenMs: 9000 });
+  t.applyEvent(m.id, { type: "token", text: "Because" });
+  assertEq(m.thinking, "Calcium stabilises");
+  assert(m.details.includes("kula_task_1") && !m.thinking.includes("kula_task_1"));
+  assert(/Step 1: model load 2\.0s · read 3,100 tokens in 5\.2s · wrote 220 tokens in 11\.0s \(20 tok\/s\)/.test(m.details), m.details);
+  assert(m.thinkMs >= 0 && m.thinkStartedAt, "thinking time is recorded");
 });
 
 finish();

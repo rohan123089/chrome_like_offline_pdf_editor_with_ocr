@@ -1022,14 +1022,18 @@ contextBridge.exposeInMainWorld("electronAPI", {
     return ipcRenderer.invoke("agent-detect");
   },
   /** Start Ollama and load the model (Agent tab opened). onProgress gets { stage, text }. */
-  async agentWarmOllama(model, onProgress) {
+  async agentWarmOllama(model, onProgress, numCtx = 0) {
     const handler = (_event, msg) => onProgress?.(msg);
     ipcRenderer.on("agent-warm-progress", handler);
     try {
-      return await ipcRenderer.invoke("agent-warm-ollama", { model: model || "" });
+      return await ipcRenderer.invoke("agent-warm-ollama", { model: model || "", numCtx: Number(numCtx) || 0 });
     } finally {
       ipcRenderer.removeListener("agent-warm-progress", handler);
     }
+  },
+  /** Opens a terminal that runs `claude auth logout` + `claude auth login`. → { ok, message? | error? } */
+  agentClaudeSignIn() {
+    return ipcRenderer.invoke("agent-claude-signin");
   },
   agentReleaseOllama() {
     return ipcRenderer.invoke("agent-release-ollama");
