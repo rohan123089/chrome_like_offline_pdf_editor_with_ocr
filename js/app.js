@@ -13159,6 +13159,8 @@ function isStudyFull() {
 function setStudyFull(on) {
   if (on === isStudyFull()) return;
   document.body.classList.toggle(studyFull.FULL_CLASS, on);
+  if (on) requestAnimationFrame(syncRefsGeometry);
+  else setRefsState("docked");
   $("studyFullBtn")?.setAttribute("aria-pressed", on ? "true" : "false");
   if (on) {
     if (!document.body.classList.contains("narrow-ui") && !document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
@@ -13167,6 +13169,39 @@ function setStudyFull(on) {
     document.exitFullscreen?.().catch(() => {});
   }
   scheduleViewerLayoutSync();
+}
+let studyRefsState = "docked";
+function setRefsState(next) {
+  studyRefsState = next;
+  for (const [cls, on] of Object.entries(studyFull.refsClasses(next))) document.body.classList.toggle(cls, on);
+  $("quizRefsWideBtn")?.setAttribute("aria-pressed", next === "wide" ? "true" : "false");
+  if ($("quizRefsWideBtn")) $("quizRefsWideBtn").textContent = next === "wide" ? "⤡" : "⤢";
+  if ($("quizRefsWideBtn")) $("quizRefsWideBtn").title = next === "wide" ? "Back to the side-by-side view (R)" : "Make References fill the whole right side";
+  scheduleViewerLayoutSync();
+}
+/** Keep the References overlay lined up with the workspace and the questions pane. */
+function syncRefsGeometry() {
+  const ws = $("workspace")?.getBoundingClientRect();
+  const panel = $("studyPanel")?.getBoundingClientRect();
+  if (!ws || !panel || !isStudyFull()) return;
+  const root = document.body.style;
+  root.setProperty("--sf-top", `${Math.round(ws.top + 10)}px`);
+  root.setProperty("--sf-bottom", `${Math.round(window.innerHeight - ws.bottom + 10)}px`);
+  root.setProperty("--sf-left", `${Math.round(panel.right + 10)}px`);
+}
+const refsEl = $("studyRefs");
+if (refsEl) {
+  const sync = () => {
+    document.body.classList.toggle("refs-shown", !refsEl.hidden);
+    syncRefsGeometry();
+  };
+  new MutationObserver(sync).observe(refsEl, { attributes: true, attributeFilter: ["hidden"] });
+  if (typeof ResizeObserver === "function") new ResizeObserver(syncRefsGeometry).observe($("studyPanel"));
+  window.addEventListener("resize", syncRefsGeometry);
+  $("quizRefsMinBtn")?.addEventListener("click", () => setRefsState(studyFull.nextRefsState(studyRefsState, "min")));
+  $("quizRefsWideBtn")?.addEventListener("click", () => setRefsState(studyFull.nextRefsState(studyRefsState, "wide")));
+  $("studyRefsPill")?.addEventListener("click", () => setRefsState("docked"));
+  sync();
 }
 function toggleStudyFull() {
   if (!isStudyFull() && !studyPanel.isOpen()) {
@@ -13190,7 +13225,7 @@ document.addEventListener("keydown", (event) => {
   const typing = Boolean(el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)));
   const action = studyFull.fullKeyAction(event, { full: isStudyFull(), typing });
   if (!action) return;
-  if (action === "source" && !$("studyPanel").contains(el)) return;
+  if ((action === "source" || action === "refs") && !$("studyPanel").contains(el) && !$("studyRefs")?.contains(el)) return;
   if (action === "toggle" && !studyPanel.isOpen() && !document.body.classList.contains("has-doc") && !document.body.classList.contains("note-doc-open") && !document.body.classList.contains("libraryHome")) return;
   event.preventDefault();
   event.stopPropagation();
@@ -13198,6 +13233,7 @@ document.addEventListener("keydown", (event) => {
   if (action === "toggle") toggleStudyFull();
   else if (action === "exit") setStudyFull(false);
   else if (action === "source") studyPanel.jumpToSource();
+  else if (action === "refs" && !refsEl?.hidden) setRefsState(studyFull.nextRefsState(studyRefsState, "toggle"));
 }, true);
 $("studyGenerateBtn").onclick = studyAction(() => studyPanel.generate(), "Couldn't generate questions.");
 $("studyStopBtn").onclick = () => studyPanel.stop();

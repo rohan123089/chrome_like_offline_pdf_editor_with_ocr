@@ -28,5 +28,16 @@ export function fullKeyAction(e, { full, typing }) {
   if (e.key === "Escape") return "exit";
   if (typing) return "";
   if (e.key === "s" || e.key === "S") return "source";
+  if (e.key === "r" || e.key === "R") return "refs";
   return "";
+}
+
+/** References states in full screen: docked beside the page, wide (the whole right side) or minimized. */
+export function refsClasses(state) {
+  return { "refs-min": state === "min", "refs-wide": state === "wide" };
+}
+export function nextRefsState(state, action) {
+  if (action === "wide") return state === "wide" ? "docked" : "wide";
+  if (action === "min") return state === "min" ? "docked" : "min";
+  return state === "min" ? "docked" : "min"; // "toggle" (R key)
 }
