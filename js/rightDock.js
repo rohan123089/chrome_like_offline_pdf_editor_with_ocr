@@ -190,7 +190,7 @@ export function createRightDock(deps) {
       btn.addEventListener("click", () => void switchTo(id));
       tabs.append(btn);
     }
-    const head = panel.querySelector("header") || panel.firstElementChild;
+    const head = panel.querySelector("header.studyHead, header.aiSideHead") || panel.querySelector("header") || panel.firstElementChild;
     if (head && head.tagName === "HEADER") head.prepend(tabs);
     else panel.prepend(tabs);
     void closeId;

@@ -16,6 +16,7 @@ import { comparePdfs } from "./core/compare.js";
 import { tryOpenEncryptedPdf, getSecuritySupportMessage, compressPdf, protectPdfWithPassword, exportUnlockedPdf, rebuildPdfAsPlainBytes, formatBytes } from "./core/security.js";
 import { createAiPanel } from "./aiPanel.js";
 import { createStudyPanel } from "./studyPanel.js";
+import * as studyFull from "./core/studyFull.js";
 import { createRightDock } from "./rightDock.js";
 import { createRecorderPanel } from "./recorderPanel.js";
 import { addTranscriptLink } from "./core/transcriptDoc.js";
@@ -23,7 +24,7 @@ import { insertLineAfterHeading, isTranscriptNote } from "./core/recorderAnchor.
 import { needsOcr, pagesToAdopt, carryEffect } from "./core/sharedOcrCache.js";
 import { formatOcrBlocks } from "./core/ocrWords.js";
 import { addInvisibleOcrText } from "./core/searchablePdf.js";
-import { createNoteSurfaces } from "./noteSurfaces.js";
+import { createNoteSurfaces, wireSidePaneResizer } from "./noteSurfaces.js";
 import { createFileViewerHost } from "./viewers/fileViewerHost.js";
 import { isViewerFileName, openKindForName } from "./home/openKinds.js";
 import { createFindBar } from "./find/findBar.js";
@@ -11891,6 +11892,7 @@ $("presentExitBtn")?.addEventListener("click", () => {
   exitPresentation();
 });
 document.addEventListener("fullscreenchange", () => {
+  if (!document.fullscreenElement && document.body.classList.contains(studyFull.FULL_CLASS)) setStudyFull(false);
   if (!document.fullscreenElement && document.body.classList.contains("presentation")) {
     document.body.classList.remove("presentation");
     syncSidebarEdgeChrome();
@@ -12958,6 +12960,7 @@ studyPanel = createStudyPanel({
       }
     : null,
   onToggle: (open) => {
+    if (!open) setStudyFull(false);
     $("studyMenubarBtn")?.classList.toggle("active", open);
     $("studyMenubarBtn")?.setAttribute("aria-pressed", open ? "true" : "false");
   },
@@ -13150,6 +13153,52 @@ import("./study/librarian/indexBridge.js")
   })
   .catch(() => {});
 $("studyCloseBtn").onclick = () => studyPanel.close();
+function isStudyFull() {
+  return document.body.classList.contains(studyFull.FULL_CLASS);
+}
+function setStudyFull(on) {
+  if (on === isStudyFull()) return;
+  document.body.classList.toggle(studyFull.FULL_CLASS, on);
+  $("studyFullBtn")?.setAttribute("aria-pressed", on ? "true" : "false");
+  if (on) {
+    if (!document.body.classList.contains("narrow-ui") && !document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+    if (!$("studyPanel").style.getPropertyValue("--side-w")) $("studyPanel").style.setProperty("--side-w", `${studyFull.defaultLeft(window.innerWidth)}px`);
+  } else if (document.fullscreenElement && !document.body.classList.contains("presentation")) {
+    document.exitFullscreen?.().catch(() => {});
+  }
+  scheduleViewerLayoutSync();
+}
+function toggleStudyFull() {
+  if (!isStudyFull() && !studyPanel.isOpen()) {
+    studyPanel.open();
+    if (!studyPanel.isOpen()) return;
+  }
+  setStudyFull(!isStudyFull());
+}
+$("studyFullBtn").onclick = () => toggleStudyFull();
+if ($("studyFullResizer")) {
+  wireSidePaneResizer($("studyPanel"), $("studyFullResizer"), studyFull.WIDTH_KEY, { isFlipped: () => true });
+  $("studyFullResizer").addEventListener("dblclick", () => {
+    $("studyPanel").style.setProperty("--side-w", `${studyFull.defaultLeft(window.innerWidth)}px`);
+    try { localStorage.removeItem(studyFull.WIDTH_KEY); } catch { /* private mode */ }
+    scheduleViewerLayoutSync();
+  });
+}
+// Capture phase: Esc leaves full screen before Study's own Esc closes the panel.
+document.addEventListener("keydown", (event) => {
+  const el = document.activeElement;
+  const typing = Boolean(el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)));
+  const action = studyFull.fullKeyAction(event, { full: isStudyFull(), typing });
+  if (!action) return;
+  if (action === "source" && !$("studyPanel").contains(el)) return;
+  if (action === "toggle" && !studyPanel.isOpen() && !document.body.classList.contains("has-doc") && !document.body.classList.contains("note-doc-open") && !document.body.classList.contains("libraryHome")) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.repeat) return;
+  if (action === "toggle") toggleStudyFull();
+  else if (action === "exit") setStudyFull(false);
+  else if (action === "source") studyPanel.jumpToSource();
+}, true);
 $("studyGenerateBtn").onclick = studyAction(() => studyPanel.generate(), "Couldn't generate questions.");
 $("studyStopBtn").onclick = () => studyPanel.stop();
 $("studyEngineChangeBtn").onclick = () => aiPanel.open("", { tab: "settings" });

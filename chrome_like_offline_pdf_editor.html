@@ -1850,6 +1850,22 @@ body.dark #studyPanel .linkBtn{color:var(--color-accent-400)}
 .studyFeedback{min-height:1em;margin:6px 0}
 .studyCardActions{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 4px}
 .studySummary p{margin:0 0 8px}
+
+/* Study full screen: questions left, document right, draggable divider. */
+.studyFullResizer{display:none}
+body.study-full :is(#statusStrip,#docBanner,#sidebar,#aiPanel,#sidebarEdgeStrip,#sidebarBackdrop,#statusBubble,.docFolderNav,#editBarPalette){display:none!important}
+body.study-full.study-open #workspace{grid-template-columns:var(--study-w) minmax(0,1fr)!important;padding:10px;gap:10px}
+body.study-full.study-open #studyPanel{order:-1;margin:0!important;--study-w:var(--side-w,40vw);width:var(--side-w,40vw)!important;padding-bottom:14px}
+body.study-full #studyPanel .sidePaneResizer{display:none}
+body.study-full .studyFullResizer{display:block;position:absolute;right:-8px;top:0;bottom:0;width:10px;cursor:col-resize;z-index:3;touch-action:none;border-radius:6px}
+body.study-full .studyFullResizer:hover,body.study-full #studyPanel.resizing .studyFullResizer,body.study-full .studyFullResizer:focus-visible{background:color-mix(in srgb,var(--color-accent) 35%,transparent)}
+body.study-full #studyPanel.quizMode{flex-direction:column;height:auto;--study-w:var(--side-w,40vw)}
+body.study-full #studyPanel.quizMode .studyMain{flex:1 1 auto}
+body.study-full #studyPanel.quizMode .quizRefs{order:2;flex:0 0 36%;max-height:36%}
+body.study-full:not(.narrow-ui):not(.tablet-ui) #docChromeNavTrigger{right:18px}
+body.narrow-ui.study-full #studyPanel,body.tablet-ui.study-full #studyPanel{height:min(58vh,620px)}
+body.narrow-ui .studyFullResizer,body.tablet-ui .studyFullResizer{display:none!important}
+#studyFullBtn[aria-pressed="true"]{background:color-mix(in srgb,var(--color-accent) 20%,transparent)}
 /* Study: questions from notes. A references column opens to the left of the quiz. */
 .studyMain{display:flex;flex-direction:column;gap:6px;min-width:0;min-height:0;flex:1}
 #studyPanel.quizMode{--study-w:min(940px,62vw);flex-direction:row;gap:14px}
@@ -1878,9 +1894,15 @@ body.narrow-ui #studyPanel.quizMode .quizRefs,body.tablet-ui #studyPanel.quizMod
 .quizRefsBody{flex:1;min-height:0;overflow:auto;font-size:14px;line-height:1.55;padding-right:4px}
 .quizRefsNote{color:var(--muted);margin:6px 0}
 .quizSources{display:flex;flex-direction:column;gap:6px;border:1px solid var(--color-divider);border-radius:12px;background:var(--color-neutral-100);padding:8px 10px;margin:6px 0 2px}
-.quizSourcesRow{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;min-width:0}
+.quizSourcesRow{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:10px;min-width:0}
 .quizSourcesLabel{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
-.quizSourcesActions{display:flex;align-items:center;gap:8px;flex:0 0 auto}
+.quizSourcesActions{display:flex;align-items:center;gap:6px;flex:0 0 auto}
+.quizSourcesActions .linkBtn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:999px;text-decoration:none;font-size:16px;line-height:1}
+.quizSourcesActions .linkBtn:hover,.quizSourcesActions .linkBtn:focus-visible{background:color-mix(in srgb,var(--color-accent) 16%,transparent)}
+.quizSources{padding:10px 12px 10px;gap:8px}
+#studyPanel .quizSourcesMsg{padding-right:44px}
+/* The round tabs button floats at the window's bottom-right; keep the dock's last row clear of it. */
+body.study-open:not(.study-full):not(.narrow-ui):not(.tablet-ui) #studyPanel{padding-bottom:58px}
 #quizChips{display:flex;gap:6px;flex-wrap:nowrap;min-width:0;align-items:center;overflow:hidden}
 .quizChips{display:flex;gap:6px;flex-wrap:wrap;min-width:0;align-items:center}
 .quizChip{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--color-divider);background:var(--color-neutral-100);border-radius:999px;padding:2px 2px 2px 10px;font-size:12px;max-width:100%;flex:0 0 auto}
@@ -1949,7 +1971,7 @@ body.dark .quizRefsBody a,body.dark .quizExplain a,body.dark .quizPrompt a,body.
 .quizPickerHead{display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--color-divider)}
 .quizPickerHead h3{margin:0;font-size:16px;flex:1}
 .quizPickerClose{font-size:20px;line-height:1}
-.quizPickerBody{flex:1;min-height:0;overflow:auto;padding:12px 16px;display:flex;flex-direction:column;gap:14px}
+.quizPickerBody{flex:1;min-height:0;overflow:auto;padding:12px 16px;display:flex;flex-direction:column;gap:14px;overscroll-behavior:contain}
 .quizPickerBody section{display:flex;flex-direction:column;gap:6px}
 .quizPickerScreen{display:flex;flex-direction:column;gap:6px}
 .quizPickerRowItem{display:flex;align-items:center;justify-content:space-between;gap:10px;border:1px solid var(--color-divider);background:var(--color-bg);border-radius:var(--radius-md);padding:8px 10px}
@@ -1957,17 +1979,31 @@ body.dark .quizRefsBody a,body.dark .quizExplain a,body.dark .quizPrompt a,body.
 .quizPickerQuick{display:flex;flex-wrap:wrap;gap:6px}
 .quizPickerFind,.quizPickerRow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .quizPickerSearch,.quizPickerSetName{flex:1;min-width:140px}
-.quizPickerList{list-style:none;margin:0;padding:0;border:1px solid var(--color-divider);border-radius:var(--radius-md);background:var(--color-bg);max-height:320px;overflow:auto}
+.quizPickerList{list-style:none;margin:0;padding:0;border:1px solid var(--color-divider);border-radius:var(--radius-md);background:var(--color-bg)}
 .quizPickerList li{border-bottom:1px solid var(--color-divider)}
 .quizPickerList li:last-child{border-bottom:0}
 .quizPickerList label{display:flex;align-items:center;gap:8px;padding:6px 10px;cursor:pointer}
 .quizPickerList label:hover{background:color-mix(in srgb,var(--color-accent) 8%,transparent)}
-.quizPickerName{font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.quizPickerWhere{color:var(--muted);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.quizPickerCount{font-size:12px;color:var(--color-accent-700,inherit);white-space:nowrap}
+.quizPickerText{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.quizPickerName{font-weight:600;min-width:0;overflow-wrap:anywhere;line-height:1.3}
+.quizPickerWhere{color:var(--muted);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.quizPickerCount{flex:0 0 auto;font-size:12px;color:var(--color-accent-700,inherit);white-space:nowrap}
 .quizPickerCount.none{color:var(--muted)}
+
+.quizPickerSearch,.quizPickerSetName,.quizPickerSets{background:var(--color-bg);color:var(--color-text);border:1px solid var(--color-divider);border-radius:var(--radius-md);padding:7px 10px;font:inherit;color-scheme:inherit}
+.quizPickerSearch::placeholder,.quizPickerSetName::placeholder{color:var(--muted)}
+.quizPickerSticky{position:sticky;top:-12px;z-index:2;background:var(--color-neutral-100);padding:12px 0 8px;margin-top:-6px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid var(--color-divider)}
+.quizPickerChosen{display:flex;flex-direction:column;gap:6px}
+.quizPickerDraftHead{font-weight:600;font-size:13px}
+.quizPickerChips{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px;max-height:84px;overflow:auto}
+.quizPickerChips:empty{display:none}
+.quizPickerChip{display:inline-flex;align-items:center;gap:2px;max-width:100%;border:1px solid var(--color-accent);background:color-mix(in srgb,var(--color-accent) 14%,transparent);border-radius:999px;padding:1px 2px 1px 10px;font-size:12px}
+.quizPickerChipName{max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.quizPickerChipX{background:none;border:0;color:inherit;cursor:pointer;font:inherit;font-size:16px;line-height:1;min-width:26px;min-height:26px;border-radius:999px;opacity:.8}
+.quizPickerChipX:hover,.quizPickerChipX:focus-visible{opacity:1;background:color-mix(in srgb,var(--color-accent) 25%,transparent)}
+.quizPickerList input[type=checkbox]{width:18px;height:18px;flex:0 0 auto;accent-color:var(--color-accent)}
 .quizPickerHint{margin:0;color:var(--muted)}
-.quizPickerFoot{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;padding:10px 16px;border-top:1px solid var(--color-divider)}
+.quizPickerFoot{display:flex;justify-content:flex-end;gap:12px;padding:10px 16px;border-top:1px solid var(--color-divider)}
 .quizPickerBtns{display:flex;gap:8px;flex:0 0 auto;align-self:flex-end}
 body.quiz-picker-open{overflow:hidden}
 /* A .md opened in the main window covers the viewer; the PDF underneath stays loaded. */
@@ -3007,6 +3043,7 @@ body.libraryHome:not(.note-doc-open) .floatHomeBtn,body.note-doc-open .floatHome
 </main>
 <aside id="studyPanel" aria-label="Study" tabindex="-1" hidden>
   <div id="studyPanelResizer" class="sidePaneResizer" role="separator" aria-orientation="vertical" aria-label="Resize Study dock" tabindex="0"></div>
+  <div id="studyFullResizer" class="studyFullResizer" role="separator" aria-orientation="vertical" aria-label="Resize questions and document" tabindex="0" title="Drag to resize"></div>
   <section id="studyRefs" class="quizRefs" aria-label="References for this question" hidden>
     <header class="quizRefsHead">
       <b id="quizRefsTitle">References</b>
@@ -3025,6 +3062,7 @@ body.libraryHome:not(.note-doc-open) .floatHomeBtn,body.note-doc-open .floatHome
       <h2 id="studyTitle">Study</h2>
       <div id="studySub" class="mini"></div>
     </div>
+    <button type="button" id="studyFullBtn" class="icon-btn" title="Full screen: questions left, document right (F10)" aria-label="Study full screen" aria-pressed="false"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
     <button type="button" id="studyCloseBtn" class="icon-btn" title="Close Study (Esc)" aria-label="Close Study"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button>
   </header>
   <div id="studyProgress" class="studyProgress empty" aria-hidden="true"><span data-seg="mastered" class="mastered"></span><span data-seg="learning" class="learning"></span><span data-seg="missed" class="missed"></span><span data-seg="new" class="new"></span></div>

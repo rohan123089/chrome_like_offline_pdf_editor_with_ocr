@@ -98,6 +98,7 @@ const NODE_SUITES = [
   { name: "mcp-cli", file: "tests/mcp-cli-tests.mjs" },
   { name: "agent-host", file: "tests/agent-host-tests.mjs" },
   { name: "clock", file: "tests/clock-tests.mjs" },
+  { name: "study-full", file: "tests/study-full-tests.mjs" },
   { name: "claude-engine", file: "tests/claude-engine-tests.mjs" },
   { name: "export-bundle", file: "tests/export-bundle-tests.mjs" },
   { name: "nook-bundle", file: "tests/nook-bundle-tests.mjs" },
