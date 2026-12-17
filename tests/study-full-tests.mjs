@@ -41,6 +41,12 @@ await test("References width: dragged wider, but never past the questions or und
   assertEq(clampRefsWidth(500, 1400, 560), 500);
   assertEq(clampRefsWidth(NaN, 1400, 560), REFS_MIN);
 });
+await test("bottom sheet: a hidden (mounted) quick-open overlay must not block click-outside / Esc closing", () => {
+  const src = readFileSync(new URL("../js/docChromeNavPanel.js", import.meta.url), "utf8");
+  assert(src.includes('.homeQO:not(.hidden)'), "overlayOpen only counts a visible quick-open");
+  assert(!/querySelector\("\.homeQO"\)/.test(src), "no bare .homeQO check");
+  assert(/key !== "Escape" \|\| !open/.test(src), "Esc closes the open sheet");
+});
 await test("the page has the button, divider and layout rules", () => {
   const html = readFileSync(new URL("../chrome_like_offline_pdf_editor.html", import.meta.url), "utf8");
   assert(!html.includes('id="quizChangeBtn"'), "Change… button is gone: the N notes pill opens the picker");
