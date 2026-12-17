@@ -320,18 +320,8 @@ body.libraryHome .menubarDivider{display:none!important}
 #thumbs,#outline,#searchResults{
   padding:2px 4px 4px 0;display:flex;flex-direction:column;gap:8px;
   flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;
-  scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--color-neutral-700) 45%,transparent) transparent;
+  
 }
-#thumbs::-webkit-scrollbar,#outline::-webkit-scrollbar,#searchResults::-webkit-scrollbar,
-#recentSidebarList::-webkit-scrollbar,#driveSidebarList::-webkit-scrollbar{width:8px}
-#thumbs::-webkit-scrollbar-track,#outline::-webkit-scrollbar-track,#searchResults::-webkit-scrollbar-track,
-#recentSidebarList::-webkit-scrollbar-track,#driveSidebarList::-webkit-scrollbar-track{background:transparent}
-#thumbs::-webkit-scrollbar-thumb,#outline::-webkit-scrollbar-thumb,#searchResults::-webkit-scrollbar-thumb,
-#recentSidebarList::-webkit-scrollbar-thumb,#driveSidebarList::-webkit-scrollbar-thumb{
-  background:color-mix(in srgb,var(--color-neutral-700) 40%,transparent);border-radius:999px;border:2px solid transparent;background-clip:padding-box;
-}
-#thumbs::-webkit-scrollbar-button,#outline::-webkit-scrollbar-button,#searchResults::-webkit-scrollbar-button,
-#recentSidebarList::-webkit-scrollbar-button,#driveSidebarList::-webkit-scrollbar-button{display:none;height:0;width:0}
 .thumb{
   display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
   position:relative;border:1.5px solid transparent;border-radius:14px;padding:12px 14px 10px;
@@ -2158,7 +2148,7 @@ body.split-flipped #splitPaneResizer{left:auto;right:0}
 .splitDiffHead b{flex:1;min-width:0;font-weight:600}
 .splitDiff canvas{max-width:100%;height:auto;background:var(--color-white);box-shadow:var(--shadow-sm)}
 /* Pens: settings line, saved pens, palettes, color picker */
-.toolOptions{display:flex;align-items:center;gap:4px;min-width:0;flex:0 1 auto;overflow-x:auto;scrollbar-width:thin;padding:1px 2px}
+.toolOptions{display:flex;align-items:center;gap:4px;min-width:0;flex:0 1 auto;overflow-x:auto;padding:1px 2px}
 .toolOptions[hidden],body.libraryHome .toolOptions,body.presentation .toolOptions,body.note-doc-open .toolOptions,body:not(.has-doc) .toolOptions{display:none!important}
 /* Document chrome: only while a PDF or board is open (not on Home, in a note, or presenting). */
 body:not(.has-doc) :is(#editBar,#editBarPalette,.docDivider,#zoomMenuBtn,#saveStatusPill,.docCrumbSep,.docCrumbName),
@@ -2207,7 +2197,7 @@ body.presentation :is(#editBar,#editBarPalette){display:none!important}
 .colorPickerActions{display:flex;justify-content:flex-end;gap:8px}
 .annMini .swatch{width:20px;height:20px;box-shadow:inset 0 0 0 1.5px var(--color-neutral-100)}
 /* Open documents as tabs (shown once two are open); overflow → More when strip is full; Recents stays */
-#tabBar{display:flex;align-items:stretch;gap:2px;min-width:0;max-width:62%;overflow-x:hidden;scrollbar-width:thin;flex:1 1 auto}
+#tabBar{display:flex;align-items:stretch;gap:2px;min-width:0;max-width:62%;overflow-x:hidden;flex:1 1 auto}
 #tabBar[hidden],body.boardMode #tabBar,body.presentation #tabBar{display:none!important}
 .docTab{display:inline-flex;align-items:center;gap:6px;max-width:220px;min-width:0;padding:3px 6px 3px 10px;border:1px solid var(--color-divider);border-radius:8px;background:transparent;color:var(--color-text);font:inherit;font-size:12px;cursor:pointer;flex:0 0 auto}
 .docTab:hover{background:var(--color-neutral-100)}
@@ -2502,7 +2492,7 @@ body.dark .dcnTagAll{background:var(--color-neutral-200);color:var(--color-text)
 .dcnTagCount{font:700 10.5px var(--font-body);opacity:.6}
 
 /* ---- stage ---- */
-.dcnStage{flex:1 1 auto;min-height:0;overflow:auto;padding:10px 4px 18px 0;scrollbar-width:thin}
+.dcnStage{flex:1 1 auto;min-height:0;overflow:auto;padding:10px 4px 18px 0;}
 .dcnStage[data-show="structure"]{overflow:hidden;padding-bottom:12px}
 .dcnStage.is-entering{animation:dcnIn .24s var(--ease-out)}
 @keyframes dcnIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
@@ -2563,7 +2553,7 @@ body.dark .dcnPill{background:hsl(var(--h,30) 22% 28%);color:hsl(var(--h,30) 50%
 
 /* ---- Structure map ---- */
 .dcnStruct{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:28px;height:100%;min-height:0}
-.dcnMap,.dcnInside{min-height:0;min-width:0;overflow:auto;padding-right:6px;scrollbar-width:thin}
+.dcnMap,.dcnInside{min-height:0;min-width:0;overflow:auto;padding-right:6px;}
 .dcnMapLabel{margin:12px 0 6px;font:700 10px var(--font-body);letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
 .dcnMapLabel:first-child{margin-top:2px}
 .dcnNode{display:flex;align-items:center;gap:9px;width:100%;padding:9px 12px;border:1px solid var(--color-divider);border-radius:13px;background:color-mix(in srgb,var(--color-text) 3%,transparent);text-align:left;font:600 13px var(--font-body)}
