@@ -1867,11 +1867,13 @@ body.narrow-ui.study-full #studyPanel,body.tablet-ui.study-full #studyPanel{heig
 body.narrow-ui .studyFullResizer,body.tablet-ui .studyFullResizer{display:none!important}
 
 /* Full screen: References live on the right over the document. Three states: docked (beside the page), wide (fills the right side), minimized (a small tab). */
-.quizRefsWinBtn,.studyRefsPill{display:none}
+.quizRefsWinBtn,.studyRefsPill,.quizRefsResizer{display:none}
+body.study-full:not(.refs-wide):not(.narrow-ui):not(.tablet-ui) .quizRefsResizer{display:block;position:absolute;left:0;top:0;bottom:0;width:9px;cursor:col-resize;z-index:3;touch-action:none}
+body.study-full .quizRefsResizer:hover,body.study-full .quizRefsResizer.resizing,body.study-full .quizRefsResizer:focus-visible{background:color-mix(in srgb,var(--color-accent) 35%,transparent)}
 body.study-full:not(.narrow-ui):not(.tablet-ui) #studyPanel.quizMode .quizRefs{
   position:fixed;order:0;flex:none;max-height:none;z-index:40;
   top:var(--sf-top,60px);bottom:var(--sf-bottom,10px);right:10px;
-  left:max(var(--sf-left,45vw),calc(100vw - min(520px,45vw) - 10px));
+  left:max(var(--sf-left,45vw),calc(100vw - var(--refs-w,min(520px,45vw)) - 10px));
   box-shadow:var(--shadow-lg);padding:12px 14px;
 }
 body.study-full:not(.narrow-ui):not(.tablet-ui) #studyPanel.quizMode .quizRefs:not([hidden]){display:flex}
@@ -1879,7 +1881,7 @@ body.study-full:not(.narrow-ui):not(.tablet-ui) .quizRefsWinBtn{display:inline-f
 body.study-full .quizRefsWinBtn:hover,body.study-full .quizRefsWinBtn:focus-visible{background:color-mix(in srgb,var(--color-accent) 18%,transparent)}
 body.study-full.refs-wide:not(.narrow-ui):not(.tablet-ui) #studyPanel.quizMode .quizRefs{left:var(--sf-left,45vw)}
 body.study-full.refs-min:not(.narrow-ui):not(.tablet-ui) #studyPanel.quizMode .quizRefs{display:none}
-body.study-full:not(.refs-min):not(.refs-wide):not(.narrow-ui):not(.tablet-ui).refs-shown #viewer{margin-right:calc(min(520px,45vw) + 10px)}
+body.study-full:not(.refs-min):not(.refs-wide):not(.narrow-ui):not(.tablet-ui).refs-shown #viewer{margin-right:calc(var(--refs-w,min(520px,45vw)) + 10px)}
 body.study-full.refs-min:not(.narrow-ui):not(.tablet-ui) #studyRefs:not([hidden]) ~ .studyRefsPill{display:block;position:fixed;right:10px;top:50%;z-index:40;border:1px solid var(--color-divider);border-radius:999px;background:var(--color-neutral-100);color:inherit;box-shadow:var(--shadow-md,var(--shadow-sm));padding:6px 14px;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
 /* Full screen: the question card spans the pane's whole height (actions pinned at the bottom) and images aren't capped at 340px. */
 body.study-full #studyPanel .studyScroll>.quizView:not([hidden]){flex:1 1 auto;min-height:0}
@@ -1916,28 +1918,32 @@ body.narrow-ui #studyPanel.quizMode .quizRefs,body.tablet-ui #studyPanel.quizMod
 .quizRefsNote{color:var(--muted);margin:6px 0}
 .quizSources{display:flex;flex-direction:column;gap:6px;border:1px solid var(--color-divider);border-radius:12px;background:var(--color-neutral-100);padding:8px 10px;margin:6px 0 2px}
 .quizSourcesLabel{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
-.quizSourcesActions .linkBtn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:999px;text-decoration:none;font-size:16px;line-height:1}
-.quizSourcesActions .linkBtn:hover,.quizSourcesActions .linkBtn:focus-visible{background:color-mix(in srgb,var(--color-accent) 16%,transparent)}
 .quizSources{padding:10px 12px 10px;gap:8px}
 
-/* From bar: a source summary on the left, Refresh + Change on the right (they drop under it when the pane is narrow), and one wrapped status line. */
-.quizSourcesRow{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 10px;min-width:0}
-.quizSourcesMain{display:flex;align-items:center;gap:8px;flex:1 1 150px;min-width:0}
-.quizSourcesMain .quizSourcesLabel{flex:0 0 auto}
-.quizSourcesActions{display:flex;align-items:center;gap:6px;flex:0 0 auto;margin-left:auto}
-.quizSourcesActions .quizChangeBtn{font-weight:600;padding:5px 14px}
-#studyPanel .quizSources{padding:10px 12px;gap:6px}
+/* From bar: one plain line, "From [N notes] · N questions · ↻". Problems, if any, show as a small line under it. */
+.quizSourcesRow{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0}
+.quizSourcesRow .quizSourcesLabel{flex:0 0 auto}
+.quizSourcesDot{color:var(--muted)}
+.quizSourcesDot:has(+ .quizCountBtn[hidden]){display:none}
+.quizCountBtn{background:none;border:0;padding:2px 4px;margin:0 -4px;border-radius:6px;color:inherit;font:inherit;font-size:13px;cursor:pointer;white-space:nowrap}
+.quizCountBtn:hover,.quizCountBtn:focus-visible{background:color-mix(in srgb,var(--color-accent) 14%,transparent);text-decoration:underline;text-underline-offset:2px}
+.quizCountBtn[hidden]{display:none}
+.quizSourcesRow .linkBtn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:999px;text-decoration:none;font-size:16px;line-height:1}
+.quizSourcesRow .linkBtn:hover,.quizSourcesRow .linkBtn:focus-visible{background:color-mix(in srgb,var(--color-accent) 16%,transparent)}
+#studyPanel .quizSources{border:0;background:none;box-shadow:none;padding:2px 4px;margin:4px 0 0;gap:2px}
 #studyPanel .quizSourcesMsg{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow:hidden;padding-right:0;line-height:1.4}
 #studyPanel .quizSourcesMsg.open{display:block;-webkit-line-clamp:unset}
 .quizChip.quizChipMore{border-color:var(--color-accent);background:color-mix(in srgb,var(--color-accent) 12%,transparent)}
-/* The round tabs button floats at the window's bottom-right; keep the dock's last row clear of it. */
-body.study-open:not(.study-full):not(.narrow-ui):not(.tablet-ui) #studyPanel{padding-bottom:58px}
+/* The docked Study panel ends right above the floating round button: keep the From line clear of it (no empty strip). */
+body.study-open:not(.study-full):not(.narrow-ui):not(.tablet-ui) #studyPanel .quizSources{padding-right:56px}
+/* The dock can be dragged almost as wide as the window. */
+body:not(.narrow-ui):not(.tablet-ui) #studyPanel{max-width:calc(100vw - 320px)}
 #quizChips{display:flex;gap:6px;flex-wrap:wrap;min-width:0;align-items:center}
 .quizChips{display:flex;gap:6px;flex-wrap:wrap;min-width:0;align-items:center}
 .quizChip{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--color-divider);background:var(--color-neutral-100);border-radius:999px;padding:2px 2px 2px 10px;font-size:12px;max-width:100%;flex:0 0 auto}
 .quizChip button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
 .quizChip .quizChipName{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 0}
-#quizChips .quizChip .quizChipName{max-width:min(220px,100%)}
+#quizChips .quizChip .quizChipName{max-width:min(160px,100%)}
 .quizChip .quizChipCount{opacity:.7;flex:0 0 auto}
 .quizChip .quizChipX{opacity:.75;flex:0 0 auto;min-width:28px;min-height:28px;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;font-size:16px;line-height:1}
 .quizChip .quizChipX:hover,.quizChip .quizChipX:focus-visible{opacity:1;background:color-mix(in srgb,var(--color-accent) 18%,transparent)}
@@ -2772,8 +2778,6 @@ body:not(.editToolsOn) #editBar,body:not(.editToolsOn) #editBarPalette,body:not(
 #toolbar #aiAccessDot.active,#toolbar #aiAccessDot.paused{background:transparent!important;color:var(--color-text)!important}
 /* Doc-chrome button: lift it clear of the scrollbar. */
 #docChromeNavTrigger{right:34px;bottom:26px}
-/* Study's From bar sits at the panel's bottom-right corner, right under that floating button: keep it clear. */
-body.study-open #studySources{padding-right:84px}
 #toolbar #aiAccessDot:hover{background:color-mix(in srgb,var(--color-text) 7%,transparent);color:var(--color-text)}
 
 /* Right-hand buttons: each its own soft chip so they read as separate controls. */
@@ -3074,6 +3078,7 @@ body.libraryHome:not(.note-doc-open) .floatHomeBtn,body.note-doc-open .floatHome
   <div id="studyPanelResizer" class="sidePaneResizer" role="separator" aria-orientation="vertical" aria-label="Resize Study dock" tabindex="0"></div>
   <div id="studyFullResizer" class="studyFullResizer" role="separator" aria-orientation="vertical" aria-label="Resize questions and document" tabindex="0" title="Drag to resize"></div>
   <section id="studyRefs" class="quizRefs" aria-label="References for this question" hidden>
+    <div id="quizRefsResizer" class="quizRefsResizer" role="separator" aria-orientation="vertical" aria-label="Resize References" tabindex="0" title="Drag to resize (double-click resets)"></div>
     <header class="quizRefsHead">
       <b id="quizRefsTitle">References</b>
       <span id="quizRefsSub" class="mini"></span>
@@ -3103,11 +3108,11 @@ body.libraryHome:not(.note-doc-open) .floatHomeBtn,body.note-doc-open .floatHome
   <div class="studySaveRow mini"><span id="studySaveMsg" aria-live="polite"></span><button type="button" id="studyDownloadBtn" class="linkBtn" title="Save the Study .md to your Downloads" hidden>Download .md</button><button type="button" id="studyOpenFileBtn" class="linkBtn" title="Open the Study .md in Obsidian" hidden>Open in Obsidian</button></div>
   <div id="studySources" class="quizSources" aria-label="Where questions come from">
     <div class="quizSourcesRow">
-      <div class="quizSourcesMain"><span class="quizSourcesLabel">From</span><div id="quizChips" class="quizChips" role="list"></div></div>
-      <span class="quizSourcesActions">
-        <button type="button" id="quizReloadBtn" class="linkBtn" title="Read the notes again" aria-label="Refresh">↻</button>
-        <button type="button" id="quizChangeBtn" class="studyChip quizChangeBtn" title="See every source, add or remove notes">Change…</button>
-      </span>
+      <span class="quizSourcesLabel">From</span>
+      <div id="quizChips" class="quizChips" role="list"></div>
+      <span class="quizSourcesDot" aria-hidden="true">·</span>
+      <button type="button" id="quizCountBtn" class="quizCountBtn" title="Show the list of questions" hidden></button>
+      <button type="button" id="quizReloadBtn" class="linkBtn" title="Read the notes again" aria-label="Refresh">↻</button>
     </div>
     <button type="button" id="quizSourcesMsg" class="quizSourcesMsg" aria-live="polite" hidden></button>
   </div>

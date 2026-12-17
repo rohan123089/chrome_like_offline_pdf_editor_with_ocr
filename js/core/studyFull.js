@@ -41,3 +41,12 @@ export function nextRefsState(state, action) {
   if (action === "min") return state === "min" ? "docked" : "min";
   return state === "min" ? "docked" : "min"; // "toggle" (R key)
 }
+
+export const REFS_WIDTH_KEY = "pdfEditor.studyRefsWidth";
+export const REFS_MIN = 280;
+/** Width for the References overlay: at least REFS_MIN, at most what leaves `leftEdge` px for the questions. */
+export function clampRefsWidth(px, viewport, leftEdge) {
+  const max = Math.max(REFS_MIN, viewport - 10 - Math.max(0, Number(leftEdge) || 0));
+  const n = Number(px);
+  return Math.round(Math.min(max, Math.max(REFS_MIN, Number.isFinite(n) ? n : REFS_MIN)));
+}
