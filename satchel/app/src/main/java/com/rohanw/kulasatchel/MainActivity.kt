@@ -51,7 +51,11 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         // Share saves and background key-info fills happen outside this screen.
-        if (vm.vault.hasVault()) vm.refresh()
+        if (vm.vault.hasVault()) {
+            vm.refresh()
+            vm.syncCardsOnline() // catch up through the online copy, in case Syncthing is down
+            com.rohanw.kulasatchel.cloud.CardSyncWorker.schedule(this)
+        }
     }
 
     override fun onDestroy() {

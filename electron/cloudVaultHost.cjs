@@ -9,6 +9,7 @@ const path = require("node:path");
 const keysLib = require("./cloudVault/keys.cjs");
 const { createClient } = require("./cloudVault/client.cjs");
 const { runSync, walk } = require("./cloudVault/sync.cjs");
+const cardSync = require("./cloudVault/cardSync.cjs");
 const F = require("./cloudVault/files.cjs");
 const { applyPending, applyGroup, diskApplier } = require("./cloudVault/apply.cjs");
 const { effectiveExcluded, isExcludedPath, cleanExcluded } = require("./cloudVault/excluded.cjs");
@@ -19,11 +20,13 @@ const { isIgnored } = require("./kulaIgnore.cjs");
 
 const FREE_BYTES = 10 * 1e9;
 const EVERY_MS = 10 * 60 * 1000;
+const CARDS_EVERY_MS = 60 * 1000; // Keep cards are tiny, so they follow every minute
 
 function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify = () => {}, makeClient = createClient, deploy = deployKulaMcp, inWorker = false, settle = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   const dir = path.join(userDataDir, "cloud-vault");
   const cfgFile = path.join(dir, "config.json");
   let running = null, timer = null, lastResult = null, lastError = "";
+  let cardsRunning = null, cardsTimer = null, cardsLast = null, cardsError = "";
 
   const canSeal = () => Boolean(safeStorage?.isEncryptionAvailable?.());
   const seal = (s) => safeStorage.encryptString(s).toString("base64");
@@ -214,10 +217,37 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
     return running;
   }
 
+  /**
+   * Keep, Inbox and Todo cards, kept the same on every paired device through the online copy. Syncthing does the same job
+   * when it is up; both end with the same files, so running both costs nothing and either one covers for the other.
+   */
+  function cardsNow() {
+    if (cardsRunning) return cardsRunning;
+    const c = readCfg();
+    if (!configured(c) || c.enabled === false) return Promise.resolve({ skipped: true });
+    const root = vaultRoot(c);
+    if (!root) return Promise.resolve({ skipped: true });
+    cardsRunning = (async () => {
+      try {
+        const file = path.join(dir, "card-sync.json");
+        const state = cardSync.loadState(file);
+        if (state.root && state.root !== root) Object.assign(state, { mine: {}, seen: {}, ledger: {}, shaCache: {} }); // another vault: start fresh
+        state.root = root;
+        const res = await cardSync.runCardSync({ root, client: client(c), keys: keys(c), state });
+        cardSync.saveState(file, state);
+        cardsLast = { ...res, at: Date.now() }; cardsError = "";
+        if (res.downloaded || res.removed || res.conflicts) notify("keep-files-changed", { source: "online-copy", ...res });
+        return cardsLast;
+      } catch (e) { cardsError = String(e?.message || e); throw e; }
+      finally { cardsRunning = null; }
+    })();
+    return cardsRunning;
+  }
+
   let remote = null; // last online status, see status()
   async function status() {
     const c = readCfg();
-    const base = { configured: configured(c), enabled: c.enabled !== false, url: c.url || "", vaultRoot: vaultRoot(c), lastSync: c.lastSync || 0, syncing: Boolean(running), error: lastError, lastResult, canSeal: canSeal() };
+    const base = { configured: configured(c), enabled: c.enabled !== false, url: c.url || "", vaultRoot: vaultRoot(c), lastSync: c.lastSync || 0, syncing: Boolean(running), error: lastError, cards: cardsLast, cardsError, lastResult, canSeal: canSeal() };
     if (!base.configured) return base;
     try {
       // The three online calls are slow (the file list is downloaded and decrypted), so reuse them for a minute; any backup, switch or set-up clears this.
@@ -274,10 +304,13 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
     timer = setInterval(() => syncNow().catch(() => {}), EVERY_MS);
     timer.unref?.();
     setTimeout(() => syncNow().catch(() => {}), 45_000).unref?.();
+    cardsTimer = setInterval(() => cardsNow().catch(() => {}), CARDS_EVERY_MS);
+    cardsTimer.unref?.();
+    setTimeout(() => cardsNow().catch(() => {}), 8_000).unref?.();
   }
-  function stopTimer() { if (timer) clearInterval(timer); timer = null; }
+  function stopTimer() { if (timer) clearInterval(timer); timer = null; if (cardsTimer) clearInterval(cardsTimer); cardsTimer = null; }
 
-  return { setup, useRecoveryKey, revealRecovery, pairingPayload, folders, setFolder, setExcluded, setEnabled, syncNow, status, fileState, suggestions, decide, startTimer, stopTimer, isConfigured: () => configured() };
+  return { setup, useRecoveryKey, revealRecovery, pairingPayload, folders, setFolder, setExcluded, setEnabled, syncNow, cardsNow, status, fileState, suggestions, decide, startTimer, stopTimer, isConfigured: () => configured() };
 }
 
 function registerCloudVault({ app, ipcMain, safeStorage, getVaultRoots, BrowserWindow }) {
@@ -292,6 +325,7 @@ function registerCloudVault({ app, ipcMain, safeStorage, getVaultRoots, BrowserW
   h("check-token", (p) => checkToken(p));
   h("setup", (p) => host.setup({ ...p, onProgress: (line) => send("cloud-vault-setup-progress", line) }));
   h("sync", () => host.syncNow());
+  h("cards-now", () => host.cardsNow());
   h("recovery", () => host.revealRecovery());
   h("pairing-payload", () => host.pairingPayload());
   h("use-recovery", (p) => host.useRecoveryKey(p));
