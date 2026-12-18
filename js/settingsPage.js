@@ -60,7 +60,7 @@ function showCloudPairingModal(payload, copyFn) {
   });
   const qrHost = h("div", {
     class: "syncQr",
-    "aria-label": isPhone ? "QR code to pair your phone" : isLive ? "QR code of Live pairing text" : "QR code of online-copy pairing text",
+    "aria-label": isPhone ? "QR code to pair your phone or tablet" : isLive ? "QR code of Live pairing text" : "QR code of online-copy pairing text",
     style: "display:flex;justify-content:center;margin:0.75rem 0",
   });
   if (typeof QRCode !== "undefined") {
@@ -81,13 +81,13 @@ function showCloudPairingModal(payload, copyFn) {
     },
     h("div", {
       class: "stTitle",
-      text: isPhone ? "Pair your phone" : isLive ? "Pair for live editing" : "Pair phone or another computer",
+      text: isPhone ? "Pair your phone or tablet" : isLive ? "Pair for live editing" : "Pair phone or another computer",
     }),
     h("div", {
       class: "stSub",
       style: "color:var(--color-amber-700,#b45309);margin:0.5rem 0",
       text: isPhone
-        ? `Open Satchel and scan this with its Scan QR button (a phone camera or Lens can't read it). It sets up ${[phoneParts.sync && "file sync", phoneParts.cloud && "the online copy", phoneParts.live && "live editing"].filter(Boolean).join(", ")}.${phoneParts.sync ? " Then accept the phone under Files when it asks." : ""} Treat it like a password and close this when you are done.`
+        ? `Open Satchel (phone) or Kula (tablet) and scan this with its Scan QR button. A normal camera app or Lens can't read it. It sets up ${[phoneParts.sync && "file sync", phoneParts.cloud && "the online copy", phoneParts.live && "live editing"].filter(Boolean).join(", ")}.${phoneParts.sync ? " Then accept the device under Files when it asks." : ""} Treat it like a password and close this when you are done.`
         : isLive
           ? "Only between your devices. Unlocks simultaneous editing (not the online-copy backup)."
           : "Only scan or paste between your devices. This unlocks your online copy — treat it like a password.",

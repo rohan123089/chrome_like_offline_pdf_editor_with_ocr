@@ -123,7 +123,8 @@ Tick with the date when a feature matches the web app. The web source is listed 
 ### 7b. Device sync — `Projects/_Shared/Device-Sync/Shared-Sync-Engine.md`
 - [ ] Bundled Syncthing engine as a foreground service (the note currently plans this as a Capacitor
   plugin; in the native app it is ordinary Kotlin)
-- [ ] Pairing by QR, folder accept, status, conflict dialog, auto-save in synced folders
+- [x] Pairing by the PC's one QR (Settings, Sync & devices, Pair a device): Sync screen, Scan the PC's QR code adds the PC and auto-accepts the vault folder (needs the PC's Accept tap). Not run on a device yet.
+- [ ] Conflict dialog, auto-save in synced folders
 
 ### 8. Home library — `home/`
 - [x] Recent files, thumbnails, file stats (2026-09-30, untested)

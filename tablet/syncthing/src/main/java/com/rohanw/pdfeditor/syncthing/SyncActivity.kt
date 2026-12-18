@@ -18,6 +18,9 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
@@ -28,6 +31,7 @@ class SyncActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private var loading = false
+    private var autoAccepting = ""
 
     private lateinit var status: TextView
     private lateinit var toggle: Button
@@ -76,6 +80,10 @@ class SyncActivity : Activity() {
         toggle = button("") { onToggle() }
         column.addView(toggle)
 
+        column.addView(heading("Pair with the PC"))
+        column.addView(text("On the PC: Settings, Sync & devices, Pair a device, Show QR code. Scan it here."))
+        column.addView(button("Scan the PC's QR code") { scanPc() })
+
         column.addView(heading("This tablet's ID"))
         deviceId = text("").apply {
             setTextIsSelectable(true)
@@ -95,9 +103,8 @@ class SyncActivity : Activity() {
 
         column.addView(
             text(
-                "To pair: on the PC, open Syncthing (http://127.0.0.1:8384 for now), choose Add Remote " +
-                    "Device and pick this tablet from the nearby list. Accept the PC here, then share a " +
-                    "folder from the PC and accept it here too. Syncthing ${Syncthing.VERSION}.",
+                "After you scan, the PC asks you to accept this tablet (Settings, Files). Then the vault " +
+                    "folder arrives here by itself. Syncthing ${Syncthing.VERSION}.",
             ).apply { alpha = 0.7f },
         )
     }
@@ -238,6 +245,7 @@ class SyncActivity : Activity() {
     }
 
     private fun render(s: Snapshot) {
+        autoAcceptPairedFolder(s)
         val requestKey = s.pendingDevices.joinToString { it.id } + "|" + s.pendingFolders.joinToString { it.first.id + it.first.offeredBy }
         fill(requests, requestKey) {
             if (s.pendingDevices.isEmpty() && s.pendingFolders.isEmpty()) requests.addView(muted("Nothing right now."))
@@ -275,6 +283,45 @@ class SyncActivity : Activity() {
             if (s.devices.isEmpty()) devices.addView(muted("Not paired with anything yet."))
             for (d in s.devices) devices.addView(text("${d.name}: ${if (d.connected) "connected" else "not connected"}"))
         }
+    }
+
+    /** Scan the PC's one pairing QR: add the PC as a device and remember which folder to accept from it. */
+    private fun scanPc() {
+        if (!Syncthing.isEnabled(this)) {
+            Toast.makeText(this, "Turn sync on first.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).enableAutoZoom().build()
+        runCatching {
+            GmsBarcodeScanning.getClient(this, options).startScan()
+                .addOnSuccessListener { applyPairing(it.rawValue) }
+                .addOnFailureListener { Toast.makeText(this, "QR scanning isn't available on this tablet.", Toast.LENGTH_LONG).show() }
+        }.onFailure { Toast.makeText(this, "QR scanning isn't available on this tablet.", Toast.LENGTH_LONG).show() }
+    }
+
+    private fun applyPairing(raw: String?) {
+        when (val r = PairingHint.parse(raw)) {
+            is PairingHint.Result.Bad -> Toast.makeText(this, r.reason, Toast.LENGTH_LONG).show()
+            is PairingHint.Result.Ok -> {
+                val hint = r.hint
+                Syncthing.setPairedHint(this, hint.deviceId, hint.folderId)
+                act { api ->
+                    val known = (0 until api.devices().length()).map { api.devices().getJSONObject(it).getString("deviceID") }
+                    if (hint.deviceId !in known) api.acceptDevice(hint.deviceId, hint.name)
+                    runCatching { api.dismissDevice(hint.deviceId) }
+                }
+                Toast.makeText(this, "Paired with ${hint.name}. Accept this tablet on the PC.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    /** Folder the scanned PC offers: accept it without a tap, once all-files access is allowed. */
+    private fun autoAcceptPairedFolder(s: Snapshot) {
+        val (device, folderId) = Syncthing.pairedHint(this) ?: return
+        val offer = s.pendingFolders.firstOrNull { it.first.offeredBy == device && it.first.id == folderId }?.first ?: return
+        if (!Syncthing.hasAllFilesAccess(this) || autoAccepting == offer.id) return
+        autoAccepting = offer.id
+        acceptFolder(offer, File(Syncthing.syncRoot(), safeName(offer.label)))
     }
 
     private fun acceptFolder(folder: SyncthingApi.PendingFolder, target: File) {

@@ -111,6 +111,18 @@ object Syncthing {
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED
 
+    /** The PC the QR paired with: its folder is accepted automatically when the PC offers it. */
+    fun setPairedHint(context: Context, deviceId: String, folderId: String) {
+        prefs(context).edit().putString("pairedDevice", deviceId).putString("pairedFolder", folderId).apply()
+    }
+
+    /** (device id, folder id) from the last QR scan, or null. */
+    fun pairedHint(context: Context): Pair<String, String>? {
+        val p = prefs(context)
+        val d = p.getString("pairedDevice", null) ?: return null
+        return d to (p.getString("pairedFolder", null) ?: "organized")
+    }
+
     fun shortId(deviceId: String) = deviceId.take(7)
 
     private fun prefs(context: Context) =
