@@ -11715,6 +11715,26 @@ $("libraryBtn")?.addEventListener("click", () => {
   void goHomeAsNewTab();
 });
 
+/* The floating Home button follows the document's own top-right corner, so a split view, side note or AI/Study panel on the right never ends up underneath it. */
+{
+  const viewer = $("viewer");
+  const home = $("libraryBtn");
+  if (viewer && home && typeof ResizeObserver !== "undefined") {
+    let raf = 0;
+    const place = () => {
+      raf = 0;
+      const r = viewer.getBoundingClientRect();
+      if (r.width < 80) return;
+      home.style.right = `${Math.max(12, Math.round(window.innerWidth - r.right + 34))}px`;
+    };
+    const queue = () => { if (!raf) raf = requestAnimationFrame(place); };
+    new ResizeObserver(queue).observe(viewer);
+    window.addEventListener("resize", queue);
+    new MutationObserver(queue).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+    queue();
+  }
+}
+
 /* Full-window HTML apps: one floating Back button (styled in the page CSS under #htmlTakeoverBar). */
 {
   const bar = document.createElement("div");
