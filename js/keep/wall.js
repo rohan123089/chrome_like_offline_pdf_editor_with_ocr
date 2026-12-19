@@ -134,7 +134,7 @@ export function createWall(deps) {
       h("div", { class: "kpRailHead", text: "Pages" }),
       ...store.pages().map((p) => {
         const n = [...store.entries.values()].filter((e) => !e.card.archived && !e.card.trashed && store.pageOfCard(e) === p.id).length;
-        return h("button", { class: "kpRailItem", type: "button", "aria-current": pageId === p.id ? "true" : "false", "data-page": p.id, onClick: () => setPage(p.id), onContextmenu: (ev) => { ev.preventDefault(); setPage(p.id); setStyleOpen(true); } }, h("span", { class: "kpPageDot", "data-c": p.color || "" }), h("span", { class: "t", text: p.name }), n ? h("span", { class: "n", text: String(n) }) : null);
+        return h("button", { class: "kpRailItem", type: "button", "aria-current": pageId === p.id ? "true" : "false", "data-page": p.id, onClick: () => setPage(p.id), onContextmenu: (ev) => { if (!p.id) return; ev.preventDefault(); setPage(p.id); setStyleOpen(true); } }, h("span", { class: "kpPageDot", "data-c": p.color || "" }), h("span", { class: "t", text: p.name }), n ? h("span", { class: "n", text: String(n) }) : null);
       }),
       pageBox(),
       h("p", { class: "kpHint", text: "Drag a card onto a label or a page to file it there, or onto Archive or Trash. Right-click a page to rename, recolour or delete it. Nothing is deleted until you choose Delete forever in Trash." }),
