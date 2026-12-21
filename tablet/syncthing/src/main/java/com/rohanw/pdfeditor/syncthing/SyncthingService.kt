@@ -88,9 +88,13 @@ class SyncthingService : Service() {
                 return
             }
             val api = Syncthing.api(this)
+            if (Syncthing.otherEngineRunning(this)) {
+                fail("Sync is already running in another Kula app on this device. Use one sync engine per device so the same folder isn't synced twice.")
+                return
+            }
             if (api.healthy()) {
                 if (!api.ownsEngine()) {
-                    fail("Another Syncthing app is running on this tablet. Close or uninstall it, then turn sync on again.")
+                    fail("Another Syncthing app is running on this device. Close or uninstall it, then turn sync on again.")
                     return
                 }
                 // Left over from an earlier run of this app; restart it so this thread owns the process.
@@ -138,7 +142,7 @@ class SyncthingService : Service() {
             "--no-browser",
             "--no-restart",
             "--no-upgrade",
-            "--gui-address=${Syncthing.GUI_ADDRESS}",
+            "--gui-address=${Syncthing.guiAddress(this)}",
             "--gui-apikey=${Syncthing.apiKey(this)}",
             "--log-file=${File(home, "syncthing.log").absolutePath}",
             "--log-max-size=2000000",
@@ -148,7 +152,7 @@ class SyncthingService : Service() {
         builder.environment().apply {
             put("HOME", home.absolutePath)
             put("TMPDIR", cacheDir.absolutePath)
-            put("STVERSIONEXTRA", "Offline PDF Editor")
+            put("STVERSIONEXTRA", Syncthing.appLabel(this@SyncthingService))
         }
         builder.redirectOutput(File("/dev/null"))
         // Logs go to syncthing.log; stderr only carries crashes.
@@ -161,6 +165,16 @@ class SyncthingService : Service() {
         if (stopping || !proc.isAlive || !api.healthy()) return
         runCatching { configure(api) }.onFailure { Log.w(TAG, "Couldn't apply settings", it) }
         val id = runCatching { api.myId() }.getOrNull() ?: return
+        runCatching {
+            val folders = api.folders()
+            for (i in 0 until folders.length()) {
+                val path = folders.getJSONObject(i).optString("path")
+                if (path.isNotBlank()) {
+                    val dir = File(path)
+                    if (dir.isDirectory) Syncthing.announceDevice(this, dir, id)
+                }
+            }
+        }
         if (process === proc) setState(EngineState.Running(id))
     }
 
@@ -226,7 +240,7 @@ class SyncthingService : Service() {
             true
         } catch (e: Exception) {
             Log.w(TAG, "Android refused to start the sync service", e)
-            Syncthing.mutableState.value = EngineState.Failed("Android blocked sync from starting in the background. Open PDF Sync to start it.")
+            Syncthing.mutableState.value = EngineState.Failed("Android blocked sync from starting in the background. Open ${Syncthing.appLabel(this)} Sync to start it.")
             false
         }
     }
@@ -252,13 +266,13 @@ class SyncthingService : Service() {
             PendingIntent.FLAG_IMMUTABLE,
         )
         val text = when (state) {
-            is EngineState.Running -> "On. This tablet is ${Syncthing.shortId(state.deviceId)}."
+            is EngineState.Running -> "On. This device is ${Syncthing.shortId(state.deviceId)}."
             is EngineState.Failed -> state.message
             else -> "Starting..."
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("PDF sync")
+            .setContentTitle("${Syncthing.appLabel(this)} sync")
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setOngoing(state !is EngineState.Failed)

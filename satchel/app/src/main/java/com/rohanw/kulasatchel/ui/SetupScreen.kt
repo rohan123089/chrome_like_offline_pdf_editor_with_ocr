@@ -52,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -322,8 +323,8 @@ private fun VaultStep(vm: SatchelViewModel, onPickVault: () -> Unit) {
 
     StepTitle("Pick your vault")
     StepBody(
-        "Choose the same Organized folder Syncthing already keeps in sync. " +
-            "Satchel only reads and writes plain files there. It has no database of its own.",
+        "Choose the Organized vault folder on this device (synced by Satchel's built-in Syncthing, or another app). " +
+            "Satchel only reads and writes plain files there.",
     )
     Spacer(Modifier.height(20.dp))
 
@@ -446,7 +447,7 @@ private fun ExtrasStep(vm: SatchelViewModel) {
     StepTitle("Connect to your laptop")
     StepBody(
         "On the laptop, open Kula → Settings → Sync & devices → “Pair a device” → " +
-            "Show QR code. One scan sets up live editing and the online copy, and copies the laptop’s Syncthing ID for the Syncthing app.",
+            "Show QR code. One scan sets up live editing, the online copy, and Satchel's built-in file sync.",
     )
     Spacer(Modifier.height(16.dp))
     val scanQr = rememberPairScanner(vm)
@@ -466,6 +467,19 @@ private fun ExtrasStep(vm: SatchelViewModel) {
 
     Spacer(Modifier.height(8.dp))
     HorizontalDivider(color = Paper.colors.line)
+    val syncState by com.rohanw.pdfeditor.syncthing.Syncthing.state.collectAsState()
+    val syncStatus = when (syncState) {
+        is com.rohanw.pdfeditor.syncthing.EngineState.Running -> "Running"
+        com.rohanw.pdfeditor.syncthing.EngineState.Starting -> "Starting"
+        is com.rohanw.pdfeditor.syncthing.EngineState.Failed -> "Stopped"
+        com.rohanw.pdfeditor.syncthing.EngineState.Stopped -> "Off"
+    }
+    StatusRow(
+        title = "File sync (built-in Syncthing)",
+        status = syncStatus,
+        action = "Open",
+        onAction = { vm.openSync() },
+    )
     StatusRow(
         title = "Online copy",
         status = if (cloudPaired) "Paired" else "Not set up",

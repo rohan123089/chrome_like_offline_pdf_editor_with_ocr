@@ -21,19 +21,13 @@
 
     <application android:requestLegacyExternalStorage="true">
 
-        <!-- Own launcher entry until the editor's UI links here. -->
+        <!-- Launched from inside the host app (Kula Desk or Kula Satchel) — no separate launcher icon. -->
         <activity
             android:name=".SyncActivity"
-            android:exported="true"
-            android:label="PDF Sync"
+            android:exported="false"
+            android:label="Sync &amp; devices"
             android:launchMode="singleTop"
-            android:taskAffinity="com.rohanw.pdfeditor.sync"
-            android:theme="@android:style/Theme.DeviceDefault.DayNight">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+            android:theme="@android:style/Theme.DeviceDefault.DayNight" />
 
         <!-- specialUse, not dataSync: dataSync is capped at 6 hours a day from Android 15. -->
         <service

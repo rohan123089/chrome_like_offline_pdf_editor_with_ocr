@@ -26,6 +26,12 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.KulaSatchel">
 
+        <meta-data android:name="com.rohanw.syncthing.GUI_PORT" android:value="8385" />
+        <meta-data android:name="com.rohanw.syncthing.SIBLING_PORT" android:value="8384" />
+        <meta-data android:name="com.rohanw.syncthing.APP_LABEL" android:value="Kula Satchel" />
+        <meta-data android:name="com.rohanw.syncthing.APP_KIND" android:value="satchel" />
+        <meta-data android:name="com.rohanw.syncthing.DEVICE_KIND" android:value="phone" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

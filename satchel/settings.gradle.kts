@@ -16,4 +16,6 @@ dependencyResolutionManagement {
 
 rootProject.name = "KulaSatchel"
 include(":format")
+include(":syncthing")
+project(":syncthing").projectDir = file("../tablet/syncthing")
 include(":app")

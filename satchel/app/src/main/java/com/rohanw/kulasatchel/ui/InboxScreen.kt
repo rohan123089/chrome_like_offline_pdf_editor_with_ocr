@@ -64,6 +64,7 @@ fun InboxScreen(vm: SatchelViewModel) {
     }
 
     Column(Modifier.fillMaxSize()) {
+        ConflictsBanner(vm.conflicts.size) { vm.conflictsOpen = true }
         Row(
             Modifier
                 .fillMaxWidth()

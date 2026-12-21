@@ -713,6 +713,12 @@ contextBridge.exposeInMainWorld("electronAPI", {
   syncDefaultPaths() {
     return ipcRenderer.invoke("sync-default-paths");
   },
+  devicesList() {
+    return ipcRenderer.invoke("devices-list");
+  },
+  conflictsList() {
+    return ipcRenderer.invoke("conflicts-list");
+  },
   syncPrepareFolder(dir) {
     return ipcRenderer.invoke("sync-prepare-folder", dir);
   },

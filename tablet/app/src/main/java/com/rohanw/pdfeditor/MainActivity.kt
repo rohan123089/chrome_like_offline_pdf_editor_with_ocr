@@ -40,6 +40,7 @@ import com.rohanw.pdfeditor.ink.PageRegistry
 import com.rohanw.pdfeditor.board.BoardViewModel
 import com.rohanw.pdfeditor.note.MarkdownHtml
 import com.rohanw.pdfeditor.note.NoteViewModel
+import com.rohanw.pdfeditor.syncthing.SyncActivity
 import com.rohanw.pdfeditor.ui.BoardActions
 import com.rohanw.pdfeditor.ui.BoardScreen
 import com.rohanw.pdfeditor.ui.BoardsScreen
@@ -199,6 +200,7 @@ class MainActivity : ComponentActivity() {
                             onAddFolder = { libraryFolder.launch(null) },
                             onBoards = { vm.finishTextEdit(); boardVm.active = true },
                             onNewBoard = { vm.finishTextEdit(); boardVm.active = true; boardVm.createBoard("") },
+                            onSync = { startActivity(Intent(this@MainActivity, SyncActivity::class.java)) },
                             convert = convert,
                         )
                     else -> EditorScreen(vm, registry, actions)
