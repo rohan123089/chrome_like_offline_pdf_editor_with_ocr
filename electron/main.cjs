@@ -735,7 +735,12 @@ require("./practiceIndex.cjs").registerPracticeIpc();
 registerTextFiles();
 registerBinaryWrite();
 registerFileSave(() => getEditorWindow());
-registerSyncHost();
+registerSyncHost({
+  getVaultRoots: () => {
+    const s = aiAccess?.host?.settings || {};
+    return [...(s.homeRoots || []), ...(s.extraRoots || [])].filter(Boolean);
+  },
+});
 registerWhisperModels();
 registerWhisperHost();
 registerWhisperGpu();

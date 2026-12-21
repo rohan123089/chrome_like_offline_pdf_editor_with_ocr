@@ -51,6 +51,7 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Sync
 import com.rohanw.pdfeditor.library.FolderNode
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -161,6 +162,7 @@ fun HomeScreen(
     onAddFolder: () -> Unit,
     onBoards: () -> Unit,
     onNewBoard: () -> Unit,
+    onSync: () -> Unit,
     convert: ConvertActions,
 ) {
     var filter by rememberSaveable { mutableStateOf("") }
@@ -276,6 +278,7 @@ fun HomeScreen(
                 onContinue = { vm.showLibrary = false },
                 onSource = pickSource,
                 onBoards = onBoards,
+                onSync = onSync,
                 onAddFolder = onAddFolder,
                 onRescan = vm::loadFolder,
                 onRemoveFolder = { removeFolder = it },
@@ -456,6 +459,7 @@ private class Places(
     val onContinue: () -> Unit,
     val onSource: (String) -> Unit,
     val onBoards: () -> Unit,
+    val onSync: () -> Unit,
     val onAddFolder: () -> Unit,
     val onRescan: (String) -> Unit,
     val onRemoveFolder: (String) -> Unit,
@@ -471,6 +475,7 @@ private fun PlacesRail(vm: EditorViewModel, p: Places, modifier: Modifier) {
         p.continueTitle?.let { PlaceRow("Continue", current = false, icon = Icons.Outlined.PlayArrow, sub = it, onClick = p.onContinue) }
         PlaceRow("Recent", current = p.source == RECENT, icon = Icons.Outlined.Schedule) { p.onSource(RECENT) }
         PlaceRow("Boards", current = false, icon = Icons.Outlined.Dashboard, onClick = p.onBoards)
+        PlaceRow("Sync", current = false, icon = Icons.Outlined.Sync, onClick = p.onSync)
         Text("FOLDERS", style = SectionStyle.copy(fontSize = 11.sp), color = d.muted, modifier = Modifier.padding(start = 10.dp, top = 18.dp, bottom = 6.dp))
         vm.folders.forEach { f ->
             key(f.uri) {
@@ -561,6 +566,7 @@ private fun PlaceChips(vm: EditorViewModel, p: Places) {
         if (p.continueTitle != null) PlaceChip("Continue", current = false, icon = Icons.Outlined.PlayArrow, onClick = p.onContinue)
         PlaceChip("Recent", current = p.source == RECENT, icon = Icons.Outlined.Schedule) { p.onSource(RECENT) }
         PlaceChip("Boards", current = false, icon = Icons.Outlined.Dashboard, onClick = p.onBoards)
+        PlaceChip("Sync", current = false, icon = Icons.Outlined.Sync, onClick = p.onSync)
         vm.folders.forEach { f ->
             key(f.uri) {
                 var menu by remember { mutableStateOf(false) }

@@ -15,6 +15,12 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.OfflinePdfEditor">
 
+        <meta-data android:name="com.rohanw.syncthing.GUI_PORT" android:value="8384" />
+        <meta-data android:name="com.rohanw.syncthing.SIBLING_PORT" android:value="8385" />
+        <meta-data android:name="com.rohanw.syncthing.APP_LABEL" android:value="Kula Desk" />
+        <meta-data android:name="com.rohanw.syncthing.APP_KIND" android:value="kula-desk" />
+        <meta-data android:name="com.rohanw.syncthing.DEVICE_KIND" android:value="tablet" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

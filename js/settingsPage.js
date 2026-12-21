@@ -876,7 +876,38 @@ export function createSettingsPage(deps) {
         }
       }, true),
     );
-    return [pair, h("div", { class: "stRow", style: "flex-direction:column;align-items:flex-start;gap:.25rem" }, files.el, online.el, live.el, left), ...fileRows];
+    const devicesBox = h("div", { class: "stRow", style: "flex-direction:column;align-items:flex-start;gap:.35rem" },
+      h("div", { class: "stTitle", text: "Your devices" }),
+      h("div", { class: "stSub", text: "Checking…" }),
+    );
+    const conflictsBox = h("div", { class: "stRow", style: "display:none;flex-direction:column;align-items:flex-start;gap:.25rem" });
+    void (async () => {
+      try {
+        const list = (await api?.devicesList?.()) || [];
+        const items = list.length
+          ? list.map((d) => {
+            const state = d.connected ? "ok" : "off";
+            const label = d.self ? `${d.name} (this device)` : d.name;
+            const meta = [d.app, d.kind, d.connected ? "connected" : "offline"].filter(Boolean).join(" · ");
+            return h("div", { class: "stSub", style: "display:flex;align-items:center" }, dot(state), h("strong", { text: `${label}: ` }), h("span", { text: meta }));
+          })
+          : [h("div", { class: "stSub", text: "No devices announced yet. Turn on sync or pair a device." })];
+        devicesBox.replaceChildren(h("div", { class: "stTitle", text: "Your devices" }), ...items);
+      } catch {
+        devicesBox.replaceChildren(h("div", { class: "stTitle", text: "Your devices" }), h("div", { class: "stSub", text: "Not available here." }));
+      }
+      try {
+        const conflicts = (await api?.conflictsList?.()) || [];
+        if (conflicts.length) {
+          conflictsBox.style.display = "flex";
+          conflictsBox.replaceChildren(
+            h("div", { class: "stTitle", text: `Sync conflicts (${conflicts.length})` }),
+            ...conflicts.slice(0, 8).map((c) => h("div", { class: "stSub", text: `${c.originalRel}${c.deviceHint ? ` (from ${c.deviceHint})` : ""}` })),
+          );
+        }
+      } catch {}
+    })();
+    return [pair, h("div", { class: "stRow", style: "flex-direction:column;align-items:flex-start;gap:.25rem" }, files.el, online.el, live.el, left), devicesBox, conflictsBox, ...fileRows];
   }
 
   function ensureHistoryPanel() {
