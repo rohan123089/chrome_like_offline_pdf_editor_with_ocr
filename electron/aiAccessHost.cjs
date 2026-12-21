@@ -245,7 +245,7 @@ function registerAiAccess(deps) {
       shell.showItemInFolder(path.join(app.getPath("userData"), "AI Access", "Kula.mcpb"));
       return info;
     }
-    if (target === "claude-cli" || target === "codex-cli" || target === "cursor-file") {
+    if (target === "claude-cli" || target === "codex-cli" || target === "cursor-file" || target === "antigravity-file") {
       try {
         const result = await registerAgent(target, info.stdio);
         return { ...info, ...result };

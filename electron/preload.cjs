@@ -571,6 +571,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
     suggestions: () => ipcRenderer.invoke("cloud-vault-suggestions"),
     decide: (id, apply) => ipcRenderer.invoke("cloud-vault-decide", { id, apply }),
     fileState: (path) => ipcRenderer.invoke("cloud-vault-file-state", { path }),
+    registerAntigravity: () => ipcRenderer.invoke("cloud-vault-register-antigravity"),
     onProgress(cb) { const h = (_e, v) => cb?.(v); ipcRenderer.on("cloud-vault-progress", h); return () => ipcRenderer.removeListener("cloud-vault-progress", h); },
     onSetupProgress(cb) { const h = (_e, v) => cb?.(v); ipcRenderer.on("cloud-vault-setup-progress", h); return () => ipcRenderer.removeListener("cloud-vault-setup-progress", h); },
   },

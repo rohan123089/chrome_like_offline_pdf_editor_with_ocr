@@ -132,6 +132,12 @@ const defaultHandler = {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === "/health") return json(200, { ok: true, role: "kula-mcp", mcp: "/mcp" });
+    if (url.pathname === "/.well-known/oauth-protected-resource" || url.pathname === "/.well-known/oauth-protected-resource/mcp") {
+      return json(200, {
+        resource: `${url.origin}/mcp`,
+        authorization_servers: [url.origin],
+      });
+    }
     if (url.pathname.startsWith("/ingest")) return ingest(request, env, url);
 
     if (url.pathname === "/authorize") {

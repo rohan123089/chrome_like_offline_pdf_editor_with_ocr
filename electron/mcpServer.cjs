@@ -18,7 +18,7 @@ const { isInitializeRequest } = require("@modelcontextprotocol/sdk/types.js");
 const { createConnectionStore } = require("./mcpConnections.cjs");
 const { createMcpFiles } = require("./mcpFiles.cjs");
 const { registerTools, INSTRUCTIONS } = require("./mcpTools.cjs");
-const { claudeCommandText, codexTomlBlock, cursorServer } = require("./mcpCli.cjs");
+const { claudeCommandText, codexTomlBlock, cursorServer, antigravityServer } = require("./mcpCli.cjs");
 const { normalizePolicy } = require("./approvalTiers.cjs");
 
 const DEFAULT_PORT = 47821;
@@ -505,6 +505,7 @@ function createMcpHost(opts) {
       claudeDesktopJson: JSON.stringify({ mcpServers: { [serverName]: stdio } }, null, 2),
       cursorDeepLink: `cursor://anysphere.cursor-deeplink/mcp/install?name=${encodeURIComponent(serverName)}&config=${encodeURIComponent(cursorConfig)}`,
       cursorJson: JSON.stringify({ mcpServers: { [serverName]: cursorServer(stdio) } }, null, 2),
+      antigravityJson: JSON.stringify({ mcpServers: { [serverName]: antigravityServer(stdio) } }, null, 2),
       claudeCode: claudeCommandText(stdio),
       codexToml: codexTomlBlock(stdio),
       chatgptTunnel: [
