@@ -15,6 +15,7 @@ const { effectiveExcluded, isExcludedPath, cleanExcluded } = require("./cloudVau
 const { recordId, dirHash } = require("./cloudVault/readable.cjs");
 const { deployKulaMcp } = require("./cloudVault/deploy.cjs");
 const { checkToken } = require("./cloudVault/preflight.cjs");
+const { registerAntigravityOnline } = require("./mcpCli.cjs");
 const { isIgnored } = require("./kulaIgnore.cjs");
 
 const FREE_BYTES = 10 * 1e9;
@@ -277,7 +278,13 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
   }
   function stopTimer() { if (timer) clearInterval(timer); timer = null; }
 
-  return { setup, useRecoveryKey, revealRecovery, pairingPayload, folders, setFolder, setExcluded, setEnabled, syncNow, status, fileState, suggestions, decide, startTimer, stopTimer, isConfigured: () => configured() };
+  const onlineMcpUrl = () => {
+    const c = readCfg();
+    if (!configured(c)) return "";
+    return `${String(c.url || "").replace(/\/+$/, "")}/mcp`;
+  };
+
+  return { setup, useRecoveryKey, revealRecovery, pairingPayload, onlineMcpUrl, folders, setFolder, setExcluded, setEnabled, syncNow, status, fileState, suggestions, decide, startTimer, stopTimer, isConfigured: () => configured() };
 }
 
 function registerCloudVault({ app, ipcMain, safeStorage, getVaultRoots, BrowserWindow }) {
@@ -298,6 +305,11 @@ function registerCloudVault({ app, ipcMain, safeStorage, getVaultRoots, BrowserW
   h("suggestions", () => host.suggestions());
   h("decide", (p) => host.decide(p.id, p.apply));
   h("file-state", (p) => host.fileState(p.path));
+  h("register-antigravity", () => {
+    const mcpUrl = host.onlineMcpUrl();
+    if (!mcpUrl) return { ok: false, message: "Set up your online copy first." };
+    return registerAntigravityOnline(mcpUrl);
+  });
   app.whenReady?.().then(() => host.startTimer()).catch(() => {});
   return host;
 }

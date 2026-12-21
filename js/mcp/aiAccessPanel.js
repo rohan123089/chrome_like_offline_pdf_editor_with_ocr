@@ -17,6 +17,7 @@ const PERMS = [
 
 const APPS = [
   { id: "claude-desktop", name: "Claude Desktop", hint: "Adds Claude Code from here" },
+  { id: "antigravity", name: "Antigravity", hint: "Writes its config from here" },
   { id: "cursor", name: "Cursor", hint: "Writes its config from here" },
   { id: "claude-code", name: "Claude Code", hint: "Adds it from here" },
   { id: "codex", name: "Codex", hint: "Adds it from here" },
@@ -761,6 +762,13 @@ export function initAiAccess({ status = () => {}, showUndoToast = () => {}, open
           ),
         );
       }
+    } else if (appId === "antigravity") {
+      steps.push(
+        step(1, "Click ", h("b", {}, "Add to Antigravity"), ". Kula writes its entry into ~/.gemini/config/mcp_config.json (keeping your other servers). Refresh MCP Servers in Antigravity or restart it."),
+        ...addFromHere(conn, "antigravity-file", "Add to Antigravity"),
+        h("p", { class: "mini" }, "Antigravity starts Kula automatically if it is closed."),
+        h("details", {}, h("summary", { class: "mini" }, "Or paste into ~/.gemini/config/mcp_config.json"), codeBlock(info.antigravityJson)),
+      );
     } else if (appId === "cursor") {
       steps.push(
         step(1, "Click ", h("b", {}, "Add to Cursor"), ". Kula writes its entry into Cursor's config. Quit Cursor completely, then open it again."),
@@ -948,7 +956,7 @@ export function initAiAccess({ status = () => {}, showUndoToast = () => {}, open
       h(
         "p",
         { class: "mini" },
-        "Let Claude, ChatGPT, Cursor or another AI app read your PDFs and notes, highlight and comment, and put pictures from PDFs into notes. Every change can be undone; notes are backed up before an AI edits them.",
+        "Let Claude, Antigravity, ChatGPT, Cursor or another AI app read your PDFs and notes, highlight and comment, and put pictures from PDFs into notes. Every change can be undone; notes are backed up before an AI edits them.",
       ),
     );
     host.replaceChildren(intro, body);
@@ -974,7 +982,7 @@ export function initAiAccess({ status = () => {}, showUndoToast = () => {}, open
       h(
         "p",
         { class: "mini" },
-        "Let Claude, ChatGPT, Cursor or another AI app read your PDFs and notes, highlight and comment, and put pictures from PDFs into notes. Every change can be undone; notes are backed up before an AI edits them.",
+        "Let Claude, Antigravity, ChatGPT, Cursor or another AI app read your PDFs and notes, highlight and comment, and put pictures from PDFs into notes. Every change can be undone; notes are backed up before an AI edits them.",
       ),
       body,
       modalFooter,

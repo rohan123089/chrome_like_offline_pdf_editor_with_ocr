@@ -672,7 +672,7 @@ export function createSettingsPage(deps) {
       }
       const on = st.enabled;
       const sw = h("input", { type: "checkbox", checked: on, onchange: async (e) => { await cv.setEnabled(e.target.checked); deps.status(e.target.checked ? "Online copy is on." : "Online copy is paused. What's already online stays there."); render(); } });
-      const tabs = h("div", { class: "stTabs", role: "tablist" }, ...[["overview", "Overview"], ["folders", "Folders"], ["connect", "Connect Claude"]].map(([id, label]) =>
+      const tabs = h("div", { class: "stTabs", role: "tablist" }, ...[["overview", "Overview"], ["folders", "Folders"], ["connect", "Connect AI"]].map(([id, label]) =>
         h("button", { type: "button", role: "tab", class: `stTab${tab === id ? " on" : ""}`, "aria-selected": tab === id ? "true" : "false", text: label, onclick: () => { tab = id; render(true); } })));
       kids.push(h("div", { class: "stRow stHead" }, h("div", { class: "stText" }, h("div", { class: "stTitle", text: "Private copy online" }), h("div", { class: "stSub", text: on ? "On. Chosen folders are backed up about every 10 minutes while Kula is open." : "Paused. Nothing new goes online." })), h("label", { class: "stSwitch" }, sw, h("span", { text: "On" }))), tabs);
 
@@ -790,10 +790,34 @@ export function createSettingsPage(deps) {
 
       if (tab === "connect") {
         const addr = `${st.url}/mcp`;
+        const agJson = JSON.stringify({ mcpServers: { "kula-online": { serverUrl: addr } } }, null, 2);
+        const agStatus = note("");
+        const agBtn = button("Add to Antigravity", async () => {
+          agBtn.disabled = true;
+          agStatus.textContent = "Adding…";
+          agStatus.style.color = "";
+          try {
+            const res = await cv.registerAntigravity();
+            agStatus.textContent = res.message || (res.ok ? "Added." : "Couldn't add it.");
+            agStatus.style.color = res.ok ? "var(--color-green-700,#15803d)" : "var(--color-red-700,#b91c1c)";
+          } catch (e) {
+            agStatus.textContent = String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
+            agStatus.style.color = "var(--color-red-700,#b91c1c)";
+          } finally {
+            agBtn.disabled = false;
+          }
+        }, true);
         kids.push(h("div", { class: "stCard" },
           h("div", { class: "stTitle", text: "Add Kula to Claude" }),
           note("In Claude, open Settings, Connectors, Add custom connector, and paste this address. When it asks you to sign in, type the passphrase you chose."),
           h("code", { style: "user-select:all;word-break:break-all", text: addr }), h("div", { class: "stControls" }, copy(addr, "Copy address"))));
+        kids.push(h("div", { class: "stCard" },
+          h("div", { class: "stTitle", text: "Add Kula to Antigravity (online)" }),
+          note("Writes kula-online into ~/.gemini/config/mcp_config.json (keeps your other servers, including local Kula). Then open Antigravity → Customizations → MCP Servers, click Authenticate on kula-online, and enter your Kula passphrase."),
+          note("After updating Kula, click Update… on Overview once so your online copy advertises OAuth discovery metadata for Antigravity."),
+          h("pre", { style: "user-select:all;white-space:pre-wrap;word-break:break-all;font-size:12px;margin:6px 0", text: agJson }),
+          h("div", { class: "stControls" }, cv.registerAntigravity ? agBtn : null, copy(agJson, "Copy config")),
+          agStatus));
         kids.push(row("Recovery key", "Needed to open your online copy on a new computer or phone.", button("Show…", async () => { try { recovery = await cv.recovery(); render(); } catch (e) { deps.status(String(e?.message || e)); } })));
       }
       box.replaceChildren(...kids);
