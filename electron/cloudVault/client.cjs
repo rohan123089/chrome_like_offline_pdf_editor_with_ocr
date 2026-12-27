@@ -45,6 +45,13 @@ function createClient({ url, token }) {
       if (!res.ok) throw new Error(`GET blob ${id} -> ${res.status}`);
       return Buffer.from(await res.arrayBuffer());
     },
+    /** Like getBlob, but a blob that isn't there is null instead of an error. */
+    async getBlobOrNull(id) {
+      const res = await call("GET", `blob/${id}`);
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error(`GET blob ${id} -> ${res.status}`);
+      return Buffer.from(await res.arrayBuffer());
+    },
     async getManifestFile() {
       const res = await call("GET", "manifest-file");
       if (res.status === 404) return null;

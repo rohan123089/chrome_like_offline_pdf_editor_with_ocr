@@ -39,6 +39,14 @@ class CloudClient(private val baseUrl: String, private val token: String) {
         return conn.inputStream.readBytes()
     }
 
+    /** Like [getBlob], but a blob that is not there is null instead of an error. */
+    fun getBlobOrNull(id: String): ByteArray? {
+        val conn = request("GET", "blob/$id")
+        if (conn.responseCode == 404) return null
+        require(conn.responseCode in 200..299) { "GET blob $id -> ${conn.responseCode}" }
+        return conn.inputStream.readBytes()
+    }
+
     private fun getText(route: String): String {
         val conn = request("GET", route)
         require(conn.responseCode in 200..299) { "GET $route -> ${conn.responseCode}" }

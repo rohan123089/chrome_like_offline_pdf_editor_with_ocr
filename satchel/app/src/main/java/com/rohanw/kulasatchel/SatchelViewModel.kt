@@ -304,6 +304,16 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         val site: String = "",
     )
 
+    /** Pulls and pushes cards through the online copy (works when Syncthing is down), then reloads the screen. */
+    fun syncCardsOnline() {
+        if (!vault.hasVault()) return
+        viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) { com.rohanw.kulasatchel.cloud.CardSyncRunner.runOnce(getApplication()) }
+            val g = r.result
+            if (g != null && (g.downloaded > 0 || g.removed > 0 || g.conflicts > 0)) refresh()
+        }
+    }
+
     fun refresh() {
         if (!vault.hasVault()) {
             keepCards = emptyList()
@@ -2083,7 +2093,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                                 cloud.pairFromPayload(part.text)
                                 backupPrefs.lastStatus =
                                     if (cloud.isPaired) "Paired — waiting for Wi‑Fi and charging" else "Online copy not set up"
-                                BackupWorker.schedule(getApplication())
+                                BackupWorker.schedule(getApplication()); com.rohanw.kulasatchel.cloud.CardSyncWorker.schedule(getApplication())
                             } else {
                                 live.pairFromPayload(part.text)
                             }
@@ -2246,7 +2256,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                     if (url.isNotBlank()) cloud.connectorUrl = url
                     if (token.isNotBlank()) cloud.connectorToken = token
                     backupPrefs.lastStatus = if (cloud.isPaired) "Paired — waiting for Wi‑Fi and charging" else "Online copy not set up"
-                    BackupWorker.schedule(getApplication())
+                    BackupWorker.schedule(getApplication()); com.rohanw.kulasatchel.cloud.CardSyncWorker.schedule(getApplication())
                     null
                 }.exceptionOrNull()?.message
             }
