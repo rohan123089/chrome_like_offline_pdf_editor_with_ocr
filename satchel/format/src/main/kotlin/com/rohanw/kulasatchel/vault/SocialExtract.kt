@@ -198,7 +198,7 @@ object SocialExtract {
             "## Summary — 1-2 sentences, always.\n" +
             "## Recipe — only if a recipe is actually described: ### Ingredients (bullets with quantities when given), " +
             "### Steps (numbered).\n" +
-            "## Places — only if specific places are named: bullets like **Name** — city / what to get / why.\n" +
+            "## Places — only if specific places are named: bullets like **Name** (city or area, when known) — what to get / why. Use the exact name of the place.\n" +
             "## Key points — bullets for other useful tips, products or lists.\n" +
             "Never invent details that are not in the text. If the text is too thin, say so in the summary."
 

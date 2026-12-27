@@ -55,6 +55,7 @@ class MainActivity : ComponentActivity() {
             vm.refresh()
             vm.syncCardsOnline() // catch up through the online copy, in case Syncthing is down
             com.rohanw.kulasatchel.cloud.CardSyncWorker.schedule(this)
+            com.rohanw.kulasatchel.ai.LinkBacklogWorker.schedule(this)
         }
     }
 
