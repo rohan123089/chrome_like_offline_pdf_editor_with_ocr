@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Memo flow, phone and laptop</title>
+<meta name="claude:search" content="A working memo app prototype. Type or say one memo; it is split into parts, each part shows a luggage tag for where it landed (to-do, keep card, note, calendar), and Claude starts on parts that need writing or looking up. Phone and laptop layouts share the same memos live. Warm paper look with coloured tags.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+/*FONTS*/
+:root{color-scheme:light dark;--bg:light-dark(#F6F1E7,#17140F);--card:light-dark(#FFFDF8,#211D17);--ink:light-dark(#1F1B16,#F1EADB);--soft:light-dark(#625A4F,#B3AA9A);--line:light-dark(#DDD5C6,#38332B);--red:light-dark(#B93C15,#E8643A);--on:light-dark(#fff,#17140F);
+--todo:#9CC8E4;--keep:#F2D060;--note:#AFCF92;--calendar:#F3AC96;--read:#C7B2E3;--agent:#83CFC3;--message:#F0A5B8;--memo:#D8CFBE;--tagink:#1F1B16}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;height:100dvh;overflow:hidden;background:var(--bg);color:var(--ink);font:16px/1.5 Plex,system-ui,sans-serif;display:flex;flex-direction:column}
+button,textarea,input{font:inherit;color:inherit}button{background:none;border:0;cursor:pointer;padding:0}
+:focus-visible{outline:2px solid var(--red);outline-offset:2px}h1,h2,h3,p{margin:0}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+<style>
+.bar{display:flex;align-items:center;gap:12px;padding:4px 12px;border-bottom:1px solid var(--line);font-size:14px;color:var(--soft);flex:none}
+.seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}.seg button{min-height:36px;padding:0 14px}.seg [aria-pressed=true]{background:var(--ink);color:var(--bg)}
+#sync{margin-left:auto}
+#stage{flex:1;min-height:0;display:flex;justify-content:center;overflow:auto}
+[data-view=phone] .desk,[data-view=desk] .phone{display:none}
+.app{background:var(--bg);position:relative;overflow:hidden}
+.phone{width:100%;max-width:460px;display:flex;flex-direction:column}
+.desk{width:100%;display:grid;grid-template-columns:148px minmax(0,1fr) minmax(280px,34%)}
+[data-view=both] #stage{gap:28px;padding:20px 24px;align-items:stretch}[data-view=both] .app{border:1px solid var(--line);border-radius:14px}[data-view=both] .phone{flex:0 0 372px;border-radius:30px}
+.narrow[data-view=desk] #stage{justify-content:flex-start}.narrow[data-view=desk] .desk{flex:0 0 1000px}
+</style>
+<div class="bar"><div class="seg" role="group" aria-label="Layout"><button id="v-phone" data-view="phone">Phone</button><button id="v-desk" data-view="desk">Laptop</button><button id="v-both" data-view="both">Both</button></div><span id="sync">Connecting</span></div>
+<main id="stage"></main>
+<style>
+.top{padding:14px 16px 8px;flex:none}.top h1{font:600 26px/1.15 Reader,Georgia,serif}.top p{color:var(--soft);font-size:14px;margin-top:2px}
+.view{flex:1;overflow-y:auto;padding:4px 16px 20px;overscroll-behavior:contain}
+.mid{display:flex;flex-direction:column;overflow:hidden;border-inline:1px solid var(--line)}.mid .view{padding-inline:28px}.mid .top{padding-inline:28px}
+.mine{margin:22px 0 10px;font:400 18px/1.45 Reader,Georgia,serif;white-space:pre-wrap;overflow-wrap:anywhere}
+.reply{border-left:0;display:grid;gap:10px}
+.sum{font-weight:600}.sum small{font-weight:400;color:var(--soft);font-size:14px}
+.land{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px 12px;display:grid;gap:8px}
+.land.sel{border-color:var(--ink)}
+.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.row .push{margin-left:auto}
+/* the tag: a luggage tag with a punched hole, hung from the memo it belongs to */
+.tag{display:inline-flex;align-items:center;min-height:32px;padding:2px 12px 2px 30px;color:var(--tagink);font-size:14px;line-height:1.25;text-align:start;position:relative;clip-path:polygon(12px 0,100% 0,100% 100%,12px 100%,0 68%,0 32%);transform-origin:10px 50%}
+.tag b{font-weight:600}.tag i{font-style:normal;margin-left:6px}
+.tag::before{content:"";position:absolute;left:11px;top:50%;width:8px;height:8px;margin-top:-4px;border-radius:50%;background:var(--card);box-shadow:inset 0 0 0 1px #1f1b1655}
+.new .tag{animation:hang .9s cubic-bezier(.3,1.5,.5,1) both}.new .land{animation:drop .32s ease-out both}
+@keyframes hang{0%{transform:rotate(-26deg) scale(1.15)}35%{transform:rotate(12deg)}62%{transform:rotate(-6deg)}82%{transform:rotate(2deg)}100%{transform:none}}
+@keyframes drop{from{transform:translateY(-10px)}}
+.peek{font-size:15px;display:grid;gap:2px}.peek .old{color:var(--soft)}.peek .in{font-weight:600}.peek .in::before{content:"+ "}
+.btn{min-height:44px;padding:0 14px;border:1px solid var(--line);border-radius:8px;background:var(--card)}.btn.go{background:var(--red);border-color:var(--red);color:var(--on);font-weight:600}
+.txt{min-height:44px;padding:0 6px;color:var(--soft);text-decoration:underline;text-underline-offset:3px;font-size:14px}
+.work{border-top:1px solid var(--line);padding-top:10px;display:grid;gap:8px}.work h3{font-size:15px;font-weight:600}
+.out{white-space:pre-wrap;overflow-wrap:anywhere;font:400 16px/1.5 Reader,Georgia,serif;max-height:300px;overflow:auto}
+.busy::after{content:"";display:inline-block;width:14px;height:14px;margin-left:8px;border:2px solid var(--line);border-top-color:var(--red);border-radius:50%;vertical-align:-2px;animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(1turn)}}
+.compose{flex:none;border-top:1px solid var(--line);background:var(--card);padding:10px 12px;display:grid;gap:8px}.mid .compose{padding-inline:28px}
+.compose textarea{width:100%;resize:none;border:0;background:none;outline:0;min-height:52px;max-height:34vh;font:400 18px/1.45 Reader,Georgia,serif;field-sizing:content}
+.compose textarea::placeholder{color:var(--soft)}
+.goes{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:14px;color:var(--soft)}
+.tabs{flex:none;display:flex;border-top:1px solid var(--line);background:var(--card)}.tabs button{flex:1;min-height:52px;color:var(--soft)}.tabs [aria-current=page]{color:var(--ink);font-weight:600;box-shadow:inset 0 3px var(--red)}
+.rail{padding:14px 8px;display:flex;flex-direction:column;gap:2px}.rail button{min-height:44px;text-align:start;padding:0 12px;border-radius:8px;color:var(--soft)}.rail [aria-current=page]{background:var(--card);color:var(--ink);font-weight:600}
+.side{overflow-y:auto;padding:18px 22px}.side h2,.day{font:600 20px/1.2 Reader,Georgia,serif;margin:0 0 10px}.side>p:not(.paper){color:var(--soft)}
+.try{display:grid;gap:8px;margin-top:14px}.try button{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:12px;text-align:start}
+.task{display:flex;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);align-items:flex-start}.task input{width:22px;height:22px;margin:1px 0 0;accent-color:var(--red);flex:none}.task label{flex:1}.task small{color:var(--soft);display:block}.done label{text-decoration:line-through;color:var(--soft)}
+.day{margin-top:20px;font-size:18px}
+.wall{columns:2;column-gap:12px}.phone .wall{column-gap:10px}.keepc{break-inside:avoid;background:color-mix(in srgb,var(--keep) 34%,var(--card));border-radius:10px;padding:12px;margin:0 0 12px;display:block;width:100%;text-align:start}.keepc h3{font-size:16px;margin-bottom:4px}.keepc p{font-size:15px;overflow-wrap:anywhere}
+.paper{white-space:pre-wrap;font:400 17px/1.55 Reader,Georgia,serif;overflow-wrap:anywhere}.hit{background:color-mix(in srgb,var(--h,var(--keep)) 60%,transparent);border-radius:4px;padding:1px 4px;margin-inline:-4px}
+.need{display:block;width:100%;text-align:start;background:var(--ink);color:var(--bg);border-radius:10px;padding:10px 14px;margin:6px 0}
+dialog{border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--ink);padding:18px;width:min(420px,calc(100vw - 24px));max-height:80dvh;overflow:auto}dialog::backdrop{background:#17140f88}dialog h2{font:600 20px/1.2 Reader,Georgia,serif;margin-bottom:12px}
+dialog .pick{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:14px}dialog .tag{min-height:44px}dialog textarea{width:100%;border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:10px;min-height:80px;margin-bottom:12px}
+@media(max-width:600px){dialog{margin:auto auto 0;width:100vw;max-width:none;border-radius:16px 16px 0 0}}
+#toast{position:fixed;left:50%;top:60px;transform:translateX(-50%);background:var(--ink);color:var(--bg);border-radius:8px;padding:6px 8px 6px 16px;display:flex;gap:12px;align-items:center;font-size:15px;z-index:5}#toast[hidden]{display:none}#toast button{min-height:40px;padding:0 10px;font-weight:600;text-decoration:underline}
+</style>
+<dialog id="dlg" aria-labelledby="dlg-t"></dialog><div id="toast" role="status" hidden></div>
+<script>
+{
+/*RULES*/
+const $ = (s, r = document) => r.querySelector(s), esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+
+// ---- what is stored: one document per memo and per thing. Starter things are samples until you change them.
+const STARTER = [
+  { id: "s-groceries", kind: "thing", to: "keep", title: "Groceries", lines: [{ t: "Rice" }, { t: "Dish soap" }, { t: "Spinach" }] },
+  { id: "s-packing", kind: "thing", to: "keep", title: "Packing list", lines: [{ t: "Stethoscope" }, { t: "Charger" }] },
+  { id: "s-books", kind: "thing", to: "keep", title: "Books to read", lines: [{ t: "When Breath Becomes Air" }] },
+  { id: "s-acid", kind: "thing", to: "note", title: "Acid base", body: "Start with the pH, then ask whether the CO2 or the bicarb explains it.\nThen check whether the other one is compensating as much as it should." },
+  { id: "s-ports", kind: "thing", to: "note", title: "Calm Ports ideas", body: "Home stays quiet. Agents only show in the inbox." },
+];
+const docs = new Map(), live = new Map(); // live: text Claude is writing right now, by memo and part
+let col = null, saving = new Map(), fresh = new Set(), last = null;
+const all = (kind) => [...docs.values()].filter((d) => d.kind === kind && !d.gone);
+const things = () => { const have = new Set(docs.keys()); return [...STARTER.filter((s) => !have.has(s.id)), ...all("thing")]; };
+const thing = (id) => things().find((t) => t.id === id);
+const memos = () => all("memo").sort((a, b) => a.at - b.at);
+function save(d) {
+  docs.set(d.id, d);
+  if (!col) return;
+  const run = (saving.get(d.id) || Promise.resolve()).then(() => col.doc(d.id).set(JSON.parse(JSON.stringify(d)))).then(() => sync("Synced"), () => sync("Not saved online. It will retry on your next change."));
+  saving.set(d.id, run); run.then(() => { if (saving.get(d.id) === run) saving.delete(d.id); });
+}
+const sync = (s) => { $("#sync").textContent = s; };
+
+// ---- filing
+const bits = (s) => { const b = s.split(/\s*,\s*(?:and\s+)?|\s+and\s+/).filter(Boolean); return b.length > 1 && b.every((x) => x.split(" ").length <= 3) ? b : [s]; };
+const up = (s) => s[0].toUpperCase() + s.slice(1);
+function land(memo, i) {
+  const p = memo.parts[i], from = `${memo.id}:${i}`;
+  p.state = "in";
+  if (p.to === "memo") { p.itemId = ""; return; }
+  const box = p.to === "keep" || p.to === "note", old = box && p.target ? things().find((t) => t.to === p.to && t.title === p.target) : null;
+  const text = p.isNew && !p.target ? p.text : p.title;
+  if (old) {
+    const t = structuredClone(old);
+    if (p.to === "keep") t.lines = [...(t.lines || []), ...bits(text).map((x) => ({ t: up(x), from }))];
+    else t.adds = [...(t.adds || []), { t: text, from }];
+    p.itemId = t.id; save(t); return;
+  }
+  const t = { id: uid(), kind: "thing", to: p.to, title: p.target || p.title, from, due: p.due, time: p.at, who: p.who, url: p.url, made: Date.now() };
+  if (p.to === "keep") p.target ? (t.lines = bits(text).map((x) => ({ t: up(x), from }))) : (t.body = p.text === p.title ? "" : p.text);
+  if (p.to === "note") t.body = p.text;
+  p.itemId = t.id; save(t);
+}
+function lift(memo, i) {
+  const p = memo.parts[i], from = `${memo.id}:${i}`, old = p.itemId && thing(p.itemId);
+  p.itemId = "";
+  if (!old) return;
+  const t = structuredClone(old);
+  if (t.from === from) t.gone = true;
+  else { if (t.lines) t.lines = t.lines.filter((l) => l.from !== from); if (t.adds) t.adds = t.adds.filter((a) => a.from !== from); }
+  save(t);
+}
+const places = () => ({ cards: things().filter((t) => t.to === "keep"), notes: things().filter((t) => t.to === "note") });
+const read = (text) => fileMemo(text, { today: today(), ...places() });
+function send(app) {
+  const text = app.draft.trim(); if (!text) return;
+  const memo = { id: uid(), kind: "memo", text, at: Date.now(), from: app.kind, parts: read(text).map((p, i) => ({ ...p, ...(app.fix[i] || {}) })) };
+  memo.parts.forEach((p, i) => { if (p.ask) p.state = "ask"; else land(memo, i); });
+  app.draft = ""; app.fix = {}; $("textarea", app.el).value = ""; app.sel = memo.id + ":0";
+  fresh.add(memo.id); save(memo); app.stick = true; app.show = memo.id;
+  try { navigator.vibrate?.(18); } catch {}
+  memo.parts.forEach((p, i) => { if (helpFor(p)) help(memo.id, i); });
+  render();
+}
+function edit(memoId, fn) { const m = structuredClone(docs.get(memoId)); fn(m); save(m); return m; }
+function moveTo(memoId, i, to, target) {
+  const before = structuredClone(docs.get(memoId).parts[i]);
+  edit(memoId, (m) => { lift(m, i); Object.assign(m.parts[i], { to, target, isNew: !target, ask: "" }); land(m, i); });
+  toast("Moved to " + tagOf(docs.get(memoId).parts[i], today()).filter(Boolean).join(", "), before.ask ? null : () => { edit(memoId, (m) => { lift(m, i); m.parts[i] = { ...before, itemId: "" }; land(m, i); }); render(); });
+  const p = docs.get(memoId).parts[i]; if (helpFor(p) && !p.result) help(memoId, i);
+  render();
+}
+
+// ---- Claude does the part it can
+const DO = { draft: ["Claude is writing the email", "Your email is written"], lookup: ["Claude is looking it up", "Here's what Claude found"], questions: ["Claude is writing practice questions", "Practice questions are ready"], plan: ["Claude is writing a first version", "A first version is ready"], answer: ["Claude is on it", "Claude finished"] };
+const TASK_WORDS = { draft: "Write the email or message this asks for, ready to send, with a subject line if it is an email.", lookup: "Answer this as directly as you can. Lead with the answer. Say plainly what you could not confirm.", questions: "Write 5 short practice questions on this at medical board level, then the answers with one line of reasoning each.", plan: "Write a useful first version of this. Keep it short enough to use today.", answer: "Do what this asks. If it needs files or apps you can't see, do the part you can and say in one line what you would need." };
+let claudeP = null; const stops = new Map();
+async function help(memoId, i, change = "") {
+  const key = `${memoId}:${i}`, p = docs.get(memoId).parts[i], what = helpFor(p) || "answer", before = p.result || "";
+  edit(memoId, (m) => { m.parts[i].work = "on"; m.parts[i].since = Date.now(); }); live.set(key, ""); render();
+  let ok = false, out = "", why = "";
+  try {
+    const sample = await claudeP;
+    if (!sample) throw { code: "none" };
+    const lim = await sample.limits?.().catch(() => null), web = what === "lookup" && lim?.webSearch, stop = new AbortController(); stops.set(key, stop);
+    const ask = `${TASK_WORDS[what]}\n\nThe request, from a medical student's quick memo: "${p.title}"\nThe whole memo, for context: "${docs.get(memoId).text}"\nToday is ${today()}.\n\nNever invent names, dates, numbers or facts about the person: put [brackets] where they must fill something in. Plain text only, no markdown symbols, no opening remark, under 220 words.` + (change ? `\n\nYour last version:\n${before}\n\nChange it like this: ${change}` : "");
+    const r = await sample(ask, { signal: stop.signal, modelTier: "default", cache: false, ...(web ? { webSearch: true } : {}), onText: ({ text }) => { live.set(key, text); for (const el of document.querySelectorAll(`[data-out="${key}"]`)) { el.textContent = text; el.scrollTop = el.scrollHeight; } } });
+    out = r.text + (r.sources?.length ? "\n\nSources\n" + r.sources.slice(0, 5).map((s) => `${s.title}: ${s.url}`).join("\n") : ""); ok = true;
+  } catch (e) { why = { not_granted: "Claude isn't allowed on this page yet.", rate_limited: "Claude is at its limit right now.", none: "Claude isn't available in this view." }[e?.code] || (e?.name === "AbortError" || e?.code === "aborted" ? "Stopped." : "Claude didn't finish."); }
+  live.delete(key); stops.delete(key);
+  if (!docs.get(memoId) || docs.get(memoId).gone) return;
+  edit(memoId, (m) => { const q = m.parts[i]; q.work = ok ? "done" : before ? "done" : "off"; q.why = why; if (ok) q.result = out; });
+  if (ok) { fresh.add(key); try { navigator.vibrate?.([14, 60, 24]); } catch {} }
+  render();
+}
+
+// ---- drawing
+const tag = (p, act = "") => { const [a, b] = tagOf(p, today()); return `<${act ? `button data-act="${act}"` : "span"} class="tag" style="background:var(--${p.to})"><span><b>${esc(a)}</b>${b ? `<i>${esc(b)}</i>` : ""}</span></${act ? "button" : "span"}>`; };
+function peek(p, from) {
+  const t = p.itemId && thing(p.itemId);
+  if (p.to === "memo") return `<p class="peek">Kept as a memo. Nothing to do.</p>`;
+  if (!t) return `<p class="peek"><span class="old">You removed this since.</span></p>`;
+  if (t.lines) { const mine = t.lines.filter((l) => l.from === from), rest = t.lines.filter((l) => l.from !== from).slice(-2); return `<div class="peek">${rest.map((l) => `<span class="old">${esc(l.t)}</span>`).join("")}${mine.map((l) => `<span class="in">${esc(l.t)}</span>`).join("")}</div>`; }
+  if (p.to === "note" && p.target) return `<div class="peek"><span class="old">${esc((t.body || "").split("\n")[0].slice(0, 80))}</span><span class="in">${esc(p.title)}</span></div>`;
+  if (p.to === "message") return `<p class="peek">\u201C${esc(p.title)}\u201D<br><span class="old">Not sent. Copy it when you're ready.</span></p>`;
+  return `<p class="peek">${t.done ? "<s>" : ""}${esc(t.title)}${t.done ? "</s>" : ""}</p>`;
+}
+function partHTML(m, p, i, app) {
+  const key = `${m.id}:${i}`, d = `data-m="${m.id}" data-i="${i}"`;
+  if (p.state === "ask") return `<div class="land" ${d}><p class="peek">${esc(p.text)}</p><p class="sum">${esc(p.ask)}</p><div class="row">${p.options.map((o, n) => `<button class="btn ${n ? "" : "go"}" data-act="answer" data-n="${n}">${esc(o.label)}</button>`).join("")}</div></div>`;
+  const what = helpFor(p) || (p.result ? "answer" : ""), t = p.itemId && thing(p.itemId), stale = p.work === "on" && !live.has(key) && Date.now() - p.since > 120000;
+  let w = "";
+  if (p.work === "on" && !stale) w = `<div class="work"><h3 class="busy">${DO[what || "answer"][0]}</h3><div class="out" data-out="${key}">${esc(live.get(key) || "")}</div>${live.has(key) ? `<div class="row"><button class="txt" data-act="stop">Stop</button></div>` : ""}</div>`;
+  else if (p.result) w = `<div class="work"><h3>${t?.done ? "Finished" : DO[what || "answer"][1]}</h3>${t?.done ? "" : `<div class="out">${esc(p.result)}</div><div class="row">${p.copied ? "" : `<button class="btn go" data-act="copy">Copy</button>`}<button class="btn ${p.copied ? "go" : ""}" data-act="finish">${what === "draft" ? "I sent it" : "Done with it"}</button><button class="txt" data-act="change">Change it</button></div>`}</div>`;
+  else if (what) w = `<div class="work"><div class="row"><button class="btn" data-act="help">Let Claude start</button><span style="color:var(--soft);font-size:14px">${esc(stale ? "It stopped on the other device." : p.why || "")}</span></div></div>`;
+  return `<div class="land ${app.sel === key && app.kind === "desk" ? "sel" : ""}" ${d}><div class="row">${tag(p, "open")}<button class="txt push" data-act="move">Move</button></div>${peek(p, key)}${w}</div>`;
+}
+function summary(m) {
+  const n = m.parts.length, ask = m.parts.filter((p) => p.state === "ask").length, on = m.parts.filter((p) => p.work === "on").length, got = m.parts.filter((p) => p.result).length;
+  if (ask === n) return n > 1 ? `${n} questions for you` : "One question first";
+  const a = [n - ask === 1 ? "Got it. It's in its place" : `Got it. ${n - ask} things, each in its place`];
+  if (on) a.push(`Claude is working on ${on === 1 ? "one" : on}`); else if (got) a.push(`Claude finished ${got === 1 ? "one" : got}`);
+  if (ask) a.push(ask === 1 ? "one question below" : `${ask} questions below`);
+  return a.map(up).join(". ") + ".";
+}
+const TRY = ["Remind me to email Dr. Sackett about the shadowing form friday, and add milk and eggs to my grocery list", "Dinner with Sam friday at 7. Look up whether the Adler is open New Year's Day", "Review renal acid base tomorrow", "Winter's formula is the thing I always forget in acid base", "I wonder if the hunt idea only works because it's new"];
+function views(app) {
+  const T = today(), ms = memos();
+  if (app.tab === "memo") {
+    const need = ms.flatMap((m) => m.parts.filter((p) => p.state === "ask")).length;
+    return (need && ms.length > 3 ? `<button class="need" data-act="need">${need === 1 ? "One memo needs" : need + " memos need"} an answer</button>` : "") +
+      (ms.length ? ms.slice(-40).map((m) => `<article class="${fresh.has(m.id) ? "new" : ""}" id="${app.kind}-${m.id}"><p class="mine">${esc(m.text)}</p><div class="reply"><p class="sum">${esc(summary(m))} <small>${new Date(m.at).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}, ${m.from === "desk" ? "laptop" : "phone"}</small></p>${m.parts.map((p, i) => partHTML(m, p, i, app)).join("")}</div></article>`).join("")
+      : `<div class="try"><p>Say what's on your mind, all at once if you like. Try one of these:</p>${TRY.map((t) => `<button data-act="try">${esc(t)}</button>`).join("")}<p style="color:var(--soft);font-size:14px">The cards and notes already here are samples.</p></div>`);
+  }
+  if (app.tab === "todo") {
+    const L = things().filter((t) => ["todo", "calendar", "message", "agent", "read"].includes(t.to)), key = (t) => (t.done ? "z" : t.to === "read" ? "y" : t.due && t.due < T ? "0" : t.due || "x");
+    const groups = new Map(); L.sort((a, b) => (key(a) + (a.time || "~") < key(b) + (b.time || "~") ? -1 : 1)).forEach((t) => { const k = key(t); groups.set(k, [...(groups.get(k) || []), t]); });
+    const name = (k) => ({ 0: "Overdue", x: "Any day", y: "To read", z: "Done" })[k] || dayLabel(k, T);
+    return L.length ? [...groups].map(([k, g]) => `<h2 class="day">${esc(name(k))}</h2>${g.map((t) => `<div class="task ${t.done ? "done" : ""}"><input type="checkbox" id="${app.kind}-c-${t.id}" data-tick="${t.id}" ${t.done ? "checked" : ""}><label for="${app.kind}-c-${t.id}">${esc((t.to === "message" ? `Send ${t.who}: ` : t.to === "agent" ? `${t.who}: ` : "") + t.title)}<small>${esc([timeLabel(t.time), t.to === "calendar" ? "calendar" : ""].filter(Boolean).join(", "))}</small></label></div>`).join("")}`).join("") : `<p style="color:var(--soft);padding-top:20px">Nothing to do. Memos with a task or a day land here.</p>`;
+  }
+  if (app.tab === "keep") return `<div class="wall">${things().filter((t) => t.to === "keep").sort((a, b) => (b.made || 0) - (a.made || 0)).map((t) => `<button class="keepc" data-act="thing" data-t="${t.id}"><h3>${esc(t.title)}</h3>${t.lines ? t.lines.slice(-7).map((l) => `<p>${l.done ? "<s>" : ""}${esc(l.t)}${l.done ? "</s>" : ""}</p>`).join("") : `<p>${esc((t.body || "").slice(0, 160))}</p>`}</button>`).join("")}</div>`;
+  return things().filter((t) => t.to === "note").sort((a, b) => (b.made || 0) - (a.made || 0)).map((t) => `<div class="task"><button style="text-align:start;flex:1;min-height:44px" data-act="thing" data-t="${t.id}"><b>${esc(t.title)}</b><small>${esc((t.body || "").slice(0, 90))}</small></button></div>`).join("");
+}
+/** The place itself, with what just arrived marked. */
+function full(t, from, kind) {
+  if (!t) return "";
+  const mark = (l) => (from && l.from === from ? ` class="hit" style="--h:var(--${t.to})"` : "");
+  if (t.lines) return t.lines.map((l, n) => `<div class="task ${l.done ? "done" : ""}"><input type="checkbox" id="${kind}-l-${t.id}-${n}" data-line="${t.id}:${n}" ${l.done ? "checked" : ""}><label for="${kind}-l-${t.id}-${n}"><span${mark(l)}>${esc(l.t)}</span></label></div>`).join("");
+  if (t.to === "note" || t.to === "keep") return `<p class="paper">${esc(t.body || "")}</p>${(t.adds || []).map((a) => `<p class="paper" style="margin-top:10px"><span${mark(a)}>${esc(a.t)}</span></p>`).join("")}`;
+  return "";
+}
+function side(app) {
+  if (app.thing) { const t = thing(app.thing); return t ? `<h2>${esc(t.title)}</h2>${full(t, "", "side")}` : ""; }
+  const [mid, i] = (app.sel || "").split(":"), m = docs.get(mid), p = m && !m.gone && m.parts[i], t = p && p.itemId && thing(p.itemId);
+  if (!t) return `<h2>Where it landed</h2><p>Save a memo and the place it went opens here, with the new part marked.</p>`;
+  if (t.to === "keep" || t.to === "note") return `<div class="row" style="margin-bottom:12px">${tag(p)}</div><h2>${esc(t.title)}</h2>${full(t, app.sel, "side")}`;
+  const same = things().filter((x) => ["todo", "calendar"].includes(x.to) && x.due === t.due && !x.done).sort((a, b) => ((a.time || "~") < (b.time || "~") ? -1 : 1));
+  return `<div class="row" style="margin-bottom:12px">${tag(p)}</div><h2>${t.due ? esc(dayLabel(t.due, today())) : "Any day"}</h2>${(same.some((x) => x.id === t.id) ? same : [t]).map((x) => `<div class="task ${x.done ? "done" : ""}"><input type="checkbox" id="side-c-${x.id}" data-tick="${x.id}" ${x.done ? "checked" : ""}><label for="side-c-${x.id}"><span${x.id === t.id ? ` class="hit" style="--h:var(--${t.to})"` : ""}>${esc(x.title)}</span><small>${esc(timeLabel(x.time))}</small></label></div>`).join("")}`;
+}
+const TABS = [["memo", "Memo"], ["todo", "To-do"], ["keep", "Keep"], ["note", "Notes"]];
+const compose = (k) => `<div class="compose"><div class="goes" data-goes aria-live="polite"></div><textarea id="${k}-text" aria-label="Memo" rows="1" placeholder="What's on your mind?"></textarea><div class="row"><button class="btn" data-act="mic" hidden>Speak</button><span class="push" style="color:var(--soft);font-size:14px">${k === "desk" ? "Enter saves, Shift+Enter for a new line" : ""}</span><button class="btn go" data-act="send">Save</button></div></div>`;
+const nav = `${TABS.map(([k, n]) => `<button data-act="tab" data-k="${k}">${n}</button>`).join("")}`;
+const apps = ["phone", "desk"].map((kind) => {
+  const el = document.createElement("section"); el.className = "app " + kind; el.setAttribute("aria-label", kind === "phone" ? "Phone layout" : "Laptop layout");
+  const body = `<header class="top"><h1></h1><p></p></header><div class="view"></div>${compose(kind)}`;
+  el.innerHTML = kind === "phone" ? `${body}<nav class="tabs" aria-label="Places">${nav}</nav>` : `<nav class="rail" aria-label="Places">${nav}</nav><div class="mid">${body}</div><aside class="side" aria-label="Where it landed"></aside>`;
+  $("#stage").append(el);
+  return { kind, el, tab: "memo", draft: "", fix: {}, sel: "", thing: "", stick: true };
+});
+function count() {
+  const T = today(), t0 = new Date(T + "T00:00").getTime(), P = memos().filter((m) => m.at >= t0).flatMap((m) => m.parts), a = P.filter((p) => p.state === "in").length, b = P.filter((p) => p.result).length, c = [...docs.values()].filter((d) => d.doneAt >= t0 && d.done).length;
+  return a + b + c ? `Today: ${[a && `${a} put away`, b && `${b} done by Claude`, c && `${c} ticked off`].filter(Boolean).join(", ")}` : "Nothing yet today";
+}
+function render() {
+  for (const a of apps) {
+    const v = $(".view", a.el), top = v.scrollTop, end = a.stick || v.scrollHeight - top - v.clientHeight < 60;
+    $(".top h1", a.el).textContent = TABS.find((t) => t[0] === a.tab)[1]; $(".top p", a.el).textContent = count();
+    v.innerHTML = views(a); $(".compose", a.el).hidden = a.tab !== "memo"; $(".compose", a.el).style.display = a.tab === "memo" ? "" : "none";
+    for (const b of a.el.querySelectorAll('[data-act="tab"]')) b.dataset.k === a.tab ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
+    if (a.kind === "desk") $(".side", a.el).innerHTML = side(a);
+    v.scrollTop = a.tab === "memo" && end && memos().length ? v.scrollHeight : top; a.stick = false;
+    // A memo you just saved starts at the top of the screen, so you see it answered from the first line.
+    if (a.show && a.tab === "memo") { const n = $(`#${a.kind}-${a.show}`, a.el); if (n) v.scrollTop = Math.min(v.scrollTop, n.offsetTop - v.offsetTop); }
+    goes(a);
+  }
+  if (fresh.size) { const f = [...fresh]; setTimeout(() => f.forEach((x) => fresh.delete(x)), 950); }
+}
+function goes(a) {
+  const parts = a.draft.trim() ? read(a.draft).map((p, i) => ({ ...p, ...(a.fix[i] || {}) })) : [];
+  $("[data-goes]", a.el).innerHTML = parts.length ? `<span>Will go to</span>${parts.map((p, i) => `<span data-d="${i}">${p.ask ? `<span class="tag" style="background:var(--memo)"><span><b>Will ask</b></span></span>` : tag(p, "fix")}</span>`).join("")}` : "";
+}
+// ---- dialogs
+const dlg = $("#dlg"); let onPick = null;
+function pickPlace(title, cb, extra = "") {
+  onPick = cb; const P = places(), T = (to, target, isNew) => `<button class="tag" style="background:var(--${to})" data-to="${to}" data-target="${esc(target)}"><span><b>${esc(target || { todo: "To-do", keep: "New Keep card", note: "New note", read: "To read", memo: "Just a memo" }[to])}</b></span></button>`;
+  dlg.innerHTML = `<h2 id="dlg-t">${title}</h2><div class="pick">${["todo", "keep", "note", "read", "memo"].map((x) => T(x, "")).join("")}</div><p style="margin-bottom:8px">Add to one you have</p><div class="pick">${P.cards.map((c) => T("keep", c.title)).join("")}${P.notes.map((c) => T("note", c.title)).join("")}</div><div class="row">${extra}<button class="btn push" data-close>Close</button></div>`;
+  dlg.showModal();
+}
+dlg.addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (e.target === dlg || b?.dataset.close !== undefined) return dlg.close();
+  if (b?.dataset.to) { dlg.close(); onPick(b.dataset.to, b.dataset.target); }
+  if (b?.dataset.drop !== undefined) { dlg.close(); onPick("drop"); }
+  if (b?.dataset.ok !== undefined) { const v = $("textarea", dlg).value.trim(); if (v) { dlg.close(); onPick(v); } }
+});
+dlg.addEventListener("change", ticked);
+let toastT; function toast(text, undo) { const t = $("#toast"); t.innerHTML = `<span>${esc(text)}</span>${undo ? "<button>Undo</button>" : ""}`; t.hidden = false; if (undo) $("button", t).onclick = () => { t.hidden = true; undo(); }; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, 6000); }
+
+// ---- events
+let dict = null, micApp = null, settled = "";
+for (const a of apps) {
+  $(".view", a.el).addEventListener("pointerdown", () => { a.show = ""; }); $(".view", a.el).addEventListener("wheel", () => { a.show = ""; }, { passive: true });
+  const box = $("textarea", a.el);
+  box.addEventListener("input", () => { a.draft = box.value; a.fix = {}; goes(a); });
+  box.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && a.kind === "desk") { e.preventDefault(); send(a); } });
+  a.el.addEventListener("change", ticked);
+  a.el.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-act]"); if (!b) return;
+    const act = b.dataset.act, box2 = b.closest("[data-m]"), m = box2?.dataset.m, i = Number(box2?.dataset.i);
+    if (act === "tab") { a.tab = b.dataset.k; a.thing = ""; a.stick = true; $(".view", a.el).scrollTop = 0; render(); }
+    else if (act === "send") { if (micApp === a) dict?.stop().catch(() => {}); send(a); }
+    else if (act === "try") { box.value = a.draft = b.textContent; a.fix = {}; goes(a); box.focus(); }
+    else if (act === "answer") { const o = docs.get(m).parts[i].options[b.dataset.n]; a.sel = `${m}:${i}`; fresh.add(m); moveTo(m, i, o.to, o.target); }
+    else if (act === "move") pickPlace("Move it to", (to, target) => { if (to === "drop") { const keep = structuredClone(docs.get(m)); edit(m, (x) => { lift(x, i); x.parts.splice(i, 1); if (!x.parts.length) x.gone = true; }); render(); toast("Removed", () => { save(keep); if (keep.parts[i].to !== "memo") edit(m, (x) => land(x, i)); render(); }); } else { a.sel = `${m}:${i}`; moveTo(m, i, to, target); } }, `<button class="btn" data-drop>Throw away</button>`);
+    else if (act === "fix") { const n = Number(b.closest("[data-d]").dataset.d); pickPlace("Send this part to", (to, target) => { a.fix[n] = { to, target, isNew: !target, ask: "" }; goes(a); }); }
+    else if (act === "open") { a.sel = `${m}:${i}`; a.thing = ""; const t = thing(docs.get(m).parts[i].itemId); if (a.kind === "desk") render(); else if (t && (t.to === "keep" || t.to === "note")) show(t, a.sel); else { a.tab = "todo"; render(); } }
+    else if (act === "thing") { if (a.kind === "desk") { a.thing = b.dataset.t; render(); } else show(thing(b.dataset.t), ""); }
+    else if (act === "help") help(m, i);
+    else if (act === "stop") stops.get(`${m}:${i}`)?.abort();
+    else if (act === "copy") { const p = docs.get(m).parts[i], did = () => { edit(m, (x) => { x.parts[i].copied = true; }); render(); }; navigator.clipboard.writeText(p.result).then(() => { did(); toast("Copied"); }, () => { did(); toast("Copying is blocked here. Select the text instead."); }); }
+    else if (act === "finish") { const id = docs.get(m).parts[i].itemId; tick(id, true); toast("Ticked off", () => tick(id, false)); }
+    else if (act === "change") { onPick = (v) => help(m, i, v); dlg.innerHTML = `<h2 id="dlg-t">What should change?</h2><textarea id="dlg-change" aria-label="What should change" placeholder="Shorter, and mention I'm free Tuesday"></textarea><div class="row"><button class="btn go" data-ok>Ask Claude</button><button class="btn" data-close>Close</button></div>`; dlg.showModal(); }
+    else if (act === "need") { const x = memos().find((q) => q.parts.some((p) => p.state === "ask")); $(`#${a.kind}-${x.id}`)?.scrollIntoView({ block: "center" }); }
+    else if (act === "mic") mic(a, b);
+  });
+}
+function show(t, from) { if (!t) return; dlg.innerHTML = `<h2 id="dlg-t">${esc(t.title)}</h2>${full(t, from, "dlg")}<div class="row" style="margin-top:14px"><button class="btn push" data-close>Close</button></div>`; dlg.showModal(); }
+function tick(id, on) { const t = thing(id); if (!t) return render(); save({ ...structuredClone(t), done: on, doneAt: on ? Date.now() : 0 }); if (on) try { navigator.vibrate?.(12); } catch {} render(); }
+function ticked(e) { const d = e.target.dataset; if (d.tick) tick(d.tick, e.target.checked); else if (d.line) { const [id, n] = d.line.split(":"), t = structuredClone(thing(id)); t.lines[n].done = e.target.checked; save(t); render(); } }
+function mic(a, b) {
+  if (micApp) { dict.stop().catch(() => {}); return; }
+  micApp = a; settled = a.draft ? a.draft + " " : ""; b.textContent = "Listening. Tap to stop";
+  dict.start().catch((err) => { micApp = null; b.textContent = "Speak"; if (err?.code === "not_granted") for (const x of document.querySelectorAll('[data-act="mic"]')) x.hidden = true; });
+}
+const hear = (text) => { if (!micApp) return; $("textarea", micApp.el).value = micApp.draft = text; micApp.fix = {}; goes(micApp); };
+addEventListener("keydown", (e) => { if (e.key === "m" && !/TEXTAREA|INPUT/.test(document.activeElement.tagName) && !e.metaKey && !e.ctrlKey && !dlg.open) { const a = apps.find((x) => x.el.offsetParent); if (a) { e.preventDefault(); a.tab = "memo"; render(); $("textarea", a.el).focus(); } } });
+
+// ---- layout: each device shows its own; the switch is for comparing
+let chosen = "";
+function layout() { const narrow = innerWidth < 860; document.body.classList.toggle("narrow", narrow); const v = chosen === "both" && innerWidth < 1200 ? "" : chosen; document.body.dataset.view = v || (narrow ? "phone" : "desk"); $("#v-both").hidden = innerWidth < 1200; for (const b of document.querySelectorAll(".seg button")) b.setAttribute("aria-pressed", b.dataset.view === document.body.dataset.view); }
+$(".seg").addEventListener("click", (e) => { const v = e.target.dataset.view; if (v) { chosen = v; layout(); for (const a of apps) a.stick = true; render(); } });
+addEventListener("resize", layout); layout(); render();
+
+// ---- what the page is allowed to use. Each part works without the others.
+const use = (n) => Promise.resolve(window.claude?.use?.(n)).catch(() => null);
+claudeP = use("sample").then((s) => s || null);
+use("dictation").then((d) => { if (!d) return; dict = d; for (const b of document.querySelectorAll('[data-act="mic"]')) b.hidden = false; d.onPartial(({ text }) => hear(settled + text)); d.onFinal(({ text }) => { settled += text.trim() + " "; hear(settled.trim()); }); d.onState(({ state }) => { if (state === "idle") { micApp = null; for (const b of document.querySelectorAll('[data-act="mic"]')) b.textContent = "Speak"; } }); });
+const local = setTimeout(() => sync("On this device only"), 10000);
+Promise.all([use("db"), use("user")]).then(async ([db, user]) => {
+  const id = db && user && await user.id(); if (!id) { clearTimeout(local); sync("On this device only"); return; }
+  const mine = [...docs.values()]; col = db.collection("data/users/" + id); mine.forEach(save); // anything written before the connection was ready
+  col.onSnapshot((snap) => { clearTimeout(local); sync("Synced"); const seen = new Set();
+    for (const d of snap.docs) { seen.add(d.id); if (!saving.has(d.id)) docs.set(d.id, structuredClone(d.data())); }
+    if (!snap.metadata?.fromCache) for (const k of [...docs.keys()]) if (!seen.has(k) && !saving.has(k)) docs.delete(k);
+    render(); }, () => { clearTimeout(local); sync("On this device only"); });
+}).catch(() => { clearTimeout(local); sync("On this device only"); });
+window.claude?.hot?.snapshot?.(() => ({ d: apps.map((a) => a.draft) }));
+window.claude?.hot?.ready?.((s) => { s?.d?.forEach((t, i) => { if (t && !apps[i].draft) { $("textarea", apps[i].el).value = apps[i].draft = t; goes(apps[i]); } }); });
+}
+</script>
+</body></html>
