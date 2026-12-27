@@ -11,6 +11,10 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.rohanw.kulasatchel.vault.VaultAccess
+import com.rohanw.kulasatchel.clipboard.ClipLane
+import org.json.JSONArray
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
 /**
@@ -45,8 +49,32 @@ class CardSyncWorker(app: Context, params: WorkerParameters) : CoroutineWorker(a
 object CardSyncRunner {
     data class Outcome(val result: CardSync.Result?, val error: String?, val skipped: Boolean = false)
 
+    private const val SETTLE_MS = 700L
+    /** Searchable updates cost Cloudflare writes, so live ones have a daily limit (the laptop has its own). */
+    private const val LIVE_RECORDS_PER_DAY = 800
+    private val soonLane = Executors.newSingleThreadScheduledExecutor()
+    private var pending: ScheduledFuture<*>? = null
+
+    /** Set by the open screen: something new arrived in the folder. Called on a background thread. */
+    @Volatile var onArrived: (() -> Unit)? = null
+
+    /** Sync shortly; many calls in a row make one round. */
     @Synchronized
-    fun runOnce(context: Context): Outcome {
+    fun soon(context: Context, delayMs: Long = SETTLE_MS) {
+        val app = context.applicationContext
+        pending?.cancel(false)
+        pending = soonLane.schedule({
+            val r = runOnce(app).result
+            if (r != null && r.downloaded + r.removed + r.conflicts + r.merged > 0) onArrived?.invoke()
+        }, delayMs, TimeUnit.MILLISECONDS)
+    }
+
+    fun changedHere(context: Context, rel: String) { if (CardSync.inScope(rel)) soon(context) }
+
+    fun runOnce(context: Context): Outcome = synchronized(roundLock) { round(context) }
+    private val roundLock = Any()
+
+    private fun round(context: Context): Outcome {
         val pairing = CloudPairing(context)
         val vault = VaultAccess(context)
         if (!pairing.isPaired || !vault.hasVault()) return Outcome(null, null, skipped = true)
@@ -57,11 +85,38 @@ object CardSyncRunner {
         return try {
             val res = CardSync.run(VaultCardFiles(vault), CloudBlobs(client), filesKey, state)
             prefs.edit().putString("state", state.toJson()).putLong("last_ok", System.currentTimeMillis()).remove("error").apply()
+            if (res.published) ClipLane.nudgeCards()
+            runCatching { pushSearchable(context, pairing, client, vault, res) } // the laptop's backup covers a miss
             Outcome(res, null)
         } catch (e: Exception) {
             // keep what was learned even when the round stopped half way
             prefs.edit().putString("state", state.toJson()).putString("error", e.message.orEmpty()).apply()
             Outcome(null, e.message ?: "Card sync failed")
+        }
+    }
+
+    /** Lets Claude find what was just written here even with the laptop off, in the folders the laptop opened to it. */
+    private fun pushSearchable(context: Context, pairing: CloudPairing, client: CloudClient, vault: VaultAccess, res: CardSync.Result) {
+        fun ok(rel: String) = rel.endsWith(".md", ignoreCase = true) && rel.substringBefore('/') in res.readable
+        val changed = res.changed.filter(::ok)
+        val gone = res.gone.filter(::ok)
+        if (changed.isEmpty() && gone.isEmpty()) return
+        val content = pairing.contentKey() ?: return
+        val search = pairing.searchKey() ?: return
+        val prefs = context.getSharedPreferences("satchel_card_sync", Context.MODE_PRIVATE)
+        val day = System.currentTimeMillis() / 86_400_000L
+        val used = if (prefs.getLong("live_day", 0L) == day) prefs.getInt("live_count", 0) else 0
+        if (used + changed.size + gone.size > LIVE_RECORDS_PER_DAY) return
+        prefs.edit().putLong("live_day", day).putInt("live_count", used + changed.size + gone.size).apply()
+        val drop = JSONArray(gone.map { Readable.recordId(search, it) })
+        if (changed.isEmpty()) client.pushRecords(JSONArray(), drop)
+        changed.chunked(6).forEachIndexed { i, part ->
+            val records = JSONArray()
+            for (rel in part) {
+                val bytes = vault.readBytes(rel) ?: continue
+                records.put(Readable.build(content, search, rel, String(bytes, Charsets.UTF_8), System.currentTimeMillis(), bytes.size.toLong()))
+            }
+            client.pushRecords(records, if (i == 0) drop else JSONArray())
         }
     }
 }

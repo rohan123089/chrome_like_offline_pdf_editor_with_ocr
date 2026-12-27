@@ -106,6 +106,15 @@
             </intent-filter>
         </receiver>
 
+        <!-- Calm Ports says here that it changed a card, so it goes out at once. -->
+        <receiver
+            android:name=".cloud.CardsChangedReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.rohanw.kulasatchel.CARDS_CHANGED" />
+            </intent-filter>
+        </receiver>
+
         <receiver
             android:name=".remind.RemindReceiver"
             android:exported="false" />

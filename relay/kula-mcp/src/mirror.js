@@ -44,7 +44,7 @@ export class KulaMirror extends DurableObject {
 
   // ---- Kula pushes sealed records ---------------------------------------------------------
   /** records: [{id, kind, mtime, size, hash, truncated, encPath(b64), encBody(b64), toks, ptoks, dirs[]}] */
-  upsert(records = [], removeIds = []) {
+  upsert(records = [], removeIds = [], { partial = false } = {}) {
     let up = 0, same = 0, del = 0;
     // Nothing under a folder the owner keeps off the online copy is ever stored, whatever the sender says.
     const { keep, refused } = splitRecords(records, this.excludedHashes());
@@ -76,7 +76,8 @@ export class KulaMirror extends DurableObject {
       this.sql.exec("DELETE FROM files WHERE rid = ?", row.rid);
       del++;
     }
-    this.sql.exec("INSERT INTO meta(k,v) VALUES('lastPush', ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", String(Date.now()));
+    // A few cards sent on their own say nothing about the rest of the vault, so they don't count as a full push.
+    if (!partial) this.sql.exec("INSERT INTO meta(k,v) VALUES('lastPush', ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", String(Date.now()));
     return { upserted: up, unchanged: same, removed: del, refused: refused.length };
   }
 

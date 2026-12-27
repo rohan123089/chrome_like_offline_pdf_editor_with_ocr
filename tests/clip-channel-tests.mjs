@@ -108,6 +108,41 @@ await test("wrong key cannot read or inject", async () => {
   evil.ch.stop();
 });
 
+await test("a deleted clip goes everywhere and stays deleted after reconnecting", async () => {
+  const it = await a.ch.publish({ kind: "text", text: "delete me" });
+  assert(await until(() => b.ring.has(it.id)), "B has it");
+  await new Promise((r) => setTimeout(r, 300));
+  b.ch.remove(it.id);
+  assert(await until(() => !a.ring.has(it.id)), "gone on A too");
+  await new Promise((r) => setTimeout(r, 400));
+  a.ch.reconnect();
+  b.ch.reconnect();
+  await until(() => a.ch.status() === "live" && b.ch.status() === "live");
+  await new Promise((r) => setTimeout(r, 500));
+  assertEq(a.ring.has(it.id) || b.ring.has(it.id), false);
+  const late = device("late");
+  late.ch.start();
+  assert(await until(() => late.ring.list().length > 0), "caught up");
+  assertEq(late.ring.has(it.id), false, "not in the shared history");
+  late.ch.stop();
+});
+
+await test("the cards signal reaches the other device, not the sender, and needs the key", async () => {
+  const got = { a: 0, x: 0 };
+  const mk = (name, k) => createClipChannel({ ring: createRing(path.join(tmp, name)), getCreds: creds(k), device: name, onCards: () => got[name]++, pingMs: 500 });
+  const evil = createClipChannel({ ring: createRing(path.join(tmp, "evil2")), getCreds: creds(cryptoKit.randomKey()), device: "evil2", pingMs: 500 });
+  const l = mk("a"), p = mk("x");
+  l.start(); p.start(); evil.start();
+  await until(() => [l, p, evil].every((c) => c.status() === "live"));
+  evil.nudgeCards();
+  assert(l.nudgeCards(), "sent");
+  assert(await until(() => got.x === 1), "received");
+  await new Promise((r) => setTimeout(r, 200));
+  assertEq(got.a, 0);
+  assertEq(got.x, 1);
+  l.stop(); p.stop(); evil.stop();
+});
+
 a.ch.stop();
 b.ch.stop();
 await relay.stop();

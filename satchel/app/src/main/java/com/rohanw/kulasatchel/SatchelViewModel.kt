@@ -2102,6 +2102,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 pairTick++
+                com.rohanw.kulasatchel.clipboard.ClipLane.reconnect()
                 val syncNote = if ("file sync" in done) " Tap Add device in Satchel Sync to finish connecting your vault." else ""
                 message = when {
                     failed.isEmpty() -> "Paired: " + done.joinToString(" and ") + "." + syncNote
@@ -2132,6 +2133,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             val err = withContext(Dispatchers.IO) {
                 runCatching { live.pairFromPayload(payload) }.exceptionOrNull()?.message
             }
+            if (err == null) com.rohanw.kulasatchel.clipboard.ClipLane.reconnect()
             message = err ?: "Paired for live editing"
         }
     }

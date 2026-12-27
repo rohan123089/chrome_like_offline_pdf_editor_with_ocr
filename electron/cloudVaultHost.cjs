@@ -13,7 +13,7 @@ const cardSync = require("./cloudVault/cardSync.cjs");
 const F = require("./cloudVault/files.cjs");
 const { applyPending, applyGroup, diskApplier } = require("./cloudVault/apply.cjs");
 const { effectiveExcluded, isExcludedPath, cleanExcluded } = require("./cloudVault/excluded.cjs");
-const { recordId, dirHash } = require("./cloudVault/readable.cjs");
+const { recordId, dirHash, buildRecord } = require("./cloudVault/readable.cjs");
 const { deployKulaMcp } = require("./cloudVault/deploy.cjs");
 const { checkToken } = require("./cloudVault/preflight.cjs");
 const { registerAntigravityOnline } = require("./mcpCli.cjs");
@@ -21,13 +21,24 @@ const { isIgnored } = require("./kulaIgnore.cjs");
 
 const FREE_BYTES = 10 * 1e9;
 const EVERY_MS = 10 * 60 * 1000;
-const CARDS_EVERY_MS = 60 * 1000; // Keep cards are tiny, so they follow every minute
+const CARDS_EVERY_MS = 60 * 1000; // safety net; changes normally travel at once (file watcher and the live signal)
+const CARDS_SETTLE_MS = 700; // let an autosave finish before sending
+/** Searchable updates cost Cloudflare writes (about 35 each, 100,000 a day free), so live ones have their own daily limit. */
+const LIVE_RECORDS_PER_DAY = 800;
+/** Where Claude and the other agents may add and edit without asking. Deleting, moving and `_` files still ask. */
+const AGENT_FOLDERS = ["Inbox", "Todo", "Keep"];
+const AGENT_OPS = ["create", "append", "replace_section"];
+function agentMayApply(it) {
+  const parts = String(it?.path || "").split("\\").join("/").replace(/^\/+/, "").split("/");
+  return AGENT_OPS.includes(it?.op) && parts.length >= 2 && AGENT_FOLDERS.includes(parts[0]) && !parts.some((x) => !x || x === "." || x === ".." || /^[._]/.test(x));
+}
 
 function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify = () => {}, makeClient = createClient, deploy = deployKulaMcp, inWorker = false, settle = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   const dir = path.join(userDataDir, "cloud-vault");
   const cfgFile = path.join(dir, "config.json");
   let running = null, timer = null, lastResult = null, lastError = "";
   let cardsRunning = null, cardsTimer = null, cardsLast = null, cardsError = "";
+  let cardsAgain = false, cardsSoonTimer = null, cardsLiveTimer = null, watchers = [], onCardsPublished = () => {}, partialPush = false, partialAsked = 0, liveDay = "", liveCount = 0;
 
   const canSeal = () => Boolean(safeStorage?.isEncryptionAvailable?.());
   const seal = (s) => safeStorage.encryptString(s).toString("base64");
@@ -51,7 +62,7 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
     if (!canSeal()) throw new Error("This computer's secure key storage isn't available, so keys can't be kept safely. Sign in to Windows with a password and try again.");
     const typed = String(passphrase || "").trim();
     if (typed && typed.length < 16) throw new Error("Pick a passphrase of at least 16 characters, or leave it blank and Kula will make a strong one. You'll use it once to connect Claude.");
-    remote = null;
+    remote = null; partialAsked = 0;
     const pass = typed || makePassphrase();
     const cfg = readCfg();
     const fresh = !cfg.masterEnc;
@@ -223,27 +234,95 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
    * when it is up; both end with the same files, so running both costs nothing and either one covers for the other.
    */
   function cardsNow() {
-    if (cardsRunning) return cardsRunning;
+    if (cardsRunning) { cardsAgain = true; return cardsRunning; } // something changed meanwhile: go round once more
     const c = readCfg();
     if (!configured(c) || c.enabled === false) return Promise.resolve({ skipped: true });
     const root = vaultRoot(c);
     if (!root) return Promise.resolve({ skipped: true });
     cardsRunning = (async () => {
+      const file = path.join(dir, "card-sync.json");
+      const state = cardSync.loadState(file);
       try {
-        const file = path.join(dir, "card-sync.json");
-        const state = cardSync.loadState(file);
         if (state.root && state.root !== root) Object.assign(state, { mine: {}, seen: {}, ledger: {}, shaCache: {} }); // another vault: start fresh
         state.root = root;
-        const res = await cardSync.runCardSync({ root, client: client(c), keys: keys(c), state });
+        const cl = client(c), k = keys(c);
+        await applyAgentEdits(c, cl).catch(() => {}); // offline or refused: the cards still sync
+        // An older online copy can't take single notes. Asking costs a full count, so a "no" is only asked again hourly.
+        if (!partialPush && Date.now() - partialAsked > 3600_000) { partialPush = Boolean((await cl.status()).partialPush); partialAsked = Date.now(); }
+        const readable = partialPush ? cardSync.ROOTS.filter((r) => c.folders[r]?.readable && !isExcludedPath(r, excludedList(c))) : [];
+        const res = await cardSync.runCardSync({ root, client: cl, keys: k, state, readable });
         cardSync.saveState(file, state);
+        if (res.published) onCardsPublished();
+        await pushLive(cl, k, root, readable, res).catch(() => {}); // the ten-minute backup covers a miss
         cardsLast = { ...res, at: Date.now() }; cardsError = "";
-        if (res.downloaded || res.removed || res.conflicts) notify("keep-files-changed", { source: "online-copy", ...res });
+        if (res.downloaded || res.removed || res.conflicts || res.merged) notify("keep-files-changed", { source: "online-copy", ...res });
         return cardsLast;
-      } catch (e) { cardsError = String(e?.message || e); throw e; }
-      finally { cardsRunning = null; }
+      } catch (e) { cardSync.saveState(file, state); cardsError = String(e?.message || e); throw e; }
+      finally { cardsRunning = null; if (cardsAgain) { cardsAgain = false; cardsSoon(50); } }
     })();
     return cardsRunning;
   }
+
+  /** Changed cards go into the searchable copy right away, so Claude can find them without waiting for the backup. */
+  async function pushLive(cl, k, root, readable, res) {
+    const ok = (rel) => /\.md$/i.test(rel) && readable.includes(rel.split("/")[0]);
+    const records = [], remove = [];
+    for (const rel of res.changed.filter(ok)) {
+      try {
+        const abs = path.join(root, rel); const st = fs.statSync(abs);
+        records.push(await buildRecord(k, rel, fs.readFileSync(abs, "utf8"), { kind: "md", mtime: st.mtimeMs, size: st.size }));
+      } catch { /* gone again: the next round says so */ }
+    }
+    for (const rel of res.gone.filter(ok)) remove.push(await recordId(k, rel));
+    const day = new Date().toISOString().slice(0, 10);
+    if (day !== liveDay) { liveDay = day; liveCount = 0; }
+    if (liveCount + records.length + remove.length > LIVE_RECORDS_PER_DAY) return;
+    liveCount += records.length + remove.length;
+    for (let i = 0; i < Math.max(records.length, 1); i += 6) {
+      if (records.length || remove.length) await cl.pushSome(records.slice(i, i + 6), i ? [] : remove);
+    }
+  }
+
+  /** Edits from Claude and other agents inside Inbox, Todo and Keep land without asking; each one is in History with Undo. */
+  async function applyAgentEdits(c, cl) {
+    if (c.agentEdits === false) return { applied: 0 };
+    const all = await cl.pending();
+    const seen = new Set(); let applied = 0;
+    for (const p of all) {
+      if (seen.has(p.group || p.id)) continue;
+      seen.add(p.group || p.id);
+      const items = p.group ? all.filter((x) => x.group === p.group).sort((a, b) => a.id - b.id) : [p];
+      if (!items.every((x) => agentMayApply(x) && c.folders[x.path.split("/")[0]]?.readable)) continue;
+      const r = await applyItems(c, cl, items);
+      applied += r.applied || 0;
+    }
+    if (applied) notify("keep-files-changed", { source: "agent", applied });
+    return { applied };
+  }
+
+  /** Sync the cards shortly; many calls in a row make one round. */
+  function cardsSoon(ms = CARDS_SETTLE_MS) {
+    // Typing keeps pushing its own send back, but never holds up something another device is telling us about.
+    const live = ms < CARDS_SETTLE_MS;
+    clearTimeout(live ? cardsLiveTimer : cardsSoonTimer);
+    const t = setTimeout(() => cardsNow().catch(() => {}), ms);
+    t.unref?.();
+    if (live) cardsLiveTimer = t; else cardsSoonTimer = t;
+  }
+  function watchCards() {
+    unwatchCards();
+    const root = vaultRoot(); if (!root) return;
+    // Windows and Mac watch whole folders themselves. Node's stand-in on Linux goes deaf to a file once sync has replaced it,
+    // so there only the top level is watched (the timer covers sub-folders).
+    for (const r of cardSync.ROOTS) {
+      try {
+        const w = fs.watch(path.join(root, r), { recursive: process.platform !== "linux" }, (_e, f) => { if (!f || cardSync.inScope(`${r}/${String(f).split(path.sep).join("/")}`)) cardsSoon(); });
+        w.on("error", () => { try { w.close(); } catch {} }); // folder removed: the timer still covers it
+        w.unref?.(); watchers.push(w);
+      } catch { /* folder not there yet */ }
+    }
+  }
+  function unwatchCards() { for (const w of watchers) { try { w.close(); } catch {} } watchers = []; clearTimeout(cardsSoonTimer); clearTimeout(cardsLiveTimer); }
 
   let remote = null; // last online status, see status()
   async function status() {
@@ -285,6 +364,13 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
     // A group (kula_propose_batch) is accepted or skipped as one.
     const items = item.group ? all.filter((p) => p.group === item.group).sort((a, b) => a.id - b.id) : [item];
     if (!apply) { for (const x of items) await cl.ack(x.id, "rejected", "Skipped"); return { ok: true }; }
+    const r = await applyItems(c, cl, items);
+    if (r.applied) syncNow().catch(() => {});
+    return r;
+  }
+
+  async function applyItems(c, cl, items) {
+    const [item] = items;
     const excluded = excludedList(c);
     const readable = Object.entries(c.folders).filter(([k, v]) => v.readable && !isExcludedPath(k, excluded)).map(([k]) => k);
     const applier = diskApplier(vaultRoot(c), readable, { excluded });
@@ -295,7 +381,6 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
     } else {
       r = await applyPending({ pending: async () => [item], ack: (i, s, m) => cl.ack(i, s, m) }, applier);
     }
-    if (r.applied) syncNow().catch(() => {});
     return r;
   }
 
@@ -308,8 +393,9 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
     cardsTimer = setInterval(() => cardsNow().catch(() => {}), CARDS_EVERY_MS);
     cardsTimer.unref?.();
     setTimeout(() => cardsNow().catch(() => {}), 8_000).unref?.();
+    watchCards();
   }
-  function stopTimer() { if (timer) clearInterval(timer); timer = null; if (cardsTimer) clearInterval(cardsTimer); cardsTimer = null; }
+  function stopTimer() { if (timer) clearInterval(timer); timer = null; if (cardsTimer) clearInterval(cardsTimer); cardsTimer = null; unwatchCards(); }
 
   const onlineMcpUrl = () => {
     const c = readCfg();
@@ -317,7 +403,7 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
     return `${String(c.url || "").replace(/\/+$/, "")}/mcp`;
   };
 
-  return { setup, useRecoveryKey, revealRecovery, pairingPayload, onlineMcpUrl, folders, setFolder, setExcluded, setEnabled, syncNow, cardsNow, status, fileState, suggestions, decide, startTimer, stopTimer, isConfigured: () => configured() };
+  return { setup, useRecoveryKey, revealRecovery, pairingPayload, onlineMcpUrl, folders, setFolder, setExcluded, setEnabled, syncNow, cardsNow, cardsSoon, onCardsPublished: (fn) => { onCardsPublished = fn; }, status, fileState, suggestions, decide, startTimer, stopTimer, isConfigured: () => configured() };
 }
 
 function registerCloudVault({ app, ipcMain, safeStorage, getVaultRoots, BrowserWindow }) {
@@ -348,4 +434,4 @@ function registerCloudVault({ app, ipcMain, safeStorage, getVaultRoots, BrowserW
   return host;
 }
 
-module.exports = { createCloudVaultHost, registerCloudVault };
+module.exports = { agentMayApply, createCloudVaultHost, registerCloudVault };

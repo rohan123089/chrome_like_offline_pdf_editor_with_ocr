@@ -142,6 +142,7 @@ class VaultAccess(private val app: Context) {
         ) ?: return false
         app.contentResolver.openOutputStream(created, "w")?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
             ?: return false
+        wrote(rel)
         if (reason != null) {
             recordJournal(
                 Journal.Entry(
@@ -163,6 +164,7 @@ class VaultAccess(private val app: Context) {
         val uri = uriFor(rel) ?: return false
         app.contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
             ?: return false
+        wrote(rel)
         if (reason != null) {
             recordJournal(
                 Journal.Entry(
@@ -236,7 +238,10 @@ class VaultAccess(private val app: Context) {
     }.getOrDefault(false)
 
     /** Create a binary file under the vault (attachments). No-ops if the path already exists. */
-    fun writeBytes(rel: String, bytes: ByteArray): Boolean = writeBytesCreate(rel, bytes)
+    fun writeBytes(rel: String, bytes: ByteArray): Boolean = writeBytesCreate(rel, bytes).also { if (it) wrote(rel) }
+
+    /** A card changed on this phone: send it to the other devices shortly. */
+    private fun wrote(rel: String) = com.rohanw.kulasatchel.cloud.CardSyncRunner.changedHere(app, rel)
 
     fun readBytes(rel: String): ByteArray? {
         val uri = uriFor(rel) ?: return null
@@ -371,6 +376,7 @@ class VaultAccess(private val app: Context) {
         val prev = if (reason != null) readText(rel) else null
         val uri = uriFor(rel) ?: return false
         val ok = DocumentsContract.deleteDocument(app.contentResolver, uri)
+        if (ok) wrote(rel)
         if (ok && reason != null && prev != null) {
             recordJournal(
                 Journal.Entry(

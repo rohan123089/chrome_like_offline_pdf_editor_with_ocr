@@ -39,12 +39,12 @@ async function ingest(request, env, url) {
   if (route === "manifest" && method === "GET") return json(200, await m.manifest());
   if (route === "status" && method === "GET") {
     const s = await m.status();
-    return json(200, { ...s, keysSet: !!(env.CONTENT_KEY && env.SEARCH_KEY), filesBucket: !!env.FILES });
+    return json(200, { ...s, partialPush: true, keysSet: !!(env.CONTENT_KEY && env.SEARCH_KEY), filesBucket: !!env.FILES });
   }
   if (route === "files" && method === "POST") {
-    const { records = [], remove = [] } = await request.json();
+    const { records = [], remove = [], partial = false } = await request.json();
     if (records.length > 20) return json(413, { error: "max 20 records per request" });
-    return json(200, await m.upsert(records, remove));
+    return json(200, await m.upsert(records, remove, { partial: partial === true }));
   }
   if (route === "excluded" && method === "PUT") {
     const { hashes = [] } = await request.json();

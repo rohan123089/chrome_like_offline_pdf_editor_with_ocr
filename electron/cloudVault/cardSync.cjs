@@ -1,5 +1,5 @@
 /**
- * Card sync over the online copy: keeps Keep/, Inbox/ and Todo/ the same on every paired device, whether or not
+ * Card sync over the online copy: keeps Keep/, Inbox/, Todo/ and Read/ the same on every paired device, whether or not
  * Syncthing is up. It runs next to Syncthing, never instead of it: both end at the same file contents, so
  * whichever channel delivers first wins and the other finds nothing left to do.
  *
@@ -9,7 +9,11 @@
  *  - A file's bytes are one sealed blob named from the file's sha, so identical content is stored once.
  *  - A round reads the other ledgers, decides per file with plan(), downloads what is newer, then writes its own ledger.
  *  - `base` remembers the content both sides last agreed on. That tells "I changed it" from "they changed it".
- *  - Both changed it: the newer edit wins and the other copy is kept in _Quarantine/sync-conflicts/.
+ *  - Each ledger entry carries `hist`, the versions it replaced, so an edit made on top of ours can be told from an
+ *    edit made at the same moment as ours (without it, two devices saving at once swap versions forever).
+ *  - Both changed it: different lines are combined (merge3). If the same line changed twice, the newer edit wins and
+ *    the other copy is kept in _Quarantine/sync-conflicts/.
+ *  - If most files vanish at once (folder unlinked, drive unplugged) the round stops instead of telling everyone to delete.
  *  - Deleted on one side and unchanged on the other: the file moves to _Quarantine/sync-deleted/ (never erased).
  * Nothing here needs the Worker to change: ledgers and files are ordinary blobs with hex names.
  */
@@ -17,9 +21,12 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { seal, open } = require("./seal.cjs");
+const { merge3 } = require("./merge3.cjs");
 
 const SLOTS = 8;
-const ROOTS = ["Keep", "Inbox", "Todo"];
+const ROOTS = ["Keep", "Inbox", "Todo", "Read"];
+const HIST_MAX = 12;
+const THIN_MS = 10 * 60 * 1000;
 const MAX_BYTES = 3 * 1024 * 1024;
 const EXT = /\.(md|png|jpe?g|webp|gif)$/i;
 const TOMBSTONE_MS = 30 * 24 * 3600 * 1000;
@@ -45,20 +52,22 @@ function inScope(rel) {
  *   local  rel -> { sha, mtime }       what is on this device now
  *   mine   rel -> sha                  the content this device last published or put in place (local is "unchanged" while equal)
  *   seen   rel -> sha                  the remote content this device last dealt with (remote is "unchanged" while equal)
- *   remote rel -> { sha, mtime, gone } freshest entry from the other devices
+ *   remote rel -> { sha, mtime, gone, hist } freshest entry from the other devices
  * Returns { download, conflict: [{ rel, remoteWins }], dropLocal, settle: { rel: sha } }.
  */
 function plan({ local, mine, seen, remote }) {
   const out = { download: [], conflict: [], dropLocal: [], settle: {} };
   for (const rel of Object.keys(remote).sort()) {
     const L = local[rel], R = remote[rel];
+    // Did they know about our version when they made theirs? (No hist: an older app, assume yes.)
+    const knewOurs = !L || !R.hist || L.sha === seen[rel] || L.sha === R.sha || R.hist.includes(L.sha);
     if (R.gone) {
-      if (L && L.sha === mine[rel]) out.dropLocal.push(rel);
+      if (L && L.sha === mine[rel] && knewOurs) out.dropLocal.push(rel);
       continue;
     }
     if (L && L.sha === R.sha) { out.settle[rel] = R.sha; continue; }
     if (seen[rel] === R.sha) continue; // nothing new from them: if we changed or deleted it, our ledger says so
-    if (!L || L.sha === mine[rel]) { out.download.push(rel); continue; } // new there, or only they changed it (an edit beats our delete)
+    if (!L || (L.sha === mine[rel] && knewOurs)) { out.download.push(rel); continue; } // new there, or only they changed it (an edit beats our delete)
     const remoteWins = R.mtime > L.mtime || (R.mtime === L.mtime && R.sha > L.sha);
     out.conflict.push({ rel, remoteWins });
   }
@@ -95,6 +104,10 @@ function scanLocal(root) {
   for (const r of ROOTS) walk(path.join(root, r), r);
   return out;
 }
+
+/** Newest first, no repeats, capped. */
+const joinHist = (cur, ...lists) => [...new Set(lists.flat().filter((x) => x && x !== cur))].slice(0, HIST_MAX);
+const isText = (rel) => /\.md$/i.test(rel);
 
 const empty = () => ({ v: 2, uuid: crypto.randomUUID(), slot: -1, mine: {}, seen: {}, ledger: {}, uploaded: {}, shaCache: {} });
 
@@ -139,11 +152,13 @@ function stash(root, sub, rel, buf, now) {
 
 /**
  * One round. `state` is the object kept between rounds (load/save it with JSON); it is changed in place.
+ * `readable`: which of the folders Claude may read. It travels in the ledger so the phone, which has no folder settings,
+ * never makes a folder searchable that the laptop keeps closed.
  * Returns { uploaded, downloaded, conflicts, removed } for the Settings page.
  */
-async function runCardSync({ root, client, keys, state, now = Date.now() }) {
+async function runCardSync({ root, client, keys, state, readable = [], now = Date.now() }) {
   const st = state;
-  const res = { uploaded: 0, downloaded: 0, conflicts: 0, removed: 0 };
+  const res = { uploaded: 0, downloaded: 0, conflicts: 0, merged: 0, removed: 0, published: false, changed: [], gone: [] };
   const slot = await claimSlot(client, keys, st);
 
   // 1. what the other devices say
@@ -164,17 +179,44 @@ async function runCardSync({ root, client, keys, state, now = Date.now() }) {
     st.shaCache[rel] = { sha, mtime: f.mtime, size: f.size };
     local[rel] = { sha, mtime: f.mtime, size: f.size, abs: f.abs };
   }
+  // Most cards gone at once usually means the folder is gone, not that someone deleted everything. An empty folder is
+  // never believed; a half-empty one is believed only if it still looks that way ten minutes later.
+  const had = Object.values(st.ledger || {}).filter((e) => !e.gone).length, have = Object.keys(found).length;
+  if (had >= 10 && have < had * 0.5) {
+    st.thinSince ||= now;
+    if (!have || now - st.thinSince < THIN_MS) throw new Error(`Stopping: ${had - have} of ${had} cards are missing from this device. Check that the vault folder is still there.`);
+  } else st.thinSince = 0;
   for (const rel of Object.keys(st.shaCache)) if (!found[rel]) delete st.shaCache[rel];
 
   // 3. decide, then act
+  // They hold exactly what we published and we have since deleted it: nothing new from them, so our delete stands.
+  for (const [rel, R] of Object.entries(remote)) if (!local[rel] && !R.gone && R.sha === st.mine[rel]) st.seen[rel] = R.sha;
   const p = plan({ local, mine: st.mine, seen: st.seen, remote });
-  const fetchFile = async (rel) => {
-    const R = remote[rel];
-    const id = fileId(keys, R.sha);
+  const fetchSha = async (sha) => {
+    const id = fileId(keys, sha);
     const sealed = await client.getBlobOrNull(id);
     if (!sealed) return null; // the other device hasn't finished uploading it yet: next round
     const buf = open(fileKey(keys, id), sealed, id);
-    return sha256(buf) === R.sha ? buf : null;
+    return sha256(buf) === sha ? buf : null;
+  };
+  const fetchFile = (rel) => fetchSha(remote[rel].sha);
+  const history = {}; // rel -> versions the file now on disk replaces
+  const stampOf = {}; // rel -> the time to publish for a file that came from the others
+  /** Changed since we hashed it (someone is typing)? Then leave it for the next round. */
+  const untouched = (rel) => {
+    const L = local[rel];
+    try { return L ? sha256(fs.readFileSync(L.abs)) === L.sha : !fs.existsSync(path.join(root, rel)); } catch { return false; }
+  };
+  /** Our edit and theirs combined, or null if they touched the same lines. Both devices would work out the same text. */
+  const combine = async (rel, theirs) => {
+    if (!isText(rel)) return null;
+    const L = local[rel], R = remote[rel], prev = st.ledger[rel];
+    const ours = joinHist(L.sha, L.sha === st.mine[rel] ? [] : [st.mine[rel]], prev?.hist || []);
+    const baseSha = ours.find((x) => x === R.sha || (R.hist || []).includes(x));
+    const base = baseSha ? await fetchSha(baseSha).catch(() => null) : null;
+    if (!base) return null;
+    const mineText = fs.readFileSync(L.abs, "utf8"), theirText = theirs.toString("utf8");
+    return L.sha < R.sha ? merge3(base.toString("utf8"), mineText, theirText) : merge3(base.toString("utf8"), theirText, mineText);
   };
   const put = (rel, buf, mtime) => {
     const abs = path.join(root, rel);
@@ -187,27 +229,42 @@ async function runCardSync({ root, client, keys, state, now = Date.now() }) {
   };
   for (const rel of p.download) {
     const buf = await fetchFile(rel);
-    if (!buf) continue;
-    put(rel, buf, remote[rel].mtime); res.downloaded++;
+    if (!buf || !untouched(rel)) continue;
+    put(rel, buf, remote[rel].mtime); res.downloaded++; res.changed.push(rel);
+    history[rel] = joinHist(remote[rel].sha, remote[rel].hist || [], st.ledger[rel]?.hist || []);
+    stampOf[rel] = remote[rel].mtime;
   }
   for (const c of p.conflict) {
     const buf = await fetchFile(c.rel);
-    if (!buf) continue;
+    if (!buf || !untouched(c.rel)) continue;
+    const L = local[c.rel], R = remote[c.rel];
+    const both = joinHist("", [R.sha, L.sha], [st.mine[c.rel]], R.hist || [], st.ledger[c.rel]?.hist || []);
+    const merged = await combine(c.rel, buf);
+    if (merged !== null) {
+      const out = Buffer.from(merged, "utf8");
+      const at = Math.max(L.mtime, R.mtime) + 1;
+      put(c.rel, out, at); res.merged++; res.changed.push(c.rel);
+      history[c.rel] = joinHist(local[c.rel].sha, both); stampOf[c.rel] = at;
+      continue;
+    }
     res.conflicts++;
+    history[c.rel] = joinHist(c.remoteWins ? R.sha : L.sha, both);
     if (c.remoteWins) {
-      stash(root, "sync-conflicts", c.rel, fs.readFileSync(local[c.rel].abs), now);
-      put(c.rel, buf, remote[c.rel].mtime);
+      stash(root, "sync-conflicts", c.rel, fs.readFileSync(L.abs), now);
+      put(c.rel, buf, R.mtime); res.changed.push(c.rel);
+      stampOf[c.rel] = R.mtime;
     } else {
       stash(root, "sync-conflicts", c.rel, buf, now);
       st.seen[c.rel] = remote[c.rel].sha; // our edit stays and goes out as the newer one
     }
   }
   for (const rel of p.dropLocal) {
+    if (!untouched(rel)) continue;
     stash(root, "sync-deleted", rel, fs.readFileSync(local[rel].abs), now);
     fs.unlinkSync(local[rel].abs);
-    delete local[rel]; delete st.mine[rel]; delete st.shaCache[rel]; st.seen[rel] = remote[rel].sha; res.removed++;
+    delete local[rel]; delete st.mine[rel]; delete st.shaCache[rel]; st.seen[rel] = remote[rel].sha; res.removed++; res.gone.push(rel);
   }
-  for (const [rel, sha] of Object.entries(p.settle)) { st.mine[rel] = sha; st.seen[rel] = sha; }
+  for (const [rel, sha] of Object.entries(p.settle)) { st.mine[rel] = sha; st.seen[rel] = sha; history[rel] = joinHist(sha, st.ledger[rel]?.sha === sha ? st.ledger[rel].hist || [] : [st.ledger[rel]?.sha], remote[rel].hist || []); }
 
   // 4. our own ledger: every file we hold, plus a delete note for a file we had published and no longer have
   const prevFiles = st.ledger || {};
@@ -215,13 +272,19 @@ async function runCardSync({ root, client, keys, state, now = Date.now() }) {
   for (const [rel, f] of Object.entries(local)) {
     const prev = prevFiles[rel];
     const revived = remote[rel]?.gone && f.sha !== st.mine[rel]; // we kept a file they deleted: ours is the newer decision
-    files[rel] = { sha: f.sha, mtime: revived ? Math.max(f.mtime, now) : f.mtime, size: f.size };
-    if (prev && !prev.gone && prev.sha === f.sha && !revived) files[rel].mtime = prev.mtime;
+    const kept = prev && !prev.gone && prev.sha === f.sha;
+    let mtime = revived ? Math.max(f.mtime, now) : stampOf[rel] ?? f.mtime;
+    if (kept && !revived) mtime = prev.mtime;
+    // A new version must read as newer than the one it replaces, even if the file kept an old date.
+    else if (prev && stampOf[rel] === undefined && mtime <= prev.mtime) mtime = Math.max(now, prev.mtime + 1);
+    const hist = history[rel] || (kept ? prev.hist || [] : joinHist(f.sha, [prev?.sha], prev?.hist || []));
+    files[rel] = { sha: f.sha, mtime, size: f.size, hist };
+    if (!kept && !res.changed.includes(rel)) res.changed.push(rel);
   }
   for (const [rel, e] of Object.entries(prevFiles)) {
     if (files[rel]) continue;
     if (e.gone) { if (now - e.mtime < TOMBSTONE_MS) files[rel] = e; }
-    else files[rel] = { sha: e.sha, mtime: now, gone: true }; // it was ours and is gone now (the other side's delete already went to sync-deleted)
+    else { files[rel] = { sha: e.sha, mtime: now, gone: true, hist: joinHist("", [e.sha], e.hist || []) }; if (!res.gone.includes(rel)) res.gone.push(rel); } // it was ours and is gone now (the other side's delete already went to sync-deleted)
   }
   for (const rel of Object.keys(files)) {
     if (files[rel].gone) { delete st.mine[rel]; }
@@ -237,9 +300,11 @@ async function runCardSync({ root, client, keys, state, now = Date.now() }) {
     await client.putBlob(id, seal(fileKey(keys, id), buf, id));
     st.uploaded[e.sha] = 1; res.uploaded++;
   }
-  if (JSON.stringify(files) !== JSON.stringify(prevFiles)) {
-    const body = JSON.stringify({ uuid: st.uuid, updated: now, files });
+  const open4 = [...readable].sort().join(",");
+  if (JSON.stringify(files) !== JSON.stringify(prevFiles) || open4 !== (st.readable || "")) {
+    const body = JSON.stringify({ uuid: st.uuid, updated: now, files, readable: [...readable].sort() });
     await client.putBlob(ledgerId(keys, slot), seal(keys.files, Buffer.from(body), "cardsync-ledger:" + slot));
+    res.published = true; st.readable = open4;
   }
   st.ledger = files;
   return res;

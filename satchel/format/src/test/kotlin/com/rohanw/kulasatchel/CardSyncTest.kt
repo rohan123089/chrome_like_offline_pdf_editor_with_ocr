@@ -86,6 +86,77 @@ class CardSyncTest {
         assertEquals(fx.getString("text"), text)
     }
 
+    /** Both read the online copy before either writes, as when two people save at once. */
+    private fun together(a: Dev, b: Dev, now: Long) {
+        val snap = HashMap(a.online.map)
+        val puts = LinkedHashMap<String, ByteArray>()
+        for (d in listOf(a, b)) {
+            val view = object : CardSync.Blobs {
+                override fun put(id: String, bytes: ByteArray) { puts[id] = bytes }
+                override fun getOrNull(id: String) = snap[id]
+            }
+            CardSync.run(d.disk, view, d.key, d.st, now)
+        }
+        a.online.map.putAll(puts)
+    }
+
+    @Test
+    fun savedAtTheSameMomentCombinesAndSettles() {
+        val o = Online(); val phone = Dev(o, key); val laptop = Dev(o, key)
+        phone.disk.put("Todo/x.md", "one\n", 1000); phone.sync(1100); laptop.sync(1200); phone.sync(1300)
+        phone.disk.put("Todo/x.md", "one\nphone\n", 2000); laptop.disk.put("Todo/x.md", "one\nlaptop\n", 2100)
+        for (i in 0..3) together(phone, laptop, 3000L + i)
+        assertEquals(phone.disk.text("Todo/x.md"), laptop.disk.text("Todo/x.md"))
+        assertEquals(listOf("", "laptop", "one", "phone"), phone.disk.text("Todo/x.md")!!.split("\n").sorted())
+        assertTrue(phone.disk.stash.isEmpty() && laptop.disk.stash.isEmpty())
+        assertFalse(phone.sync(4000).published)
+    }
+
+    @Test
+    fun deletedRightAfterMakingStaysDeleted() {
+        val o = Online(); val phone = Dev(o, key); val laptop = Dev(o, key)
+        phone.disk.put("Keep/a.md", "oops", 1000); phone.sync(1100); laptop.sync(1200)
+        phone.disk.delete("Keep/a.md"); phone.sync(1300); phone.sync(1400); laptop.sync(1500); phone.sync(1600)
+        assertNull(phone.disk.text("Keep/a.md")); assertNull(laptop.disk.text("Keep/a.md"))
+    }
+
+    @Test
+    fun losingTheFolderDoesNotEmptyTheOtherDevice() {
+        val o = Online(); val phone = Dev(o, key); val laptop = Dev(o, key)
+        for (i in 0 until 20) phone.disk.put("Keep/$i.md", "card $i", 1000L + i)
+        phone.sync(2000); laptop.sync(2100)
+        phone.disk.files.clear()
+        for (t in listOf(3000L, 90_000_000L)) assertTrue(runCatching { phone.sync(t) }.isFailure)
+        laptop.sync(90_000_100L); assertEquals(20, laptop.disk.files.size)
+    }
+
+    @Test
+    fun stateSurvivesSavingWithHistory() {
+        val o = Online(); val phone = Dev(o, key)
+        phone.disk.put("Keep/a.md", "1", 1000); phone.sync(1100); phone.disk.put("Keep/a.md", "2", 2000); phone.sync(2100)
+        val back = CardSync.State.fromJson(phone.st.toJson())
+        assertEquals(listOf(Seal.sha256Hex("1".toByteArray())), back.ledger.getValue("Keep/a.md").hist)
+    }
+
+    @Test
+    fun mergesAndSearchRecordsMatchTheLaptop() {
+        val fx = JSONObject(readFixture("contracts/live-sync.json"))
+        val cases = fx.getJSONArray("merges")
+        for (i in 0 until cases.length()) {
+            val c = cases.getJSONObject(i)
+            val want = if (c.isNull("out")) null else c.getString("out")
+            assertEquals("merge $i", want, com.rohanw.kulasatchel.cloud.Merge3.merge(c.getString("base"), c.getString("a"), c.getString("b")))
+        }
+        val k = Keys.deriveAll(Keys.fromRecovery(fx.getString("recovery")))
+        val n = fx.getJSONObject("note")
+        val text = n.getString("text")
+        val rec = com.rohanw.kulasatchel.cloud.Readable.build(k.content, k.search, n.getString("rel"), text, n.getLong("mtime"), text.toByteArray().size.toLong())
+        val want = fx.getJSONObject("record")
+        for (f in want.keys()) assertEquals(f, want.get(f).toString(), rec.get(f).toString())
+        val body = java.util.Base64.getDecoder().decode(rec.getString("encBody"))
+        assertEquals(text, String(Seal.open(k.content, body, "b:${rec.getString("id")}")))
+    }
+
     private fun readFixture(path: String): String =
         javaClass.classLoader!!.getResourceAsStream(path)!!.bufferedReader().use { it.readText() }
 }

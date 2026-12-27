@@ -58,6 +58,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        com.rohanw.kulasatchel.clipboard.ClipLane.hold(this, "screen")
+        com.rohanw.kulasatchel.cloud.CardSyncRunner.onArrived = { runOnUiThread { vm.refresh() } }
+    }
+
+    override fun onStop() {
+        com.rohanw.kulasatchel.cloud.CardSyncRunner.onArrived = null
+        com.rohanw.kulasatchel.clipboard.ClipLane.release("screen")
+        super.onStop()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Android lets the app on screen read the clipboard: pick up what was copied elsewhere since last time.
+        if (hasFocus) Thread { runCatching { com.rohanw.kulasatchel.clipboard.ClipLane.capture(applicationContext) } }.start()
+    }
+
     override fun onDestroy() {
         runCatching { unregisterReceiver(clipboardHistoryReceiver) }
         super.onDestroy()

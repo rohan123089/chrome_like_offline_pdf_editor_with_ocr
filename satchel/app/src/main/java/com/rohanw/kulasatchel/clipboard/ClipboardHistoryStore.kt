@@ -11,7 +11,9 @@ import java.util.UUID
  */
 class ClipboardHistoryStore(app: Context) {
     private val file = File(app.filesDir, "clipboard-history.json")
-    private val lock = Any()
+    /** Deleted clips and when, so the shared history cannot bring them back. */
+    private val goneFile = File(app.filesDir, "clipboard-gone.json")
+    private val lock get() = LOCK // several stores share the files
 
     fun list(): List<ClipItem> = synchronized(lock) {
         prune(load()).also { save(it) }
@@ -50,11 +52,26 @@ class ClipboardHistoryStore(app: Context) {
         next
     }
 
-    fun remove(id: String): List<ClipItem> = synchronized(lock) {
+    fun remove(id: String, at: Long = System.currentTimeMillis()): List<ClipItem> = synchronized(lock) {
+        saveGone(loadGone() + (id to at))
         val next = prune(load().filter { it.id != id })
         save(next)
         next
     }
+
+    fun isGone(id: String): Boolean = synchronized(lock) { id in loadGone() }
+
+    fun goneList(): Map<String, Long> = synchronized(lock) { loadGone() }
+
+    private fun loadGone(): Map<String, Long> {
+        val cut = System.currentTimeMillis() - WEEK_MS
+        return runCatching {
+            val o = JSONObject(goneFile.readText())
+            o.keys().asSequence().associateWith { o.optLong(it) }.filterValues { it >= cut }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun saveGone(m: Map<String, Long>) = goneFile.writeText(JSONObject(m as Map<*, *>).toString())
 
     fun replaceAll(items: List<ClipItem>): List<ClipItem> = synchronized(lock) {
         val next = prune(items)
@@ -93,13 +110,16 @@ class ClipboardHistoryStore(app: Context) {
     private fun prune(items: List<ClipItem>): List<ClipItem> {
         val cut = System.currentTimeMillis() - WEEK_MS
         return items
-            .filter { it.id.isNotBlank() && it.t >= cut }
+            .filter { it.id.isNotBlank() && it.t >= cut && it.id !in SAMPLES }
             .distinctBy { it.id }
             .sortedByDescending { it.t }
     }
 
     companion object {
         const val WEEK_MS = 7L * 24 * 60 * 60 * 1000
+        private val LOCK = Any()
+        /** Sample clips an earlier version put into an empty history. */
+        private val SAMPLES = (1..12).map { "m$it" }.toSet()
 
         fun toJson(it: ClipItem): JSONObject =
             JSONObject()

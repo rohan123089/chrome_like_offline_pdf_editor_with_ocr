@@ -139,6 +139,106 @@ const stamp = () => (shared += 1000);
     eq(fs.existsSync(path.join(root, "Keep")), false);
   });
 
+  /** Both devices read the online copy before either writes to it: what happens when two people save at once. */
+  async function together(o, a, b) {
+    const snap = new Map(o.blobs);
+    const one = async (d) => {
+      const puts = [];
+      await CS.runCardSync({ root: d.root, keys, state: d.state, now: stamp(), client: { putBlob: async (id, buf) => { puts.push([id, Buffer.from(buf)]); }, getBlobOrNull: async (id) => snap.get(id) || null } });
+      return puts;
+    };
+    const w = [...await one(a), ...await one(b)];
+    for (const [id, buf] of w) o.blobs.set(id, buf);
+  }
+  const start = async (text, rel = "Todo/x.md") => {
+    const o = onlineCopy(), a = device("a", o), b = device("b", o);
+    a.write(rel, text, stamp()); await a.sync(stamp()); await b.sync(stamp()); await a.sync(stamp());
+    return { o, a, b, rel };
+  };
+  const quarantined = (d) => { try { return fs.readdirSync(path.join(d.root, "_Quarantine", "sync-conflicts")).length; } catch { return 0; } };
+
+  await test("saved at the same moment: both edits are kept and the devices settle instead of swapping", async () => {
+    const { o, a, b, rel } = await start("- [ ] one\n");
+    a.write(rel, "- [ ] one\n- [ ] from laptop\n", stamp()); b.write(rel, "- [ ] one\n- [ ] from phone\n", stamp());
+    for (let i = 0; i < 3; i++) await together(o, a, b);
+    eq(a.read(rel), b.read(rel)); eq(a.read(rel).split("\n").sort(), ["", "- [ ] from laptop", "- [ ] from phone", "- [ ] one"]);
+    eq([quarantined(a), quarantined(b)], [0, 0]);
+    await together(o, a, b); const r = await a.sync(stamp()); eq([r.downloaded, r.merged, r.conflicts, r.published], [0, 0, 0, false]);
+  });
+
+  await test("offline edits to different lines combine", async () => {
+    const { a, b, rel } = await start("- [ ] one\n- [ ] two\n- [ ] three\n");
+    a.write(rel, "- [x] one\n- [ ] two\n- [ ] three\n", stamp()); b.write(rel, "- [ ] one\n- [ ] two\n- [x] three\n", stamp());
+    await a.sync(stamp()); const r = await b.sync(stamp()); await a.sync(stamp());
+    eq(r.merged, 1); eq(a.read(rel), "- [x] one\n- [ ] two\n- [x] three\n"); eq(b.read(rel), a.read(rel));
+  });
+
+  await test("same line changed at the same moment: the newer wins once, the other copy is kept, no swapping", async () => {
+    const { o, a, b, rel } = await start("title\n");
+    a.write(rel, "older\n", stamp()); b.write(rel, "newer\n", stamp());
+    for (let i = 0; i < 4; i++) await together(o, a, b);
+    eq([a.read(rel), b.read(rel)], ["newer\n", "newer\n"]); eq(quarantined(a) >= 1, true);
+  });
+
+  await test("an edit made while the other side deletes at the same moment survives", async () => {
+    const { o, a, b, rel } = await start("keep me\n");
+    a.write(rel, "keep me, edited\n", stamp()); b.del(rel);
+    for (let i = 0; i < 3; i++) await together(o, a, b);
+    eq([a.read(rel), b.read(rel)], ["keep me, edited\n", "keep me, edited\n"]);
+  });
+
+  await test("an old version put back with its old date still counts as the newest edit", async () => {
+    const { a, b, rel } = await start("v1\n");
+    a.write(rel, "v2\n", stamp()); await a.sync(stamp()); await b.sync(stamp());
+    a.write(rel, "v1\n", 1_700_000_000_000); await a.sync(stamp()); await b.sync(stamp()); await a.sync(stamp());
+    eq([a.read(rel), b.read(rel)], ["v1\n", "v1\n"]);
+  });
+
+  await test("a card deleted right after it was made stays deleted", async () => {
+    const o = onlineCopy(), a = device("a", o), b = device("b", o);
+    a.write("Keep/a.md", "oops", stamp()); await a.sync(stamp()); await b.sync(stamp());
+    a.del("Keep/a.md"); await a.sync(stamp()); await a.sync(stamp()); await b.sync(stamp()); await a.sync(stamp());
+    eq([a.read("Keep/a.md"), b.read("Keep/a.md")], [null, null]);
+  });
+
+  await test("a vanished folder never empties the other device", async () => {
+    const o = onlineCopy(), a = device("a", o), b = device("b", o);
+    for (let i = 0; i < 20; i++) a.write(`Keep/${i}.md`, "card " + i, stamp());
+    await a.sync(stamp()); await b.sync(stamp());
+    fs.renameSync(path.join(a.root, "Keep"), path.join(a.root, "elsewhere"));
+    let stopped = 0;
+    for (const t of [stamp(), stamp() + 3600_000]) { try { await a.sync(t); } catch (e) { if (/missing from this device/.test(e.message)) stopped++; } }
+    await b.sync(stamp()); eq(stopped, 2); eq(fs.readdirSync(path.join(b.root, "Keep")).length, 20);
+  });
+
+  await test("a real clear-out still goes through after ten minutes", async () => {
+    const o = onlineCopy(), a = device("a", o), b = device("b", o);
+    for (let i = 0; i < 20; i++) a.write(`Keep/${i}.md`, "card " + i, stamp());
+    await a.sync(stamp()); await b.sync(stamp());
+    for (let i = 0; i < 15; i++) a.del(`Keep/${i}.md`);
+    const t = stamp(); await a.sync(t).catch(() => {}); await a.sync(t + 11 * 60_000); await b.sync(t + 12 * 60_000);
+    eq(fs.readdirSync(path.join(b.root, "Keep")).length, 5); eq(fs.readdirSync(path.join(b.root, "_Quarantine", "sync-deleted")).length, 15);
+  });
+
+  await test("random edits on three devices always end the same, and no line is lost without a copy", async () => {
+    let seed = 7; const rnd = (n) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+    for (let run = 0; run < 25; run++) {
+      const o = onlineCopy(), ds = [device("a", o), device("b", o), device("c", o)], rel = "Todo/x.md";
+      ds[0].write(rel, "l0\nl1\nl2\nl3\n", stamp()); for (const d of ds) await d.sync(stamp());
+      const added = [];
+      for (let step = 0; step < 25; step++) {
+        const d = ds[rnd(3)], what = rnd(4);
+        if (what < 2) { const L = d.read(rel).split("\n"); const line = `n${run}-${step}`; added.push(line); L.splice(rnd(L.length), 0, line); d.write(rel, L.join("\n"), stamp()); }
+        else if (what === 2) await d.sync(stamp());
+        else await together(o, ds[rnd(3)], ds[(rnd(2) + 1 + ds.indexOf(d)) % 3]).catch(() => {});
+      }
+      for (let i = 0; i < 5; i++) for (const d of ds) await d.sync(stamp());
+      eq([ds[1].read(rel), ds[2].read(rel)], [ds[0].read(rel), ds[0].read(rel)], "run " + run);
+      const kept = ds.map((d) => { const q = path.join(d.root, "_Quarantine", "sync-conflicts"); return fs.existsSync(q) ? fs.readdirSync(q).map((f) => fs.readFileSync(path.join(q, f), "utf8")).join("\n") : ""; }).join("\n") + ds[0].read(rel);
+      for (const line of added) if (!kept.includes(line)) throw new Error(`run ${run}: lost ${line}`);
+    }
+  });
+
   await test("the shared fixture (also read by the phone's Kotlin test) opens here", async () => {
     const fx = require("./fixtures/contracts/card-sync.json");
     const { open } = require("../electron/cloudVault/seal.cjs");

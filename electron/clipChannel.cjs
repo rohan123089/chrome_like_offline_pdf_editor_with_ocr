@@ -43,13 +43,17 @@ function createRing(dir) {
   const blobDir = path.join(dir, "clipboard-blobs");
   fs.mkdirSync(blobDir, { recursive: true });
   let items = [];
+  let gone = {}; // id -> when it was deleted, so a deleted clip never comes back from the shared history
   try {
-    items = JSON.parse(fs.readFileSync(file, "utf8")).items || [];
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+    items = saved.items || [];
+    gone = saved.gone || {};
   } catch {
     items = [];
   }
   function prune() {
     const cut = Date.now() - WEEK_MS;
+    for (const [id, t] of Object.entries(gone)) if (!(Number(t) >= cut)) delete gone[id];
     const seen = new Set();
     const keepBlobs = new Set();
     items = items
@@ -65,7 +69,7 @@ function createRing(dir) {
   }
   function save() {
     prune();
-    fs.writeFileSync(file, JSON.stringify({ v: 1, items }, null, 1));
+    fs.writeFileSync(file, JSON.stringify({ v: 1, items, gone }, null, 1));
   }
   prune();
   return {
@@ -79,10 +83,14 @@ function createRing(dir) {
       save();
       return item;
     },
-    remove(id) {
+    remove(id, at = Date.now()) {
+      if (!id) return;
       items = items.filter((x) => x.id !== id);
+      gone[id] = Number(at) || Date.now();
       save();
     },
+    isGone: (id) => Boolean(gone[id]),
+    goneList: () => ({ ...gone }),
     setKept(id, kept) {
       const it = items.find((x) => x.id === id);
       if (it) {
@@ -111,6 +119,7 @@ function createRing(dir) {
  *   device: string,
  *   onRemote?: (item: object, bytes: Buffer|null) => void,
  *   onChange?: () => void,
+ *   onCards?: () => void,
  *   onStatus?: (s: "off"|"connecting"|"live"|"offline", detail?: string) => void,
  *   WebSocketImpl?: any,
  *   pingMs?: number,
@@ -168,7 +177,14 @@ function createClipChannel(opts) {
 
   /** Merge a decoded remote item; fetch photo bytes first. Returns true when it was new. */
   async function ingest(raw, { announce }) {
-    if (!raw?.id || ring.has(raw.id)) return false;
+    if (!raw?.id) return false;
+    if (raw.gone) {
+      if (ring.isGone(raw.id)) return false;
+      ring.remove(String(raw.id));
+      opts.onChange?.();
+      return true;
+    }
+    if (ring.has(raw.id) || ring.isGone(raw.id)) return false;
     if (Number(raw.t) < Date.now() - WEEK_MS) return false;
     const item = {
       id: String(raw.id),
@@ -205,6 +221,13 @@ function createClipChannel(opts) {
       const snap = await relay.getYdoc(creds.workspaceId, SNAP);
       if (!snap) return;
       const doc = cryptoKit.decryptJson(key, snap);
+      let dropped = false;
+      for (const [id, t] of Object.entries(doc?.gone || {})) {
+        if (ring.isGone(id) || !(Number(t) >= Date.now() - WEEK_MS)) continue;
+        ring.remove(id, t);
+        dropped = true;
+      }
+      if (dropped) opts.onChange?.();
       const list = Array.isArray(doc?.items) ? doc.items : [];
       // Oldest first so ring order stays by time; catch-up never auto-applies to the clipboard.
       for (const it of list.sort((a, b) => (a.t || 0) - (b.t || 0))) await ingest(it, { announce: false });
@@ -220,20 +243,26 @@ function createClipChannel(opts) {
       try {
         // Merge with whatever the other side wrote so two devices never clobber each other's tail.
         let remote = [];
+        let gone = {};
         try {
           const prev = await relay.getYdoc(creds.workspaceId, SNAP);
-          if (prev) remote = cryptoKit.decryptJson(key, prev).items || [];
+          if (prev) {
+            const doc = cryptoKit.decryptJson(key, prev);
+            remote = doc.items || [];
+            gone = doc.gone || {};
+          }
         } catch {
           /* first write */
         }
         const byId = new Map();
         for (const it of [...remote, ...ring.list().map(wireItem)]) if (it?.id) byId.set(it.id, it);
         const cut = Date.now() - WEEK_MS;
+        gone = Object.fromEntries(Object.entries({ ...gone, ...ring.goneList() }).filter(([, t]) => Number(t) >= cut));
         const merged = [...byId.values()]
-          .filter((x) => Number(x.t) >= cut)
+          .filter((x) => Number(x.t) >= cut && !gone[x.id])
           .sort((a, b) => (b.t || 0) - (a.t || 0))
           .slice(0, SNAP_MAX);
-        await relay.putYdoc(creds.workspaceId, SNAP, box({ v: 1, items: merged }));
+        await relay.putYdoc(creds.workspaceId, SNAP, box({ v: 1, items: merged, gone }));
       } catch {
         /* retried on the next copy */
       }
@@ -345,7 +374,12 @@ function createClipChannel(opts) {
       alive = true;
       try {
         const msg = JSON.parse(typeof data === "string" ? data : Buffer.from(data).toString("utf8"));
-        if (msg.t !== "clip" || !msg.nonceB64 || !msg.cipherB64) return;
+        if (!msg.nonceB64 || !msg.cipherB64) return;
+        if (msg.t === "cards") {
+          if (cryptoKit.decryptJson(key, msg)?.cards) opts.onCards?.();
+          return;
+        }
+        if (msg.t !== "clip") return;
         const wire = cryptoKit.decryptJson(key, msg);
         void ingest(wire, { announce: true });
       } catch {
@@ -421,6 +455,20 @@ function createClipChannel(opts) {
         outbox.push(wireItem(item));
       }
       return item;
+    },
+    /** Delete a clip here, on the other devices, and from the shared history. */
+    remove(id) {
+      if (!id) return;
+      ring.remove(id);
+      const wire = { id, t: Date.now(), kind: "text", text: "", device: opts.device, gone: 1 };
+      if (key && !sendWire(wire)) outbox.push(wire);
+      scheduleSnapshot();
+    },
+    /** Tell the other devices that Keep, Inbox, Todo or Read changed, so they fetch it now. Says nothing about what. */
+    nudgeCards() {
+      if (!key || !(ws && ws.readyState === 1)) return false;
+      ws.send(JSON.stringify({ t: "cards", ...box({ cards: 1, at: Date.now() }) }));
+      return true;
     },
     scheduleSnapshot,
   };

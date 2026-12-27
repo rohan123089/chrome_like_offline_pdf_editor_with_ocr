@@ -8,7 +8,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.BitmapFactory
 import android.inputmethodservice.InputMethodService
-import android.net.Uri
 import android.os.Build
 import android.util.Base64
 import android.view.View
@@ -19,13 +18,9 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import com.rohanw.kulasatchel.clipboard.ClipChannel
+import com.rohanw.kulasatchel.clipboard.ClipLane
 import com.rohanw.kulasatchel.clipboard.ClipItem
-import com.rohanw.kulasatchel.clipboard.ClipSyncPrefs
-import com.rohanw.kulasatchel.cloud.LivePairing
 import com.rohanw.kulasatchel.clipboard.ClipboardHistoryStore
-import com.rohanw.kulasatchel.clipboard.ClipboardImages
-import java.util.UUID
 
 /**
  * Default-IME license to hear every system copy (Chrome, Photos, …) plus a small keyboard
@@ -35,11 +30,6 @@ class SatchelClipboardImeService : InputMethodService() {
     private lateinit var store: ClipboardHistoryStore
     private var clipboard: ClipboardManager? = null
     private var strip: LinearLayout? = null
-    private lateinit var syncPrefs: ClipSyncPrefs
-    private var channel: ClipChannel? = null
-
-    /** Ignore the clipboard change we just caused by applying another device's copy. */
-    @Volatile private var suppressUntil = 0L
 
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { ingestPrimaryClip() }
 
@@ -60,12 +50,7 @@ class SatchelClipboardImeService : InputMethodService() {
         store = ClipboardHistoryStore(applicationContext)
         clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
         clipboard?.addPrimaryClipChangedListener(clipListener)
-        syncPrefs = ClipSyncPrefs(applicationContext)
-        if (syncPrefs.enabled) {
-            channel = ClipChannel(applicationContext, store, LivePairing(applicationContext)) { item ->
-                if (syncPrefs.autoApply) android.os.Handler(mainLooper).post { applyRemote(item) }
-            }.also { it.start() }
-        }
+        ClipLane.hold(this, "keyboard")
         val filter = IntentFilter(ACTION_INSERT)
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(insertReceiver, filter, RECEIVER_NOT_EXPORTED)
@@ -77,7 +62,7 @@ class SatchelClipboardImeService : InputMethodService() {
 
     override fun onDestroy() {
         clipboard?.removePrimaryClipChangedListener(clipListener)
-        channel?.stop()
+        ClipLane.release("keyboard")
         runCatching { unregisterReceiver(insertReceiver) }
         super.onDestroy()
     }
@@ -179,96 +164,8 @@ class SatchelClipboardImeService : InputMethodService() {
         }
     }
 
-    private fun applyRemote(item: ClipItem) {
-        val cm = clipboard ?: return
-        suppressUntil = System.currentTimeMillis() + 1_500
-        if (item.kind == "text") {
-            cm.setPrimaryClip(ClipData.newPlainText("kula-clipboard", item.text))
-            return
-        }
-        val file = java.io.File(item.localPath).takeIf { it.isFile } ?: return
-        val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.files", file)
-        cm.setPrimaryClip(ClipData.newUri(contentResolver, "kula-clipboard", uri))
-    }
-
     private fun ingestPrimaryClip() {
-        if (System.currentTimeMillis() < suppressUntil) return
-        val cm = clipboard ?: return
-        val clip = cm.primaryClip ?: return
-        if (clip.itemCount < 1) return
-        val desc = cm.primaryClipDescription
-        if (desc?.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true) return
-        if (Build.VERSION.SDK_INT >= 24 && desc?.hasMimeType("text/password") == true) return
-
-        val item = clip.getItemAt(0)
-        // Prefer image (screenshots / Photos share) over any accompanying label text.
-        if (isImageClip(desc, item)) {
-            val uri = item.uri ?: findImageUri(clip)
-            val saved = uri?.let { ClipboardImages.saveFromUri(this, it) }
-            if (saved != null) {
-                val photo = ClipItem(
-                    id = saved.id,
-                    t = System.currentTimeMillis(),
-                    kind = "image",
-                    text = "",
-                    device = "phone",
-                    imagePlaceholder = false,
-                    localPath = saved.path,
-                    mime = saved.mime,
-                    hash = saved.hash,
-                    w = saved.w,
-                    h = saved.h,
-                )
-                store.upsert(photo)
-                channel?.publish(photo, runCatching { java.io.File(saved.path).readBytes() }.getOrNull())
-                refreshStrip()
-                notifyHistoryChanged()
-                return
-            }
-        }
-
-        val text = item.coerceToText(this)?.toString()?.trim().orEmpty()
-        if (text.isNotEmpty()) {
-            val note = ClipItem(
-                id = UUID.randomUUID().toString(),
-                t = System.currentTimeMillis(),
-                kind = "text",
-                text = text,
-                device = "phone",
-            )
-            store.upsert(note)
-            channel?.publish(note)
-            refreshStrip()
-            notifyHistoryChanged()
-        }
-    }
-
-    private fun isImageClip(desc: android.content.ClipDescription?, item: ClipData.Item): Boolean {
-        if (desc?.hasMimeType("image/*") == true) return true
-        val uri = item.uri ?: return false
-        val type = runCatching { contentResolver.getType(uri) }.getOrNull().orEmpty()
-        if (type.startsWith("image/")) return true
-        return looksLikeImage(uri)
-    }
-
-    private fun findImageUri(clip: ClipData): Uri? {
-        for (i in 0 until clip.itemCount) {
-            val u = clip.getItemAt(i).uri ?: continue
-            val type = runCatching { contentResolver.getType(u) }.getOrNull().orEmpty()
-            if (type.startsWith("image/") || looksLikeImage(u)) return u
-        }
-        return null
-    }
-
-    private fun notifyHistoryChanged() {
-        sendBroadcast(
-            Intent(ACTION_HISTORY_CHANGED).setPackage(packageName),
-        )
-    }
-
-    private fun looksLikeImage(uri: Uri): Boolean {
-        val s = uri.toString().lowercase()
-        return s.contains("image") || s.endsWith(".jpg") || s.endsWith(".jpeg") || s.endsWith(".png") || s.endsWith(".webp")
+        if (ClipLane.capture(this)) refreshStrip()
     }
 
     private fun insertClip(clip: ClipItem) {
