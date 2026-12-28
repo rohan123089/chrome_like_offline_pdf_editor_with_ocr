@@ -382,7 +382,8 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                     val inboxRows = vault.listMarkdown("Inbox").mapNotNull { f ->
                         val text = vault.readText(f.rel) ?: return@mapNotNull null
                         val item = CaptureFormat.parseCaptureItem(text, f.rel)
-                        if (item.status == "archived") return@mapNotNull null
+                        // Sent on already: Kula leaves a sorted card here too, and Calm Ports keeps it as the record of a memo.
+                        if (item.status == "archived" || item.status == "routed") return@mapNotNull null
                         InboxRow(
                             rel = f.rel,
                             title = item.title,
