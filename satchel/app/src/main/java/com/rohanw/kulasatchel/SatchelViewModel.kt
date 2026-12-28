@@ -304,6 +304,16 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         val site: String = "",
     )
 
+    /** Pulls and pushes cards through the online copy (works when Syncthing is down), then reloads the screen. */
+    fun syncCardsOnline() {
+        if (!vault.hasVault()) return
+        viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) { com.rohanw.kulasatchel.cloud.CardSyncRunner.runOnce(getApplication()) }
+            val g = r.result
+            if (g != null && (g.downloaded > 0 || g.removed > 0 || g.conflicts > 0)) refresh()
+        }
+    }
+
     fun refresh() {
         if (!vault.hasVault()) {
             keepCards = emptyList()
@@ -372,7 +382,8 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                     val inboxRows = vault.listMarkdown("Inbox").mapNotNull { f ->
                         val text = vault.readText(f.rel) ?: return@mapNotNull null
                         val item = CaptureFormat.parseCaptureItem(text, f.rel)
-                        if (item.status == "archived") return@mapNotNull null
+                        // Sent on already: Kula leaves a sorted card here too, and Calm Ports keeps it as the record of a memo.
+                        if (item.status == "archived" || item.status == "routed") return@mapNotNull null
                         InboxRow(
                             rel = f.rel,
                             title = item.title,
@@ -2083,7 +2094,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                                 cloud.pairFromPayload(part.text)
                                 backupPrefs.lastStatus =
                                     if (cloud.isPaired) "Paired — waiting for Wi‑Fi and charging" else "Online copy not set up"
-                                BackupWorker.schedule(getApplication())
+                                BackupWorker.schedule(getApplication()); com.rohanw.kulasatchel.cloud.CardSyncWorker.schedule(getApplication())
                             } else {
                                 live.pairFromPayload(part.text)
                             }
@@ -2092,6 +2103,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 pairTick++
+                com.rohanw.kulasatchel.clipboard.ClipLane.reconnect()
                 val syncNote = if ("file sync" in done) " Tap Add device in Satchel Sync to finish connecting your vault." else ""
                 message = when {
                     failed.isEmpty() -> "Paired: " + done.joinToString(" and ") + "." + syncNote
@@ -2122,6 +2134,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             val err = withContext(Dispatchers.IO) {
                 runCatching { live.pairFromPayload(payload) }.exceptionOrNull()?.message
             }
+            if (err == null) com.rohanw.kulasatchel.clipboard.ClipLane.reconnect()
             message = err ?: "Paired for live editing"
         }
     }
@@ -2246,7 +2259,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                     if (url.isNotBlank()) cloud.connectorUrl = url
                     if (token.isNotBlank()) cloud.connectorToken = token
                     backupPrefs.lastStatus = if (cloud.isPaired) "Paired — waiting for Wi‑Fi and charging" else "Online copy not set up"
-                    BackupWorker.schedule(getApplication())
+                    BackupWorker.schedule(getApplication()); com.rohanw.kulasatchel.cloud.CardSyncWorker.schedule(getApplication())
                     null
                 }.exceptionOrNull()?.message
             }

@@ -142,6 +142,7 @@ class VaultAccess(private val app: Context) {
         ) ?: return false
         app.contentResolver.openOutputStream(created, "w")?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
             ?: return false
+        wrote(rel)
         if (reason != null) {
             recordJournal(
                 Journal.Entry(
@@ -163,6 +164,7 @@ class VaultAccess(private val app: Context) {
         val uri = uriFor(rel) ?: return false
         app.contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
             ?: return false
+        wrote(rel)
         if (reason != null) {
             recordJournal(
                 Journal.Entry(
@@ -236,7 +238,10 @@ class VaultAccess(private val app: Context) {
     }.getOrDefault(false)
 
     /** Create a binary file under the vault (attachments). No-ops if the path already exists. */
-    fun writeBytes(rel: String, bytes: ByteArray): Boolean = writeBytesCreate(rel, bytes)
+    fun writeBytes(rel: String, bytes: ByteArray): Boolean = writeBytesCreate(rel, bytes).also { if (it) wrote(rel) }
+
+    /** A card changed on this phone: send it to the other devices shortly. */
+    private fun wrote(rel: String) = com.rohanw.kulasatchel.cloud.CardSyncRunner.changedHere(app, rel)
 
     fun readBytes(rel: String): ByteArray? {
         val uri = uriFor(rel) ?: return null
@@ -311,10 +316,67 @@ class VaultAccess(private val app: Context) {
         return sum
     }
 
+    /** Every file under [roots] (folders searched down), with size and modified time. Used by card sync; skips dot and ~ names. */
+    fun scanTree(roots: List<String>): List<VaultFile> {
+        val tree = treeUri ?: return emptyList()
+        val out = mutableListOf<VaultFile>()
+        fun walk(dir: Uri, rel: String) {
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(dir))
+            val subdirs = mutableListOf<Pair<Uri, String>>()
+            app.contentResolver.query(
+                children,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                    DocumentsContract.Document.COLUMN_SIZE,
+                ),
+                null, null, null,
+            )?.use { c ->
+                val idI = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameI = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeI = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val modI = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                val sizeI = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                while (c.moveToNext()) {
+                    val name = c.getString(nameI) ?: continue
+                    if (name.startsWith(".") || name.startsWith("~")) continue
+                    val uri = DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(idI))
+                    if (c.getString(mimeI) == DocumentsContract.Document.MIME_TYPE_DIR) subdirs += uri to "$rel/$name"
+                    else out += VaultFile("$rel/$name", name, c.getLong(modI), uri, if (sizeI >= 0) c.getLong(sizeI) else 0L)
+                }
+            }
+            for ((u, r) in subdirs) walk(u, r)
+        }
+        for (root in roots) findChild(tree, root)?.let { walk(it, root) }
+        return out
+    }
+
+    /** Whole-file write for sync: replaces an existing file's bytes or creates it. No History entry (the other device already has it). */
+    fun overwriteBytes(rel: String, bytes: ByteArray): VaultFile? {
+        val existing = uriFor(rel)
+        if (existing != null) {
+            app.contentResolver.openOutputStream(existing, "wt")?.use { it.write(bytes) } ?: return null
+        } else if (!writeBytesCreate(rel, bytes)) return null
+        return statOf(rel)
+    }
+
+    fun statOf(rel: String): VaultFile? {
+        val uri = uriFor(rel) ?: return null
+        app.contentResolver.query(
+            uri,
+            arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED, DocumentsContract.Document.COLUMN_SIZE),
+            null, null, null,
+        )?.use { c -> if (c.moveToFirst()) return VaultFile(rel, rel.substringAfterLast('/'), c.getLong(0), uri, c.getLong(1)) }
+        return null
+    }
+
     fun delete(rel: String, reason: String? = "delete"): Boolean {
         val prev = if (reason != null) readText(rel) else null
         val uri = uriFor(rel) ?: return false
         val ok = DocumentsContract.deleteDocument(app.contentResolver, uri)
+        if (ok) wrote(rel)
         if (ok && reason != null && prev != null) {
             recordJournal(
                 Journal.Entry(
@@ -502,7 +564,7 @@ class VaultAccess(private val app: Context) {
         return moveAnyTo(conflictRel, dir, targetName = cleanName)
     }
 
-    data class VaultFile(val rel: String, val name: String, val mtime: Long, val uri: Uri)
+    data class VaultFile(val rel: String, val name: String, val mtime: Long, val uri: Uri, val size: Long = 0L)
     data class VaultEntry(
         val rel: String,
         val name: String,

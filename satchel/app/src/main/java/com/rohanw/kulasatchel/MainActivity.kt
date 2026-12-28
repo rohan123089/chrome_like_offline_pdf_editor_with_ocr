@@ -51,7 +51,30 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         // Share saves and background key-info fills happen outside this screen.
-        if (vm.vault.hasVault()) vm.refresh()
+        if (vm.vault.hasVault()) {
+            vm.refresh()
+            vm.syncCardsOnline() // catch up through the online copy, in case Syncthing is down
+            com.rohanw.kulasatchel.cloud.CardSyncWorker.schedule(this)
+            com.rohanw.kulasatchel.ai.LinkBacklogWorker.schedule(this)
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        com.rohanw.kulasatchel.clipboard.ClipLane.hold(this, "screen")
+        com.rohanw.kulasatchel.cloud.CardSyncRunner.onArrived = { runOnUiThread { vm.refresh() } }
+    }
+
+    override fun onStop() {
+        com.rohanw.kulasatchel.cloud.CardSyncRunner.onArrived = null
+        com.rohanw.kulasatchel.clipboard.ClipLane.release("screen")
+        super.onStop()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Android lets the app on screen read the clipboard: pick up what was copied elsewhere since last time.
+        if (hasFocus) Thread { runCatching { com.rohanw.kulasatchel.clipboard.ClipLane.capture(applicationContext) } }.start()
     }
 
     override fun onDestroy() {

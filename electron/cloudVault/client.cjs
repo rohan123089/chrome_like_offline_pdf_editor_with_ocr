@@ -26,6 +26,8 @@ function createClient({ url, token }) {
     manifest: () => json("GET", "manifest"),
     usage: () => json("GET", "usage"),
     pushRecords: (records, remove = []) => json("POST", "files", { records, remove }),
+    /** A few records on their own: does not count as a full backup, so the copy's age stays honest. */
+    pushSome: (records, remove = []) => json("POST", "files", { records, remove, partial: true }),
     pending: () => json("GET", "pending"),
     ack: (id, status, result) => json("POST", "pending/ack", { id, status, result }),
     deleteBlobs: (ids) => json("POST", "blob-delete", { ids }),
@@ -42,6 +44,13 @@ function createClient({ url, token }) {
     },
     async getBlob(id) {
       const res = await call("GET", `blob/${id}`);
+      if (!res.ok) throw new Error(`GET blob ${id} -> ${res.status}`);
+      return Buffer.from(await res.arrayBuffer());
+    },
+    /** Like getBlob, but a blob that isn't there is null instead of an error. */
+    async getBlobOrNull(id) {
+      const res = await call("GET", `blob/${id}`);
+      if (res.status === 404) return null;
       if (!res.ok) throw new Error(`GET blob ${id} -> ${res.status}`);
       return Buffer.from(await res.arrayBuffer());
     },

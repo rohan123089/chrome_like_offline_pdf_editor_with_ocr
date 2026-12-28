@@ -56,6 +56,10 @@ class CloudPairing(app: Context) {
         if (lines.size - start >= 3) connectorToken = lines[start + 2]
     }
 
+    /** Keys for the searchable copy (what Claude can read). */
+    fun contentKey(): ByteArray? = prefs.getString(KEY_CONTENT, null)?.let { Base64.decode(it, Base64.DEFAULT) }
+    fun searchKey(): ByteArray? = prefs.getString(KEY_SEARCH, null)?.let { Base64.decode(it, Base64.DEFAULT) }
+
     fun filesKey(): ByteArray? = prefs.getString(KEY_FILES, null)?.let { Base64.decode(it, Base64.DEFAULT) }
 
     fun clear() {

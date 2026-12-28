@@ -505,7 +505,7 @@ private fun ExtrasStep(vm: SatchelViewModel) {
     )
     ExtraRow(
         title = "Clipboard keyboard",
-        detail = "Needed so copies from Chrome and Photos are saved to your clipboard history.",
+        detail = "With it, copies from any app go to your computer right away. Without it, they go the next time you open Satchel.",
         status = "In system settings",
         action = "Open",
         onAction = {
