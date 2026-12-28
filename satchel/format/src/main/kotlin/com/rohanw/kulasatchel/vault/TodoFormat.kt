@@ -67,9 +67,11 @@ object TodoFormat {
 
     fun parseTaskText(text: String): ParsedTask {
         val t = text
-        val due = Regex("""$DUE\s*(\d{4}-\d{2}-\d{2})""").find(t)?.groupValues?.getOrNull(1)
+        val written = Regex("""$DUE\s*(\d{4}-\d{2}-\d{2})""").find(t)?.groupValues?.getOrNull(1)
             ?: Regex("""\[due::\s*(\d{4}-\d{2}-\d{2})\s*]""").find(t)?.groupValues?.getOrNull(1)
             ?: ""
+        // A day that doesn't exist, such as 30 February, counts as no day.
+        val due = written.takeIf { runCatching { LocalDate.parse(it) }.isSuccess }.orEmpty()
         val list = LIST_FIELD.find(t)?.groupValues?.getOrNull(1).orEmpty().trim()
         val tags = Regex("""(?:^|\s)#([\p{L}\p{N}_/-]+)""", RegexOption.IGNORE_CASE)
             .findAll(t).map { it.groupValues[1] }.toList()
@@ -123,8 +125,13 @@ object TodoFormat {
             val mi = MONTHS.indexOf(md.groupValues[1])
             if (mi >= 0) {
                 val year = todayStr.take(4).toInt()
-                var cand = "%04d-%02d-%02d".format(year, mi + 1, md.groupValues[2].toInt())
-                if (cand < todayStr) cand = "%04d-%02d-%02d".format(year + 1, mi + 1, md.groupValues[2].toInt())
+                val day = md.groupValues[2].toInt()
+                val parsed = runCatching { LocalDate.of(year, mi + 1, day) }.getOrNull() ?: return ""
+                var cand = parsed.format(DateTimeFormatter.ISO_LOCAL_DATE)
+                if (cand < todayStr) {
+                    cand = runCatching { LocalDate.of(year + 1, mi + 1, day) }.getOrNull()
+                        ?.format(DateTimeFormatter.ISO_LOCAL_DATE) ?: return ""
+                }
                 return cand
             }
         }
