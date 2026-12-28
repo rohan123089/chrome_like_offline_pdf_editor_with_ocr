@@ -30,6 +30,7 @@ const NODE_SUITES = [
   { name: "phone-pairing", file: "tests/phone-pairing-tests.mjs" },
   { name: "clip-channel", file: "tests/clip-channel-tests.mjs" },
   { name: "live-sync", file: "tests/live-sync-tests.cjs" },
+  { name: "memo-rules", file: "tests/memo-rules-tests.mjs" },
   { name: "mcp-temp-images", file: "tests/mcp-temp-images-tests.cjs" },
   { name: "note-validate", file: "tests/note-validate-tests.cjs" },
   { name: "terminal-host", file: "tests/terminal-host-tests.cjs" },
