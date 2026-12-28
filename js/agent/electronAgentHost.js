@@ -190,6 +190,7 @@ export function wireElectronAgentHost(opts = {}) {
             history: keep && engine === "ollama" ? history.slice() : [],
             numCtx: turn.numCtx || 0,
             think: Boolean(turn.think),
+            layers: turn.layers !== false,
             requestId,
           },
           (ev) => mapEvent(ev, emit, state),

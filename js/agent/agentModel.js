@@ -51,6 +51,7 @@ export function accessLabel(value) {
 export const BASE_COMMANDS = [
   { name: "access", hint: "What the agent may do with your notes", menu: "access" },
   { name: "rules", hint: "Turn rules on or off for this chat", menu: "rules" },
+  { name: "lookups", hint: "Find files and answer “what is…” from your notes first, then let the AI write it up (faster)", toggle: true },
   { name: "think", hint: "Show the model's thinking (slower, but it can reason longer)", toggle: true },
   { name: "context", hint: "Remember earlier messages in this chat", toggle: true },
   { name: "goal", hint: "Say what this chat is for: /goal <text>" },

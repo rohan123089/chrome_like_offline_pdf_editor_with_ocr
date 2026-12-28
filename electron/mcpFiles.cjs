@@ -1692,11 +1692,17 @@ function createMcpFiles(deps) {
       { excluded: excludedFor(conn), ext: FIND_EXT[kind] || FIND_EXT.all },
     );
     const seen = new Set();
-    const files = scored
+    const files0 = scored
       .sort((a, b) => b.s - a.s || a.name.localeCompare(b.name))
       .filter((f) => !seen.has(keyOf(f.path)) && seen.add(keyOf(f.path)))
-      .slice(0, Math.max(1, Math.min(100, Number(limit) || 20)))
-      .map(({ path: p, name, folder: f }) => ({ path: p, name, folder: f, wikilink: `[[${name.replace(NOTE_EXT, "")}]]` }));
+      .slice(0, Math.max(1, Math.min(100, Number(limit) || 20)));
+    // When the file was last changed, so "most recent" questions can be answered without a model.
+    const files = await Promise.all(
+      files0.map(async ({ path: p, name, folder: f }) => {
+        const st = await fs.promises.stat(p).catch(() => null);
+        return { path: p, name, folder: f, ...(st ? { mtimeMs: Math.round(st.mtimeMs) } : {}), wikilink: `[[${name.replace(NOTE_EXT, "")}]]` };
+      }),
+    );
     return { files, truncated: walk.truncated };
   }
 

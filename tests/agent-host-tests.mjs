@@ -25,6 +25,9 @@ const vault = path.join(tmp, "vault");
 fs.mkdirSync(vault, { recursive: true });
 fs.writeFileSync(path.join(vault, "Adrenal.md"), "# Adrenal\nCortisol notes.\n");
 
+const { createHostTools: createHostToolsFor0 } = requireCjs("../electron/agentHost.cjs");
+const createHostToolsFor = (opened) => createHostToolsFor0(opened.client);
+
 // ---------- fake Ollama ----------
 
 /** script(body, n) → { content?, tool_calls? } for the n-th /api/chat call. */
@@ -718,6 +721,103 @@ await test("claude sign-in: opens a real terminal that runs logout then login, p
   assert(/Terminal/.test(planSignIn("darwin", "/usr/local/bin/claude")[0].args.join(" ")));
   assertEq(planSignIn("linux", "/usr/bin/claude", (c) => c === "xterm")[0].cmd, "xterm");
   assertEq(planSignIn("linux", "/usr/bin/claude", () => false).length, 0);
+});
+
+// ---------- layered answers: find with code, let the model only write ----------
+
+await test("layers: questions are sorted by rules into locate / explain / other", () => {
+  const { classify, searchTerms } = requireCjs("../electron/answerLayers.cjs");
+  const c = (q) => classify(q);
+  assertEq(c("where is my most recent resume").intent, "locate");
+  assertEq(c("where is my most recent resume").recent, true);
+  assertEq(c("I'm looking for a note on adrenal crisis").intent, "locate");
+  assertEq(c("find my latest pdf on EKG").kind, "pdfs");
+  assertEq(c("open my cardiology note").open, true);
+  assertEq(c("what is hyperkalemia").intent, "explain");
+  assertEq(c("why do you give calcium blockers for sinus tachycardia but calcium for hyperkalemia").intent, "explain");
+  assertEq(c("explain the RAAS system").intent, "explain");
+  assertEq(c("rewrite my hyperkalemia note").intent, "other");
+  assertEq(c("hello there").intent, "other");
+  assertEq(searchTerms("my most recent resume").join(), "resume");
+});
+
+await test("layers: 'where is my most recent resume' is answered by code alone, newest first, with no model call", async () => {
+  const dir = path.join(vault, "Layers1");
+  fs.mkdirSync(dir, { recursive: true });
+  const old = path.join(dir, "Resume 2024.md");
+  const fresh = path.join(dir, "Resume 2026.md");
+  fs.writeFileSync(old, "# Resume 2024\nOld.\n");
+  fs.writeFileSync(fresh, "# Resume 2026\nNew.\n");
+  fs.utimesSync(old, new Date("2024-03-01"), new Date("2024-03-01"));
+  fs.utimesSync(fresh, new Date("2026-11-20"), new Date("2026-11-20"));
+  const fake = await fakeOllama(() => ({ content: "SHOULD NOT BE CALLED" }), ["qwen3:4b"]);
+  const conn = createAgentHost({ getHost: () => mcp, userDataDir: userData }).applyMode(mcp, "read");
+  const opened = await mcp.openInProcess(conn.id);
+  try {
+    const events = [];
+    const agent = createAgentHost({ ...noOllamaCheck, getHost: () => mcp, userDataDir: userData, ollamaUrl: fake.url });
+    const out = await agent.runOllamaAgentTurn({ prompt: "where is my most recent resume", layers: true, tools: createHostToolsFor(opened), onEvent: (e) => events.push(e) });
+    assertEq(fake.seen.length, 0, "no model call for a file lookup");
+    assert(/Resume 2026\.md/.test(out.text.split("\n\n")[0]), out.text);
+    assert(out.text.indexOf("Resume 2026") < out.text.indexOf("Resume 2024") || !out.text.includes("Resume 2024"), "newest listed first");
+    assert(/Nov 20, 2026|Nov 19, 2026/.test(out.text), out.text);
+    assert(events.some((e) => e.type === "tool" && e.name === "md_find_files"), "the search shows as a step");
+    assertEq(out.layered, "locate");
+  } finally {
+    await opened.close();
+    fake.server.close();
+  }
+});
+
+await test("layers: 'what is X' pulls the vault's own text, the model only writes from it and the sources are listed", async () => {
+  const dir = path.join(vault, "Layers2");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "Hyperkalemia.md"), "# Hyperkalemia\nHigh potassium. Calcium gluconate stabilises the cardiac membrane first, then insulin and glucose shift potassium into cells.\n");
+  const fake = await fakeOllama(() => ({ content: "Calcium protects the heart first [1]." }), ["qwen3:4b"]);
+  const conn = createAgentHost({ getHost: () => mcp, userDataDir: userData }).applyMode(mcp, "read");
+  const opened = await mcp.openInProcess(conn.id);
+  try {
+    const agent = createAgentHost({ ...noOllamaCheck, getHost: () => mcp, userDataDir: userData, ollamaUrl: fake.url });
+    const out = await agent.runOllamaAgentTurn({ prompt: "what is hyperkalemia", layers: true, tools: createHostToolsFor(opened) });
+    assertEq(fake.seen.length, 1, "one model call, to write the answer");
+    assertEq("tools" in fake.seen[0], false, "the model gets no tools");
+    const user = fake.seen[0].messages.at(-1).content;
+    assert(/Calcium gluconate stabilises/.test(user) && /\[1\] Hyperkalemia\.md/.test(user), user);
+    assert(/Sources:\n\[1\] .*Hyperkalemia\.md/.test(out.text), out.text);
+    assertEq(out.layered, "explain");
+  } finally {
+    await opened.close();
+    fake.server.close();
+  }
+});
+
+await test("layers: nothing in the vault is said plainly, then the model answers from its own knowledge, labelled", async () => {
+  const fake = await fakeOllama(() => ({ content: "A zorblax is a made-up word." }), ["qwen3:4b"]);
+  const conn = createAgentHost({ getHost: () => mcp, userDataDir: userData }).applyMode(mcp, "read");
+  const opened = await mcp.openInProcess(conn.id);
+  try {
+    const events = [];
+    const agent = createAgentHost({ ...noOllamaCheck, getHost: () => mcp, userDataDir: userData, ollamaUrl: fake.url });
+    const out = await agent.runOllamaAgentTurn({ prompt: "what is a zorblax", layers: true, tools: createHostToolsFor(opened), onEvent: (e) => events.push(e) });
+    assert(out.text.startsWith("Nothing in your vault on"), out.text);
+    assert(/own knowledge, not your notes/.test(out.text) && /made-up word/.test(out.text), out.text);
+    assert(/general knowledge/.test(fake.seen[0].messages[0].content));
+    assert(!/Excerpts:/.test(fake.seen[0].messages.at(-1).content));
+  } finally {
+    await opened.close();
+    fake.server.close();
+  }
+});
+
+await test("layers: edit requests and unclear text still go to the normal tool loop", async () => {
+  const fake = await fakeOllama(() => ({ content: "ok" }), ["qwen3:4b"]);
+  try {
+    const agent = createAgentHost({ ...noOllamaCheck, ollamaUrl: fake.url });
+    await agent.runOllamaAgentTurn({ prompt: "rewrite my hyperkalemia note", layers: true, tools: { list: async () => [{ name: "md_read", description: "", inputSchema: { type: "object", properties: {} } }], invoke: async () => ({ text: "x" }) }, system: "" });
+    assert(Array.isArray(fake.seen[0].tools) && fake.seen[0].tools.length === 1, "tools were offered");
+  } finally {
+    fake.server.close();
+  }
 });
 
 finish();
