@@ -78,9 +78,8 @@ export function createWall(deps) {
   const searchBox = h("label", { class: "kpSearchBox" }, icon("search"), search);
   const closeBtn = h("button", { class: "kpBtn kpClose", type: "button", text: "Close" });
   const viewBar = h("div", { class: "kpViewBar", role: "toolbar", "aria-label": "Wall look" });
-  const pageBtn = h("button", { class: "kpBtn kpStyleBtn", type: "button", "aria-haspopup": "dialog", "aria-expanded": "false", hidden: true }, icon("style"), h("span", { text: "Page" }));
   const stylePanel = h("div", { class: "kpStylePanel", role: "dialog", "aria-label": "This page", hidden: true });
-  const bar = h("header", { class: "kpToolbar" }, compose, searchBox, viewBar, pageBtn, closeBtn, stylePanel);
+  const bar = h("header", { class: "kpToolbar" }, compose, searchBox, viewBar, closeBtn, stylePanel);
   const main = h("div", { class: "kpMain" }, bar, scroll);
   const layer = h("div", { class: "kpLayer", role: "dialog", "aria-label": "Keep" }, railEl, main, live);
 
@@ -135,10 +134,10 @@ export function createWall(deps) {
       h("div", { class: "kpRailHead", text: "Pages" }),
       ...store.pages().map((p) => {
         const n = [...store.entries.values()].filter((e) => !e.card.archived && !e.card.trashed && store.pageOfCard(e) === p.id).length;
-        return h("button", { class: "kpRailItem", type: "button", "aria-current": pageId === p.id ? "true" : "false", "data-page": p.id, onClick: () => setPage(p.id) }, h("span", { class: "kpPageDot", "data-c": p.color || "" }), h("span", { class: "t", text: p.name }), n ? h("span", { class: "n", text: String(n) }) : null);
+        return h("button", { class: "kpRailItem", type: "button", "aria-current": pageId === p.id ? "true" : "false", "data-page": p.id, onClick: () => setPage(p.id), onContextmenu: (ev) => { if (!p.id) return; ev.preventDefault(); setPage(p.id); setStyleOpen(true); } }, h("span", { class: "kpPageDot", "data-c": p.color || "" }), h("span", { class: "t", text: p.name }), n ? h("span", { class: "n", text: String(n) }) : null);
       }),
       pageBox(),
-      h("p", { class: "kpHint", text: "Drag a card onto a label or a page to file it there, or onto Archive or Trash. Nothing is deleted until you choose Delete forever in Trash." }),
+      h("p", { class: "kpHint", text: "Drag a card onto a label or a page to file it there, or onto Archive or Trash. Right-click a page to rename, recolour or delete it. Nothing is deleted until you choose Delete forever in Trash." }),
     );
     if (namingPage) railEl.querySelector(".kpPageIn")?.focus();
   }
@@ -617,7 +616,6 @@ export function createWall(deps) {
       if (els.size || shown.length) queueRelayout();
     }
     drawViewBar();
-    pageBtn.hidden = !pageId;
     if (!pageId) setStyleOpen(false);
   }
 
@@ -718,12 +716,10 @@ export function createWall(deps) {
   function setStyleOpen(on) {
     stylePanel.hidden = !on;
     if (!on) confirmPageDelete = false;
-    pageBtn.setAttribute("aria-expanded", on ? "true" : "false");
     if (on) drawStylePanel();
   }
-  pageBtn.addEventListener("click", () => setStyleOpen(stylePanel.hidden));
   layer.addEventListener("pointerdown", (ev) => {
-    if (!stylePanel.hidden && !ev.target.closest?.(".kpStylePanel, .kpStyleBtn")) setStyleOpen(false);
+    if (!stylePanel.hidden && !ev.target.closest?.(".kpStylePanel, .kpRailItem[data-page]")) setStyleOpen(false);
   });
   scroll.addEventListener(
     "wheel",
@@ -833,7 +829,6 @@ export function createWall(deps) {
     if (ev.key === "Escape") {
       if (!stylePanel.hidden) {
         setStyleOpen(false);
-        pageBtn.focus();
         ev.stopPropagation();
         return;
       }

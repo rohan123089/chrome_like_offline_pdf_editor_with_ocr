@@ -151,7 +151,6 @@ export const KEEP_CSS = `
 .kpViewBar .kpIconBtn{margin:0}
 .kpViewSep{width:1px;height:22px;margin:0 6px;background:var(--line)}
 .kpZoomLabel{font-size:var(--fs-label);color:var(--muted);min-width:7.5em;text-align:center;user-select:none}
-.kpStyleBtn{display:inline-flex;align-items:center;gap:8px;height:42px}
 .kpStylePanel{position:absolute;top:100%;right:16px;z-index:6;width:min(320px,calc(100% - 32px));margin-top:6px;padding:14px;border:1px solid var(--line);border-radius:calc(var(--radius-card) * 1.5);background:var(--surface);box-shadow:var(--shadow-lg);display:flex;flex-direction:column;gap:12px}
 .kpStylePanel[hidden]{display:none}
 .kpStyleHead{font-weight:600}
