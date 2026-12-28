@@ -174,7 +174,8 @@ export function createDocChromeNavPanel(deps) {
 
   function overlayOpen() {
     // Right-click menus and Move-to pickers mount on document.body, outside the sheet.
-    return isMenuOpen() || Boolean(document.querySelector(".homeQO"));
+    // The quick-open overlay stays mounted (hidden) after first use: only a visible one counts.
+    return isMenuOpen() || Boolean(document.querySelector(".homeQO:not(.hidden)"));
   }
 
   function scheduleClose(ms = LEAVE_MS) {
@@ -1124,6 +1125,18 @@ export function createDocChromeNavPanel(deps) {
     if (t instanceof Node && (sheet.contains(t) || trigger?.contains(t))) return;
     setOpen(false);
   });
+  // Esc closes the open sheet (a first Esc in a filled search box only clears the search).
+  document.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.key !== "Escape" || !open || overlayOpen() || e.defaultPrevented) return;
+      if (e.target === searchInput && searchInput.value) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(false);
+    },
+    true,
+  );
   searchInput.addEventListener("input", () => {
     ui.query = searchInput.value;
     if (searching()) runSearch();
