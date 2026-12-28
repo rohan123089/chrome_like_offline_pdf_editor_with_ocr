@@ -13,7 +13,7 @@ import { h, icon } from "./dom.js";
 import { fetchPreview, hostOf } from "../capture/linkPreview.js";
 import { openSketch } from "./sketchPad.js";
 import { voiceSupported, startVoice } from "../capture/voiceCapture.js";
-import { BACKGROUNDS, SIZES, MIN_COL_BY_SIZE, PAGE_COLORS, pageRel } from "./wallStyle.js";
+import { SIZES, MIN_COL_BY_SIZE, PAGE_COLORS, pageRel } from "./wallStyle.js";
 
 const MIN_COL = MIN_COL_BY_SIZE.comfortable; // narrowest a column gets before the wall drops a column (the Style panel changes it)
 const DRAG_START = 4; // mouse: pixels moved before the card is pulled out
@@ -601,14 +601,11 @@ export function createWall(deps) {
     addBox.style.height = `${Math.min(addBox.scrollHeight, 200)}px`;
   });
 
-  // ---- view: background always visible; zoom changes card size (saved on the page note) ----
+  // ---- view: zoom changes card size (saved on the page note) ----
   const SIZE_LABEL = { compact: "Small cards", comfortable: "Medium cards", large: "Large cards" };
-  const BG_ICON = { plain: "bgPlain", dots: "bgDots", grid: "bgGrid" };
-  const BG_LABEL = { plain: "Plain background", dots: "Dotted background", grid: "Grid background" };
 
   function applyStyle() {
     const st = store.getStyle(pageId);
-    layer.dataset.bg = st.background;
     layer.dataset.size = st.size;
     const next = MIN_COL_BY_SIZE[st.size] || MIN_COL;
     if (next !== minCol) {
@@ -617,11 +614,6 @@ export function createWall(deps) {
     }
     drawViewBar();
     if (!pageId) setStyleOpen(false);
-  }
-
-  async function setBackground(background) {
-    const r = await store.setStyle({ background }, pageId);
-    if (!r.ok) say(r.error || "Could not save the background.");
   }
 
   async function setSize(size, { quiet = false } = {}) {
@@ -650,18 +642,6 @@ export function createWall(deps) {
 
   function drawViewBar() {
     const st = store.getStyle(pageId);
-    const bgGroup = h("div", { class: "kpBgSeg", role: "group", "aria-label": "Background" });
-    for (const b of BACKGROUNDS) {
-      const btn = h("button", {
-        class: "kpIconBtn",
-        type: "button",
-        "aria-label": BG_LABEL[b],
-        title: BG_LABEL[b],
-        "aria-pressed": st.background === b ? "true" : "false",
-      }, icon(BG_ICON[b]));
-      btn.addEventListener("click", () => setBackground(b));
-      bgGroup.append(btn);
-    }
     const zoomOut = h("button", { class: "kpIconBtn", type: "button", "aria-label": "Smaller cards", title: "Smaller cards (Ctrl+-)" }, icon("zoomOut"));
     const zoomIn = h("button", { class: "kpIconBtn", type: "button", "aria-label": "Larger cards", title: "Larger cards (Ctrl+=)" }, icon("zoomIn"));
     zoomOut.disabled = st.size === "compact";
@@ -669,7 +649,7 @@ export function createWall(deps) {
     zoomOut.addEventListener("click", () => nudgeSize(-1));
     zoomIn.addEventListener("click", () => nudgeSize(1));
     const sizeHint = h("span", { class: "kpZoomLabel", text: SIZE_LABEL[st.size] || st.size, title: "Ctrl+scroll or Ctrl± to change card size" });
-    viewBar.replaceChildren(bgGroup, h("span", { class: "kpViewSep", "aria-hidden": "true" }), zoomOut, sizeHint, zoomIn);
+    viewBar.replaceChildren(zoomOut, sizeHint, zoomIn);
   }
 
   let confirmPageDelete = false;
@@ -709,7 +689,7 @@ export function createWall(deps) {
       h("div", { class: "kpStyleHead", text: "This page" }),
       h("div", { class: "kpSegGroup" }, h("div", { class: "kpSegLabel", text: "Name" }), name),
       h("div", { class: "kpSegGroup" }, h("div", { class: "kpSegLabel", text: "Colour" }), dots),
-      h("p", { class: "kpStyleNote", text: `Background and card size are in the toolbar. Saved in ${pageRel(pageId)}.` }),
+      h("p", { class: "kpStyleNote", text: `Card size is in the toolbar. Saved in ${pageRel(pageId)}.` }),
       del,
     );
   }
