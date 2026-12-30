@@ -12,6 +12,7 @@ const F = require("./files.cjs");
 const { buildRecord, recordId } = require("./readable.cjs");
 const { extractPdfText, joinPages } = require("./pdfText.cjs");
 const { isExcludedPath } = require("./excluded.cjs");
+const { createBudget, isMachineText } = require("./writeBudget.cjs");
 
 const JUNK = new Set(["thumbs.db", "desktop.ini", ".ds_store"]);
 const BAK = /\.kula-bak-\d+$/;
@@ -71,11 +72,29 @@ async function runSync(o) {
   const manifest = await F.loadManifest(client, keys);
   const remoteReadable = await client.manifest();
   const total = local.size;
-  const r = { scanned: total, storedNew: 0, storedBytes: 0, readableSent: 0, removed: 0, skipped: 0, errors: [], pdfNeedsOcr: [], truncated: [] };
+  const r = { scanned: total, storedNew: 0, storedBytes: 0, readableSent: 0, removed: 0, skipped: 0, errors: [], pdfNeedsOcr: [], truncated: [], readableWaiting: 0 };
   let done = 0, batch = [], batchBytes = 0, dirty = 0;
   const replaced = []; // older versions of files that changed; their chunks are dropped once nothing references them
 
-  const flush = async () => { if (batch.length) { await client.pushRecords(batch); r.readableSent += batch.length; batch = []; batchBytes = 0; } };
+  // Cloudflare allows a fixed number of writes a day. Stop before it, and stop at the first refused push instead of
+  // retrying for every file. Whatever is left goes on a later run, because the online list won't have it.
+  const budget = createBudget(state.writes);
+  let paused = false, refused = false; // paused: take on no more; refused: Cloudflare said no, so don't ask again this run
+  const push = async (records, remove) => { const res = await client.pushRecords(records, remove); budget.learn(res); state.writes = budget.saved(); return res || {}; };
+  const flush = async () => {
+    if (!batch.length) return;
+    const sending = batch; batch = []; batchBytes = 0;
+    if (refused) { r.readableWaiting += sending.length; return; }
+    try {
+      const late = (await push(sending)).deferred?.length || 0;
+      r.readableSent += sending.length - late;
+      if (late) { r.readableWaiting += late; paused = refused = true; }
+    } catch (e) {
+      paused = refused = true; r.readableWaiting += sending.length;
+      r.errors.push({ path: "Search copy", error: String(e.message || e) });
+      log(`Search copy paused until the next backup: ${e.message || e}`);
+    }
+  };
   const queue = async (rec) => {
     const sz = rec.encBody.length + rec.toks.length;
     if (batch.length && (batch.length >= BATCH_RECORDS || batchBytes + sz > BATCH_BYTES)) await flush();
@@ -83,7 +102,8 @@ async function runSync(o) {
   };
 
   // 3. each file
-  for (const [rel, { abs, st, cfg }] of local) {
+  // Newest first, so today's notes never wait behind a big old folder.
+  for (const [rel, { abs, st, cfg }] of [...local].sort((a, b) => b[1].st.mtimeMs - a[1].st.mtimeMs)) {
     onProgress({ phase: "files", done, total, current: rel, bytesUp: r.storedBytes });
     const prev = state.files[rel] || {};
     const unchanged = prev.mtime === Math.round(st.mtimeMs) && prev.size === st.size;
@@ -106,13 +126,14 @@ async function runSync(o) {
         }
       } else if (manifest.entries[rel]) { delete manifest.entries[rel]; dirty++; }
 
-      if (cfg.readable) {
+      if (cfg.readable && !isMachineText(rel)) {
         // Canvas downloads sometimes keep a .pdf name on a Word/video file; those have no PDF text to read and are not errors.
         const looksPdf = (() => { if (!/\.pdf$/i.test(rel)) return false; try { const fd = fs.openSync(abs, "r"); const b = Buffer.alloc(1024); const n = fs.readSync(fd, b, 0, 1024, 0); fs.closeSync(fd); return b.subarray(0, n).includes("%PDF"); } catch { return true; } })();
         const isPdf = looksPdf, isText = TEXT_EXT.test(rel);
         if ((isPdf || isText) && st.size <= (isPdf ? 200 * 1024 * 1024 : NOTE_MAX)) {
           const id = await recordId(keys, rel);
           if (unchanged && prev.rhash && remoteReadable[id] === prev.rhash) { r.skipped++; }
+          else if (paused) { r.readableWaiting++; delete prev.rhash; } // no hash = look at it again next run
           else {
             let body;
             if (isPdf) {
@@ -122,8 +143,10 @@ async function runSync(o) {
             } else body = fs.readFileSync(abs, "utf8");
             const rec = await buildRecord(keys, rel, body, { kind: isPdf ? "pdf" : "md", mtime: st.mtimeMs, size: st.size });
             if (rec.truncated) r.truncated.push(rel);
-            await queue(rec);
-            prev.rhash = rec.hash;
+            const cost = budget.cost(rec, !remoteReadable[id]);
+            if (remoteReadable[id] === rec.hash) { r.skipped++; prev.rhash = rec.hash; } // saved again without a change
+            else if (!budget.fits(cost)) { paused = true; r.readableWaiting++; delete prev.rhash; }
+            else { budget.spend(cost); await queue(rec); prev.rhash = rec.hash; }
           }
         }
       }
@@ -139,11 +162,17 @@ async function runSync(o) {
   await flush();
 
   // 4. things that are gone (or whose folder was switched off)
-  const removeIds = [], orphanChunks = [];
+  const removeIds = [], orphanChunks = [], relOf = new Map();
   // Anything the manifest still holds under an excluded folder goes too, even if local state forgot it.
   for (const rel of Object.keys(manifest.entries)) if (isExcludedPath(rel, excluded) && !gone.includes(rel)) gone.push(rel);
   for (const rel of gone) {
-    removeIds.push(await recordId(keys, rel));
+    const id = await recordId(keys, rel);
+    if (remoteReadable[id]) {
+      const cost = budget.removeCost(rel);
+      // Over budget: leave it listed as known, so the next run finds it gone again. Excluded folders never wait here.
+      if (!isExcludedPath(rel, excluded) && (paused || !budget.fits(cost))) { r.readableWaiting++; continue; }
+      budget.spend(cost); removeIds.push(id); relOf.set(id, rel);
+    }
     const e = manifest.entries[rel];
     delete manifest.entries[rel]; delete state.files[rel]; r.removed++;
     if (e && !Object.values(manifest.entries).some((x) => x.id === e.id)) orphanChunks.push(...F.chunkNames(e.id, e.size));
@@ -151,13 +180,17 @@ async function runSync(o) {
   }
   const stillUsed = new Set(Object.values(manifest.entries).map((e) => e.id));
   for (const e of replaced) if (!stillUsed.has(e.id)) orphanChunks.push(...F.chunkNames(e.id, e.size));
-  if (removeIds.length) for (let i = 0; i < removeIds.length; i += 200) await client.pushRecords([], removeIds.slice(i, i + 200));
+  if (removeIds.length) for (let i = 0; i < removeIds.length; i += 200) {
+    const res = await push([], removeIds.slice(i, i + 200));
+    for (const id of res.deferredRemove || []) { state.files[relOf.get(id)] = {}; r.readableWaiting++; }
+  }
   if (dirty) await F.saveManifest(client, keys, manifest);
   for (let i = 0; i < orphanChunks.length; i += 500) await client.deleteBlobs(orphanChunks.slice(i, i + 500));
+  state.writes = budget.saved();
   saveState();
   // Heartbeat: the Worker's "last push" time only moves when records are pushed, so a healthy run that found nothing
   // new used to look like a stall (status showed days-old "last push"). An empty push just stamps the time.
-  if (!r.readableSent && !removeIds.length) { try { await client.pushRecords([], []); } catch (e) { log(`Heartbeat failed: ${e.message || e}`); } }
+  if (!r.readableSent && !removeIds.length && !r.errors.some((e) => e.path === "Search copy")) { try { await client.pushRecords([], []); } catch (e) { log(`Heartbeat failed: ${e.message || e}`); } }
   onProgress({ phase: "done", done: total, total, bytesUp: r.storedBytes });
   return r;
 }

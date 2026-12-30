@@ -71,6 +71,7 @@ function cloudflare({ token, fetchImpl = globalThis.fetch }) {
       const id = (await store(acct, STORE)) || (await api("POST", `/accounts/${acct}/storage/kv/namespaces`, { title: STORE })).id;
       await api("PUT", `/accounts/${acct}/storage/kv/namespaces/${id}/values/${KEY}`, undefined, { body: JSON.stringify(note), headers: { "content-type": "text/plain" } });
     },
+    hasScript: async (acct, name) => Boolean(name) && ((await api("GET", `/accounts/${acct}/workers/scripts`)) || []).some((s) => s.id === name),
     /** An online copy made before accounts existed: its keys are only on the device that made it. */
     hasOlderCopy: async (acct) => ((await api("GET", `/accounts/${acct}/workers/scripts`)) || []).some((s) => /^kula-mcp(-[a-f0-9]{10})?$/.test(s.id)),
   };

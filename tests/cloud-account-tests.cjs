@@ -9,7 +9,8 @@ const path = require("node:path");
 const signin = require("../electron/cloudVault/cfSignIn.cjs");
 const account = require("../electron/cloudVault/account.cjs");
 const CS = require("../electron/cloudVault/cardSync.cjs");
-const { deployDirect } = require("../electron/cloudVault/deployDirect.cjs");
+const { deployDirect, updateDirect, deployRelayDirect } = require("../electron/cloudVault/deployDirect.cjs");
+const pickup = require("../electron/cloudVault/tokenPickup.cjs");
 const { createCloudVaultHost } = require("../electron/cloudVaultHost.cjs");
 
 let passed = 0, failed = 0;
@@ -20,7 +21,7 @@ const read = (root, rel) => { try { return fs.readFileSync(path.join(root, rel),
 
 /** Cloudflare's API, as far as Kula uses it. */
 function pretendCloudflare({ accounts = [{ id: "acct1", name: "Sam" }], scripts = [], r2 = true, subdomain = "" } = {}) {
-  const w = { kv: new Map(), values: new Map(), scripts: scripts.map((id) => ({ id })), uploads: [], subdomain, bucket: false, calls: [] };
+  const w = { kv: new Map(), values: new Map(), scripts: scripts.map((id) => ({ id })), uploads: [], subdomain, bucket: false, calls: [], r2 };
   const ok = (result) => Response.json({ success: true, result }), no = (status, code, message) => Response.json({ success: false, errors: [{ code, message }] }, { status });
   w.fetch = async (url, init = {}) => {
     const u = new URL(url), p = u.pathname.replace("/client/v4", ""), m = init.method || "GET";
@@ -33,12 +34,12 @@ function pretendCloudflare({ accounts = [{ id: "acct1", name: "Sam" }], scripts 
     const v = /^\/storage\/kv\/namespaces\/([^/]+)\/values\/(.+)$/.exec(at);
     if (v && m === "PUT") { w.values.set(v[1] + v[2], init.body); return ok(null); }
     if (v) return w.values.has(v[1] + v[2]) ? new Response(w.values.get(v[1] + v[2])) : no(404, 10009, "key not found");
-    if (at === "/r2/buckets") { if (!r2) return no(403, 10042, "enable R2"); if (w.bucket) return no(409, 10004, "exists"); w.bucket = true; return ok({}); }
+    if (at === "/r2/buckets") { if (!w.r2) return no(403, 10042, "enable R2"); if (w.bucket) return no(409, 10004, "exists"); w.bucket = true; return ok({}); }
     if (at === "/workers/scripts") return ok(w.scripts);
     if (at === "/workers/subdomain") { if (m === "PUT") w.subdomain = JSON.parse(init.body).subdomain; return w.subdomain ? ok({ subdomain: w.subdomain }) : no(404, 10007, "none"); }
     const s = /^\/workers\/scripts\/([^/]+)(\/subdomain)?$/.exec(at);
     if (s && s[2]) return ok({});
-    if (s && m === "PUT") { const f = new Response(init.body).formData ? init.body : null; w.uploads.push({ name: s[1], meta: JSON.parse(await f.get("metadata").text()), code: await f.get("worker.mjs").text() }); w.scripts.push({ id: s[1] }); return ok({}); }
+    if (s && m === "PUT") { const f = new Response(init.body).formData ? init.body : null; w.uploads.push({ name: s[1], meta: JSON.parse(await f.get("metadata").text()), code: await f.get("worker.mjs").text() }); if (!w.scripts.some((x) => x.id === s[1])) w.scripts.push({ id: s[1] }); return ok({}); }
     throw new Error("unexpected " + m + " " + p);
   };
   return w;
@@ -51,11 +52,13 @@ function pretendCopy() {
       putBlob: async (id, b) => { gate(); assert.match(id, /^[a-f0-9]{16,80}$/); blobs.set(id, Buffer.from(b)); }, getBlobOrNull: async (id) => { gate(); return blobs.get(id) || null; } }; } };
 }
 const safeStorage = { isEncryptionAvailable: () => true, encryptString: (s) => Buffer.from("x" + s), decryptString: (b) => b.toString().slice(1) };
-function computer(cf, copy) {
+function computer(cf, copy, { relay = "" } = {}) {
+  const live = { url: relay, got: "", ready: () => Boolean(live.url), use: (x) => { live.url = x.url; live.token = x.token; }, pairing: () => `kula-live-v1\nws\nkey\n${live.url}`, accept: (t) => { live.got = t; } };
   const root = tmp("vault"), revoked = [];
   const host = createCloudVaultHost({ userDataDir: tmp("data"), getVaultRoots: () => [root], safeStorage, makeClient: copy.makeClient, settle: async () => {},
-    signIn: async () => "pass-1", revoke: async (t) => { revoked.push(t); }, cloudflare: (o) => account.cloudflare({ ...o, fetchImpl: cf.fetch }), deployNew: (o) => deployDirect({ ...o, fetchImpl: cf.fetch }) });
-  return { root, host, revoked, stop: () => host.stopTimer() };
+    signIn: async () => "pass-1", revoke: async (t) => { revoked.push(t); }, cloudflare: (o) => account.cloudflare({ ...o, fetchImpl: cf.fetch }), deployNew: (o) => deployDirect({ ...o, fetchImpl: cf.fetch }), updateOnline: (o) => updateDirect({ ...o, fetchImpl: cf.fetch }), deployRelay: (o) => deployRelayDirect({ ...o, fetchImpl: cf.fetch }), live,
+    clipboard: cf.clipboard, openBrowser: cf.open });
+  return { root, host, revoked, live, stop: () => host.stopTimer() };
 }
 const PW = "correct horse battery";
 
@@ -85,27 +88,29 @@ const PW = "correct horse battery";
   await test("a new person: signs in, picks a password, and a second computer gets every note", async () => {
     const cf = pretendCloudflare(), copy = pretendCopy(), one = computer(cf, copy), two = computer(cf, copy);
     put(one.root, "School/Cardio/heart.md", "lub dub"); put(one.root, "Records/private.md", "keep home"); put(one.root, "School/x.pdf", "pdf");
-    assert.equal((await one.host.accountStart()).next, "new");
+    assert.equal((await one.host.accountStart({ apiToken: "pass-1" })).next, "new");
     const r = await one.host.accountFinish({ password: PW }); assert.match(r.recoveryKey, /^KULA-/); assert.match(r.url, /^https:\/\/kula-mcp-[a-f0-9]{10}\.kula-[a-f0-9]{8}\.workers\.dev$/);
-    assert.deepEqual(one.revoked, ["pass-1"]);
+    assert.deepEqual(one.revoked, []); // a pasted token is not ours to cancel
+    assert.match(one.live.url, /^https:\/\/kula-live-/); assert.deepEqual(cf.uploads[1].meta.migrations.steps, [{ new_sqlite_classes: ["WorkspaceRelay"] }]); assert.ok(cf.uploads[1].code.includes("WorkspaceRelay"));
     const up = cf.uploads[0]; assert.deepEqual(up.meta.bindings.map((b) => b.name).sort(), ["CONTENT_KEY", "FILES", "INGEST_TOKEN", "MIRROR", "OAUTH_KV", "OWNER_PASSPHRASE", "SEARCH_KEY"]); assert.ok(up.code.includes("KulaMirror"));
     await one.host.notesNow();
-    assert.equal((await two.host.accountStart()).next, "join");
+    assert.equal((await two.host.accountStart({ apiToken: "pass-1" })).next, "join");
     await assert.rejects(two.host.accountFinish({ password: "not the password" }), /isn't your Kula password/);
-    await two.host.accountFinish({ password: PW }); await two.host.notesNow();
+    await two.host.accountFinish({ password: PW }); assert.equal(two.live.got, one.live.pairing()); await two.host.notesNow();
     assert.equal(read(two.root, "School/Cardio/heart.md"), "lub dub"); assert.equal(read(two.root, "Records/private.md"), null); assert.equal(read(two.root, "School/x.pdf"), null);
     put(two.root, "School/Cardio/heart.md", "lub dub, twice"); await two.host.notesNow(); await one.host.notesNow();
     assert.equal(read(one.root, "School/Cardio/heart.md"), "lub dub, twice");
-    assert.equal((await one.host.accountStart()).again, true); await one.host.accountCancel();
+    assert.equal((await one.host.accountStart({ apiToken: "pass-1" })).again, true); await one.host.accountCancel();
     one.stop(); two.stop();
   });
   await test("someone who already has an online copy connects it without rebuilding it", async () => {
-    const cf = pretendCloudflare({ scripts: ["kula-mcp-0123456789"] }), copy = pretendCopy(), old = computer(cf, copy), other = computer(cf, copy);
+    const cf = pretendCloudflare({ scripts: ["kula-mcp-0123456789"] }), copy = pretendCopy(), old = computer(cf, copy, { relay: "https://mine.workers.dev" }), other = computer(cf, copy);
     await old.host.setup({ apiToken: "x", passphrase: "a long enough passphrase", build: async () => ({ url: "https://kula-mcp-0123456789.me.workers.dev" }) });
-    assert.equal((await other.host.accountStart()).next, "older");
-    assert.equal((await old.host.accountStart()).next, "protect"); await old.host.accountFinish({ password: PW, live: "kula-live-v1\nws\nkey" });
-    assert.equal(cf.uploads.length, 0);
-    assert.equal((await other.host.accountStart()).next, "join"); assert.equal((await other.host.accountFinish({ password: PW })).live, "kula-live-v1\nws\nkey");
+    assert.equal((await other.host.accountStart({ apiToken: "pass-1" })).next, "older");
+    assert.equal((await old.host.accountStart({ apiToken: "pass-1" })).next, "protect"); await old.host.accountFinish({ password: PW });
+    assert.equal(cf.uploads.length, 1); assert.equal(cf.uploads[0].name, "kula-mcp-0123456789"); assert.ok(cf.uploads[0].meta.bindings.every((b) => b.type === "inherit")); assert.equal(cf.uploads[0].meta.migrations, undefined);
+    assert.equal((await other.host.accountStart({ apiToken: "pass-1" })).next, "join"); await other.host.accountFinish({ password: PW }); assert.equal(other.live.got, "kula-live-v1\nws\nkey\nhttps://mine.workers.dev");
+    const wrong = computer(pretendCloudflare(), copy); await wrong.host.setup({ apiToken: "x", build: async () => ({ url: "https://kula-mcp-0123456789.me.workers.dev" }) }).catch(() => {}); assert.equal((await wrong.host.accountStart({ apiToken: "pass-1" })).next, "other"); wrong.stop();
     old.stop(); other.stop();
   });
   await test("updating the online copy keeps the key other devices use", async () => {
@@ -113,9 +118,22 @@ const PW = "correct horse battery";
     await c.host.setup({ apiToken: "x", build }); await c.host.setup({ apiToken: "x", build }); assert.equal(seen[0], seen[1]); c.stop();
   });
   await test("R2 not switched on: says what to press; several accounts: asks which", async () => {
-    const a = computer(pretendCloudflare({ r2: false }), pretendCopy()); await a.host.accountStart(); await assert.rejects(a.host.accountFinish({ password: PW }), /Turn on R2/);
+    const w = pretendCloudflare({ r2: false }); const c = computer(w, pretendCopy()); await c.host.accountStart({ apiToken: "pass-1" }); assert.deepEqual(await c.host.accountFinish({}), { needs: "storage" }); w.r2 = true; const done = await c.host.accountFinish({}); assert.match(done.password, /^[a-z2-9]{4}(-[a-z2-9]{4}){3}$/); assert.equal(c.host.accountPassword(), done.password); assert.ok(c.host.accountPassword() && !JSON.stringify(await c.host.status()).includes(done.password)); c.stop();
     const b = computer(pretendCloudflare({ accounts: [{ id: "acct1", name: "Me" }, { id: "acct2", name: "Work" }] }), pretendCopy());
-    assert.equal((await b.host.accountStart()).next, "pick"); assert.equal((await b.host.accountStart({ accountId: "acct1" })).next, "new"); await b.host.accountCancel();
+    assert.equal((await b.host.accountStart({ apiToken: "pass-1" })).next, "pick"); assert.equal((await b.host.accountStart({ accountId: "acct1" })).next, "new"); await b.host.accountCancel();
+  });
+
+  const TOKEN = "Ab3dEf6hIj9kLmNoPqRsTuVwXyZ0123456789_-aB".slice(0, 41);
+  await test("one press: opens Cloudflare filled in, picks up the copied token, ignores everything else on the clipboard", async () => {
+    const u = new URL(pickup.tokenPageUrl()); assert.equal(u.origin + u.pathname, "https://dash.cloudflare.com/profile/api-tokens");
+    assert.deepEqual(JSON.parse(u.searchParams.get("permissionGroupKeys")), [{ key: "workers_scripts", type: "edit" }, { key: "workers_kv_storage", type: "edit" }, { key: "workers_r2", type: "edit" }, { key: "account_settings", type: "read" }]);
+    for (const no of ["hello", "a".repeat(40), "da39a3ee5e6b4b0d3255bfef95601890afd80709", "ghp_Ab3dEf6hIj9kLmNoPqRsTuVwXyZ012345678", "sk-Ab3dEf6hIj9kLmNoPqRsTuVwXyZ01234567890", TOKEN + " x"]) assert.equal(pickup.looksLikeToken(no), false, no);
+    assert.equal(TOKEN.length, 41); const tok = TOKEN.slice(0, 40); assert.ok(pickup.looksLikeToken(tok)); assert.ok(pickup.looksLikeToken("cfut_" + tok));
+    let board = "Zz" + tok.slice(2); const seen = []; const clipboard = { readText: () => board, clear: () => { board = ""; } };
+    const p = pickup.waitForToken({ clipboard, everyMs: 5, open: () => { seen.push("opened"); } }).then((x) => { seen.push(x); return x; });
+    await new Promise((r) => setTimeout(r, 30)); assert.deepEqual(seen, ["opened"]); assert.equal(pickup.isSecret(tok), true); assert.equal(pickup.isSecret("shopping list"), false);
+    board = tok; assert.equal(await p, tok); assert.equal(board, ""); assert.equal(pickup.isSecret(tok), true);
+    const ac = new AbortController(), q = pickup.waitForToken({ clipboard, everyMs: 5, open() {}, signal: ac.signal }); ac.abort(); await assert.rejects(q, /cancelled/);
   });
 
   // ---- the notes track ----

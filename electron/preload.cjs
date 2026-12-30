@@ -566,6 +566,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
     checkToken: (p) => ipcRenderer.invoke("cloud-vault-check-token", p || {}),
     accountStart: (p) => ipcRenderer.invoke("cloud-vault-account-start", p || {}),
     accountFinish: (p) => ipcRenderer.invoke("cloud-vault-account-finish", p || {}),
+    accountPassword: () => ipcRenderer.invoke("cloud-vault-account-password"),
     accountCancel: () => ipcRenderer.invoke("cloud-vault-account-cancel"),
     sync: () => ipcRenderer.invoke("cloud-vault-sync"),
     cardsNow: () => ipcRenderer.invoke("cloud-vault-cards-now"),

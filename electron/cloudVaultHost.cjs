@@ -18,7 +18,8 @@ const { deployKulaMcp } = require("./cloudVault/deploy.cjs");
 const { checkToken } = require("./cloudVault/preflight.cjs");
 const signin = require("./cloudVault/cfSignIn.cjs");
 const account = require("./cloudVault/account.cjs");
-const { deployDirect } = require("./cloudVault/deployDirect.cjs");
+const { deployDirect, updateDirect, deployRelayDirect } = require("./cloudVault/deployDirect.cjs");
+const { waitForToken, tokenPageUrl, keepOffHistory } = require("./cloudVault/tokenPickup.cjs");
 const { registerAntigravityOnline } = require("./mcpCli.cjs");
 const { isIgnored } = require("./kulaIgnore.cjs");
 
@@ -39,7 +40,7 @@ function agentMayApply(it) {
   return AGENT_OPS.includes(it?.op) && parts.length >= 2 && AGENT_FOLDERS.includes(parts[0]) && !parts.some((x) => !x || x === "." || x === ".." || /^[._]/.test(x));
 }
 
-function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify = () => {}, makeClient = createClient, deploy = deployKulaMcp, deployNew = deployDirect, openBrowser = () => {}, signIn = signin.signIn, revoke = signin.revoke, cloudflare = account.cloudflare, inWorker = false, settle = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify = () => {}, makeClient = createClient, deploy = deployKulaMcp, deployNew = deployDirect, updateOnline = updateDirect, deployRelay = deployRelayDirect, live = null, clipboard = null, openBrowser = () => {}, signIn = signin.signIn, revoke = signin.revoke, cloudflare = account.cloudflare, inWorker = false, settle = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   const dir = path.join(userDataDir, "cloud-vault");
   const cfgFile = path.join(dir, "config.json");
   let running = null, timer = null, lastResult = null, lastError = "";
@@ -125,6 +126,7 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
 
   /**
    * Step 1. Sign in (or use a pasted token) and see what is there.
+   * With neither, Kula opens Cloudflare's "make a token" page already filled in, and picks the token up when it is copied.
    * next: "pick"    several Cloudflare accounts: call again with accountId
    *       "new"     nothing yet: choose a Kula password and Kula builds it
    *       "protect" this computer has the online copy: choose a Kula password so other devices can join
@@ -138,8 +140,9 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
       await dropSession();
       signingIn?.abort(); const ac = signingIn = new AbortController();
       const typed = String(apiToken || "").trim();
-      const token = typed || await signIn({ openBrowser, signal: ac.signal });
-      session = { token, revocable: !typed, timer: setTimeout(() => { dropSession(); }, SIGNED_IN_MS) };
+      const oauth = !typed && signin.available();
+      const token = typed || (oauth ? await signIn({ openBrowser, signal: ac.signal }) : await waitForToken({ clipboard, open: () => openBrowser(tokenPageUrl()), signal: ac.signal }));
+      session = { token, revocable: oauth, timer: setTimeout(() => { dropSession(); }, SIGNED_IN_MS) };
       session.timer.unref?.();
     }
     const s = session, cf = cloudflare({ token: s.token });
@@ -150,16 +153,22 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
       if (!acct) return { next: "pick", accounts: s.accounts };
       s.acct = acct; s.note = await cf.readNote(acct.id);
       const c = readCfg(), here = String(c.url || "").replace(/\/+$/, "");
+      const mine = configured(c) && await cf.hasScript(acct.id, workerOf(here)); // is this computer's online copy in this account?
       if (s.note) s.next = !configured(c) ? "join" : here === s.note.url ? "protect" : "other";
-      else s.next = configured(c) ? "protect" : (await cf.hasOlderCopy(acct.id)) ? "older" : "new";
+      else s.next = configured(c) ? (mine ? "protect" : "other") : (await cf.hasOlderCopy(acct.id)) ? "older" : "new";
       const out = { next: s.next, accountName: acct.name, again: Boolean(s.note) && s.next === "protect" };
       if (s.next === "older" || s.next === "other") await dropSession();
       return out;
     } catch (e) { await dropSession(); throw e; }
   }
 
-  /** Step 2. `live`: this computer's live-editing pairing text, so other devices get it too. Returns their `live` text on "join". */
-  async function accountFinish({ password, live, onProgress }) {
+  const workerOf = (url) => { try { return new URL(url).hostname.split(".")[0]; } catch { return ""; } };
+
+  /**
+   * Step 2. Does everything that is left. Without a password Kula makes one and hands it back to show.
+   * { needs: "storage" } = the person has to switch on file storage at Cloudflare; call again after.
+   */
+  async function accountFinish({ password, onProgress }) {
     const s = session;
     if (!s?.acct) throw new Error("That sign-in ran out. Press Sign in again.");
     const cf = cloudflare({ token: s.token }); let out = {};
@@ -170,21 +179,42 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
       await client2(l[2], l[3]).status().catch((e) => { throw new Error(`Found your account, but its online copy didn't answer (${String(e.message || e).slice(0, 80)}). Try again in a minute.`); });
       useRecoveryKey({ recoveryKey: l[1], url: l[2].replace(/\/+$/, ""), ingestToken: l[3] });
       rememberWorker(l[2]);
-      out = { live: parts.find((t) => /^kula-live-v1\n/i.test(t)) || null };
+      const l2 = parts.find((t) => /^kula-live-v1\n/i.test(t));
+      if (l2) try { await live?.accept(l2); } catch { /* everything else still syncs, only on the timers */ }
     } else {
-      if (String(password || "").length < account.MIN_PASSWORD) throw new Error(`Use at least ${account.MIN_PASSWORD} characters for your Kula password.`);
-      if (s.next === "new" && !configured()) out = await setup({ apiToken: s.token, accountId: s.acct.id, onProgress, build: deployNew });
-      if (out.url) rememberWorker(out.url);
+      const made = !password;
+      if (made) password = s.password ||= makePassphrase().split("-").slice(0, 4).join("-"); // 16 letters and digits, about 79 bits
+      if (String(password).length < account.MIN_PASSWORD) throw new Error(`Use at least ${account.MIN_PASSWORD} characters for your Kula password.`);
+      if (s.next === "new" && !configured()) {
+        try { s.out = await setup({ apiToken: s.token, accountId: s.acct.id, onProgress, build: (o) => deployNew({ ...o, name: (s.name ||= "kula-mcp-" + crypto.randomBytes(5).toString("hex")) }) }); }
+        catch (e) { if (e.needs) return { needs: e.needs }; throw e; }
+        rememberWorker(s.out.url);
+      } else if (s.next === "protect" && !s.updated) {
+        // The online part may be older than this Kula. Its secrets stay, so Claude and other devices stay connected.
+        onProgress?.("Updating your online copy…");
+        try { await updateOnline({ apiToken: s.token, accountId: s.acct.id, name: workerOf(readCfg().url) }); s.updated = true; partialAsked = 0; }
+        catch (e) { out.warning = `Connected, but the online part couldn't be updated (${String(e.message || e).slice(0, 120)}). Syncing still works.`; }
+      }
+      out = { ...s.out, ...out, password: made ? password : null };
+      if (live && !live.ready()) {
+        onProgress?.("Turning on instant updates…");
+        try { await live.use(await deployRelay({ apiToken: s.token, accountId: s.acct.id })); }
+        catch (e) { out.warning ||= `Set up, but instant updates couldn't be switched on (${String(e.message || e).slice(0, 120)}). Your devices still sync, every few minutes.`; }
+      }
+      const liveText = live?.ready() ? await Promise.resolve(live.pairing()).catch(() => "") : "";
       onProgress?.("Saving your account…");
-      const pairing = ["kula-phone-v1", pairingPayload(), ...(live && /^kula-live-v1\n/i.test(live) ? ["~~~", live] : [])].join("\n");
+      const pairing = ["kula-phone-v1", pairingPayload(), ...(/^kula-live-v1\n/i.test(liveText || "") ? ["~~~", liveText] : [])].join("\n");
       await cf.writeNote(s.acct.id, await account.lock({ pairing, url: String(readCfg().url).replace(/\/+$/, ""), password }));
     }
+    keepOffHistory(password); keepOffHistory(out.passphrase); keepOffHistory(out.recoveryKey);
     const c = readCfg();
-    writeCfg({ ...c, enabled: true, vaultRoot: vaultRoot(c), account: { name: s.acct.name, at: Date.now(), joined: s.next === "join" || Boolean(c.account?.joined) } });
+    writeCfg({ ...c, enabled: true, vaultRoot: vaultRoot(c), account: { name: s.acct.name, at: Date.now(), pwEnc: seal(password), joined: s.next === "join" || Boolean(c.account?.joined) } });
     await dropSession();
     remote = null; startTimer();
     return { ok: true, accountName: s.acct.name, ...out };
   }
+  /** For setting up another device later. Shown only when asked for. */
+  const accountPassword = () => { const p = readCfg().account?.pwEnc; if (!p) return ""; const t = unseal(p); keepOffHistory(t); return t; };
   async function accountCancel() { signingIn?.abort(); signingIn = null; await dropSession(); return true; }
   const client2 = (url, token) => makeClient({ url, token });
 
@@ -456,7 +486,7 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
   let remote = null; // last online status, see status()
   async function status() {
     const c = readCfg();
-    const base = { configured: configured(c), enabled: c.enabled !== false, url: c.url || "", vaultRoot: vaultRoot(c), lastSync: c.lastSync || 0, syncing: Boolean(running), error: lastError, cards: cardsLast, cardsError, account: c.account || null, notes: notesLast, notesError, canSignIn: signin.available(), lastResult, canSeal: canSeal() };
+    const base = { configured: configured(c), enabled: c.enabled !== false, url: c.url || "", vaultRoot: vaultRoot(c), lastSync: c.lastSync || 0, syncing: Boolean(running), error: lastError, cards: cardsLast, cardsError, account: c.account ? { name: c.account.name, at: c.account.at, canShow: Boolean(c.account.pwEnc) } : null, notes: notesLast, notesError, canSignIn: signin.available(), lastResult, canSeal: canSeal() };
     if (!base.configured) return base;
     try {
       // The three online calls are slow (the file list is downloaded and decrypted), so reuse them for a minute; any backup, switch or set-up clears this.
@@ -535,12 +565,12 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
     return `${String(c.url || "").replace(/\/+$/, "")}/mcp`;
   };
 
-  return { accountStart, accountFinish, accountCancel, notesNow, notesSoon, setup, useRecoveryKey, revealRecovery, pairingPayload, onlineMcpUrl, folders, setFolder, setExcluded, setEnabled, syncNow, cardsNow, cardsSoon, onCardsPublished: (fn) => { onCardsPublished = fn; }, status, fileState, suggestions, decide, startTimer, stopTimer, isConfigured: () => configured() };
+  return { accountStart, accountFinish, accountCancel, accountPassword, notesNow, notesSoon, setup, useRecoveryKey, revealRecovery, pairingPayload, onlineMcpUrl, folders, setFolder, setExcluded, setEnabled, syncNow, cardsNow, cardsSoon, onCardsPublished: (fn) => { onCardsPublished = fn; }, status, fileState, suggestions, decide, startTimer, stopTimer, isConfigured: () => configured() };
 }
 
-function registerCloudVault({ app, ipcMain, safeStorage, getVaultRoots, BrowserWindow, openBrowser }) {
+function registerCloudVault({ app, ipcMain, safeStorage, getVaultRoots, BrowserWindow, openBrowser, clipboard, live }) {
   const send = (channel, payload) => { for (const w of BrowserWindow.getAllWindows()) { try { if (!w.isDestroyed()) w.webContents.send(channel, payload); } catch {} } };
-  const host = createCloudVaultHost({ userDataDir: app.getPath("userData"), getVaultRoots, safeStorage, notify: send, inWorker: true, openBrowser });
+  const host = createCloudVaultHost({ userDataDir: app.getPath("userData"), getVaultRoots, safeStorage, notify: send, inWorker: true, openBrowser, clipboard, live });
   const h = (name, fn) => ipcMain.handle(`cloud-vault-${name}`, async (_e, p) => fn(p || {}));
   h("status", () => host.status());
   h("folders", () => host.folders());
@@ -552,6 +582,7 @@ function registerCloudVault({ app, ipcMain, safeStorage, getVaultRoots, BrowserW
   h("account-start", (p) => host.accountStart(p));
   h("account-finish", (p) => host.accountFinish({ ...p, onProgress: (line) => send("cloud-vault-setup-progress", line) }));
   h("account-cancel", () => host.accountCancel());
+  h("account-password", () => host.accountPassword());
   h("sync", () => host.syncNow());
   h("cards-now", () => host.cardsNow());
   h("recovery", () => host.revealRecovery());

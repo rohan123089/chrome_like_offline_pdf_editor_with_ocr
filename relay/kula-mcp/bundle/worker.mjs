@@ -1894,6 +1894,13 @@ function splitRecords(records, excludedHashes) {
 }
 var proposalBlocked = (topHash, excludedHashes) => excludedHashes.includes(topHash);
 
+// src/budget.js
+var DAILY_ROWS = 7e4;
+var PURGE_EXTRA = 15e3;
+var dayKey = (now = Date.now()) => new Date(now).toISOString().slice(0, 10);
+var indexPad = (r) => 4 + Math.ceil((String(r.toks || "").length + String(r.ptoks || "").length) / 4e3);
+var recordCost = (r, isNew) => (isNew ? 4 + 3 * (r.dirs || []).length : 3) + indexPad(r);
+
 // src/mirror.js
 var GREP_SCAN_MAX = 1500;
 var KulaMirror = class extends DurableObject {
@@ -1926,9 +1933,14 @@ var KulaMirror = class extends DurableObject {
     }
   }
   // ---- Kula pushes sealed records ---------------------------------------------------------
-  /** records: [{id, kind, mtime, size, hash, truncated, encPath(b64), encBody(b64), toks, ptoks, dirs[]}] */
+  /**
+   * records: [{id, kind, mtime, size, hash, truncated, encPath(b64), encBody(b64), toks, ptoks, dirs[]}]
+   * Stops at the daily write budget; what didn't fit comes back in `deferred` / `deferredRemove` for a later run.
+   */
   upsert(records = [], removeIds = [], { partial = false } = {}) {
     let up = 0, same = 0, del = 0;
+    const deferred = [], deferredRemove = [];
+    const w = this.#writes(), before = w.used, budget = this.#budget();
     const { keep, refused } = splitRecords(records, this.excludedHashes());
     for (const r of keep) {
       const cur = this.sql.exec("SELECT rid, hash FROM files WHERE id = ?", r.id).toArray()[0];
@@ -1936,13 +1948,21 @@ var KulaMirror = class extends DurableObject {
         same++;
         continue;
       }
+      if (w.used + recordCost(r, !cur) > budget) {
+        deferred.push(r.id);
+        continue;
+      }
       const encPath = b64.toBytes(r.encPath), encBody = b64.toBytes(r.encBody);
-      let rid;
+      const dirs = r.dirs || [], toks = String(r.toks || ""), ptoks = String(r.ptoks || "");
+      let rid, newDirs = true, newWords = true;
       if (cur) {
         rid = cur.rid;
-        this.sql.exec("DELETE FROM fts WHERE rowid = ?", rid);
-        this.sql.exec("DELETE FROM dirkeys WHERE rid = ?", rid);
-        this.sql.exec(
+        newDirs = this.sql.exec("SELECT COUNT(*) n FROM dirkeys WHERE rid = ?", rid).toArray()[0].n !== dirs.length;
+        const idx = this.sql.exec("SELECT body_toks, path_toks FROM fts WHERE rowid = ?", rid).toArray()[0];
+        newWords = !idx || idx.body_toks !== toks || idx.path_toks !== ptoks;
+        if (newWords && idx) this.#write("DELETE FROM fts WHERE rowid = ?", rid);
+        if (newDirs) this.#write("DELETE FROM dirkeys WHERE rid = ?", rid);
+        this.#write(
           "UPDATE files SET kind=?, mtime=?, size=?, hash=?, truncated=?, enc_path=?, enc_body=? WHERE rid=?",
           r.kind === "pdf" ? "pdf" : "md",
           Math.round(Number(r.mtime) || 0),
@@ -1954,7 +1974,7 @@ var KulaMirror = class extends DurableObject {
           rid
         );
       } else {
-        rid = this.sql.exec(
+        rid = this.#write(
           "INSERT INTO files(id,kind,mtime,size,hash,truncated,enc_path,enc_body) VALUES(?,?,?,?,?,?,?,?) RETURNING rid",
           r.id,
           r.kind === "pdf" ? "pdf" : "md",
@@ -1964,22 +1984,62 @@ var KulaMirror = class extends DurableObject {
           r.truncated ? 1 : 0,
           encPath,
           encBody
-        ).toArray()[0].rid;
+        )[0].rid;
       }
-      this.sql.exec("INSERT INTO fts(rowid, body_toks, path_toks) VALUES(?,?,?)", rid, String(r.toks || ""), String(r.ptoks || ""));
-      for (const h of r.dirs || []) this.sql.exec("INSERT INTO dirkeys(h, rid) VALUES(?,?)", h, rid);
+      if (newWords) {
+        this.#write("INSERT INTO fts(rowid, body_toks, path_toks) VALUES(?,?,?)", rid, toks, ptoks);
+        w.used += indexPad(r);
+      }
+      if (newDirs) for (const h of dirs) this.#write("INSERT INTO dirkeys(h, rid) VALUES(?,?)", h, rid);
       up++;
     }
     for (const id of removeIds) {
       const row = this.sql.exec("SELECT rid FROM files WHERE id = ?", id).toArray()[0];
       if (!row) continue;
-      this.sql.exec("DELETE FROM fts WHERE rowid = ?", row.rid);
-      this.sql.exec("DELETE FROM dirkeys WHERE rid = ?", row.rid);
-      this.sql.exec("DELETE FROM files WHERE rid = ?", row.rid);
+      if (w.used >= budget) {
+        deferredRemove.push(id);
+        continue;
+      }
+      this.#drop(row.rid);
       del++;
     }
-    if (!partial) this.sql.exec("INSERT INTO meta(k,v) VALUES('lastPush', ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", String(Date.now()));
-    return { upserted: up, unchanged: same, removed: del, refused: refused.length };
+    const last = Number(this.sql.exec("SELECT v FROM meta WHERE k='lastPush'").toArray()[0]?.v) || 0;
+    if (!partial && Date.now() - last > 6e4) this.#write("INSERT INTO meta(k,v) VALUES('lastPush', ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", String(Date.now()));
+    this.#saveWrites(before);
+    return { upserted: up, unchanged: same, removed: del, refused: refused.length, deferred, deferredRemove, writes: { day: w.day, used: w.used, budget } };
+  }
+  // ---- daily write budget (see budget.js) ----------------------------------------------------
+  #w = null;
+  #budget() {
+    return Number(this.env.DAILY_ROW_BUDGET) || DAILY_ROWS;
+  }
+  /** Today's count, kept in memory and saved once per call so it survives the object being put to sleep. */
+  #writes() {
+    const day = dayKey();
+    if (this.#w?.day === day) return this.#w;
+    let v = null;
+    try {
+      v = JSON.parse(this.sql.exec("SELECT v FROM meta WHERE k='writes'").toArray()[0]?.v ?? "null");
+    } catch {
+    }
+    return this.#w = v?.day === day ? { day, used: Number(v.used) || 0 } : { day, used: 0 };
+  }
+  #write(q, ...args) {
+    const cur = this.sql.exec(q, ...args), rows = cur.toArray();
+    this.#writes().used += cur.rowsWritten || 0;
+    return rows;
+  }
+  #saveWrites(before) {
+    const w = this.#writes();
+    if (w.used === before) return;
+    w.used++;
+    this.sql.exec("INSERT INTO meta(k,v) VALUES('writes', ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", JSON.stringify(w));
+  }
+  #drop(rid) {
+    this.#write("DELETE FROM fts WHERE rowid = ?", rid);
+    this.#write("DELETE FROM dirkeys WHERE rid = ?", rid);
+    this.#write("DELETE FROM files WHERE rid = ?", rid);
+    this.#writes().used += 4;
   }
   // ---- folders kept off the online copy (as keyed hashes; the Worker never sees the names) ----
   excludedHashes() {
@@ -1990,20 +2050,24 @@ var KulaMirror = class extends DurableObject {
       return [];
     }
   }
-  /** Save the list and drop everything already held under those folders. */
+  /** Save the list and drop everything already held under those folders. A huge folder can take more than one day; Kula calls this on every run, so it carries on. */
   setExcluded(hashes) {
-    const list = cleanHashes(hashes);
-    this.sql.exec("INSERT INTO meta(k,v) VALUES('excluded', ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", JSON.stringify(list));
-    let removed = 0;
+    const list = cleanHashes(hashes), json2 = JSON.stringify(list);
+    const w = this.#writes(), before = w.used, budget = this.#budget() + PURGE_EXTRA;
+    if (JSON.stringify(this.excludedHashes()) !== json2) this.#write("INSERT INTO meta(k,v) VALUES('excluded', ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", json2);
+    let removed = 0, remaining = 0;
     for (const h of list) {
       for (const { rid } of this.sql.exec("SELECT DISTINCT rid FROM dirkeys WHERE h = ?", h).toArray()) {
-        this.sql.exec("DELETE FROM fts WHERE rowid = ?", rid);
-        this.sql.exec("DELETE FROM dirkeys WHERE rid = ?", rid);
-        this.sql.exec("DELETE FROM files WHERE rid = ?", rid);
+        if (w.used >= budget) {
+          remaining++;
+          continue;
+        }
+        this.#drop(rid);
         removed++;
       }
     }
-    return { excludedFolders: list.length, removed };
+    this.#saveWrites(before);
+    return { excludedFolders: list.length, removed, remaining };
   }
   /** id -> hash of everything held, so Kula sends only what differs. */
   manifest() {
@@ -2024,7 +2088,9 @@ var KulaMirror = class extends DurableObject {
       lastPush: last ? Number(last.v) : null,
       pendingChanges: pend.n,
       oldestPending: pend.n ? pend.oldest : null,
-      excludedFolders: this.excludedHashes().length
+      excludedFolders: this.excludedHashes().length,
+      writesToday: this.#writes().used,
+      writeBudget: this.#budget()
     };
   }
   // ---- reading (Claude, via the MCP tools) ---------------------------------------------------
