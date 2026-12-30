@@ -220,6 +220,23 @@ const stamp = () => (shared += 1000);
     eq(fs.readdirSync(path.join(b.root, "Keep")).length, 5); eq(fs.readdirSync(path.join(b.root, "_Quarantine", "sync-deleted")).length, 15);
   });
 
+  await test("a round cut off anywhere never sets an offline edit aside", async () => {
+    for (let cut = 1; cut < 26; cut++) {
+      const o = onlineCopy(), phone = device("p", o), laptop = device("l", o), T = "Todo/To-do.md";
+      phone.write(T, "Old\n", stamp()); await phone.sync(stamp()); await laptop.sync(stamp());
+      laptop.write(T, "Old\nL1\n", stamp()); await laptop.sync(stamp());
+      phone.write(T, "Old\nP1\n", stamp());
+      let n = 0; const real = o.client; const guard = () => { if (++n >= cut) throw new Error("fetch failed"); };
+      o.client = () => { const c = real(); return { putBlob: async (...a) => { guard(); return c.putBlob(...a); }, getBlobOrNull: async (...a) => { guard(); return c.getBlobOrNull(...a); } }; };
+      await phone.sync(stamp()).catch(() => {});
+      o.client = real;
+      laptop.write(T, "Old\nL1\nL2\n", stamp()); await laptop.sync(stamp());
+      for (let i = 0; i < 3; i++) { await phone.sync(stamp()); await laptop.sync(stamp()); }
+      eq(phone.read(T).trim().split("\n").sort(), ["L1", "L2", "Old", "P1"], `cut at ${cut}`);
+      eq(laptop.read(T), phone.read(T), `cut at ${cut}, both the same`);
+    }
+  });
+
   await test("random edits on three devices always end the same, and no line is lost without a copy", async () => {
     let seed = 7; const rnd = (n) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
     for (let run = 0; run < 25; run++) {
