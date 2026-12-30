@@ -213,7 +213,7 @@ async function runCardSync({ root, client, keys, state, readable = [], now = Dat
     const L = local[rel], R = remote[rel], prev = st.ledger[rel];
     const ours = joinHist(L.sha, L.sha === st.mine[rel] ? [] : [st.mine[rel]], prev?.hist || []);
     const baseSha = ours.find((x) => x === R.sha || (R.hist || []).includes(x));
-    const base = baseSha ? await fetchSha(baseSha).catch(() => null) : null;
+    const base = baseSha ? await fetchSha(baseSha) : null; // a dropped connection ends the round: without the base, one of the two edits would be set aside
     if (!base) return null;
     const mineText = fs.readFileSync(L.abs, "utf8"), theirText = theirs.toString("utf8");
     return L.sha < R.sha ? merge3(base.toString("utf8"), mineText, theirText) : merge3(base.toString("utf8"), theirText, mineText);
@@ -243,7 +243,10 @@ async function runCardSync({ root, client, keys, state, readable = [], now = Dat
     if (merged !== null) {
       const out = Buffer.from(merged, "utf8");
       const at = Math.max(L.mtime, R.mtime) + 1;
-      put(c.rel, out, at); res.merged++; res.changed.push(c.rel);
+      put(c.rel, out, at); res.merged++;
+      const was = st.ledger[c.rel]; // kept even if this round breaks off, so the others learn that this text already holds theirs
+      if (was) st.ledger[c.rel] = { ...was, hist: joinHist(was.sha, [R.sha], was.hist || []) };
+      res.changed.push(c.rel);
       history[c.rel] = joinHist(local[c.rel].sha, both); stampOf[c.rel] = at;
       continue;
     }
@@ -286,10 +289,6 @@ async function runCardSync({ root, client, keys, state, readable = [], now = Dat
     if (e.gone) { if (now - e.mtime < TOMBSTONE_MS) files[rel] = e; }
     else { files[rel] = { sha: e.sha, mtime: now, gone: true, hist: joinHist("", [e.sha], e.hist || []) }; if (!res.gone.includes(rel)) res.gone.push(rel); } // it was ours and is gone now (the other side's delete already went to sync-deleted)
   }
-  for (const rel of Object.keys(files)) {
-    if (files[rel].gone) { delete st.mine[rel]; }
-    else st.mine[rel] = files[rel].sha;
-  }
 
   // 5. upload what is new, then publish the ledger (files first, so nobody reads a ledger that points at nothing)
   for (const [rel, e] of Object.entries(files)) {
@@ -305,6 +304,11 @@ async function runCardSync({ root, client, keys, state, readable = [], now = Dat
     const body = JSON.stringify({ uuid: st.uuid, updated: now, files, readable: [...readable].sort() });
     await client.putBlob(ledgerId(keys, slot), seal(keys.files, Buffer.from(body), "cardsync-ledger:" + slot));
     res.published = true; st.readable = open4;
+  }
+  // Only now: a round that broke off before this must not make an offline edit look sent.
+  for (const rel of Object.keys(files)) {
+    if (files[rel].gone) delete st.mine[rel];
+    else st.mine[rel] = files[rel].sha;
   }
   st.ledger = files;
   return res;
