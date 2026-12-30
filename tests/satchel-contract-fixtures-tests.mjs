@@ -40,7 +40,7 @@ await test("keep-card.md matches Keep contract", () => {
 });
 
 await test("todo-note.md tick round-trip fields", () => {
-  const line = "Email Dr. Sackett 📅 2026-12-05 ⏫ #research [list:: st] [at:: 09:00]";
+  const line = "Email Dr. Lee 📅 2026-12-05 ⏫ #research [list:: st] [at:: 09:00]";
   const parsed = parseTaskText(line);
   assertEq(parsed.due, "2026-12-05");
   assertEq(parsed.list, "st");

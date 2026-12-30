@@ -39,7 +39,7 @@ const SETUP = `(async () => {
   const now = Date.now();
   const V = new Map(Object.entries({
     "Inbox/2026-12-04-0910-gut-brain-axis.md": cap({ created: iso(now - 3600e3), source: "add-panel", kind: "link", url: "https://example.org/gut-brain", title: "The gut-brain axis, explained", description: "How gut bacteria talk to the nervous system, and what that means for clinic.", site: "Example Journal", body: "https://example.org/gut-brain\\n\\nfor the GI block" }),
-    "Inbox/2026-12-04-0845-email-dr-sackett.md": cap({ created: iso(now - 2 * 3600e3), source: "add-panel", kind: "list", labels: ["research"], body: "- [ ] email Dr. Sackett tomorrow\\n- [ ] book room dec 12 #boards\\n- [ ] print the consent forms" }),
+    "Inbox/2026-12-04-0845-email-dr-lee.md": cap({ created: iso(now - 2 * 3600e3), source: "add-panel", kind: "list", labels: ["research"], body: "- [ ] email Dr. Lee tomorrow\\n- [ ] book room dec 12 #boards\\n- [ ] print the consent forms" }),
     "Inbox/2026-12-03-2210-phone-link.md": cap({ created: iso(now - 14 * 3600e3), source: "phone-pixel", kind: "link", url: "https://www.instagram.com/p/abc123/", body: "https://www.instagram.com/p/abc123/\\n\\nrecipe to try" }),
     "Inbox/2026-12-02-1500-idea.md": cap({ created: iso(now - 2 * day), source: "add-panel", kind: "note", why: "could be a Kula view", body: "What if the Inbox showed a flow of where captures went?" }),
     "Inbox/2026-11-22-0900-old-thought.md": cap({ created: iso(now - 12 * day), source: "add-panel", kind: "note", body: "Look up the dosing table for vancomycin troughs" }),
@@ -148,7 +148,7 @@ async function drive(win, check) {
   win.webContents.sendInputEvent({ type: "keyDown", keyCode: "Return" });
   await wait(500);
   const todo = await js(win, `window.__vault.get("Todo/Short term.md") || ""`);
-  check("T writes - [ ] lines into the chosen list, each linking back", /- \[ \] email Dr\. Sackett tomorrow \(\[\[Inbox\//.test(todo) && /\[list:: st\]/.test(todo) && (todo.match(/- \[ \]/g) || []).length === 3, todo.split("\n")[0]);
+  check("T writes - [ ] lines into the chosen list, each linking back", /- \[ \] email Dr\. Lee tomorrow \(\[\[Inbox\//.test(todo) && /\[list:: st\]/.test(todo) && (todo.match(/- \[ \]/g) || []).length === 3, todo.split("\n")[0]);
   await press(win, "z");
   check("Z takes the to-dos back out (and quarantines the file it made)", await js(win, `!window.__vault.has("Todo/Short term.md")`));
   await js(win, `document.querySelector(".ixLayer").focus?.(); true`);

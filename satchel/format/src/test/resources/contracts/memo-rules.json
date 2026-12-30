@@ -29,12 +29,12 @@
  },
  "rows": [
   {
-   "memo": "remind me to email Dr. Sackett friday",
+   "memo": "remind me to email Dr. Lee friday",
    "parts": [
     {
-     "text": "remind me to email Dr. Sackett friday",
+     "text": "remind me to email Dr. Lee friday",
      "to": "todo",
-     "title": "Email Dr. Sackett",
+     "title": "Email Dr. Lee",
      "due": "2027-01-01",
      "at": "",
      "target": "",
@@ -365,12 +365,12 @@
    ]
   },
   {
-   "memo": "email Dr. Sackett about the shadowing form",
+   "memo": "email Dr. Lee about the shadowing form",
    "parts": [
     {
-     "text": "email Dr. Sackett about the shadowing form",
+     "text": "email Dr. Lee about the shadowing form",
      "to": "todo",
-     "title": "Email Dr. Sackett about the shadowing form",
+     "title": "Email Dr. Lee about the shadowing form",
      "due": "",
      "at": "",
      "target": "",

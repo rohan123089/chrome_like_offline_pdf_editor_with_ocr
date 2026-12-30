@@ -15,10 +15,10 @@ class SafeEditAndTodoTest {
     fun tickWhenUnchanged() {
         val note = readFixture("contracts/todo-note.md")
         val snap = SafeEdit.Snapshot(note)
-        val result = SafeEdit.apply(snap, note) { TodoFormat.tickByText(it, "Email Dr. Sackett 📅 2026-12-05 ⏫ #research [list:: st] [at:: 09:00]", LocalDate.of(2026, 12, 5)) }
+        val result = SafeEdit.apply(snap, note) { TodoFormat.tickByText(it, "Email Dr. Lee 📅 2026-12-05 ⏫ #research [list:: st] [at:: 09:00]", LocalDate.of(2026, 12, 5)) }
         assertTrue(result is SafeEdit.Result.Written)
         val written = (result as SafeEdit.Result.Written).text
-        assertTrue(written.contains("- [x] Email Dr. Sackett"))
+        assertTrue(written.contains("- [x] Email Dr. Lee"))
         assertTrue(written.contains("✅ 2026-12-05"))
     }
 
