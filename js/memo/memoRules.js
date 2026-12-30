@@ -152,7 +152,7 @@ function words(raw, places) {
   return piece(text, long ? "note" : "keep", { title });
 }
 
-/** Sentences and lines. Abbreviations ("Dr. Sackett") and web addresses are not ends of sentences. */
+/** Sentences and lines. Abbreviations ("Dr. Lee") and web addresses are not ends of sentences. */
 function sentences(text) {
   const out = [];
   for (const line of text.split(/\n+/)) {

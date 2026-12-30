@@ -24,8 +24,8 @@ const TODAY = "2026-12-03"; // a Thursday
 const now = new Date(2026, 11, 3, 10, 0, 0);
 
 test("reads dates, priority and tags; keeps the title clean", () => {
-  const t = parseTaskText("Email Dr. Sackett \u{1F4C5} 2026-12-05 ⏫ #research");
-  assertEq(t.title, "Email Dr. Sackett #research");
+  const t = parseTaskText("Email Dr. Lee \u{1F4C5} 2026-12-05 ⏫ #research");
+  assertEq(t.title, "Email Dr. Lee #research");
   assertEq(t.due, "2026-12-05");
   assertEq(t.priority, "high");
   assertEq(t.tags, ["research"]);
@@ -94,28 +94,28 @@ test("the note editor really ticks, re-dates and unticks a task, and refuses odd
   fs.mkdirSync(path.join(vault, ".obsidian"), { recursive: true });
   fs.mkdirSync(path.join(vault, "Inbox"), { recursive: true });
   const note = path.join(vault, "Inbox", "tasks.md");
-  fs.writeFileSync(note, "# Tasks\n\n- [ ] Email Dr. Sackett \u{1F4C5} 2026-12-05\n- [ ] Buy milk\n- [x] Old thing ✅ 2026-11-01\n```\n- [ ] in a code block\n```\n- [ ] Twice\n- [ ] Twice\n");
+  fs.writeFileSync(note, "# Tasks\n\n- [ ] Email Dr. Lee \u{1F4C5} 2026-12-05\n- [ ] Buy milk\n- [x] Old thing ✅ 2026-11-01\n```\n- [ ] in a code block\n```\n- [ ] Twice\n- [ ] Twice\n");
   const files = createMcpFiles({ getRoots: () => [vault], backupDir: path.join(tmp, "bak") });
   const handlers = {};
   registerTodo({ ipcMain: { handle: (n, f) => { handlers[n] = f; } }, getFiles: () => files });
 
   const scan = await handlers["todo-scan"]();
   assert(scan.ok, scan.error);
-  assertEq(scan.todos.map((t) => t.text), ["Email Dr. Sackett \u{1F4C5} 2026-12-05", "Buy milk", "Twice", "Twice"], "open ones only, none from code blocks");
+  assertEq(scan.todos.map((t) => t.text), ["Email Dr. Lee \u{1F4C5} 2026-12-05", "Buy milk", "Twice", "Twice"], "open ones only, none from code blocks");
 
-  const tick = tickEdit("Email Dr. Sackett \u{1F4C5} 2026-12-05", now);
+  const tick = tickEdit("Email Dr. Lee \u{1F4C5} 2026-12-05", now);
   const r1 = await handlers["todo-edit"]({}, { path: note, ...tick });
   assert(r1.ok && r1.changed, JSON.stringify(r1));
-  assert(fs.readFileSync(note, "utf8").includes("- [x] Email Dr. Sackett \u{1F4C5} 2026-12-05 ✅ 2026-12-03"));
+  assert(fs.readFileSync(note, "utf8").includes("- [x] Email Dr. Lee \u{1F4C5} 2026-12-05 ✅ 2026-12-03"));
 
   const r2 = await handlers["todo-edit"]({}, { path: note, ...dueEdit("Buy milk", "2026-12-04") });
   assert(r2.ok && r2.changed, JSON.stringify(r2));
   assert(fs.readFileSync(note, "utf8").includes("- [ ] Buy milk \u{1F4C5} 2026-12-04"));
 
-  const back = untickEdit("Email Dr. Sackett \u{1F4C5} 2026-12-05 ✅ 2026-12-03");
+  const back = untickEdit("Email Dr. Lee \u{1F4C5} 2026-12-05 ✅ 2026-12-03");
   const r3 = await handlers["todo-edit"]({}, { path: note, ...back });
   assert(r3.ok, JSON.stringify(r3));
-  assert(fs.readFileSync(note, "utf8").includes("- [ ] Email Dr. Sackett \u{1F4C5} 2026-12-05\n"));
+  assert(fs.readFileSync(note, "utf8").includes("- [ ] Email Dr. Lee \u{1F4C5} 2026-12-05\n"));
 
   const dup = await handlers["todo-edit"]({}, { path: note, ...tickEdit("Twice", now) });
   assert(!dup.ok && /twice/i.test(dup.error), "the same to-do twice is not guessed: " + JSON.stringify(dup));
@@ -135,15 +135,15 @@ test("the note editor really ticks, re-dates and unticks a task, and refuses odd
 const D = "\u{1F4C5}";
 
 test("the line parser round-trips every field: day, priority, tag, list, time, calendar id", () => {
-  const text = `Email Dr. Sackett ${D} 2026-12-05 ⏫ #research [list:: st] [at:: 09:00] [cal:: kula-4f9a2c]`;
+  const text = `Email Dr. Lee ${D} 2026-12-05 ⏫ #research [list:: st] [at:: 09:00] [cal:: kula-4f9a2c]`;
   const t = parseTaskText(text);
-  assertEq(t, { title: "Email Dr. Sackett #research", due: "2026-12-05", scheduled: "", priority: "high", tags: ["research"], list: "st", at: "09:00", cal: "kula-4f9a2c" });
+  assertEq(t, { title: "Email Dr. Lee #research", due: "2026-12-05", scheduled: "", priority: "high", tags: ["research"], list: "st", at: "09:00", cal: "kula-4f9a2c" });
   assertEq(parseTaskText("x ⏳ 2026-12-06 [due:: 2026-12-07]").scheduled, "2026-12-06");
   // changing one field keeps the others
   const moved = withList(withDue(text, "2026-12-09"), "lt");
   const m = parseTaskText(moved);
   assertEq([m.due, m.list, m.at, m.cal, m.priority, m.tags], ["2026-12-09", "lt", "09:00", "kula-4f9a2c", "high", ["research"]]);
-  assertEq(withList(text, ""), `Email Dr. Sackett ${D} 2026-12-05 ⏫ #research [at:: 09:00] [cal:: kula-4f9a2c]`, "no list removes the field");
+  assertEq(withList(text, ""), `Email Dr. Lee ${D} 2026-12-05 ⏫ #research [at:: 09:00] [cal:: kula-4f9a2c]`, "no list removes the field");
   // a done stamp stays last when the list changes
   assertEq(withList("Pay ✅ 2026-12-01", "st"), "Pay [list:: st] ✅ 2026-12-01");
   assertEq(listEdit("Buy milk", "lt"), { find: "[ ] Buy milk", replace: "[ ] Buy milk [list:: lt]" });

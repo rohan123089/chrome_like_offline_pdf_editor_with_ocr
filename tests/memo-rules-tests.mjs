@@ -10,7 +10,7 @@ const ctx = { today, cards: [{ title: "Groceries" }, { title: "Books to read" },
 const long = "The thing about the clinic portal is that nobody actually wants another login. What they want is to know whether someone is coming on Saturday and what they still need. If the front desk could see that in one glance the rest of the features are noise, and I think we built the noise first because it was easier to show people.";
 // [memo, what the tags should say, question if it asks]
 const cases = [
-  ["remind me to email Dr. Sackett friday", ["To-do|Fri"]],
+  ["remind me to email Dr. Lee friday", ["To-do|Fri"]],
   ["call the pharmacy tomorrow at 9", ["To-do|Tomorrow 9 am"]],
   ["buy stamps", ["To-do|"]],
   ["renew parking permit jan 4", ["To-do|Jan 4"]],
@@ -24,7 +24,7 @@ const cases = [
   ["https://www.example.org/gut-brain good one for GI", ["To read|"]],
   ["have Claude compare the three relay options", ["Claude|"]],
   ["text Maya that I'm running ten minutes late", ["Draft|Maya"]],
-  ["email Dr. Sackett about the shadowing form", ["To-do|"]],
+  ["email Dr. Lee about the shadowing form", ["To-do|"]],
   ["Podocytes are what break in nephrotic syndrome, not the basement membrane", ["Note|Nephrotic syndrome"], "Add to Nephrotic syndrome?"],
   ["The barista said the best po boy in New Orleans is the shrimp one, great food", ["Keep|New Orleans food"], "Add to New Orleans food?"],
   ["The door code at the pantry is on the back of the clipboard", ["Keep|"]],
@@ -48,7 +48,7 @@ const rows = cases.map(([memo, tags, ask = ""]) => {
   return { memo, parts, tags, help: parts.map(helpFor) };
 });
 const by = (m) => rows.find((r) => r.memo.startsWith(m)).parts;
-assert.equal(by("remind me to email")[0].title, "Email Dr. Sackett");
+assert.equal(by("remind me to email")[0].title, "Email Dr. Lee");
 assert.equal(by("dinner with")[0].title, "Dinner with Sam");
 assert.equal(by("add milk")[0].title, "Milk, eggs and coffee"); assert.equal(by("add milk")[0].isNew, false); assert.equal(by("put the tower")[0].isNew, true);
 assert.equal(by("text Maya")[0].title, "I'm running ten minutes late");
@@ -56,7 +56,7 @@ assert.equal(by("https")[0].url, "https://www.example.org/gut-brain"); assert.eq
 for (const r of rows) for (const p of r.parts) assert.ok(p.text.trim() && p.title.trim(), "every piece has words: " + r.memo);
 // what Claude can start on by itself: drafts, lookups and study questions, never sending, buying or booking
 const help = (m) => helpFor(by(m)[0]);
-assert.equal(help("email Dr. Sackett about"), "draft"); assert.equal(help("remind me to email"), "draft"); assert.equal(help("have Claude compare"), "answer"); assert.equal(help("text Maya"), "");
+assert.equal(help("email Dr. Lee about"), "draft"); assert.equal(help("remind me to email"), "draft"); assert.equal(help("have Claude compare"), "answer"); assert.equal(help("text Maya"), "");
 for (const m of ["buy stamps", "call the pharmacy", "renew parking", "dinner with", "The door code", "add milk"]) assert.equal(help(m), "", m);
 assert.equal(helpFor(fileMemo("look up the fellowship deadlines", ctx)[0]), "lookup"); assert.equal(helpFor(fileMemo("review renal acid base tomorrow", ctx)[0]), "questions"); assert.equal(helpFor(fileMemo("plan the mini med station", ctx)[0]), "plan");
 // nothing said is lost

@@ -32,7 +32,7 @@ function seed(vault, big) {
   fs.mkdirSync(path.join(vault, ".obsidian"), { recursive: true });
   w("Todo/_lists.md", "---\ntype: todo-lists\ndefault-list: st\nlists:\n  - { id: st, name: Short term, color: sky }\n  - { id: lt, name: Long term, color: sage }\n  - { id: id, name: Ideas, color: lilac }\n---\n");
   w("Projects/Kula/Plan.md", `# Kula\n- [ ] Review the to-do shade ${D} ${day(0)} ⏫ #kula [list:: st]\n  - [x] Lists note\n  - [ ] Steps\n  - [ ] Keys\n- [ ] Send build to the tablet ${D} ${day(-2)} #kula [list:: st]\n- [ ] Draft the Keep wall import ${D} ${day(3)} #kula [list:: lt]\n- [ ] Pick fonts for Satchel [list:: id]\n`);
-  w("Projects/Clinic/Log.md", `- [ ] Email Dr. Sackett about the shadowing form ${D} ${day(0)} #clinic [list:: st]\n- [ ] Print the patient handout ${D} ${day(1)} #clinic\n- [ ] Read the sepsis guideline ${D} ${day(9)} #clinic [list:: lt]\n`);
+  w("Projects/Clinic/Log.md", `- [ ] Email Dr. Lee about the shadowing form ${D} ${day(0)} #clinic [list:: st]\n- [ ] Print the patient handout ${D} ${day(1)} #clinic\n- [ ] Read the sepsis guideline ${D} ${day(9)} #clinic [list:: lt]\n`);
   w("Medical School/Boards/Plan.md", `- [ ] Finish 40 UWorld questions ${D} ${day(0)} #boards [list:: st]\n- [ ] Review renal acid-base ${D} ${day(-1)} #boards [list:: st]\n- [ ] Make cards for the cardiac cycle #boards [list:: lt]\n`);
   w("Life/Home.md", `- [ ] Renew the lease #life [list:: lt]\n- [ ] Book dentist ${D} ${day(5)} #life\n- [ ] A recipe worth trying [list:: id]\n`);
   w("Projects/SDOY/Notes.md", `- [ ] Confirm the speaker list ${D} ${day(0)} #sdoy [list:: st]\n- [ ] Order name tags ${D} ${day(12)} #sdoy [list:: lt]\n`);
