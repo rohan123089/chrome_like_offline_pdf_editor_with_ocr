@@ -782,7 +782,7 @@ const syncKitHost = registerSyncKit({
   },
 });
 const cloudVault = require("./cloudVaultHost.cjs").registerCloudVault({
-  app, ipcMain, safeStorage, BrowserWindow,
+  app, ipcMain, safeStorage, BrowserWindow, openBrowser: (url) => shell.openExternal(url),
   getVaultRoots: () => {
     const s = aiAccess?.host?.settings || {};
     return [...(s.homeRoots || []), ...(s.extraRoots || [])];
@@ -819,7 +819,7 @@ const clipboardSync = require("./clipboardSync.cjs").registerClipboardSync({
   ipcMain,
   clipboardHost,
   getCreds: () => syncKitHost.personalCreds(),
-  onCards: () => cloudVault.cardsSoon(50),
+  onCards: () => { cloudVault.cardsSoon(50); cloudVault.notesSoon(500); },
 });
 cloudVault.onCardsPublished(() => clipboardSync.channel.nudgeCards());
 registerRecorderBridge({ getMainWindow: () => getEditorWindow(), getNoteWindows: () => noteFiles.windows });

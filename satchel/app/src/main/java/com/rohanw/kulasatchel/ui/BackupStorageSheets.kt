@@ -140,6 +140,7 @@ fun BackupSheet(vm: SatchelViewModel, onClose: () -> Unit) {
                     )
                 }
             }
+            if (com.rohanw.kulasatchel.cloud.CloudflareSignIn.available) CloudflareButton(vm, if (vm.cloud.isPaired) "Sign in again" else "Sign in with Cloudflare")
             val isV1Payload = recovery.value.trimStart().startsWith("kula-cloud-v1", ignoreCase = true)
             OutlinedTextField(
                 value = recovery.value,

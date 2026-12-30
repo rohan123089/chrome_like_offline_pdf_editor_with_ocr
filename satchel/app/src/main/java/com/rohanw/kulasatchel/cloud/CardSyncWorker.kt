@@ -25,7 +25,8 @@ import java.util.concurrent.TimeUnit
 class CardSyncWorker(app: Context, params: WorkerParameters) : CoroutineWorker(app, params) {
     override suspend fun doWork(): Result {
         val r = CardSyncRunner.runOnce(applicationContext)
-        return if (r.error != null) Result.retry() else Result.success()
+        val n = CardSyncRunner.runNotes(applicationContext)
+        return if (r.error != null || n.error != null) Result.retry() else Result.success()
     }
 
     companion object {
@@ -69,7 +70,54 @@ object CardSyncRunner {
         }, delayMs, TimeUnit.MILLISECONDS)
     }
 
-    fun changedHere(context: Context, rel: String) { if (CardSync.inScope(rel)) soon(context) }
+    fun changedHere(context: Context, rel: String) {
+        if (CardSync.inScope(rel)) soon(context)
+        else if (rel.endsWith(".md", ignoreCase = true) && !rel.startsWith("_") && !rel.startsWith(".")) notesSoon(context)
+    }
+
+    // ---- notes in the other folders ----
+    private const val NOTES_SETTLE_MS = 4_000L
+    private const val NOTES_GAP_MS = 30_000L // looking through every folder takes a moment, so never back to back
+    private val notesLane = Executors.newSingleThreadScheduledExecutor()
+    private var notesPending: ScheduledFuture<*>? = null
+    private val notesLock = Any()
+    @Volatile private var notesAt = 0L
+
+    @Synchronized
+    fun notesSoon(context: Context) {
+        val app = context.applicationContext
+        notesPending?.cancel(false)
+        val wait = maxOf(NOTES_SETTLE_MS, notesAt + NOTES_GAP_MS - System.currentTimeMillis())
+        notesPending = notesLane.schedule({
+            val r = runNotes(app).result
+            if (r != null && r.downloaded + r.removed + r.conflicts + r.merged > 0) onArrived?.invoke()
+        }, wait, TimeUnit.MILLISECONDS)
+    }
+
+    /** One round for the notes. Does nothing until a computer signed in to the same account says which folders to share. */
+    fun runNotes(context: Context): Outcome = synchronized(notesLock) {
+        val pairing = CloudPairing(context)
+        val vault = VaultAccess(context)
+        if (!pairing.isPaired || !vault.hasVault()) return Outcome(null, null, skipped = true)
+        val filesKey = pairing.filesKey() ?: return Outcome(null, null, skipped = true)
+        val client = pairing.clientOrNull() ?: return Outcome(null, null, skipped = true)
+        // Kept beside the app's files, not in the vault: thousands of notes are too much for preferences. Another account or folder starts clean.
+        val id = Seal.sha256Hex((pairing.connectorUrl + "\n" + vault.treeUri).toByteArray()).take(16)
+        val store = java.io.File(context.filesDir, "note-sync-$id.json")
+        val state = CardSync.State.fromJson(runCatching { store.readText() }.getOrNull())
+        try {
+            val r = CardSync.runNotes(VaultCardFiles(vault), CloudBlobs(client), filesKey, state)
+            if (r.published) ClipLane.nudgeCards()
+            Outcome(r, null)
+        } catch (e: Exception) {
+            Outcome(null, e.message ?: "Note sync failed")
+        } finally {
+            notesAt = System.currentTimeMillis()
+            runCatching {
+                val tmp = java.io.File(store.path + ".tmp"); tmp.writeText(state.toJson()); tmp.renameTo(store)
+            }
+        }
+    }
 
     fun runOnce(context: Context): Outcome = synchronized(roundLock) { round(context) }
     private val roundLock = Any()
@@ -128,6 +176,8 @@ private class CloudBlobs(private val c: CloudClient) : CardSync.Blobs {
 
 private class VaultCardFiles(private val vault: VaultAccess) : CardSync.Files {
     override fun scan() = vault.scanTree(CardSync.ROOTS).map { CardSync.Found(it.rel, it.mtime, it.size) }
+    override fun scanIn(folders: List<String>) =
+        vault.scanTree(folders, skipPrivate = true).filter { it.rel.endsWith(".md", ignoreCase = true) }.map { CardSync.Found(it.rel, it.mtime, it.size) }
     override fun read(rel: String) = vault.readBytes(rel)
     override fun write(rel: String, bytes: ByteArray, mtime: Long): CardSync.Found? =
         vault.overwriteBytes(rel, bytes)?.let { CardSync.Found(rel, it.mtime, it.size) }

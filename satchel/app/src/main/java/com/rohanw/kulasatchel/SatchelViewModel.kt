@@ -311,6 +311,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             val r = withContext(Dispatchers.IO) { com.rohanw.kulasatchel.cloud.CardSyncRunner.runOnce(getApplication()) }
             val g = r.result
             if (g != null && (g.downloaded > 0 || g.removed > 0 || g.conflicts > 0)) refresh()
+            com.rohanw.kulasatchel.cloud.CardSyncRunner.notesSoon(getApplication())
         }
     }
 
@@ -2068,6 +2069,74 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             message = if (ok) "Added to ${target.removeSuffix(".md")}" else "Could not add to that note"
             refresh()
         }
+    }
+
+    // ---- Sign in with Cloudflare ----
+    /** What the account sheet shows; null = closed. */
+    sealed class AccountStep {
+        data object Browser : AccountStep()
+        data class Pick(val accounts: List<com.rohanw.kulasatchel.cloud.CloudflareSignIn.Account>) : AccountStep()
+        data class Password(val name: String, val busy: Boolean = false, val error: String? = null) : AccountStep()
+        data class Failed(val why: String) : AccountStep()
+    }
+    var accountStep by mutableStateOf<AccountStep?>(null)
+    private var accountJob: kotlinx.coroutines.Job? = null
+    private var accountFlow: com.rohanw.kulasatchel.cloud.CloudflareSignIn? = null
+    private var accountNote: String? = null
+
+    /** [open] shows Cloudflare's page in the browser. */
+    fun signInCloudflare(open: (String) -> Unit) {
+        closeAccount()
+        val flow = com.rohanw.kulasatchel.cloud.CloudflareSignIn()
+        accountFlow = flow
+        accountStep = AccountStep.Browser
+        accountJob = viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { flow.signIn { url -> viewModelScope.launch { open(url) } }; flow.accounts() } }
+            if (accountFlow !== flow) return@launch
+            r.onSuccess { list ->
+                when (list.size) {
+                    0 -> failAccount("That sign-in can't see a Cloudflare account. Try again, and choose your account on Cloudflare's page.")
+                    1 -> pickAccount(list[0])
+                    else -> accountStep = AccountStep.Pick(list)
+                }
+            }.onFailure { failAccount(it.message ?: "Couldn't sign in. Try again.") }
+        }
+    }
+
+    fun pickAccount(a: com.rohanw.kulasatchel.cloud.CloudflareSignIn.Account) {
+        val flow = accountFlow ?: return
+        accountJob = viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { flow.readNote(a.id) }.also { flow.close() } }
+            if (accountFlow !== flow) return@launch
+            r.onSuccess { note ->
+                if (note == null) failAccount("This Cloudflare account has no Kula in it yet. On your computer, open Kula, Settings, Online copy, and press Sign in with Cloudflare. Then sign in here.")
+                else { accountNote = note; accountStep = AccountStep.Password(a.name) }
+            }.onFailure { failAccount(it.message ?: "Couldn't read your account. Try again.") }
+        }
+    }
+
+    fun finishAccount(password: String) {
+        val step = accountStep as? AccountStep.Password ?: return
+        val note = accountNote ?: return
+        accountStep = step.copy(busy = true, error = null)
+        viewModelScope.launch {
+            val r = withContext(Dispatchers.Default) { runCatching { com.rohanw.kulasatchel.cloud.CloudAccount.unlock(note, password) } }
+            if (accountStep !is AccountStep.Password) return@launch
+            r.onSuccess { text ->
+                closeAccount()
+                pairFromScan(text)
+                com.rohanw.kulasatchel.cloud.CardSyncWorker.runNow(getApplication())
+            }.onFailure { accountStep = step.copy(busy = false, error = it.message) }
+        }
+    }
+
+    private fun failAccount(why: String) { accountStep = AccountStep.Failed(why) }
+
+    fun closeAccount() {
+        val flow = accountFlow
+        accountFlow = null; accountNote = null; accountStep = null
+        accountJob?.cancel(); accountJob = null
+        if (flow != null) Thread { flow.close() }.start()
     }
 
     /**

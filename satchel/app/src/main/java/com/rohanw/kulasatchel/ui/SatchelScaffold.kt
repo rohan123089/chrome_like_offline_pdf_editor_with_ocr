@@ -368,6 +368,7 @@ fun SatchelScaffold(vm: SatchelViewModel, windowSize: WindowSizeClass) {
     if (vm.storageOpen) StorageSheet(vm) { vm.storageOpen = false }
     if (vm.livePairOpen) LivePairSheet(vm) { vm.livePairOpen = false }
     if (vm.pairPasteOpen) PairPasteSheet(vm) { vm.pairPasteOpen = false }
+    if (vm.accountStep != null) AccountSheet(vm)
     if (vm.conflictsOpen) ConflictsSheet(vm) { vm.conflictsOpen = false }
 }
 
