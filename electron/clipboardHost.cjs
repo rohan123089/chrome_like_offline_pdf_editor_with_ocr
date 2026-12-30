@@ -12,6 +12,8 @@ const SEED = '{\n  "v": 1,\n  "items": []\n}\n';
 const INLINE_MAX = 1_000_000;
 const POLL_MS = 500;
 
+const { isSecret } = require("./cloudVault/tokenPickup.cjs");
+
 function ensureDir(p) {
   fs.mkdirSync(p, { recursive: true });
 }
@@ -128,6 +130,7 @@ function registerClipboardHost({ getMainWindow } = {}) {
       if (text && text !== lastText) {
         lastText = text;
         lastImageHash = "";
+        if (isSecret(text)) return; // a key being used to set up the account: not for the history, not for other devices
         notifyLocal({ kind: "text", text, t: Date.now() });
         broadcast("clipboard-changed", {
           kind: "text",

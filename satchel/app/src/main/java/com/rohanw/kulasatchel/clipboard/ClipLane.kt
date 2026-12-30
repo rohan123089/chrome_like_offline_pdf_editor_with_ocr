@@ -38,7 +38,7 @@ object ClipLane {
         if (channel != null || !ClipSyncPrefs(app).enabled) return
         channel = ClipChannel(
             app, ClipboardHistoryStore(app), LivePairing(app),
-            onCards = { CardSyncRunner.soon(app, 0) },
+            onCards = { CardSyncRunner.soon(app, 0); CardSyncRunner.notesSoon(app) },
         ) { item -> if (ClipSyncPrefs(app).autoApply) main.post { apply(app, item) } }
             .also { it.start() }
     }

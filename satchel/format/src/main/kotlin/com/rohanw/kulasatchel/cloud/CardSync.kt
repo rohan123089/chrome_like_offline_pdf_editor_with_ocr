@@ -8,6 +8,7 @@ import java.util.UUID
  * Syncthing is up. Exactly the algorithm of electron/cloudVault/cardSync.cjs (read its header for the idea):
  * one sealed ledger blob per device slot, one sealed blob per file named from its sha, a per-file "mine" (what this
  * device last published or placed) and "seen" (what it last dealt with from the others) to tell who changed what.
+ * [run] keeps the cards; [runNotes] keeps the notes in the other folders the same way, on ledgers of their own.
  */
 object CardSync {
     const val SLOTS = 8
@@ -27,10 +28,22 @@ object CardSync {
         return !SKIP.containsMatchIn(rel)
     }
 
+    private const val CARDS = "cardsync-ledger"
+    private const val NOTES = "notesync-ledger"
+    private val BACKUP_DIR = Regex("^(cursor-backup|agent-transcripts|_backups|_quarantine$|node_modules$|dist$|win-unpacked$)", RegexOption.IGNORE_CASE)
+
+    /** Is this a note in one of [folders]? Same rule as noteInScope() in cardSync.cjs. */
+    fun noteInScope(rel: String, folders: Collection<String>): Boolean {
+        val parts = rel.split("/")
+        if (parts.size < 2 || parts[0] !in folders || parts[0] in ROOTS || !rel.endsWith(".md", ignoreCase = true)) return false
+        if (parts.any { it.isEmpty() || it.startsWith(".") || it.startsWith("~") || BACKUP_DIR.containsMatchIn(it) }) return false
+        return !SKIP.containsMatchIn(rel)
+    }
+
     private fun hex32(filesKey: ByteArray, label: String): String =
         Seal.hmacSha256(filesKey, label.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }.take(32)
 
-    fun ledgerId(filesKey: ByteArray, slot: Int) = hex32(filesKey, "cardsync-ledger:$slot")
+    fun ledgerId(filesKey: ByteArray, slot: Int, prefix: String = CARDS) = hex32(filesKey, "$prefix:$slot")
     fun fileId(filesKey: ByteArray, sha: String) = hex32(filesKey, "cardsync-file:$sha")
     fun fileKey(filesKey: ByteArray, id: String): ByteArray =
         Seal.hkdfSha256(filesKey, SALT, id.toByteArray(Charsets.UTF_8), 32)
@@ -80,6 +93,8 @@ object CardSync {
     /** Where files live on this device. The app implements it over its vault folder; tests over a map. */
     interface Files {
         fun scan(): List<Found>
+        /** The files in these top-level folders, for [runNotes]. Leaves out folders holding a `.kula-private` file. */
+        fun scanIn(folders: List<String>): List<Found> = scan()
         fun read(rel: String): ByteArray?
         /** Writes (create or replace) and returns the file's mtime and size afterwards, or null if it could not. */
         fun write(rel: String, bytes: ByteArray, mtime: Long): Found?
@@ -148,7 +163,16 @@ object CardSync {
         val gone: List<String> = emptyList(),
         /** Folders the laptop lets Claude read. Empty until the laptop has said so. */
         val readable: Set<String> = emptySet(),
+        /** Notes only: no computer has said yet which folders to share. */
+        val waiting: Boolean = false,
     )
+
+    /** The first top-level folder that lost more than half of at least ten notes since last time. */
+    private fun thinFolder(ledger: Map<String, Entry>, found: Set<String>): String? {
+        val had = ledger.filterValues { !it.gone }.keys.groupingBy { it.substringBefore('/') }.eachCount()
+        val have = found.groupingBy { it.substringBefore('/') }.eachCount()
+        return had.keys.sorted().firstOrNull { had.getValue(it) >= 10 && (have[it] ?: 0) < had.getValue(it) * 0.5 }
+    }
 
     /** Newest first, no repeats, capped. Same as joinHist() in cardSync.cjs. */
     private fun joinHist(cur: String, vararg lists: List<String?>): List<String> =
@@ -176,52 +200,71 @@ object CardSync {
         return out
     }
 
-    private class Ledger(val uuid: String, val files: Map<String, Entry>, val updated: Long, val readable: Set<String>?)
+    private class Ledger(val uuid: String, val files: Map<String, Entry>, val updated: Long, val readable: Set<String>?, val folders: List<String>?)
 
-    private fun fetchLedger(blobs: Blobs, filesKey: ByteArray, slot: Int): Ledger? {
-        val buf = blobs.getOrNull(ledgerId(filesKey, slot)) ?: return null
-        val j = JSONObject(String(Seal.open(filesKey, buf, "cardsync-ledger:$slot"), Charsets.UTF_8))
+    private fun fetchLedger(blobs: Blobs, filesKey: ByteArray, slot: Int, prefix: String): Ledger? {
+        val buf = blobs.getOrNull(ledgerId(filesKey, slot, prefix)) ?: return null
+        val j = JSONObject(String(Seal.open(filesKey, buf, "$prefix:$slot"), Charsets.UTF_8))
         val open = j.optJSONArray("readable")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }
-        return Ledger(j.optString("uuid"), parseFiles(j.optJSONObject("files")), j.optLong("updated", 0), open)
+        return Ledger(j.optString("uuid"), parseFiles(j.optJSONObject("files")), j.optLong("updated", 0), open,
+            j.optJSONArray("folders")?.let { a -> (0 until a.length()).map { a.getString(it) } })
     }
 
-    private fun claimSlot(blobs: Blobs, filesKey: ByteArray, st: State): Int {
+    private fun claimSlot(blobs: Blobs, filesKey: ByteArray, st: State, prefix: String): Int {
         if (st.slot >= 0) {
-            val mine = runCatching { fetchLedger(blobs, filesKey, st.slot) }.getOrNull()
+            val mine = runCatching { fetchLedger(blobs, filesKey, st.slot, prefix) }.getOrNull()
             if (mine == null || mine.uuid == st.uuid) return st.slot
             st.slot = -1
         }
         val start = (Seal.sha256Hex(st.uuid.toByteArray(Charsets.UTF_8)).take(8).toLong(16) % SLOTS).toInt()
         for (i in 0 until SLOTS) {
             val slot = (start + i) % SLOTS
-            val led = fetchLedger(blobs, filesKey, slot)
+            val led = fetchLedger(blobs, filesKey, slot, prefix)
             if (led == null || led.uuid == st.uuid) { st.slot = slot; return slot }
         }
         throw IllegalStateException("Eight devices already use this online copy.")
     }
 
     /** One round. Changes `st` in place; the caller saves it afterwards. */
-    fun run(files: Files, blobs: Blobs, filesKey: ByteArray, st: State, now: Long = System.currentTimeMillis()): Result {
+    fun run(files: Files, blobs: Blobs, filesKey: ByteArray, st: State, now: Long = System.currentTimeMillis()): Result =
+        round(files, blobs, filesKey, st, now, CARDS)
+
+    /** One round for the notes, in the folders the person's computer shares. Needs a [State] of its own. */
+    fun runNotes(files: Files, blobs: Blobs, filesKey: ByteArray, st: State, now: Long = System.currentTimeMillis()): Result =
+        round(files, blobs, filesKey, st, now, NOTES)
+
+    private fun round(files: Files, blobs: Blobs, filesKey: ByteArray, st: State, now: Long, prefix: String): Result {
         var uploaded = 0; var downloaded = 0; var conflicts = 0; var removed = 0; var merged = 0; var published = false
         val changed = linkedSetOf<String>(); val goneNow = linkedSetOf<String>()
-        val slot = claimSlot(blobs, filesKey, st)
+        val slot = claimSlot(blobs, filesKey, st, prefix)
 
         val others = mutableListOf<Ledger>()
         for (s in 0 until SLOTS) {
             if (s == slot) continue
-            runCatching { fetchLedger(blobs, filesKey, s) }.getOrNull()?.let { others += it }
+            runCatching { fetchLedger(blobs, filesKey, s, prefix) }.getOrNull()?.let { others += it }
         }
-        val remote = mergeRemote(others.map { it.files })
+        val folders = if (prefix == NOTES) others.filter { it.folders != null }.maxByOrNull { it.updated }?.folders ?: return Result(waiting = true) else emptyList()
+        fun scoped(rel: String) = if (prefix == NOTES) noteInScope(rel, folders) else inScope(rel)
+        // Out of scope here: not ours to fetch, and never "deleted".
+        val remote = mergeRemote(others.map { it.files }).filterKeys(::scoped)
+        val outside = st.ledger.keys.filterNot(::scoped)
+        if (outside.isNotEmpty()) { st.ledger = st.ledger - outside.toSet(); st.mine.keys.removeAll(outside.toSet()); st.seen.keys.removeAll(outside.toSet()) }
         val readable = others.filter { it.readable != null }.maxByOrNull { it.updated }?.readable.orEmpty()
 
         // what is here
-        val found = files.scan().filter { inScope(it.rel) && it.size <= MAX_BYTES }.associateBy { it.rel }
+        val found = (if (prefix == NOTES) files.scanIn(folders) else files.scan()).filter { scoped(it.rel) && it.size <= MAX_BYTES }.associateBy { it.rel }
         // Most cards gone at once usually means the folder is gone (or its permission), not that someone deleted everything.
         val had = st.ledger.values.count { !it.gone }
         if (had >= 10 && found.size < had * 0.5) {
             if (st.thinSince == 0L) st.thinSince = now
             check(found.isNotEmpty() && now - st.thinSince >= THIN_MS) {
                 "Stopping: ${had - found.size} of $had cards are missing from this device. Check that the vault folder is still there."
+            }
+        } else if (prefix == NOTES && thinFolder(st.ledger, found.keys) != null) {
+            // One whole folder gone gets the same ten minutes before the others are told.
+            if (st.thinSince == 0L) st.thinSince = now
+            check(now - st.thinSince >= THIN_MS) {
+                "Waiting: most notes in \"${thinFolder(st.ledger, found.keys)}\" are missing from this device. If you moved or deleted them, this carries on by itself in ten minutes."
             }
         } else st.thinSince = 0
         val local = linkedMapOf<String, Entry>()
@@ -337,6 +380,7 @@ object CardSync {
         for ((rel, e) in prev) {
             if (ledger.containsKey(rel)) continue
             if (e.gone) { if (now - e.mtime < TOMBSTONE_MS) ledger[rel] = e }
+            else if (files.read(rel) != null) { st.mine.remove(rel); st.seen.remove(rel) } // still here, only no longer shared: say nothing
             else { ledger[rel] = Entry(e.sha, now, 0, gone = true, hist = joinHist("", listOf(e.sha), e.hist.orEmpty())); goneNow += rel }
         }
         for ((rel, e) in ledger) { if (e.gone) st.mine.remove(rel) else st.mine[rel] = e.sha }
@@ -350,9 +394,9 @@ object CardSync {
             blobs.put(id, Seal.seal(fileKey(filesKey, id), buf, id))
             st.uploaded += e.sha; uploaded++
         }
-        if (ledger != prev) {
+        if (ledger != prev || outside.isNotEmpty()) {
             val body = JSONObject().put("uuid", st.uuid).put("updated", now).put("files", filesJson(ledger)).toString()
-            blobs.put(ledgerId(filesKey, slot), Seal.seal(filesKey, body.toByteArray(Charsets.UTF_8), "cardsync-ledger:$slot"))
+            blobs.put(ledgerId(filesKey, slot, prefix), Seal.seal(filesKey, body.toByteArray(Charsets.UTF_8), "$prefix:$slot"))
             published = true
         }
         st.ledger = ledger

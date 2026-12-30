@@ -15,6 +15,8 @@
  *    the other copy is kept in _Quarantine/sync-conflicts/.
  *  - If most files vanish at once (folder unlinked, drive unplugged) the round stops instead of telling everyone to delete.
  *  - Deleted on one side and unchanged on the other: the file moves to _Quarantine/sync-deleted/ (never erased).
+ * Two tracks use this: the cards (always on) and the notes in the person's other folders (`notesTrack`, once an account
+ * is connected). They keep separate ledgers, so an app that only knows cards never sees, or deletes, the notes.
  * Nothing here needs the Worker to change: ledgers and files are ordinary blobs with hex names.
  */
 const crypto = require("node:crypto");
@@ -22,6 +24,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { seal, open } = require("./seal.cjs");
 const { merge3 } = require("./merge3.cjs");
+const { isIgnored } = require("../kulaIgnore.cjs");
 
 const SLOTS = 8;
 const ROOTS = ["Keep", "Inbox", "Todo", "Read"];
@@ -33,7 +36,7 @@ const TOMBSTONE_MS = 30 * 24 * 3600 * 1000;
 const SALT = Buffer.from("kula-cardsync/v1");
 
 const hex32 = (keys, label) => crypto.createHmac("sha256", keys.files).update(label).digest("hex").slice(0, 32);
-const ledgerId = (keys, slot) => hex32(keys, "cardsync-ledger:" + slot);
+const ledgerId = (keys, slot, prefix = CARDS.prefix) => hex32(keys, `${prefix}:${slot}`);
 const fileId = (keys, sha) => hex32(keys, "cardsync-file:" + sha);
 const fileKey = (keys, id) => Buffer.from(crypto.hkdfSync("sha256", keys.files, SALT, id, 32));
 const sha256 = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
@@ -45,6 +48,42 @@ function inScope(rel) {
   if (parts.some((x) => x.startsWith(".") || x.startsWith("~"))) return false;
   if (/\.sync-conflict-|\.kula-sync-|\.tmp$/i.test(rel)) return false;
   return true;
+}
+
+const CARDS = { name: "cards", prefix: "cardsync-ledger", inScope, scan: (root) => scanLocal(root) };
+
+/** Old AI-tool backups and leftovers: thousands of files nobody reads on a phone. Named here, not only in .kulaignore, so the phone agrees. */
+const BACKUP_DIR = /^(cursor-backup|agent-transcripts|_backups|_quarantine$|node_modules$|dist$|win-unpacked$)/i;
+/** Is this a note in one of `folders`? Cards have their own track. Same rule as CardSync.noteInScope on the phone. */
+function noteInScope(rel, folders) {
+  const parts = rel.split("/");
+  if (parts.length < 2 || !folders.includes(parts[0]) || ROOTS.includes(parts[0]) || !/\.md$/i.test(rel)) return false;
+  if (parts.some((x) => !x || x.startsWith(".") || x.startsWith("~") || BACKUP_DIR.test(x))) return false;
+  return !/\.sync-conflict-|\.kula-sync-|\.tmp$/i.test(rel);
+}
+/** The notes in `folders`. Leave `folders` out on a device that has no choice of its own: it then follows the others. */
+const notesTrack = (folders) => ({
+  name: "notes", prefix: "notesync-ledger", folders,
+  inScope: (rel) => noteInScope(rel, folders || []),
+  scan: (root) => scanNotes(root, folders || []),
+});
+
+function scanNotes(root, folders) {
+  const out = {};
+  const walk = (dirAbs, relDir) => {
+    let ents = [];
+    try { ents = fs.readdirSync(dirAbs, { withFileTypes: true }); } catch { return; }
+    if (ents.some((e) => e.isFile() && e.name === ".kula-private")) return;
+    for (const e of ents) {
+      const rel = `${relDir}/${e.name}`, abs = path.join(dirAbs, e.name);
+      if (e.isDirectory()) { if (!e.name.startsWith(".") && !BACKUP_DIR.test(e.name) && !isIgnored(abs, root, { isDir: true })) walk(abs, rel); continue; }
+      if (!e.isFile() || !noteInScope(rel, folders) || isIgnored(abs, root, { isDir: false })) continue;
+      let st; try { st = fs.statSync(abs); } catch { continue; }
+      if (st.size <= MAX_BYTES) out[rel] = { abs, size: st.size, mtime: Math.round(st.mtimeMs) };
+    }
+  };
+  for (const f of folders) if (!ROOTS.includes(f)) walk(path.join(root, f), f);
+  return out;
 }
 
 /**
@@ -105,32 +144,40 @@ function scanLocal(root) {
   return out;
 }
 
+/** The first top-level folder that lost more than half of at least ten notes since last time, or "". */
+function thinFolder(ledger, found) {
+  const had = {}, have = {};
+  for (const [rel, e] of Object.entries(ledger || {})) if (!e.gone) had[rel.split("/")[0]] = (had[rel.split("/")[0]] || 0) + 1;
+  for (const rel of Object.keys(found)) have[rel.split("/")[0]] = (have[rel.split("/")[0]] || 0) + 1;
+  return Object.keys(had).sort().find((f) => had[f] >= 10 && (have[f] || 0) < had[f] * 0.5) || "";
+}
+
 /** Newest first, no repeats, capped. */
 const joinHist = (cur, ...lists) => [...new Set(lists.flat().filter((x) => x && x !== cur))].slice(0, HIST_MAX);
 const isText = (rel) => /\.md$/i.test(rel);
 
 const empty = () => ({ v: 2, uuid: crypto.randomUUID(), slot: -1, mine: {}, seen: {}, ledger: {}, uploaded: {}, shaCache: {} });
 
-function readLedger(keys, slot, buf) {
-  const j = JSON.parse(open(keys.files, buf, "cardsync-ledger:" + slot).toString("utf8"));
-  return { uuid: j.uuid, updated: j.updated || 0, files: j.files || {} };
+function readLedger(keys, slot, buf, prefix = CARDS.prefix) {
+  const j = JSON.parse(open(keys.files, buf, `${prefix}:${slot}`).toString("utf8"));
+  return { uuid: j.uuid, updated: j.updated || 0, files: j.files || {}, folders: Array.isArray(j.folders) ? j.folders : null };
 }
-async function fetchLedger(client, keys, slot) {
-  const buf = await client.getBlobOrNull(ledgerId(keys, slot));
-  return buf ? readLedger(keys, slot, buf) : null;
+async function fetchLedger(client, keys, slot, prefix = CARDS.prefix) {
+  const buf = await client.getBlobOrNull(ledgerId(keys, slot, prefix));
+  return buf ? readLedger(keys, slot, buf, prefix) : null;
 }
 
 /** Finds this device's slot: its own ledger if it has one, else the first free one (starting from a spot made from its id). */
-async function claimSlot(client, keys, st) {
+async function claimSlot(client, keys, st, prefix) {
   if (st.slot >= 0) {
-    const mine = await fetchLedger(client, keys, st.slot).catch(() => null);
+    const mine = await fetchLedger(client, keys, st.slot, prefix).catch(() => null);
     if (!mine || mine.uuid === st.uuid) return st.slot;
     st.slot = -1; // somebody else holds it (the online copy was reset): find another
   }
   const start = parseInt(sha256(Buffer.from(st.uuid)).slice(0, 8), 16) % SLOTS;
   for (let i = 0; i < SLOTS; i++) {
     const slot = (start + i) % SLOTS;
-    const led = await fetchLedger(client, keys, slot);
+    const led = await fetchLedger(client, keys, slot, prefix);
     if (!led || led.uuid === st.uuid) { st.slot = slot; return slot; }
   }
   throw new Error("Eight devices already use this online copy.");
@@ -156,22 +203,32 @@ function stash(root, sub, rel, buf, now) {
  * never makes a folder searchable that the laptop keeps closed.
  * Returns { uploaded, downloaded, conflicts, removed } for the Settings page.
  */
-async function runCardSync({ root, client, keys, state, readable = [], now = Date.now() }) {
+async function runCardSync({ root, client, keys, state, readable = [], track = CARDS, keepOff = [], now = Date.now() }) {
   const st = state;
   const res = { uploaded: 0, downloaded: 0, conflicts: 0, merged: 0, removed: 0, published: false, changed: [], gone: [] };
-  const slot = await claimSlot(client, keys, st);
+  const slot = await claimSlot(client, keys, st, track.prefix);
 
   // 1. what the other devices say
   const ledgers = [];
   for (let s = 0; s < SLOTS; s++) {
     if (s === slot) continue;
-    const led = await fetchLedger(client, keys, s).catch(() => null);
+    const led = await fetchLedger(client, keys, s, track.prefix).catch(() => null);
     if (led) ledgers.push(led);
   }
+  const chosen = track.folders; // this device's own choice of folders, if it has one
+  if (track.name === "notes" && !chosen) {
+    const from = ledgers.filter((l) => l.folders).sort((a, b) => b.updated - a.updated)[0];
+    if (!from) return { ...res, waiting: true }; // nobody has said which folders yet
+    track = notesTrack(from.folders.filter((f) => !keepOff.some((x) => x.toLowerCase() === String(f).toLowerCase())));
+  }
   const remote = mergeRemote(ledgers);
+  // Out of scope here (a folder this device keeps to itself, or an odd path): not ours to fetch, and never "deleted".
+  for (const rel of Object.keys(remote)) if (!track.inScope(rel)) delete remote[rel];
+  let left = false;
+  for (const rel of Object.keys(st.ledger || {})) if (!track.inScope(rel)) { left = true; delete st.ledger[rel]; delete st.mine[rel]; delete st.seen[rel]; }
 
   // 2. what is here (hash only files that changed since last time)
-  const found = scanLocal(root);
+  const found = track.scan(root);
   const local = {};
   for (const [rel, f] of Object.entries(found)) {
     const c = st.shaCache[rel];
@@ -185,6 +242,10 @@ async function runCardSync({ root, client, keys, state, readable = [], now = Dat
   if (had >= 10 && have < had * 0.5) {
     st.thinSince ||= now;
     if (!have || now - st.thinSince < THIN_MS) throw new Error(`Stopping: ${had - have} of ${had} cards are missing from this device. Check that the vault folder is still there.`);
+  } else if (track.name === "notes" && thinFolder(st.ledger, found)) {
+    // One whole folder gone (moved away, drive unplugged) gets the same ten minutes before the others are told.
+    st.thinSince ||= now;
+    if (now - st.thinSince < THIN_MS) throw new Error(`Waiting: most notes in "${thinFolder(st.ledger, found)}" are missing from this device. If you moved or deleted them, this carries on by itself in ten minutes.`);
   } else st.thinSince = 0;
   for (const rel of Object.keys(st.shaCache)) if (!found[rel]) delete st.shaCache[rel];
 
@@ -284,6 +345,7 @@ async function runCardSync({ root, client, keys, state, readable = [], now = Dat
   for (const [rel, e] of Object.entries(prevFiles)) {
     if (files[rel]) continue;
     if (e.gone) { if (now - e.mtime < TOMBSTONE_MS) files[rel] = e; }
+    else if (fs.existsSync(path.join(root, rel))) { delete st.mine[rel]; delete st.seen[rel]; } // still here, only no longer shared (made private, or too big): say nothing
     else { files[rel] = { sha: e.sha, mtime: now, gone: true, hist: joinHist("", [e.sha], e.hist || []) }; if (!res.gone.includes(rel)) res.gone.push(rel); } // it was ours and is gone now (the other side's delete already went to sync-deleted)
   }
   for (const rel of Object.keys(files)) {
@@ -301,10 +363,11 @@ async function runCardSync({ root, client, keys, state, readable = [], now = Dat
     st.uploaded[e.sha] = 1; res.uploaded++;
   }
   const open4 = [...readable].sort().join(",");
-  if (JSON.stringify(files) !== JSON.stringify(prevFiles) || open4 !== (st.readable || "")) {
-    const body = JSON.stringify({ uuid: st.uuid, updated: now, files, readable: [...readable].sort() });
-    await client.putBlob(ledgerId(keys, slot), seal(keys.files, Buffer.from(body), "cardsync-ledger:" + slot));
-    res.published = true; st.readable = open4;
+  const folders4 = chosen ? [...chosen].sort().join("/") : "";
+  if (JSON.stringify(files) !== JSON.stringify(prevFiles) || open4 !== (st.readable || "") || folders4 !== (st.folders || "") || left) {
+    const body = JSON.stringify({ uuid: st.uuid, updated: now, files, readable: [...readable].sort(), ...(chosen ? { folders: [...chosen].sort() } : {}) });
+    await client.putBlob(ledgerId(keys, slot, track.prefix), seal(keys.files, Buffer.from(body), `${track.prefix}:${slot}`));
+    res.published = true; st.readable = open4; st.folders = folders4;
   }
   st.ledger = files;
   return res;
@@ -313,4 +376,4 @@ async function runCardSync({ root, client, keys, state, readable = [], now = Dat
 function loadState(file) { try { return { ...empty(), ...JSON.parse(fs.readFileSync(file, "utf8")) }; } catch { return empty(); } }
 function saveState(file, st) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file + ".tmp", JSON.stringify(st)); fs.renameSync(file + ".tmp", file); }
 
-module.exports = { plan, mergeRemote, inScope, scanLocal, runCardSync, loadState, saveState, ledgerId, fileId, fileKey, SLOTS, ROOTS, MAX_BYTES };
+module.exports = { plan, mergeRemote, inScope, scanLocal, runCardSync, loadState, saveState, ledgerId, fileId, fileKey, SLOTS, ROOTS, MAX_BYTES, CARDS, notesTrack, noteInScope };

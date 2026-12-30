@@ -782,7 +782,13 @@ const syncKitHost = registerSyncKit({
   },
 });
 const cloudVault = require("./cloudVaultHost.cjs").registerCloudVault({
-  app, ipcMain, safeStorage, BrowserWindow,
+  app, ipcMain, safeStorage, BrowserWindow, openBrowser: (url) => shell.openExternal(url), clipboard: require("electron").clipboard,
+  live: { // the live-editing relay, which also tells devices about changes at once
+    ready: () => { return Boolean(syncKitHost.getSettings().relayUrl); },
+    use: ({ url, token }) => { syncKitHost.setRelayUrl(url); syncKitHost.setRelayToken(token); },
+    pairing: async () => { const p = await syncKitHost.personalLivePairingPayload(); return typeof p === "string" ? p : p?.payload || ""; },
+    accept: (text) => syncKitHost.acceptLivePairingPayload(text),
+  },
   getVaultRoots: () => {
     const s = aiAccess?.host?.settings || {};
     return [...(s.homeRoots || []), ...(s.extraRoots || [])];
@@ -819,7 +825,7 @@ const clipboardSync = require("./clipboardSync.cjs").registerClipboardSync({
   ipcMain,
   clipboardHost,
   getCreds: () => syncKitHost.personalCreds(),
-  onCards: () => cloudVault.cardsSoon(50),
+  onCards: () => { cloudVault.cardsSoon(50); cloudVault.notesSoon(500); },
 });
 cloudVault.onCardsPublished(() => clipboardSync.channel.nudgeCards());
 registerRecorderBridge({ getMainWindow: () => getEditorWindow(), getNoteWindows: () => noteFiles.windows });

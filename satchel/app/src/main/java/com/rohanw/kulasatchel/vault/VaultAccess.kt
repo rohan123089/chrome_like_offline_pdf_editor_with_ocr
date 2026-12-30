@@ -317,12 +317,15 @@ class VaultAccess(private val app: Context) {
     }
 
     /** Every file under [roots] (folders searched down), with size and modified time. Used by card sync; skips dot and ~ names. */
-    fun scanTree(roots: List<String>): List<VaultFile> {
+    /** [skipPrivate]: leave out any folder that holds a `.kula-private` file. */
+    fun scanTree(roots: List<String>, skipPrivate: Boolean = false): List<VaultFile> {
         val tree = treeUri ?: return emptyList()
         val out = mutableListOf<VaultFile>()
         fun walk(dir: Uri, rel: String) {
             val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(dir))
             val subdirs = mutableListOf<Pair<Uri, String>>()
+            val here = mutableListOf<VaultFile>()
+            var private = false
             app.contentResolver.query(
                 children,
                 arrayOf(
@@ -341,12 +344,15 @@ class VaultAccess(private val app: Context) {
                 val sizeI = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
                 while (c.moveToNext()) {
                     val name = c.getString(nameI) ?: continue
+                    if (name == ".kula-private") private = true
                     if (name.startsWith(".") || name.startsWith("~")) continue
                     val uri = DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(idI))
                     if (c.getString(mimeI) == DocumentsContract.Document.MIME_TYPE_DIR) subdirs += uri to "$rel/$name"
-                    else out += VaultFile("$rel/$name", name, c.getLong(modI), uri, if (sizeI >= 0) c.getLong(sizeI) else 0L)
+                    else here += VaultFile("$rel/$name", name, c.getLong(modI), uri, if (sizeI >= 0) c.getLong(sizeI) else 0L)
                 }
             }
+            if (private && skipPrivate) return
+            out += here
             for ((u, r) in subdirs) walk(u, r)
         }
         for (root in roots) findChild(tree, root)?.let { walk(it, root) }

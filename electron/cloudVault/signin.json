@@ -1,0 +1,9 @@
+{
+  "clientId": "",
+  "authorizeUrl": "https://dash.cloudflare.com/oauth2/auth",
+  "tokenUrl": "https://dash.cloudflare.com/oauth2/token",
+  "revokeUrl": "https://dash.cloudflare.com/oauth2/revoke",
+  "redirectPort": 47821,
+  "redirectPath": "/kula",
+  "scopes": ["account-settings.read", "workers-scripts.write", "workers-kv-storage.write", "workers-r2.write"]
+}

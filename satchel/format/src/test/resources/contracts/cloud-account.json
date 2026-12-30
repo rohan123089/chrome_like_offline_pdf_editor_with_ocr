@@ -1,0 +1,27 @@
+{
+ "note": "{\"v\":1,\"url\":\"https://kula-mcp-0123456789.example.workers.dev\",\"kdf\":\"pbkdf2-sha256\",\"iter\":100000,\"salt\":\"clqTzGbI3qP38mmG71ByWQ==\",\"box\":\"cI/TwuHdjq+rZUqK3rPFgPEAUUm2Hqnz186eESue1fXxajylNGIBSnJxkYf0G/XynLe+QP9JCVj1bbI/OC5bfuZ00w6ir1tZiT6VXzckLwebrQFyhcEo9JFQW6ccKfwEzWuktRbzUhcDPSr2mkuDS1AkxPJ8y65qWTRdEIQMpLSr8ULcx44oVefA50Xr9dEWbPyFiWhuu1dvuqYzICxZ6aQ9kIjBg9rw1VunzZQtoG70QZMIkg==\"}",
+ "password": "påsswørd with spaces",
+ "pairing": "kula-phone-v1\nkula-cloud-v1\nKULA-BEEQ-SCIJ-BEEQ-SCIJ-BEEQ-SCIJ-BEEQ-SCIJ-BEEQ-SCIJ-BEEQ-SCIJ-BEEY-YDA\nhttps://kula-mcp-0123456789.example.workers.dev\ntok",
+ "folders": [
+  "School",
+  "Projects",
+  "Keep"
+ ],
+ "scope": {
+  "School/a.md": true,
+  "School/x/b.MD": true,
+  "School/a.pdf": false,
+  "Keep/c.md": false,
+  "Other/a.md": false,
+  "a.md": false,
+  "School/.git/a.md": false,
+  "School/cursor-backup-1/a.md": false,
+  "School/dist/a.md": false,
+  "School/distal/a.md": true,
+  "School/_Backups/a.md": false,
+  "School/_Quarantine/a.md": false,
+  "School/a.sync-conflict-1.md": false,
+  "School//a.md": false,
+  "Projects/~t.md": false
+ }
+}

@@ -444,7 +444,14 @@ private fun ExtrasStep(vm: SatchelViewModel) {
     val cloudPaired = remember(vm.pairTick, vm.backupOpen) { vm.cloud.isPaired }
     val livePaired = remember(vm.pairTick, vm.livePairOpen) { vm.live.isPaired }
 
-    StepTitle("Connect to your laptop")
+    if (com.rohanw.kulasatchel.cloud.CloudflareSignIn.available) {
+        StepTitle("Sign in")
+        StepBody("Use the same Cloudflare account as Kula on your computer. Your notes then stay the same on both, even when the computer is off.")
+        Spacer(Modifier.height(16.dp))
+        CloudflareButton(vm, if (cloudPaired) "Sign in again" else "Sign in with Cloudflare")
+        Spacer(Modifier.height(20.dp))
+    }
+    StepTitle(if (com.rohanw.kulasatchel.cloud.CloudflareSignIn.available) "Or scan a code" else "Connect to your laptop")
     StepBody(
         "On the laptop, open Kula → Settings → Sync & devices → “Pair a device” → " +
             "Show QR code. One scan sets up live editing, the online copy, and Satchel's built-in file sync.",
