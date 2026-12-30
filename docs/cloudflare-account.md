@@ -3,6 +3,17 @@
 The person's own Cloudflare account is their Kula account. There is no Kula server. Sign in on the first computer, choose a Kula password,
 then sign in on each other device and type that password once.
 
+## One press (works for everyone, nothing to register)
+**Settings, Sync & devices, Online copy, Set up with Cloudflare.** Kula opens Cloudflare's "create token" page with the permissions filled in
+(`tokenPickup.cjs`). The person presses Continue to summary, Create Token, Copy. Kula notices the copy, takes it off the clipboard, and does the rest:
+online copy, live relay, Kula password, account note. The token is used once and not kept; delete "Kula set-up" at Cloudflare afterwards if you like.
+- The clipboard is read only while that page is being waited for. Only text shaped like a Cloudflare token is used, and it stays out of Kula's clipboard history.
+- File storage (R2) has to be switched on by the person. Kula opens the page and carries on by itself.
+- An online copy that exists gets the newest code; its secrets stay, so Claude and other devices stay connected.
+- Phones: scan the QR code under Phone & devices.
+
+With the sign-in below switched on, the same button uses Cloudflare's Authorize page instead.
+
 ## What happens
 1. Cloudflare's page opens in the browser (OAuth 2 with PKCE; `electron/cloudVault/cfSignIn.cjs`, `CloudflareSignIn.kt`). Kula holds the pass in memory while connecting, then revokes it.
 2. **New person:** Kula builds the online copy through Cloudflare's API (`deployDirect.cjs`). No Node.js or terminal needed. R2 storage has to be switched on once in Cloudflare; it may ask for a card.
@@ -22,7 +33,7 @@ Once connected, `.md` notes in the backed-up folders (all folders if none were p
 - Instant word between devices needs the live-editing relay. Without it, the timers above apply.
 
 ## Switching sign-in on (once, by whoever publishes Kula)
-Until this is done the button is hidden and "Use a token" does the same job on a computer.
+Optional. Until this is done, the button uses the filled-in token page, and Satchel pairs by QR code.
 1. Cloudflare dashboard, **Manage account**, **OAuth clients**, **Create client**.
 2. Response type: Code. Grant type: Authorization Code. Token authentication method: None (PKCE). Redirect URL, exactly: `http://127.0.0.1:47821/kula`
 3. Scopes: Account Settings Read, Workers Scripts Write, Workers KV Storage Read and Write, Workers R2 Storage Write. Check the names against `scopes` in `signin.json` and `SCOPES` in `CloudflareSignIn.kt`.
