@@ -721,7 +721,7 @@ export function createSettingsPage(deps) {
       const done = button("Done", () => { recovery = null; genPass = null; acctPass = null; warned = null; render(); }, true);
       done.disabled = true; ok.onchange = () => { done.disabled = !ok.checked; };
       return h("div", { class: "stRow", style: "flex-direction:column;align-items:stretch;gap:8px" },
-        h("div", { class: "stTitle", text: recovery ? (acctPass ? "You're set up. Save these" : "Save your recovery key") : "Save your sign-in passphrase" }),
+        h("div", { class: "stTitle", text: acctPass ? (recovery ? "You're set up. Save these" : "You're connected") : recovery ? "Save your recovery key" : genPass ? "Save your sign-in passphrase" : "Connected" }),
         warned ? note(warned, "warn") : null,
         acctPass ? note("Your Kula password. Type it once on each new device. You can see it again here in Settings.") : null,
         acctPass ? h("code", { style: "user-select:all;font-size:1.25em;letter-spacing:.02em", text: acctPass }) : null,
