@@ -229,7 +229,9 @@ async function officeInfo(filePath) {
   const abs = path.resolve(String(filePath || ""));
   if (!isOfficePath(abs)) throw new Error("Not an Office path.");
   const st = await fs.promises.stat(abs);
-  return { mtimeMs: st.mtimeMs, readOnly: (st.mode & 0o200) === 0 };
+  let userName = ""; // for comments, when Kula's own name setting is empty
+  try { userName = require("node:os").userInfo().username; } catch { /* no account name */ }
+  return { mtimeMs: st.mtimeMs, readOnly: (st.mode & 0o200) === 0, userName };
 }
 
 function registerBinaryWrite() {

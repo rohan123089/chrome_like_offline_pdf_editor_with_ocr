@@ -58,6 +58,7 @@ export function officeBar() {
 .officeBar[data-state=error] .officeDot{background:#b3261e}
 .officeBar span:nth-child(2){flex:1;min-width:180px}
 .officeBar button{border:1px solid var(--line);border-radius:999px;background:transparent;color:var(--ink);font:inherit;padding:4px 12px;cursor:pointer}
+.officeBar button[aria-pressed=true]{background:color-mix(in srgb,var(--accent) 18%,transparent);border-color:transparent}
 .officeBar button:hover{background:color-mix(in srgb,var(--ink) 7%,transparent)}
 .officePage{flex:1;min-height:0;position:relative;overflow:hidden}
 .officeEdit{--k-bg:var(--bg);--k-surface:var(--surface);--k-ink:var(--ink);--k-muted:var(--muted);--k-line:var(--line);--k-accent:var(--accent);--k-on:var(--accent-ink)}
@@ -73,9 +74,12 @@ body.office-editing #sidebarToggle{display:none!important}
   const bar = document.createElement("div"), dot = document.createElement("i"), say = document.createElement("span"), extra = document.createElement("span");
   bar.className = "officeBar"; dot.className = "officeDot"; say.setAttribute("role", "status");
   extra.style.cssText = "display:flex;gap:8px";
-  bar.append(dot, say, extra);
+  const side = Object.assign(document.createElement("button"), { type: "button", hidden: true });
+  bar.append(dot, say, extra, side);
   return {
     el: bar,
+    /** The button at the end of the strip that shows or hides a panel. */
+    side(label, run, on) { side.hidden = false; side.textContent = label; side.onclick = run; side.setAttribute("aria-pressed", String(Boolean(on))); },
     set(state, message, buttons = []) {
       bar.dataset.state = state; say.textContent = message;
       extra.replaceChildren(...buttons.map(([label, run]) => Object.assign(document.createElement("button"), { type: "button", textContent: label, onclick: run })));

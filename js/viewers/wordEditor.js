@@ -1,7 +1,8 @@
 /**
  * Word files (.docx), edited as Word pages. Engine: docx-editor, Apache-2.0 packages only (see PARTS.md).
- * It keeps document parts it doesn't show, including comments and tracked changes, which it can't edit.
+ * Comments and tracked changes: Kula's own review module (scripts/office-editors/reviewModule.js) and wordReview.js.
  */
+import { createWordReview } from "./wordReview.js";
 import { createOfficeSaver, isDark, officeBar, officeCss, showSaving } from "./officeSave.js";
 
 export async function mountWordEditor(host, { bytes, name, path }) {
@@ -16,7 +17,7 @@ export async function mountWordEditor(host, { bytes, name, path }) {
   wrap.append(bar.el, page);
   host.replaceChildren(wrap);
 
-  let editor = null;
+  let editor = null, counts = null;
   const saver = createOfficeSaver({
     path, info,
     async getBytes() {
@@ -29,8 +30,15 @@ export async function mountWordEditor(host, { bytes, name, path }) {
     },
     onState: (s) => showSaving(bar, s, () => saver.flush()),
   });
-  editor = lib.mountWord(page, {
-    bytes: original, title: name, readOnly: info.readOnly, dark: isDark(),
+  const settings = await window.electronAPI.syncKitSettingsGet?.().catch(() => null);
+  const author = String(settings?.displayName || info.userName || "").trim();
+  const review = createWordReview({
+    host: page, author, readOnly: info.readOnly, getEditor: () => editor?.editor(),
+    onAuthor: (who) => { editor.setAuthor(who); void window.electronAPI.syncKitSettingsSet?.({ displayName: who }); },
+    onState: (s) => { counts = s; bar.side(s.comments + s.changes ? `Comments and changes (${s.comments + s.changes})` : "Comments and changes", () => review.toggle(), s.open); },
+  });
+  editor = lib.mountWord(review.doc, {
+    bytes: original, title: name, author: author || undefined, readOnly: info.readOnly, dark: isDark(),
     onChange: (change) => { if (!change?.source && !info.readOnly) saver.changed(); }, // `source` marks loading, not editing
     onSave: () => void saver.flush(),
   });
@@ -44,6 +52,7 @@ export async function mountWordEditor(host, { bytes, name, path }) {
     finish: () => saver.finish(),
     discard: () => saver.discard(),
     editor: () => editor.editor(),
-    destroy() { editor.destroy(); host.replaceChildren(); },
+    review: () => counts,
+    destroy() { review.destroy(); editor.destroy(); host.replaceChildren(); },
   };
 }
