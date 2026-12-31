@@ -72,6 +72,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
     return ipcRenderer.invoke("save-office-binary", payload);
   },
   /** { mtimeMs, readOnly } of an Office file, read when an editor opens it. */
+  officeRead(filePath) {
+    return ipcRenderer.invoke("office-read", { filePath });
+  },
   officeInfo(filePath) {
     return ipcRenderer.invoke("office-info", { filePath });
   },

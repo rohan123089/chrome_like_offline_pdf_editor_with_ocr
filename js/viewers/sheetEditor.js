@@ -7,6 +7,7 @@
  */
 import { isSheetName, resolveXlsx } from "../core/sheetWorkbook.js";
 import { patchWorkbook, sameContent, wouldLose } from "../core/xlsxPatch.js";
+import { chartsIn, createSheetCharts } from "./sheetCharts.js";
 import { createOfficeSaver, isDark, kulaColor, officeBar, officeCss, showSaving } from "./officeSave.js";
 
 export { isSheetName };
@@ -40,7 +41,7 @@ export async function mountSheetEditor(host, { bytes, name, path }) {
   const baseline = model.toXlsx();
 
   const bar = officeBar(), page = Object.assign(document.createElement("div"), { className: "officePage" }), wrap = Object.assign(document.createElement("div"), { className: "officeEdit" });
-  wrap.append(bar.el, page);
+  wrap.append(page); bar.place(wrap);
   host.replaceChildren(wrap);
 
   let whole = false; // an edit happened that needs the engine's own export
@@ -68,7 +69,9 @@ export async function mountSheetEditor(host, { bytes, name, path }) {
     held = true; dirtyHeld = true; saver.discard();
     bar.set("hold", message, [["Save as a copy", saveCopy]]);
   }
+  let charts = null;
   watchModel(model, (action) => {
+    charts?.changed();
     if (info.readOnly) return;
     if (held) { if (!dirtyHeld) hold(old ? "Your new changes aren't saved yet." : "Your new changes aren't saved yet. The original stays as it was."); return; }
     if (old) return hold(`Kula can't write ${name.split(".").pop().toUpperCase()} files. Save your changes as a new Excel file.`);
@@ -86,13 +89,31 @@ export async function mountSheetEditor(host, { bytes, name, path }) {
     "--palette-sheet-outline-background-color": accent.replace("rgb(", "rgba(").replace(")", ", 0.1)"),
     "--palette-sheet-header-background": paper, "--palette-sheet-header-corner-background": paper, "--palette-sheet-header-selected-background": band, "--palette-sheet-header-full-selected-background": band,
   };
-  const mounted = lib.mountSheet(page, { model, readOnly: info.readOnly, dark: isDark(), theme });
+  let found = [];
+  try { found = chartsIn(lib.unzipSync(original), (t) => new DOMParser().parseFromString(t, "application/xml")); } catch (error) { console.warn("[charts] read", error); }
+  if (found.length) charts = createSheetCharts(page, { charts: found, getModel: () => model, unzipSync: lib.unzipSync });
+  const chartsButton = () => bar.side(`Charts (${charts.count})`, () => { charts.toggle(); chartsButton(); }, charts.open);
+  if (charts) { chartsButton(); charts.draw(); }
+  const mounted = lib.mountSheet(charts?.grid || page, { model, readOnly: info.readOnly, dark: isDark(), theme });
   bar.set("saved", info.readOnly ? "View only" : old ? "Changes are saved as a new Excel file" : "Changes save by themselves");
   return {
     editing: true, model,
-    focus: () => (page.querySelector('.ic-widget [tabindex="0"]') || page.querySelector("[tabindex]"))?.focus({ preventScroll: true }),
+    focus() {
+      // The grid appears a moment after the file opens, and may redraw once: keep offering it the keyboard until it takes it.
+      const until = Date.now() + 3000, offer = () => {
+        if (!page.isConnected || Date.now() > until || (document.activeElement !== document.body && !page.contains(document.activeElement) && document.activeElement?.id !== "fileViewer")) return;
+        const cell = page.querySelector('.ic-widget [tabindex="0"]');
+        if (cell && !page.contains(document.activeElement)) cell.focus({ preventScroll: true });
+        setTimeout(offer, 80);
+      };
+      (document.activeElement && !page.contains(document.activeElement)) && document.activeElement.blur?.();
+      offer();
+    },
     get dirty() { return saver.dirty || dirtyHeld; },
     get path() { return saver.path; },
+    newer: () => (held ? Promise.resolve("") : saver.newer()),
+    keepBoth: () => saver.keepBoth(),
+    say: (...args) => bar.set(...args),
     flush: () => (held ? Promise.resolve(!dirtyHeld) : saver.flush()),
     async finish() {
       // Closing with a cell still being typed in: finish it, the way clicking another cell would.
@@ -101,6 +122,6 @@ export async function mountSheetEditor(host, { bytes, name, path }) {
       return held ? !dirtyHeld : saver.finish();
     },
     discard: () => { dirtyHeld = false; saver.discard(); },
-    destroy() { mounted.destroy(); host.replaceChildren(); },
+    destroy() { bar.el.remove(); charts?.destroy(); mounted.destroy(); host.replaceChildren(); },
   };
 }

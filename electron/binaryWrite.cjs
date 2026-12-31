@@ -238,6 +238,10 @@ function registerBinaryWrite() {
   const { ipcMain } = require("electron");
   ipcMain.handle("save-office-binary", async (_event, payload = {}) => saveOfficeBinary(payload));
   ipcMain.handle("office-info", (_event, { filePath } = {}) => officeInfo(filePath));
+  ipcMain.handle("office-read", async (_event, { filePath } = {}) => {
+    const { mtimeMs } = await officeInfo(filePath);
+    return { mtimeMs, bytes: await fs.promises.readFile(path.resolve(String(filePath))) };
+  });
   ipcMain.handle("office-copy-path", async (_event, { filePath } = {}) => {
     if (!filePath || !isOfficePath(filePath)) throw new Error("Not an Office path.");
     return unusedCopyPath(path.resolve(String(filePath)));

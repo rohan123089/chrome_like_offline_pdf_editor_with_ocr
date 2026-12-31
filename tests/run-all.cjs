@@ -68,6 +68,7 @@ const NODE_SUITES = [
   { name: "docx-export", file: "tests/docx-export-tests.mjs" },
   { name: "open-kinds", file: "tests/open-kinds-tests.mjs" },
   { name: "xlsx-patch", file: "tests/xlsx-patch-tests.mjs" },
+  { name: "chart-draw", file: "tests/chart-draw-tests.mjs" },
   { name: "sheet-workbook", file: "tests/sheet-workbook-tests.mjs" },
   { name: "rename-detect", file: "tests/rename-detect-tests.mjs" },
   { name: "proof-dict", file: "tests/proof-dict-tests.mjs" },

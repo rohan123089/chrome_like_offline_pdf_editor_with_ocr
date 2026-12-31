@@ -171,6 +171,16 @@ async function main() {
     await wait(() => sheet("clinic-hours (copy).xlsx").includes("Mine"), "conflict copy");
     check(Buffer.compare(theirs, fs.readFileSync(at("clinic-hours.xlsx"))) === 0, "a version saved elsewhere is never overwritten"); await close();
 
+    /* the file moves on while it's just being read: show the new version. After your own edits: ask. */
+    await open("clinic-hours.xlsx"); await until(`Boolean(document.querySelector(".officePage canvas"))`, "grid"); await sleep(800);
+    const live = `window.__pdfEditorDebug.officeEditor().model.getFormattedCellValue(0, 1, 1)`, headed = await ev(live);
+    fs.copyFileSync(at("clinic-hours (copy).xlsx"), at("clinic-hours.xlsx")); await until(`/newer version/.test(${bar} || "")`, "newer version shown"); await until(`Boolean(document.querySelector(".officePage canvas"))`, "grid again");
+    check(await ev(`window.__pdfEditorDebug.officeEditor().model.toXlsx().length > 0`) && Buffer.compare(fs.readFileSync(at("clinic-hours.xlsx")), fs.readFileSync(at("clinic-hours (copy).xlsx"))) === 0, "a newer version from elsewhere appears by itself, and isn't rewritten", headed); await sleep(600);
+    await ev(`window.__pdfEditorDebug.officeEditor().model.setUserInput(0, 2, 3, "55"), true`); await wait(() => /<c r="C2"[^>]*><v>55<\/v>/.test(sheet("clinic-hours.xlsx")), "my edit");
+    fs.copyFileSync(path.join(FIX, "clinic-hours.xlsx"), at("clinic-hours.xlsx")); await until(`/after you edited it here/.test(${bar} || "")`, "asked");
+    await ev(`[...document.querySelectorAll(".officeBar button")].find((b) => b.textContent === "Keep mine as a copy").click(), true`); await wait(() => /<v>55<\/v>/.test(sheet("clinic-hours (copy 2).xlsx")), "kept both");
+    check(Buffer.compare(theirs, fs.readFileSync(at("clinic-hours.xlsx"))) === 0, "after your own edits it asks first, and can keep both"); await close();
+
     /* a change that would cost something */
     await open("clinic-hours.xlsx"); await until(`Boolean(document.querySelector(".officePage canvas"))`, "grid"); await sleep(800);
     const intact = fs.readFileSync(at("clinic-hours.xlsx"));
@@ -178,7 +188,7 @@ async function main() {
     await until(`/without losing its charts/.test(${bar} || "")`, "warning"); await shot("excel-hold.png"); await sleep(2600);
     check(Buffer.compare(intact, fs.readFileSync(at("clinic-hours.xlsx"))) === 0, "adding a row warns and leaves the original alone");
     await ev(`[...document.querySelectorAll(".officeBar button")].find((b) => b.textContent === "Save as a copy").click(), true`);
-    await wait(() => fs.existsSync(at("clinic-hours (copy 2).xlsx")), "copy saved"); await close(); check(true, "saved as a copy instead");
+    await wait(() => fs.existsSync(at("clinic-hours (copy 3).xlsx")), "copy saved"); await close(); check(true, "saved as a copy instead");
 
     check(!(await ev(`document.body.classList.contains("office-editing")`)), "Kula's own layout comes back after closing");
     await open("view-only.xlsx"); await until(`${bar} === "View only"`, "view only"); check(true, "a view-only file says so"); await close();

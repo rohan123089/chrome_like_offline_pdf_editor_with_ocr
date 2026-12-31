@@ -153,6 +153,41 @@ export function createFileViewerHost({ $, status = () => {}, onOpen = () => {}, 
     else shell.focus?.();
   }
 
+  /**
+   * The same file can change elsewhere while it's open: another laptop, Drive, Word itself. If you haven't edited it here,
+   * show the new version. If you have, ask. Nothing is ever replaced under your typing.
+   */
+  let looking = false, seenAt = 0, asked = 0;
+  async function lookForNewer() {
+    const here = session, editor = here?.editor, api = window.electronAPI;
+    if (looking || !editor?.newer || document.hidden || !api?.officeRead) return;
+    looking = true;
+    try {
+      const state = await editor.newer();
+      if (!state || session !== here) { if (!state) seenAt = 0; return; }
+      const { mtimeMs } = await api.officeInfo(editor.path);
+      if (mtimeMs !== seenAt) { seenAt = mtimeMs; return; } // wait until whoever is writing it has finished
+      const typing = /^(TEXTAREA|INPUT)$/.test(document.activeElement?.tagName) && bodyEl().contains(document.activeElement) && document.activeElement.value;
+      if (state === "newer" && !typing) return void (await showNewer(here));
+      if (asked === mtimeMs) return;
+      asked = mtimeMs;
+      editor.say("hold", state === "newer" ? "This file was changed somewhere else." : "This file was changed somewhere else after you edited it here.", [
+        ["Show that version", () => void showNewer(here)],
+        ["Keep mine as a copy", () => void editor.keepBoth()],
+      ]);
+    } catch (error) { console.warn("[office] newer version", error); } finally { looking = false; }
+  }
+  async function showNewer(here) {
+    const path = here.editor.path, { bytes } = await window.electronAPI.officeRead(path);
+    if (session !== here || here.editor.dirty) return;
+    const scroller = [...bodyEl().querySelectorAll("*")].find((n) => n.scrollTop > 0 && n.clientHeight > 200), top = scroller?.scrollTop || 0;
+    here.editor.discard();
+    await open({ kind: here.kind, name: here.name, path, bytes });
+    session?.editor?.say("saved", "Updated: this is the newer version from somewhere else.");
+    if (top) setTimeout(() => { const n = [...(bodyEl()?.querySelectorAll("*") || [])].find((e) => e.clientHeight > 200 && e.scrollHeight > e.clientHeight + 40 && /auto|scroll/.test(getComputedStyle(e).overflowY) && !e.closest("aside")); if (n) n.scrollTop = top; }, 700);
+  }
+  setInterval(() => void lookForNewer(), 2500);
+
   function wire() {
     // Typing in a document must not set off Kula's own keys. (React listens inside this element, so it still hears them.)
     bodyEl()?.addEventListener("keydown", (event) => { if (session?.editor) event.stopPropagation(); });

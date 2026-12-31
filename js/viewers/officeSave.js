@@ -36,8 +36,17 @@ export function createOfficeSaver({ path, info, getBytes, onState, wait = 2000, 
     changed() { edits += 1; onState({ state: "editing", path }); later(wait); },
     flush: () => run(),
     /** Last save when the editor closes. False: it couldn't be saved, keep the editor open. */
-    async finish() { const ok = await run({ last: true }); if (ok) { stopped = true; clearTimeout(timer); } return ok; },
+    async finish() { if (stopped) return true; const ok = await run({ last: true }); if (ok) { stopped = true; clearTimeout(timer); } return ok; },
     discard() { stopped = true; clearTimeout(timer); saved = edits; },
+    /** Has the file on disk moved on without us? "mine": and you have edited it in this sitting. */
+    async newer() {
+      if (running || stopped || edits !== saved) return "";
+      const now = await api.officeInfo(path).catch(() => null);
+      if (!now || running || stopped || edits !== saved || Math.abs(now.mtimeMs - mtime) <= 1) return "";
+      return kept ? "mine" : "newer";
+    },
+    /** Put your version in a file of its own next to the changed one. */
+    keepBoth() { edits += 1; return run(); },
     get dirty() { return edits !== saved; },
     get path() { return path; },
   };
@@ -68,6 +77,24 @@ export function officeBar() {
 .officePage input[type=number],.officePage input[type=text],.officePage input:not([type]){box-shadow:none}
 .officePage .ic-widget input{padding:0;border-radius:4px;background:transparent;min-height:0}
 body.office-editing #sidebarToggle{display:none!important}
+/* One title row and one tool row above the page. */
+.fileViewerBar .officeBar{flex:1;min-width:0;padding:0;border:0;flex-wrap:nowrap}
+.fileViewerBar .officeBar span:nth-child(2){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fileViewerBar .officeBar:is([data-state=hold],[data-state=error]){border-radius:9px;padding:4px 10px}
+.fileViewerBar .officeBar:is([data-state=hold],[data-state=error]) span:nth-child(2){white-space:normal;line-height:1.3}
+.fileViewerBar .officeBar button{white-space:nowrap;padding:3px 11px}
+.fileViewerBar:has(.officeBar){padding:3px 10px;min-height:36px;box-sizing:border-box}
+.fileViewerBar:has(.officeBar) .fileViewerTitle{flex:0 1 auto;max-width:42%}
+.fileViewerBar:has(.officeBar) #fileViewerOpenOsBtn{padding:3px 11px;min-height:0;font-size:.84rem}
+.fileViewerBar:has(.officeBar) #fileViewerCloseBtn{width:28px;height:28px;min-width:0;min-height:0}
+body.office-editing #workspace#workspace{padding:0;gap:0}
+body.office-editing #viewer#viewer{padding:0;margin:0;border-radius:0;overflow:hidden}
+body.office-editing #fileViewer{border-radius:0;box-shadow:none}
+.officePage .docx-editor>div:has(>div .docx-menubar){flex-direction:row!important;align-items:center;box-shadow:none!important}
+.officePage .docx-editor>div>div:has(.docx-menubar){flex:0 0 auto;padding:0 0 0 6px!important}
+.officePage .docx-editor>div>div:has(.docx-menubar)>div>span{display:none}
+.officePage .docx-editor>div>div:has(>.docx-toolbar){flex:1;min-width:0;padding:3px 8px 3px 4px!important}
+.officePage .docx-toolbar{width:100%;box-sizing:border-box;margin:0;padding-top:1px;padding-bottom:1px;min-height:0}
 `;
     document.head.append(style);
   }
@@ -78,6 +105,8 @@ body.office-editing #sidebarToggle{display:none!important}
   bar.append(dot, say, extra, side);
   return {
     el: bar,
+    /** Sits in the file's own title row, so the document keeps the height. */
+    place(wrap) { const title = document.getElementById("fileViewerTitle"); if (title) title.after(bar); else wrap.prepend(bar); },
     /** The button at the end of the strip that shows or hides a panel. */
     side(label, run, on) { side.hidden = false; side.textContent = label; side.onclick = run; side.setAttribute("aria-pressed", String(Boolean(on))); },
     set(state, message, buttons = []) {

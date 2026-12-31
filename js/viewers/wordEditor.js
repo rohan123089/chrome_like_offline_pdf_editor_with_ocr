@@ -14,7 +14,7 @@ export async function mountWordEditor(host, { bytes, name, path }) {
 
   const page = Object.assign(document.createElement("div"), { className: "officePage" });
   const bar = officeBar(), wrap = Object.assign(document.createElement("div"), { className: "officeEdit" });
-  wrap.append(bar.el, page);
+  wrap.append(page); bar.place(wrap);
   host.replaceChildren(wrap);
 
   let editor = null, counts = null;
@@ -48,11 +48,14 @@ export async function mountWordEditor(host, { bytes, name, path }) {
     focus: () => editor.focus(),
     get dirty() { return saver.dirty; },
     get path() { return saver.path; },
+    newer: () => saver.newer(),
+    keepBoth: () => saver.keepBoth(),
+    say: (...args) => bar.set(...args),
     flush: () => saver.flush(),
     finish: () => saver.finish(),
     discard: () => saver.discard(),
     editor: () => editor.editor(),
     review: () => counts,
-    destroy() { review.destroy(); editor.destroy(); host.replaceChildren(); },
+    destroy() { bar.el.remove(); review.destroy(); editor.destroy(); host.replaceChildren(); },
   };
 }
