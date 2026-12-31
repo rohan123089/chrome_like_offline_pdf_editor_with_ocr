@@ -61,7 +61,9 @@ async function main() {
     check(fs.statSync(at(FILE)).mtimeMs === first, "looking at comments doesn't rewrite the file");
 
     /* add */
-    const pick = async (words) => { const b = await box(run(words)); await clickAt(b[0] + 6, b[1] + b[3] / 2, 2); };
+    const pick = async (words) => { for (let i = 0; i < 4; i += 1) { const b = await box(run(words)); await sleep(150); const c = await box(run(words)); if (b.join() !== c.join()) continue; await clickAt(c[0] + 6, c[1] + c[3] / 2, 2); if (await ev(`!window.__pdfEditorDebug.officeEditor().editor().snapshot().selectionCollapsed`)) return; await sleep(600); } };
+    /* nothing selected: says so instead of opening a comment that can't be placed */
+    { const b = await box(run("last")); await clickAt(b[0] + 6, b[1] + b[3] / 2, 1); } await press("Comment on selected text"); await until(`${pane}.includes("Select the words")`, "hint"); check(!(await ev(`Boolean(document.querySelector(".wrSlip textarea"))`)), "with nothing selected it asks you to pick words first"); await sleep(600);
     await pick("last"); await press("Comment on selected text"); await until(`document.activeElement.matches(".wrSlip textarea")`, "comment box focused");
     await type("Check this with Lydia"); await shot("review-draft.png"); await key("Enter", "Enter", 13, 2);
     await saved(() => /w:author="Rohan"/.test(notes()) && notes().includes("Check this with Lydia") && (body().match(/<w:commentRangeStart/g) || []).length === 2, "a new comment is saved, with your name, on the words you picked");

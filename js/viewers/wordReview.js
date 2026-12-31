@@ -128,7 +128,10 @@ export function createWordReview({ host, getEditor, author, readOnly, onAuthor, 
   function startComment() {
     if (readOnly || !editor) return;
     if (!author) { naming = true; setOpen(true); refresh(true); return; }
-    endDraft();
+    if (editor.snapshot().selectionCollapsed) { // nothing to pin the comment to
+      endDraft(); tab = "comments"; setOpen(true); note = "Select the words you want to comment on first."; refresh(true); return;
+    }
+    note = ""; endDraft();
     draft = { kind: "new", text: "", pin: editor.retainSelection() };
     tab = "comments";
     setOpen(true);
@@ -138,7 +141,7 @@ export function createWordReview({ host, getEditor, author, readOnly, onAuthor, 
     const d = draft, text = d.text.trim();
     if (!text) return;
     const ok = act(() => {
-      if (d.kind === "new") { if (d.pin) editor.releaseSelection(d.pin); d.pin = null; return editor.addComment(text); }
+      if (d.kind === "new") { const done = editor.addComment(text); if (done?.ok !== false && d.pin) { editor.releaseSelection(d.pin); d.pin = null; } return done; }
       if (d.kind === "reply") return editor.replyToReviewItem(d.key, text);
       return editor.setCommentText(d.key, text, { expectedText: d.was });
     });
