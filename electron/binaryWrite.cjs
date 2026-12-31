@@ -15,7 +15,7 @@ function fileSave() {
   return require("./fileSave.cjs");
 }
 
-const OFFICE_EXT = /\.(xlsx|xlsm|xls|csv|tsv|pptx|ppt|ods|odp)$/i;
+const OFFICE_EXT = /\.(docx|xlsx|xlsm|xls|csv|tsv|pptx|ppt|ods|odp)$/i;
 
 const toPosix = (p) => String(p).split(path.sep).join("/");
 
@@ -155,6 +155,10 @@ async function saveOfficeBinary({
   destPath = "",
   buffer,
   replace = false,
+  /** The file's time when it was opened. If it has changed since, the bytes go to a copy instead. */
+  expectMtime = 0,
+  /** False for the in-between saves of one sitting, so history keeps a before and an after, not every pause. */
+  history = true,
   client = "app-ui",
   tool = "office_save",
   journal = null,
@@ -170,24 +174,36 @@ async function saveOfficeBinary({
     if (!source) throw new Error("Missing destination.");
     if (!isOfficePath(source)) throw new Error("Only Office / spreadsheet files can use this save path.");
     dest = replace ? source : await unusedCopyPath(source);
+    if (replace && expectMtime) {
+      const info = await officeInfo(source).catch(() => null);
+      if (info?.readOnly) throw new Error("This file is view only.");
+      if (info && Math.abs(info.mtimeMs - expectMtime) > 1) dest = await unusedCopyPath(source);
+    }
   } else if (!isOfficePath(dest)) {
     throw new Error("Only Office / spreadsheet files can use this save path.");
   }
 
   const sameAsSource = source && path.resolve(source).toLowerCase() === path.resolve(dest).toLowerCase();
-  const before = sameAsSource
+  const before = !history
+    ? null
+    : sameAsSource
     ? await fs.promises.readFile(source).catch(() => null)
     : await fs.promises.readFile(dest).catch(() => null);
   const created = before == null;
 
-  await atomicWriteBytes(dest, bytes);
+  try {
+    await atomicWriteBytes(dest, bytes);
+  } catch (error) {
+    if (["EPERM", "EBUSY", "EACCES"].includes(error?.code)) throw new Error("another program has this file open. Close it there first.");
+    throw error;
+  }
   try {
     fileSave().allowPath(dest);
   } catch {
     /* tests / no Electron */
   }
 
-  const journaled = await recordBinaryWrite({
+  const journaled = history && await recordBinaryWrite({
     absPath: dest,
     before,
     after: bytes,
@@ -203,14 +219,23 @@ async function saveOfficeBinary({
   return {
     path: dest,
     copied: !sameAsSource,
+    mtimeMs: (await fs.promises.stat(dest)).mtimeMs,
     batchId: journaled?.batchId || "",
     journal: journaled || null,
   };
 }
 
+async function officeInfo(filePath) {
+  const abs = path.resolve(String(filePath || ""));
+  if (!isOfficePath(abs)) throw new Error("Not an Office path.");
+  const st = await fs.promises.stat(abs);
+  return { mtimeMs: st.mtimeMs, readOnly: (st.mode & 0o200) === 0 };
+}
+
 function registerBinaryWrite() {
   const { ipcMain } = require("electron");
   ipcMain.handle("save-office-binary", async (_event, payload = {}) => saveOfficeBinary(payload));
+  ipcMain.handle("office-info", (_event, { filePath } = {}) => officeInfo(filePath));
   ipcMain.handle("office-copy-path", async (_event, { filePath } = {}) => {
     if (!filePath || !isOfficePath(filePath)) throw new Error("Not an Office path.");
     return unusedCopyPath(path.resolve(String(filePath)));
@@ -222,6 +247,7 @@ module.exports = {
   unusedCopyPath,
   recordBinaryWrite,
   saveOfficeBinary,
+  officeInfo,
   registerBinaryWrite,
   OFFICE_EXT,
 };

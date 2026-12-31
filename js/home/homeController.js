@@ -99,6 +99,8 @@ import { pickCaptureRoot } from "../capture/captureFormat.js";
 import { openQuickCapture } from "../capture/quickCapture.js";
 import { closeInboxScreen, openInboxScreen } from "../inbox/inboxScreen.js";
 import { closeClipboardScreen, openClipboardScreen } from "../clipboard/clipboardScreen.js";
+import { getRuntimeConfig } from "../core/runtimeConfig.js";
+import { closeOnlineScreen, confirmBox, menu as onlineMenu, nameBox, online, onlineEvent, openOnlineScreen } from "../online/onlineScreen.js";
 import { setVaultFilesProvider } from "../capture/vaultFiles.js";
 import { activeTool, closeActiveTool, onToolChange, openTool, registerTool } from "../ui/tools.js";
 import {
@@ -1028,7 +1030,7 @@ export function initHome(hooks) {
         return;
       }
       const bytes = await readFileBytes(root, file);
-      await hooks.openDocxBytes(file.name, bytes);
+      await hooks.openDocxBytes(file.name, bytes, root.kind === "electron" && !file.cloud ? absPathFor(root, file.rel) : "");
     } catch (error) {
       hooks.handleError(error, `Could not open ${file.name}.`);
     }
@@ -2277,6 +2279,29 @@ export function initHome(hooks) {
     return loc === "Inbox" || loc.toLowerCase() === "inbox";
   }
 
+  /** The vault's Artifacts/ folder (one note per Claude artifact), or null when there isn't one. */
+  function artifactsFolder() {
+    const root = captureVaultRoot();
+    const node = root ? trees.get(root.id)?.index?.get("Artifacts") : null;
+    return node ? { root, node } : null;
+  }
+
+  function isArtifactsView() {
+    const root = currentRoot();
+    if (!root || captureVaultRoot()?.id !== root.id) return false;
+    return /^artifacts(\/|$)/i.test(currentLocation(root) || "");
+  }
+
+  function goArtifacts() {
+    const found = artifactsFolder();
+    if (!found) return;
+    ui.place = `root:${found.root.id}`;
+    validatePlace();
+    setPlacesOpen(false);
+    navigate("Artifacts");
+    renderPlaces();
+  }
+
   function inboxNewCount() {
     const root = captureVaultRoot();
     if (!root) return 0;
@@ -2335,13 +2360,89 @@ export function initHome(hooks) {
     }),
     close: closeClipboardScreen,
   });
+
+  /* ---------- online accounts (Google Drive, Claude) ---------- */
+  let onlineData = { accounts: [], fileArtifacts: true };
+  let onlineId = "";
+  const canOnline = Boolean(window.electronAPI?.online);
+  const onlineTry = (fn) => Promise.resolve().then(fn).catch((err) => { hooks.status(err.message); if (err.code === "setup") hooks.openAccount(); });
+
+  function goOnline(id) {
+    onlineId = id;
+    setPlacesOpen(false);
+    openTool("online");
+    renderPlaces();
+  }
+  async function addGoogleAccount() {
+    if (!(await confirmBox("Add a Google account", "Your browser opens so you can choose an account. Google asks to let Kula see, edit and delete your Drive files. Kula needs that to open, save and move them. If Google says it hasn't verified the app, that's because it's your own.", "Open browser"))) return;
+    const { googleClientId: clientId, googleClientSecret: clientSecret } = getRuntimeConfig();
+    hooks.status("Waiting for Google sign-in in your browser…");
+    await onlineTry(async () => goOnline(await online("addGoogle", { clientId, clientSecret })));
+  }
+  async function addClaudeAccount() {
+    const label = await nameBox("Add a Claude account", "Give it a name so you can tell your accounts apart. You sign in on Claude's own page, with your email.", "Claude", "Add");
+    if (label != null) await onlineTry(async () => goOnline(await online("addClaude", { label })));
+  }
+  function onlineAccountMenu(account, anchor) {
+    onlineMenu(anchor, [
+      account.kind === "claude" && ["Rename…", async () => {
+        const label = await nameBox("Rename account", "Only changes the name in Kula.", account.label, "Rename");
+        if (label != null) await onlineTry(() => online("rename", { id: account.id, label }));
+      }],
+      account.kind === "google" && ["Sign in again", addGoogleAccount],
+      account.kind === "claude" && [onlineData.fileArtifacts ? "Stop saving artifacts I open" : "Save artifacts I open", () => onlineTry(() => online("setFileArtifacts", { on: !onlineData.fileArtifacts }))],
+      ["Remove from Kula", async () => {
+        if (!(await confirmBox(`Remove ${account.label}?`, account.kind === "google" ? "Nothing on Drive is deleted. Kula forgets this sign-in and its working copies." : "Nothing in Claude is deleted. Kula signs this account out.", "Remove"))) return;
+        await onlineTry(async () => {
+          let r = await online("remove", { id: account.id });
+          if (r.unsent) {
+            if (!(await confirmBox("Some edits aren't on Drive yet", `These would be lost: ${r.unsent.join(", ")}.`, "Remove anyway"))) return;
+            r = await online("remove", { id: account.id, force: true });
+          }
+          if (onlineId === account.id && activeTool() === "online") closeActiveTool();
+        });
+      }],
+    ]);
+  }
+  registerTool("online", {
+    open: () => openOnlineScreen({
+      account: onlineData.accounts.find((a) => a.id === onlineId),
+      status: hooks.status,
+      addGoogle: addGoogleAccount,
+      vaultPath: () => captureVaultRoot()?.path || "",
+      inVault: (rel) => absPathFor(captureVaultRoot(), rel),
+      folders: () => { const r = captureVaultRoot(); return r ? fileAwayFolders(r) : []; },
+      vaultChanged: () => { const r = captureVaultRoot(); if (r) void ensureTree(r, { force: true }).then(() => renderPlaces()); },
+      openFile: async (path, { ownApp } = {}) => { if (await hooks.openOnlineFile(path, { ownApp })) closeActiveTool(); },
+    }),
+    close: closeOnlineScreen,
+  });
+  if (canOnline) {
+    window.electronAPI.onOnline((name, data) => {
+      if (name === "accounts") { onlineData = data; renderPlaces(); }
+      else if (name === "file") {
+        const say = {
+          saved: `Saved “${data.name}” to Google Drive.`,
+          waiting: `Couldn't save “${data.name}” to Google Drive yet. Your edit is safe here and Kula will try again.`,
+          conflict: `“${data.name}” had changed on Drive, so your version was saved next to it as “${data.savedAs}”.`,
+          viewonly: `“${data.name}” is view only on Google Drive, so your changes aren't going back. Copy it into Kula to keep them.`,
+          filed: `Added “${data.name}” to Claude artifacts.`,
+          downloaded: `Downloaded “${data.name}”.`,
+        }[data.state];
+        if (say) hooks.status(say);
+        const r = ["filed", "downloaded"].includes(data.state) ? captureVaultRoot() : null;
+        if (r) void ensureTree(r, { force: true }).then(() => renderPlaces());
+      } else onlineEvent(name, data);
+    });
+    online("accounts").then((data) => { onlineData = data; renderPlaces(); }).catch(() => {});
+  }
   onToolChange(() => renderPlaces());
   // Choosing anything else in the rail leaves the tool page.
   $("homePlaces")?.addEventListener(
     "click",
     (e) => {
       const b = e.target.closest?.(".homePlace");
-      if (b && !["inbox", "todo", "keep"].includes(b.dataset.place)) closeActiveTool();
+      if (b && !["inbox", "todo", "keep", "online-add"].includes(b.dataset.place) && !b.dataset.place.startsWith("online:")) closeActiveTool();
     },
     true,
   );
@@ -2755,7 +2856,7 @@ export function initHome(hooks) {
           tintName: root.name,
           tint: styleFor(root.id, ""),
           count: entry?.tree ? countOf(entry.tree) : null,
-          active: ui.place === `root:${root.id}`,
+          active: ui.place === `root:${root.id}` && !isArtifactsView(),
           onClick: () => goPlace(`root:${root.id}`),
           onMenu: (anchor) => rootMenu(root, anchor),
         }),
@@ -2772,6 +2873,40 @@ export function initHome(hooks) {
           onClick: () => goPlace("drive"),
         }),
       );
+    }
+    const artifacts = artifactsFolder();
+    if (artifacts) {
+      items.push(
+        placeButton({
+          id: "artifacts",
+          label: "Claude artifacts",
+          icon: "sparkle",
+          // Sorted notes only: the list page and the sorting rules sit loose in the top folder.
+          count: (artifacts.node.dirs || []).reduce((n, dir) => n + countOf(dir), 0),
+          active: isArtifactsView(),
+          onClick: goArtifacts,
+        }),
+      );
+    }
+    if (canOnline) {
+      items.push(el("div", { class: "homePlacesHeading", text: "Online" }));
+      for (const account of onlineData.accounts) {
+        items.push(placeButton({
+          id: `online:${account.id}`,
+          label: account.label,
+          sub: account.expired ? "Sign in again" : "",
+          icon: account.kind === "google" ? "cloud" : "sparkle",
+          active: activeTool() === "online" && onlineId === account.id,
+          onClick: () => goOnline(account.id),
+          onMenu: (anchor) => onlineAccountMenu(account, anchor),
+        }));
+      }
+      items.push(placeButton({
+        id: "online-add",
+        label: "Add account",
+        icon: "plus",
+        onClick: (event) => onlineMenu(event.currentTarget, [["Google Drive", addGoogleAccount], ["Claude", addClaudeAccount]]),
+      }));
     }
     placesList.replaceChildren(...items);
     addFolderBtn.classList.toggle("hidden", !canPickFolders());
@@ -3241,7 +3376,9 @@ export function initHome(hooks) {
   function navigate(rel) {
     const root = currentRoot();
     if (!root) return;
+    const wasArtifacts = isArtifactsView();
     ui.locations[root.id] = rel;
+    if (wasArtifacts !== isArtifactsView()) renderPlaces();
     clearSelection();
     setQuery("", { render: false });
     scheduleSaveUi();
@@ -4163,7 +4300,7 @@ export function initHome(hooks) {
           : null,
       ),
       /\.docx$/i.test(file.name)
-        ? el("div", { class: "homePreviewHint", text: "Opens as editable text in Kula. Save as a .md note to keep it — Word round-trip edit is not supported yet." })
+        ? el("div", { class: "homePreviewHint", text: "Opens as a Word document you can edit. Changes save by themselves." })
         : canOpenWithDefaultApp(root)
           ? null
           : el("div", { class: "homePreviewHint", text: "Opening this type of file needs the desktop app." }),

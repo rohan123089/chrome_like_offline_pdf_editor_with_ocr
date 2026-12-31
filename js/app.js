@@ -7575,7 +7575,17 @@ function initHomeBrowser() {
     openLocalFile: openHomeFile,
     viewNote: ({ path, text, name }) =>
       path && window.electronAPI?.readTextFile ? noteSurfaces.openDoc(path) : noteSurfaces.openDocText(text || "", name),
-    openDocxBytes: (name, bytes) => openDocxFromBytes(name, bytes),
+    openDocxBytes: (name, bytes, path) => openDocxFromBytes(name, bytes, path),
+    /** A working copy from an online account. True when it opened inside Kula. */
+    openOnlineFile: async (path, { ownApp = false } = {}) => {
+      const kind = openKindForName(path);
+      if (ownApp || kind === "other" || kind === "unsafe" || kind === "epub") {
+        await window.electronAPI.openPathDefault(path);
+        return false;
+      }
+      await openPdfPathAt(path);
+      return true;
+    },
     openViewerBytes: (name, bytes, meta) => openViewerFromBytes(name, bytes, meta || {}),
     openRecent: (item) => openRecentPdf(item),
     openDriveDoc: openDriveDocFromHome,
@@ -9611,11 +9621,17 @@ function isDocxFile(fileOrName) {
 }
 
 /**
- * Locked Studio v1: Word → Markdown note tab (preview + save-as .md). No round-trip .docx edit.
+ * A Word file on disk opens in the Word editor (js/viewers/wordEditor.js). Without a path there is nowhere to save
+ * to, so it opens as a Markdown note, as it always did.
  * @param {string} fileName
  * @param {ArrayBuffer|Uint8Array} bytes
+ * @param {string} [path]
  */
-async function openDocxFromBytes(fileName, bytes) {
+async function openDocxFromBytes(fileName, bytes, path = "") {
+  if (path && window.electronAPI?.officeInfo) {
+    await openViewerFromBytes(fileName, bytes, { path, kind: "docx" });
+    return;
+  }
   const { docxToMarkdown, suggestMarkdownNameFromDocx } = await import("./core/docxImport.js");
   const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
   const ab = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
@@ -9709,7 +9725,7 @@ async function openDocumentFromFile(file, password = "", { fileHandle = null, so
     return;
   }
   if (isDocxFile(file)) {
-    await openDocxFromBytes(file.name, await file.arrayBuffer());
+    await openDocxFromBytes(file.name, await file.arrayBuffer(), sourcePath || window.electronAPI?.getPathForFile?.(file) || "");
     return;
   }
   if (isViewerFileName(file.name)) {
@@ -9730,7 +9746,7 @@ async function openDocumentFromElectronRead(read, sourcePath = "", { reload = fa
   const kind = read.kind || (isDocxFile(fileName) ? "docx" : isHtmlFile(fileName) ? "html" : isNoteFile(fileName) ? "md" : "pdf");
   if (kind === "docx" || isDocxFile(fileName)) {
     if (!bytes.byteLength) throw new Error("That Word file is empty or couldn't be read.");
-    await openDocxFromBytes(fileName, bytes);
+    await openDocxFromBytes(fileName, bytes, read.path || sourcePath || "");
     return;
   }
   if (kind === "pptx" || kind === "sheet" || kind === "media" || kind === "image" || isViewerFileName(fileName)) {
@@ -11947,6 +11963,7 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if (fileViewer.isOpen()) {
+    if (fileViewer.editor() && event.target?.closest?.("#fileViewerBody")) return; // Esc belongs to the document
     event.preventDefault();
     fileViewer.close().catch(() => {});
     return;
@@ -14365,6 +14382,19 @@ if (window.electronAPI?.onConfirmCloseIfDirty) {
         clearInterval(heartbeat);
       }
     }
+    if (fileViewer.editor()?.dirty) {
+      api.answerConfirmClose("saving");
+      const heartbeat = setInterval(() => api.answerConfirmClose("saving"), 5000);
+      const ok = await fileViewer.editor().finish().catch(() => false).finally(() => clearInterval(heartbeat));
+      if (!ok) {
+        api.answerConfirmClose("asking");
+        if (!window.confirm(`Your changes to “${fileViewer.current()?.name}” aren't saved.\n\nOK = close and lose them · Cancel = keep the app open`)) {
+          api.answerConfirmClose(false);
+          return;
+        }
+        fileViewer.editor()?.discard();
+      }
+    }
     if (noteSurfaces.anyDirty) {
       api.answerConfirmClose("saving");
       const res = await noteSurfaces.saveAll();
@@ -15497,6 +15527,7 @@ window.__pdfEditorDebug = Object.freeze({
     return ids;
   },
   studyQuestions: () => (studyStore.deck?.questions || []).map((q) => ({ id: q.id, type: q.type, prompt: q.prompt })),
+  officeEditor: () => fileViewer.editor(),
   openSideNote: (notePath) => noteSurfaces.openSide(notePath),
   openNoteText: (text, name) => noteSurfaces.openDocText(text, name),
   studyQuizState: () => studyPanel.quizState(),

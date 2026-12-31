@@ -622,7 +622,11 @@ export function createHotkeys({ commands, status, showMenu }) {
   }
 
   function install() {
-    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keydown", (event) => {
+      // Ctrl+B in a Word document is bold, whatever it is bound to in Kula.
+      if (event.target?.closest?.(".officeEdit")) return;
+      onKeyDown(event);
+    }, true);
     document.addEventListener("contextmenu", onContextMenu);
   }
 
