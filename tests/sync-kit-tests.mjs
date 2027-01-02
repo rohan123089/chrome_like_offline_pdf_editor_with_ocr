@@ -601,7 +601,7 @@ try {
     } catch (err) {
       msg = String(err.message || err);
     }
-    assert(/no password/i.test(msg), `expected a no-password message, got: ${msg}`);
+    assert(/Sharing needs a free Cloudflare account/i.test(msg), `expected a set-up message, got: ${msg}`);
     host.setRelayToken("pw");
     await host.stop({ force: true });
   });
