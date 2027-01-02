@@ -36,10 +36,34 @@ function isOpenRelay(env) {
   return !String(env.RELAY_TOKEN || "").trim() && String(env.ALLOW_OPEN_RELAY || "") === "1";
 }
 
-function authorized(request, url, env) {
+/**
+ * Workspace-scoped token: HMAC-SHA256(RELAY_TOKEN, "kula-ws:" + workspaceId), hex.
+ * Invites carry this instead of the relay password, so a guest can reach only the workspace
+ * they were invited to and can never learn the password that lets someone create new ones.
+ * Must match deriveWorkspaceToken() in electron/syncKit/crypto.cjs.
+ */
+export async function deriveWorkspaceToken(master, workspaceId) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", enc.encode(master), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(`kula-ws:${workspaceId}`)));
+  return Array.from(sig, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function sameText(a, b) {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+
+/** Master password, or the token derived for this one workspace. */
+async function authorized(request, url, env, workspaceId) {
   const required = String(env.RELAY_TOKEN || "").trim();
   if (!required) return isOpenRelay(env);
-  return tokenFrom(request, url) === required;
+  const given = tokenFrom(request, url);
+  if (!given) return false;
+  if (sameText(given, required)) return true;
+  return sameText(given, await deriveWorkspaceToken(required, workspaceId));
 }
 
 function safeId(s) {
@@ -67,7 +91,7 @@ export class WorkspaceRelay {
 
     const parts = url.pathname.split("/").filter(Boolean);
     // Stub path after worker strips /v1/workspaces/:id → remaining: meta | blobs/:id | ydocs/:id | ydocs/:id/ws
-    if (!authorized(request, url, this.env)) return json(401, { error: "unauthorized" });
+    // Auth happens in the Worker before a request reaches this object.
 
     if (request.headers.get("Upgrade") === "websocket") {
       return this.handleWs(request, url, parts);
@@ -193,16 +217,16 @@ export default {
       return json(404, { error: "not-found" });
     }
 
-    if (!authorized(request, url, env)) {
-      const needsSetup = !String(env.RELAY_TOKEN || "").trim();
-      return json(401, { error: needsSetup ? "relay-needs-token" : "unauthorized" });
-    }
-
     let workspaceId;
     try {
       workspaceId = safeId(decodeURIComponent(parts[2]));
     } catch {
       return json(400, { error: "bad-workspace-id" });
+    }
+
+    if (!(await authorized(request, url, env, workspaceId))) {
+      const needsSetup = !String(env.RELAY_TOKEN || "").trim();
+      return json(401, { error: needsSetup ? "relay-needs-token" : "unauthorized" });
     }
 
     const id = env.RELAY.idFromName(workspaceId);

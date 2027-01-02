@@ -8,7 +8,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { safeFolderName } = require("./importBundle.cjs");
 const { META_DIR, PARENT_DIR_NAME } = require("./workspaces.cjs");
-const { randomKey, keyToB64url, keyFromB64url, verificationCode } = require("./syncKit/crypto.cjs");
+const { randomKey, keyToB64url, keyFromB64url, verificationCode, deriveWorkspaceToken } = require("./syncKit/crypto.cjs");
 const { encodeInvite, decodeInvite } = require("./syncKit/invite.cjs");
 const { packWorkspace, unpackWorkspace } = require("./syncKit/pack.cjs");
 const {
@@ -195,7 +195,7 @@ function createSyncKitHost({
       const token = String(settings.relayToken || baked.token || "");
       if (!token) {
         throw new Error(
-          "The built-in cloud relay has no password yet, so sharing is switched off. In Settings → Sync Kit, run Deploy cloud relay (it sets a password), or paste your relay's password.",
+          "Sharing needs a free Cloudflare account of your own to carry what you share. Open Settings → Sync & devices → Online copy and press Set up with Cloudflare (one press, a few minutes). Joining someone else's invite needs no account.",
         );
       }
       return { relayUrl, local: false, token, urls: [relayUrl], source: "default" };
@@ -282,7 +282,8 @@ function createSyncKitHost({
         relayUrl,
         name: meta.name || ws.name,
         key,
-        token,
+        // Cloud relays get a token that opens only this workspace; the password stays with the host.
+        token: !local && token ? deriveWorkspaceToken(token, String(meta.id).replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 120)) : token,
       });
       return {
         invite,

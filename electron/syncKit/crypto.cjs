@@ -61,7 +61,16 @@ function verificationCode(key) {
   return crypto.createHash("sha256").update(key).digest("hex").slice(0, 8).toUpperCase();
 }
 
+/**
+ * Token a guest gets in an invite instead of the relay password (see relay/cloudflare/src/index.js).
+ * The relay accepts it for this workspace id only.
+ */
+function deriveWorkspaceToken(relayPassword, workspaceId) {
+  return crypto.createHmac("sha256", String(relayPassword)).update(`kula-ws:${workspaceId}`).digest("hex");
+}
+
 module.exports = {
+  deriveWorkspaceToken,
   PROTOCOL,
   KEY_BYTES,
   randomKey,
