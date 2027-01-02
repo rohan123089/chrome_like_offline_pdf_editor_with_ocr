@@ -8,6 +8,7 @@ import { getVoiceLimitSec, setVoiceLimitSec } from "./capture/voiceCapture.js";
 import { combinePhonePairing, splitPhonePairing, syncPairingText } from "./phonePairing.js";
 import { createHistoryPanel } from "./journal/historyPanel.js";
 import { buildAmbientOptionsRows } from "./ambient/ambientOptions.js";
+import { updateRows } from "./updatePanel.js";
 
 const COUNT_KEY = "chromeLikePdf.brokenLinks.count.v1";
 
@@ -1142,6 +1143,7 @@ export function createSettingsPage(deps) {
       sharing.live.length ? ["Live & sharing", sharing.live] : null,
       sharing.advanced.length ? ["Advanced sync", sharing.advanced] : null,
       deps.journal?.api ? ["History", []] : null,
+      api?.kulaUpdateCheck ? ["Updates", updateRows({ api, status: deps.status })] : null,
     ].filter(Boolean);
 
     // Left menu groups the sections; the right side shows one group at a time. Typing in the search box
@@ -1152,6 +1154,7 @@ export function createSettingsPage(deps) {
       ["AI", ["AI"]],
       ["History", ["History"]],
       ["Sync & devices", ["Phone & devices", "Online copy", "Live & sharing", "Advanced sync"]],
+      ["Updates", ["Updates"]],
     ];
     const byTitle = new Map(sections);
     const groups = GROUPS.map(([name, titles]) => [name, titles.filter((t) => byTitle.has(t))]).filter(([, t]) => t.length);

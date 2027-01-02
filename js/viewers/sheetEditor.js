@@ -1,213 +1,127 @@
 /**
- * Spreadsheet tab: SheetJS-backed editable grid for .xlsx (P5 F3).
+ * Excel files, edited in a real spreadsheet grid. Engine: IronCalc (MIT / Apache-2.0, see PARTS.md).
  *
- * Saves through electronAPI.saveOfficeBinary → save-as-copy by default
- * (optional Replace original). Does not own Home routing — call mountSheetEditor
- * from the kind-router / tab host when an .xlsx opens.
- *
- * Source engine: SheetJS CE (see js/core/sheetWorkbook.js + PARTS.md).
+ * Saving goes through core/xlsxPatch.js, which writes only what changed into the original file, so charts, pictures,
+ * comments, dropdowns and macros survive. A few actions (adding rows, sheets, merges) can't be written that way.
+ * Those use the engine's own export, and if that would leave something out, Kula stops saving by itself and asks.
  */
-
-import {
-  isSheetName,
-  openWorkbook,
-  sheetNames,
-  sheetToGrid,
-  setCell,
-  writeWorkbookBytes,
-} from "../core/sheetWorkbook.js";
+import { isSheetName, resolveXlsx } from "../core/sheetWorkbook.js";
+import { patchWorkbook, sameContent, wouldLose } from "../core/xlsxPatch.js";
+import { chartsIn, createSheetCharts } from "./sheetCharts.js";
+import { createOfficeSaver, isDark, kulaColor, officeBar, officeCss, showSaving } from "./officeSave.js";
 
 export { isSheetName };
 
-let stylesInjected = false;
-function ensureStyles() {
-  if (stylesInjected || typeof document === "undefined") return;
-  stylesInjected = true;
-  const style = document.createElement("style");
-  style.dataset.sheetEditor = "1";
-  style.textContent = `
-.sheetEditorHost{display:flex;flex-direction:column;height:100%;min-height:0;background:var(--bg,#fff);color:var(--fg,#111);box-sizing:border-box}
-.fileViewerBody.fvKind-sheet{display:flex;flex-direction:column;padding:0;overflow:hidden}
-.fileViewerBody.fvKind-sheet .sheetEditorHost{flex:1;min-height:0}
-.sheetEditorBar{display:flex;gap:.5rem;align-items:center;padding:.4rem .6rem;border-bottom:1px solid var(--border,#ddd);flex:0 0 auto}
-.sheetEditorBar button,.sheetEditorBar select{font:inherit}
-.sheetEditorHint{opacity:.75;margin-left:auto}
-.sheetEditorTableWrap{flex:1;min-height:0;overflow:auto}
-.sheetEditorTable{border-collapse:collapse;font:12px/1.3 ui-monospace,Consolas,monospace}
-.sheetEditorTable th,.sheetEditorTable td{border:1px solid var(--border,#ccc);padding:0;min-width:4.5rem}
-.sheetEditorTable th{background:var(--muted-bg,#f3f3f3);text-align:center;padding:.15rem .35rem;position:sticky;top:0;z-index:1}
-.sheetEditorTable tbody th{position:sticky;left:0;z-index:1}
-.sheetEditorTable input{width:100%;border:0;padding:.2rem .35rem;background:transparent;font:inherit;color:inherit;box-sizing:border-box}
-.sheetEditorTable input:focus{outline:2px solid var(--accent,#3b82f6);outline-offset:-2px}
-`;
-  document.head.append(style);
+// Looking around, not editing.
+const QUIET = /^(get|is|can|to[A-Z]|on(?!ApplyNamedStyle)|free$|copy|has|check|flush|evaluate|pause|resume|format|resolve|parse|constructor|namedFunctionUsageCount|setSelected|setWindow|setTopLeft|setFocusOnOpen|clearFocusOnOpen|__)/;
+// Edits that patchWorkbook can write into the original.
+const PATCHABLE = new Set(["setUserInput", "rangeClearAll", "rangeClearContents", "rangeClearFormatting", "updateRangeStyle", "setAreaWithBorder", "paintFormat", "onApplyNamedStyle", "autoFillRows", "autoFillColumns",
+  "pasteCsvText", "setColumnsWidth", "setRowsHeight", "setColumnsHidden", "setRowsHidden", "setFrozenRowsCount", "setFrozenColumnsCount", "undo", "redo", "cycleReference"]);
+
+function watchModel(model, onEdit) {
+  for (const name of Object.getOwnPropertyNames(Object.getPrototypeOf(model))) {
+    if (QUIET.test(name) || typeof model[name] !== "function") continue;
+    const real = model[name].bind(model);
+    model[name] = (...args) => { const out = real(...args); onEdit(name); return out; };
+  }
 }
 
-function electron() {
-  return globalThis.electronAPI || null;
-}
-
-function colLabel(c) {
-  let n = c + 1;
-  let s = "";
-  while (n > 0) {
-    const rem = (n - 1) % 26;
-    s = String.fromCharCode(65 + rem) + s;
-    n = Math.floor((n - 1) / 26);
+/** @param {{ bytes: ArrayBuffer|Uint8Array, name: string, path: string }} file */
+export async function mountSheetEditor(host, { bytes, name, path }) {
+  const [lib, info] = await Promise.all([import(new URL("../../libs/sheet-editor.mjs", import.meta.url).href), window.electronAPI.officeInfo(path), officeCss("sheet-editor")]);
+  await lib.start();
+  const env = { DOMParser, XMLSerializer, unzipSync: lib.unzipSync, zipSync: lib.zipSync };
+  let original = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const old = !/\.(xlsx|xlsm)$/i.test(name); // .xls and .ods: read them, but edits need a new .xlsx
+  if (old) {
+    const XLSX = await resolveXlsx();
+    original = new Uint8Array(XLSX.write(XLSX.read(original, { type: "array" }), { bookType: "xlsx", type: "array" }));
   }
-  return s;
-}
+  const model = lib.openBook(original, name.replace(/\.\w+$/, ""));
+  const baseline = model.toXlsx();
 
-/**
- * @param {HTMLElement} host
- * @param {{
- *   bytes: ArrayBuffer|Uint8Array,
- *   name?: string,
- *   sourcePath?: string,
- *   onStatus?: (msg: string) => void,
- *   onSaved?: (info: { path: string, copied: boolean }) => void,
- * }} opts
- */
-export async function mountSheetEditor(host, opts = {}) {
-  if (!host) throw new Error("Missing host element.");
-  // Accept editor opts or the fileViewerHost shape `{ name, bytes, path }`.
-  const bytes = opts.bytes;
-  const name = opts.name || "book.xlsx";
-  const sourcePath = opts.sourcePath || opts.path || "";
-  const onStatus = opts.onStatus || (() => {});
-  const onSaved = opts.onSaved || (() => {});
-  if (!bytes) throw new Error("Missing spreadsheet bytes.");
-  const opened = await openWorkbook(bytes, { name });
-  let { XLSX, wb } = opened;
-  let activeSheet = sheetNames(wb)[0] || "Sheet1";
-  let dirty = false;
-  let lastSavedPath = sourcePath;
+  const bar = officeBar(), page = Object.assign(document.createElement("div"), { className: "officePage" }), wrap = Object.assign(document.createElement("div"), { className: "officeEdit" });
+  wrap.append(page); bar.place(wrap);
+  host.replaceChildren(wrap);
 
-  ensureStyles();
-  host.replaceChildren();
-  host.classList.add("sheetEditorHost");
+  let whole = false; // an edit happened that needs the engine's own export
+  let held = false; // saving by itself is off
+  let dirtyHeld = false;
+  const build = () => {
+    const current = model.toXlsx();
+    if (whole) return current;
+    const out = patchWorkbook({ original, baseline, current, env });
+    // Read the finished file back before it goes anywhere near the original.
+    if (!sameContent(lib.openBook(out, "check").toXlsx(), current, env)) throw new Error("Kula couldn't write this edit safely, so the file was left alone. Use Save as a copy.");
+    return out;
+  };
+  const saver = createOfficeSaver({ path, info, getBytes: async () => build(), onState: (s) => showSaving(bar, s, () => saver.flush()) });
 
-  const bar = document.createElement("div");
-  bar.className = "sheetEditorBar";
-  bar.innerHTML = `
-    <select class="sheetEditorSheets" title="Sheet"></select>
-    <button type="button" class="sheetEditorSave" title="Save as copy next to the original">Save as copy</button>
-    <button type="button" class="sheetEditorReplace" title="Replace the original file">Replace original</button>
-    <span class="sheetEditorHint mini"></span>
-  `;
-  const tableWrap = document.createElement("div");
-  tableWrap.className = "sheetEditorTableWrap";
-  host.append(bar, tableWrap);
-
-  const sheetSelect = bar.querySelector(".sheetEditorSheets");
-  const hint = bar.querySelector(".sheetEditorHint");
-  const saveBtn = bar.querySelector(".sheetEditorSave");
-  const replaceBtn = bar.querySelector(".sheetEditorReplace");
-
-  function setHint(text) {
-    hint.textContent = text || "";
-    onStatus(text || "");
+  async function saveCopy() {
+    try {
+      const r = await window.electronAPI.saveOfficeBinary({ sourcePath: path.replace(/\.\w+$/, ".xlsx"), buffer: whole || old ? model.toXlsx() : build(), replace: false });
+      dirtyHeld = false; saver.discard();
+      bar.set("saved", `Saved as “${r.path.split(/[\\/]/).pop()}” next to the original. The original wasn't changed.`, [["Save another copy", saveCopy]]);
+      return true;
+    } catch (error) { bar.set("error", `Couldn't save the copy: ${error.message}`, [["Try again", saveCopy]]); return false; }
   }
-
-  function refillSheets() {
-    const names = sheetNames(wb);
-    sheetSelect.replaceChildren(
-      ...names.map((n) => {
-        const o = document.createElement("option");
-        o.value = n;
-        o.textContent = n;
-        if (n === activeSheet) o.selected = true;
-        return o;
-      }),
-    );
+  function hold(message) {
+    held = true; dirtyHeld = true; saver.discard();
+    bar.set("hold", message, [["Save as a copy", saveCopy]]);
   }
-
-  function renderGrid() {
-    const { rows, cols } = sheetToGrid(XLSX, wb, activeSheet);
-    const colCount = Math.max(cols, 1);
-    const rowCount = Math.max(rows.length, 1);
-    const table = document.createElement("table");
-    table.className = "sheetEditorTable";
-    const thead = document.createElement("thead");
-    const headRow = document.createElement("tr");
-    headRow.append(document.createElement("th"));
-    for (let c = 0; c < colCount; c += 1) {
-      const th = document.createElement("th");
-      th.textContent = colLabel(c);
-      headRow.append(th);
+  let charts = null;
+  watchModel(model, (action) => {
+    charts?.changed();
+    if (info.readOnly) return;
+    if (held) { if (!dirtyHeld) hold(old ? "Your new changes aren't saved yet." : "Your new changes aren't saved yet. The original stays as it was."); return; }
+    if (old) return hold(`Kula can't write ${name.split(".").pop().toUpperCase()} files. Save your changes as a new Excel file.`);
+    if (!PATCHABLE.has(action) && !whole) {
+      const lost = wouldLose(original, model.toXlsx(), env);
+      whole = true;
+      if (lost.length) return hold(`That change can't be saved into this file without losing its ${lost.join(", ").replace(/, ([^,]*)$/, " and $1")}. Save it as a copy without them, or make this change in Excel.`);
     }
-    thead.append(headRow);
-    const tbody = document.createElement("tbody");
-    for (let r = 0; r < rowCount; r += 1) {
-      const tr = document.createElement("tr");
-      const rh = document.createElement("th");
-      rh.textContent = String(r + 1);
-      tr.append(rh);
-      for (let c = 0; c < colCount; c += 1) {
-        const td = document.createElement("td");
-        const input = document.createElement("input");
-        input.type = "text";
-        input.value = rows[r]?.[c] ?? "";
-        input.dataset.r = String(r);
-        input.dataset.c = String(c);
-        input.addEventListener("change", () => {
-          setCell(XLSX, wb, activeSheet, { r, c }, input.value);
-          dirty = true;
-          setHint("Unsaved edits");
-        });
-        td.append(input);
-        tr.append(td);
-      }
-      tbody.append(tr);
-    }
-    table.append(thead, tbody);
-    tableWrap.replaceChildren(table);
-  }
-
-  async function save({ replace = false } = {}) {
-    if (!electron()?.saveOfficeBinary) {
-      setHint("Desktop app required to save spreadsheets.");
-      return null;
-    }
-    const out = await writeWorkbookBytes(XLSX, wb);
-    const result = await electron().saveOfficeBinary({
-      sourcePath: sourcePath || lastSavedPath || name,
-      buffer: out,
-      replace: Boolean(replace),
-    });
-    dirty = false;
-    lastSavedPath = result?.path || lastSavedPath;
-    const label = result?.copied ? `Saved copy: ${result.path}` : `Saved: ${result.path}`;
-    setHint(label);
-    onSaved(result || {});
-    return result;
-  }
-
-  sheetSelect.addEventListener("change", () => {
-    activeSheet = sheetSelect.value;
-    renderGrid();
-  });
-  saveBtn.addEventListener("click", () => save({ replace: false }));
-  replaceBtn.addEventListener("click", () => {
-    if (!sourcePath) {
-      setHint("No original path — use Save as copy.");
-      return;
-    }
-    if (!globalThis.confirm?.(`Replace the original file?\n${sourcePath}`)) return;
-    save({ replace: true });
+    saver.changed();
   });
 
-  refillSheets();
-  renderGrid();
-  setHint(sourcePath ? `Editing ${name} — Save as copy keeps the original.` : `Editing ${name}`);
-
+  const accent = kulaColor("var(--accent)"), paper = kulaColor("var(--bg)"), band = kulaColor("color-mix(in srgb,var(--accent) 18%,var(--bg))");
+  const theme = {
+    "--palette-primary-main": accent, "--palette-primary-light": accent, "--palette-primary-dark": accent, "--palette-sheet-outline-color": accent,
+    "--palette-sheet-outline-background-color": accent.replace("rgb(", "rgba(").replace(")", ", 0.1)"),
+    "--palette-sheet-header-background": paper, "--palette-sheet-header-corner-background": paper, "--palette-sheet-header-selected-background": band, "--palette-sheet-header-full-selected-background": band,
+  };
+  let found = [];
+  try { found = chartsIn(lib.unzipSync(original), (t) => new DOMParser().parseFromString(t, "application/xml")); } catch (error) { console.warn("[charts] read", error); }
+  if (found.length) charts = createSheetCharts(page, { charts: found, getModel: () => model, unzipSync: lib.unzipSync });
+  const chartsButton = () => bar.side(`Charts (${charts.count})`, () => { charts.toggle(); chartsButton(); }, charts.open);
+  if (charts) { chartsButton(); charts.draw(); }
+  const mounted = lib.mountSheet(charts?.grid || page, { model, readOnly: info.readOnly, dark: isDark(), theme });
+  bar.set("saved", info.readOnly ? "View only" : old ? "Changes are saved as a new Excel file" : "Changes save by themselves");
   return {
-    isDirty: () => dirty,
-    getWorkbook: () => wb,
-    save,
-    destroy() {
-      host.replaceChildren();
-      host.classList.remove("sheetEditorHost");
+    editing: true, model,
+    focus() {
+      // The grid appears a moment after the file opens, and may redraw once: keep offering it the keyboard until it takes it.
+      const until = Date.now() + 3000, offer = () => {
+        if (!page.isConnected || Date.now() > until || (document.activeElement !== document.body && !page.contains(document.activeElement) && document.activeElement?.id !== "fileViewer")) return;
+        const cell = page.querySelector('.ic-widget [tabindex="0"]');
+        if (cell && !page.contains(document.activeElement)) cell.focus({ preventScroll: true });
+        setTimeout(offer, 80);
+      };
+      (document.activeElement && !page.contains(document.activeElement)) && document.activeElement.blur?.();
+      offer();
     },
+    get dirty() { return saver.dirty || dirtyHeld; },
+    get path() { return saver.path; },
+    newer: () => (held ? Promise.resolve("") : saver.newer()),
+    keepBoth: () => saver.keepBoth(),
+    say: (...args) => bar.set(...args),
+    flush: () => (held ? Promise.resolve(!dirtyHeld) : saver.flush()),
+    async finish() {
+      // Closing with a cell still being typed in: finish it, the way clicking another cell would.
+      const box = page.contains(document.activeElement) && /^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName) ? document.activeElement : null;
+      if (box?.value) { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true })); await new Promise((r) => setTimeout(r, 60)); }
+      return held ? !dirtyHeld : saver.finish();
+    },
+    discard: () => { dirtyHeld = false; saver.discard(); },
+    destroy() { bar.el.remove(); charts?.destroy(); mounted.destroy(); host.replaceChildren(); },
   };
 }

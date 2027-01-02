@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, session, desktopCapturer } = require("electron");
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, safeStorage, session, desktopCapturer } = require("electron");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -383,7 +383,9 @@ function extractPdfArg(argv = []) {
   return candidate || null;
 }
 
-const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
+// Test runs (own profile) talk to a fake Google and a fake claude.ai on this computer.
+const ONLINE_TEST = E2E_PROFILE && process.env.KULA_ONLINE_TEST ? JSON.parse(process.env.KULA_ONLINE_TEST) : null;
+const GOOGLE_TOKEN_URL = ONLINE_TEST ? `${ONLINE_TEST.googleBase}/token` : "https://oauth2.googleapis.com/token";
 const GOOGLE_REVOKE_URL = "https://oauth2.googleapis.com/revoke";
 
 function googleAuthStorePath() {
@@ -472,7 +474,8 @@ async function getGoogleAccessToken({ clientId, clientSecret, scope, interactive
   return startGoogleOAuthLoopback({ clientId, clientSecret, scope, forceConsent });
 }
 
-function startGoogleOAuthLoopback({ clientId, clientSecret, scope, forceConsent = false }) {
+/** `chooseAccount` / `onRefreshToken`: Home's Online accounts, which keep one sign-in each (onlineHost.cjs). */
+function startGoogleOAuthLoopback({ clientId, clientSecret, scope, forceConsent = false, chooseAccount = false, onRefreshToken = null }) {
   return new Promise((resolve, reject) => {
     const useCodeFlow = Boolean(clientSecret);
     const codeVerifier = base64Url(crypto.randomBytes(32));
@@ -512,7 +515,7 @@ function startGoogleOAuthLoopback({ clientId, clientSecret, scope, forceConsent 
               redirect_uri: redirectUri,
               grant_type: "authorization_code",
             });
-            if (data.refresh_token) writeGoogleRefreshToken(clientId, data.refresh_token);
+            if (data.refresh_token) (onRefreshToken || ((t) => writeGoogleRefreshToken(clientId, t)))(data.refresh_token);
             finish(
               { access_token: data.access_token, expires_in: data.expires_in || 3600, scope: data.scope || scope },
               "Signed in. You can close this tab and return to Kula.",
@@ -587,7 +590,7 @@ function startGoogleOAuthLoopback({ clientId, clientSecret, scope, forceConsent 
       auth.searchParams.set("client_id", clientId);
       auth.searchParams.set("redirect_uri", redirectUri);
       auth.searchParams.set("scope", scope);
-      auth.searchParams.set("include_granted_scopes", "true");
+      if (!chooseAccount) auth.searchParams.set("include_granted_scopes", "true");
       if (useCodeFlow) {
         auth.searchParams.set("response_type", "code");
         auth.searchParams.set("access_type", "offline");
@@ -595,12 +598,12 @@ function startGoogleOAuthLoopback({ clientId, clientSecret, scope, forceConsent 
         auth.searchParams.set("code_challenge_method", "S256");
         auth.searchParams.set("state", oauthState);
         // Google only returns a refresh token on a consent screen once access was already granted.
-        auth.searchParams.set("prompt", "consent");
+        auth.searchParams.set("prompt", chooseAccount ? "select_account consent" : "consent");
       } else {
         auth.searchParams.set("response_type", "token");
         if (forceConsent) auth.searchParams.set("prompt", "consent");
       }
-      shell.openExternal(auth.toString()).catch((err) => {
+      (ONLINE_TEST ? fetch(`${ONLINE_TEST.googleBase}/auth${auth.search}`) : shell.openExternal(auth.toString())).catch((err) => {
         cleanup();
         reject(err);
       });
@@ -853,6 +856,15 @@ const aiAccess = registerAiAccess({
   ensureAgentSession: (opts) => agentSessions.ensureSession(opts || {}),
 });
 
+require("./appUpdate.cjs").registerAppUpdate({ app, ipcMain, shell });
+require("./onlineHost.cjs").registerOnline({
+  app, ipcMain, dialog, shell, safeStorage, session, WebContentsView,
+  getMainWindow: () => getEditorWindow(),
+  insideHomeRoot: require("./homeFileOps.cjs").insideHomeRoot,
+  googleSignIn: startGoogleOAuthLoopback,
+  postGoogleToken,
+  test: ONLINE_TEST,
+});
 require("./terminalHost.cjs").registerTerminal({ ipcMain, insideHomeRoot: require("./homeFileOps.cjs").insideHomeRoot });
 require("./todoHost.cjs").registerTodo({ ipcMain, getFiles: () => aiAccess.host?.files });
 // P3c Keep wall (js/keep): cards, previews, Google Takeout import.

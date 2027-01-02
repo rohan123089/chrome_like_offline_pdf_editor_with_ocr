@@ -71,6 +71,16 @@ contextBridge.exposeInMainWorld("electronAPI", {
   saveOfficeBinary(payload) {
     return ipcRenderer.invoke("save-office-binary", payload);
   },
+  /** Settings > Updates (electron/appUpdate.cjs). */
+  kulaUpdateCheck: () => ipcRenderer.invoke("kula-update-check"),
+  kulaUpdateApply: () => ipcRenderer.invoke("kula-update-apply"),
+  /** { mtimeMs, readOnly } of an Office file, read when an editor opens it. */
+  officeRead(filePath) {
+    return ipcRenderer.invoke("office-read", { filePath });
+  },
+  officeInfo(filePath) {
+    return ipcRenderer.invoke("office-info", { filePath });
+  },
   officeCopyPath(filePath) {
     return ipcRenderer.invoke("office-copy-path", { filePath });
   },
@@ -604,6 +614,19 @@ contextBridge.exposeInMainWorld("electronAPI", {
   },
   startGoogleOAuth(payload) {
     return ipcRenderer.invoke("start-google-oauth", payload);
+  },
+  /** Online accounts (Google Drive, Claude): one door, see electron/onlineHost.cjs. */
+  online(action, args) {
+    return ipcRenderer.invoke("online", { ...args, action });
+  },
+  onOnline(callback) {
+    const names = { "online-accounts": "accounts", "online-file": "file", "online-claude": "claude", "online-claude-google": "claudeGoogle" };
+    const offs = Object.entries(names).map(([channel, name]) => {
+      const handler = (_e, payload) => callback(name, payload);
+      ipcRenderer.on(channel, handler);
+      return () => ipcRenderer.removeListener(channel, handler);
+    });
+    return () => offs.forEach((off) => off());
   },
   clearGoogleOAuth(payload) {
     return ipcRenderer.invoke("clear-google-oauth", payload);

@@ -9,6 +9,7 @@
  */
 const fs = require("node:fs");
 const path = require("node:path");
+const crypto = require("node:crypto");
 const { spawnSync, execFileSync } = require("node:child_process");
 const { registerPdfFileAssociation, PROGID, MD_PROGID, TXT_PROGID } = require("../electron/registerPdfAssociation.cjs");
 
@@ -39,6 +40,30 @@ function buildInputs() {
   const win = pkg.build.win?.extraResources || [];
   const extra = [...top, ...win].map((r) => (typeof r === "string" ? r : r.from));
   return [...new Set([...pkg.build.files.map((glob) => glob.split("/")[0]), ...extra])].map((p) => path.join(ROOT, p));
+}
+
+/** An update can bring new packages: install them when package-lock.json isn't the one node_modules was made from. */
+function ensurePackages() {
+  const lock = path.join(ROOT, "package-lock.json"), stamp = path.join(ROOT, "node_modules", ".kula-lock");
+  const hash = () => crypto.createHash("sha256").update(fs.readFileSync(lock, "utf8").replace(/\r\n/g, "\n")).digest("hex");
+  const done = () => fs.writeFileSync(stamp, hash());
+  let had = "";
+  try { had = fs.readFileSync(stamp, "utf8"); } catch {
+    if (newestMtime(path.join(ROOT, "node_modules", ".package-lock.json")) > newestMtime(lock)) return done();
+  }
+  if (had === hash()) return;
+  console.log("Installing what this version needs...");
+  if (spawnSync("npm install --no-audit --no-fund", { cwd: ROOT, stdio: "inherit", shell: true }).status !== 0) {
+    console.error("npm install failed.");
+    process.exit(1);
+  }
+  done();
+}
+
+/** Settings > Updates compares this with the source, to tell "downloaded" from "running". */
+function noteBuiltFrom() {
+  const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: ROOT, encoding: "utf8", windowsHide: true });
+  if (head.status === 0) fs.writeFileSync(path.join(ROOT, "dist", "built-from.txt"), head.stdout.trim());
 }
 
 /** vendor/ is git-ignored, so fetch its pinned, checksum-verified binaries before packaging. */
@@ -159,6 +184,7 @@ function build() {
 
 function main() {
   const force = process.argv.includes("--force");
+  ensurePackages();
   ensureVendor();
   if (force || isStale()) {
     if (!build()) {
@@ -166,6 +192,8 @@ function main() {
       process.exit(1);
     }
   }
+
+  noteBuiltFrom();
 
   const pointsHere = (progId) => registeredCommand(progId).toLowerCase().includes(EXE.toLowerCase());
   if (process.platform === "win32" && !(pointsHere(PROGID) && pointsHere(MD_PROGID) && pointsHere(TXT_PROGID))) {

@@ -55,3 +55,12 @@ With the secret, the desktop app uses the authorization-code + PKCE flow and kee
 - Access tokens are stored in **localStorage** and silently refreshed (~hourly) while the app is open.
 - If a request gets 401, the app renews the token (silent when possible, otherwise a short Google prompt) and retries — you should not need to Disconnect/Connect for normal use.
 - Explicit **Disconnect** clears the linked account and revokes/deletes the desktop refresh token.
+
+## Online accounts (Home > Online)
+
+Separate from the app-folder sync above. Any number of Google Drive and Claude accounts; code in `electron/onlineHost.cjs`, `electron/driveFiles.cjs`, `js/online/onlineScreen.js`.
+
+- **Google** uses the same Client ID and secret, but asks for the full `drive` scope so files Kula didn't create can be opened, edited and moved. Add `https://www.googleapis.com/auth/drive` under the consent screen's data access. It is a restricted scope: Google shows an "unverified app" warning and caps the project at 100 users until the app is verified. Fine for personal use, not for handing Kula out. Keep Publishing status at **In production**, or sign-ins end after 7 days.
+- **Edits** are made on a working copy in userData/`online-files` and sent back when it changes. If Drive's version moved on, the edit is uploaded as "<name> (edited in Kula)". Offline edits wait and are retried on the next save, open or start.
+- **Claude** is claude.ai itself in a separate view per account, with its own cookies. No API exists for personal artifacts, so Kula injects nothing and requests nothing. It reads only the address and title of the page you open, to file a note in `Artifacts/`.
+- Tests: `node tests/drive-files-tests.cjs`, `node tests/electron-online-e2e.cjs` (fake Google and Claude, own profile).
