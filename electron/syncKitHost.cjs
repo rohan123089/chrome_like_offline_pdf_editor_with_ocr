@@ -75,7 +75,9 @@ function createSyncKitHost({
 
   function requireKeyStore() {
     if (!encryptionAvailable()) {
-      throw new Error("Sharing needs OS key storage (Windows Credential / safeStorage). Sign in to Windows with a password, then try again.");
+      throw new Error(process.platform === "darwin"
+          ? "Sharing needs the macOS Keychain. Unlock your login keychain (or allow the Keychain prompt for Kula), then try again."
+          : "Sharing needs OS key storage (Windows Credential / safeStorage). Sign in to Windows with a password, then try again.");
     }
   }
 

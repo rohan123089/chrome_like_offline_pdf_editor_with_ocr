@@ -246,7 +246,8 @@ function createWindow({ background = false } = {}) {
     minHeight: 600,
     title: APP_TITLE,
     icon: iconPath,
-    show: !E2E_PROFILE && !background,
+    // OPE_E2E_SHOW=1 lets the Mac smoke test see the real window in a whole-screen capture.
+    show: (!E2E_PROFILE || process.env.OPE_E2E_SHOW === "1") && !background,
     ...windowChromeOptions(),
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),

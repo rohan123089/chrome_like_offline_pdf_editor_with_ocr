@@ -8,6 +8,10 @@
  * Without --app it runs `electron .` from the repo. On CI, --app points inside the freshly
  * built Kula.app (…/Kula.app/Contents/MacOS/Kula) so the *packaged* bundle is what gets tested.
  *
+ * Add --show to make the window visible, so the whole-screen capture shows the real window
+ * (title bar, traffic lights, menu bar). It then also starts a third time with a Markdown note and
+ * does best-effort checks (note, Settings, AI panel, bridge) that are reported but never fail the run.
+ *
  * It starts the app twice, each with a throwaway profile (OPE_E2E_USER_DATA):
  *   1. no file  → waits for the app to boot, saves 01-home.png
  *   2. with PDF → waits for the PDF to render, saves 02-pdf-open.png
@@ -31,6 +35,7 @@ function arg(name, fallback = "") {
 }
 
 const APP = arg("--app");
+const SHOW = process.argv.includes("--show");
 const OUT = path.resolve(arg("--out", path.join(ROOT, "smoke-out")));
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -114,7 +119,7 @@ async function launch({ pdfPath, profileDir, errors, tag }) {
   if (pdfPath) args.push(pdfPath);
   const child = spawn(APP || require("electron"), args, {
     cwd: ROOT,
-    env: { ...process.env, OPE_E2E_USER_DATA: profileDir, ELECTRON_ENABLE_LOGGING: "" },
+    env: { ...process.env, OPE_E2E_USER_DATA: profileDir, ELECTRON_ENABLE_LOGGING: "", ...(SHOW ? { OPE_E2E_SHOW: "1" } : {}) },
     stdio: "ignore",
   });
   child.on("error", (e) => errors.push({ tag, kind: "spawn", text: String(e) }));
@@ -212,11 +217,90 @@ async function main() {
     run?.cdp.close();
   }
 
+
+  // 3. Best-effort tour (only with --show): a note, Settings, the AI/Agent panel, the bridge.
+  // These are reported as PASS/WARN and never fail the run; the aim is to see what works on a Mac.
+  if (SHOW) {
+    const soft = (name, ok, detail = "") => {
+      report.steps.push({ name, ok, soft: true, detail });
+      console.log(`${ok ? "PASS" : "WARN"}  ${name}${detail ? ` — ${detail}` : ""}`);
+    };
+    const notePath = path.join(tmp, "Smoke note.md");
+    fs.writeFileSync(
+      notePath,
+      [
+        "---",
+        "tags: [smoke]",
+        "---",
+        "# Smoke note",
+        "",
+        "A paragraph with **bold**, *italic* and a [[Linked note]].",
+        "",
+        "| Drug | Class |",
+        "| --- | --- |",
+        "| Lisinopril | ACE inhibitor |",
+        "",
+        "- [ ] a to-do item",
+        "",
+        "```js",
+        "console.log('code block');",
+        "```",
+        "",
+        "Math: $E = mc^2$",
+        "",
+      ].join("\n"),
+    );
+    run = null;
+    try {
+      run = await launch({ pdfPath: notePath, profileDir: path.join(tmp, "p3"), errors, tag: "note" });
+      await waitEval(run.cdp, "Boolean(window.__pdfEditorBooted)", "app boot", 60000);
+      await sleep(5000);
+      const note = await run.cdp.evaluate(`({ label: document.getElementById("fileNameLabel")?.textContent || "",
+        hasHeading: /Smoke note/.test(document.body.innerText), hasTable: Boolean(document.querySelector("table")),
+        hasKatex: Boolean(document.querySelector(".katex")), hasCode: Boolean(document.querySelector("pre code, .cm-content")) })`);
+      await shot(run.cdp, "03-note.png");
+      screenShot("03-note-screen.png");
+      soft("opens a Markdown note", note.hasHeading, JSON.stringify(note));
+
+      await run.cdp.evaluate(`window.dispatchEvent(new KeyboardEvent("keydown", { key: ",", metaKey: true, bubbles: true }))`);
+      await sleep(1500);
+      const settings = await run.cdp.evaluate(`({ text: (document.body.innerText.match(/Settings[^\\n]*/) || [""])[0],
+        sync: /Sharing & sync|Sync/.test(document.body.innerText) })`);
+      await shot(run.cdp, "04-settings.png");
+      soft("Settings opens (Cmd+,)", /Settings/.test(settings.text), JSON.stringify(settings));
+      await run.cdp.evaluate(`window.dispatchEvent(new KeyboardEvent("keydown", { key: ",", metaKey: true, bubbles: true }))`);
+      await sleep(500);
+
+      await run.cdp.evaluate(`(document.getElementById("aiToolsMenubarBtn") || document.getElementById("aiBtn"))?.click()`);
+      await sleep(2000);
+      const ai = await run.cdp.evaluate(`(() => { const p = document.getElementById("aiPanel");
+        return { open: Boolean(p && !p.hidden), engines: [...(document.querySelectorAll("#agentPicker option"))].map((o) => o.textContent.trim()).slice(0, 12),
+          status: document.getElementById("agentStatus")?.textContent || "", fix: document.getElementById("agentFix")?.textContent || "" }; })()`);
+      await shot(run.cdp, "05-ai-panel.png");
+      screenShot("05-ai-panel-screen.png");
+      soft("AI / Agent panel opens", ai.open, JSON.stringify(ai));
+
+      const bridge = await run.cdp.evaluate(`Object.keys(window.electronAPI || {}).length`);
+      soft("Electron bridge present", bridge > 0, `${bridge} methods`);
+      const term = require("../electron/terminalHost.cjs").planTerminal("darwin", tmp, () => false);
+      soft("Open-terminal plan on macOS", Array.isArray(term) && term.length > 0, JSON.stringify(term));
+      for (const bin of ["syncthing", "whisper"]) {
+        const found = APP ? fs.existsSync(path.join(path.dirname(APP), "..", "Resources", bin)) : false;
+        soft(`${bin} bundled in the app`, found, found ? "present" : "not in Kula.app (expected: Windows-only)");
+      }
+    } catch (err) {
+      soft("tour of note, Settings and AI panel", false, err.message);
+    } finally {
+      killTree(run?.child);
+      run?.cdp.close();
+    }
+  }
+
   report.consoleErrors = errors;
   fs.writeFileSync(path.join(OUT, "report.json"), JSON.stringify(report, null, 2));
   const md = [
     `### Kula launch smoke test (${process.platform}/${process.arch})`,
-    ...report.steps.map((s) => `- ${s.ok ? "✅" : "❌"} ${s.name}${s.detail ? ` — \`${s.detail}\`` : ""}`),
+    ...report.steps.map((s) => `- ${s.ok ? "✅" : s.soft ? "⚠️" : "❌"} ${s.name}${s.detail ? ` — \`${s.detail}\`` : ""}`),
     `- Console errors seen: ${errors.length}`,
     "",
   ].join("\n");

@@ -69,7 +69,7 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
   };
 
   async function setup({ apiToken, accountId, passphrase, onProgress, build = deploy }) {
-    if (!canSeal()) throw new Error("This computer's secure key storage isn't available, so keys can't be kept safely. Sign in to Windows with a password and try again.");
+    if (!canSeal()) throw new Error("This computer's secure key storage isn't available, so keys can't be kept safely. On Windows sign in with a password; on Mac unlock your login keychain, then try again.");
     const typed = String(passphrase || "").trim();
     if (typed && typed.length < 16) throw new Error("Pick a passphrase of at least 16 characters, or leave it blank and Kula will make a strong one. You'll use it once to connect Claude.");
     remote = null; partialAsked = 0;
@@ -135,7 +135,7 @@ function createCloudVaultHost({ userDataDir, getVaultRoots, safeStorage, notify 
    *       "other"   this computer already uses a different online copy
    */
   async function accountStart({ apiToken, accountId } = {}) {
-    if (!canSeal()) throw new Error("This computer's secure key storage isn't available, so keys can't be kept safely. Sign in to Windows with a password and try again.");
+    if (!canSeal()) throw new Error("This computer's secure key storage isn't available, so keys can't be kept safely. On Windows sign in with a password; on Mac unlock your login keychain, then try again.");
     if (!(accountId && session)) {
       await dropSession();
       signingIn?.abort(); const ac = signingIn = new AbortController();

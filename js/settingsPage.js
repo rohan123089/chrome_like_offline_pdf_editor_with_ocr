@@ -126,12 +126,15 @@ async function buildPhonePairing(cv, api, deviceName) {
   } catch {
     why.push("live editing");
   }
-  try {
-    const st = await api?.syncEngineStatus?.();
-    if (st?.running && st.myID) out.sync = syncPairingText({ deviceId: st.myID, name: deviceName });
-    else why.push("file sync");
-  } catch {
-    why.push("file sync");
+  // File sync (Syncthing) doesn't exist on Mac, so don't list it as missing there.
+  if (!isMacDesktop()) {
+    try {
+      const st = await api?.syncEngineStatus?.();
+      if (st?.running && st.myID) out.sync = syncPairingText({ deviceId: st.myID, name: deviceName });
+      else why.push("file sync");
+    } catch {
+      why.push("file sync");
+    }
   }
   return { payload: combinePhonePairing(out), left: why };
 }
@@ -514,7 +517,7 @@ export function createSettingsPage(deps) {
 
     const deviceSync = connectionById("device-sync");
     if (mac) {
-      fileRows.push(row("Files", "File sync is on Windows and Android. On Mac, share workspaces or open the same folders from disk."));
+      fileRows.push(row("Files", "Syncthing file sync is on Windows and Android. On Mac your notes sync through Online copy (Online copy tab). You can also share workspaces."));
     } else if (deviceSync) {
       fileRows.push(row("Files (Syncthing)", "Phone, tablet or second PC. Accept new devices here.", button("Open…", go(deviceSync.onClick), true)));
     }
@@ -932,10 +935,14 @@ export function createSettingsPage(deps) {
     const cv = api?.cloudVault;
     void (async () => {
       try {
+        if (isMacDesktop()) {
+          files.set("off", "Not on Mac. Online copy carries your notes between devices");
+          throw new Error("mac");
+        }
         const st = await api?.syncEngineStatus?.();
         if (st?.running) files.set("ok", "Syncthing is running");
         else files.set("warn", "Off. Open Files below to turn it on");
-      } catch { files.set("off", "Not available here"); }
+      } catch (e) { if (e?.message !== "mac") files.set("off", "Not available here"); }
       try {
         const st = await cv?.status?.();
         if (st?.configured) online.set(st.enabled ? "ok" : "warn", st.enabled ? "On" : "Paused");
