@@ -9,20 +9,10 @@
 
 name: Build Android apps
 
+# Manual only, so merges never spend minutes. Start it from the repo's Actions tab:
+# Build Android apps > Run workflow (or: gh workflow run "Build Android apps").
+# It builds, tests and publishes tablet-latest and satchel-latest (about 10 Linux minutes).
 on:
-  push:
-    branches: [main]
-    paths:
-      - "tablet/**"
-      - "satchel/**"
-      - ".github/workflows/build-tablet-apk.yml"
-  # Pull requests build and test only (nothing is published), so an Android change is
-  # compiled before it is merged.
-  pull_request:
-    paths:
-      - "tablet/**"
-      - "satchel/**"
-      - ".github/workflows/build-tablet-apk.yml"
   workflow_dispatch:
 
 permissions:
