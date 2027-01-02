@@ -1,6 +1,6 @@
 /**
  * To-do items: plain checkbox lines inside notes (Obsidian Tasks style), so they work with or without AI.
- *   - [ ] Email Dr. Sackett 📅 2026-12-05 ⏫ #research
+ *   - [ ] Email Dr. Lee 📅 2026-12-05 ⏫ #research
  *   - [x] Submit form ✅ 2026-12-03
  * Pure functions only: the main process finds the lines, this file understands them.
  */

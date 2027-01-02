@@ -547,7 +547,7 @@ export function createSettingsPage(deps) {
     if (!cv) return [];
     const box = h("div", { class: "stCloud" });
     const bytes = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(0, Math.round(n / 1e3))} KB`);
-    let unsubP = null, unsubS = null, setupMsg = "", recovery = null, genPass = null, busyLine = "", tab = "overview", cache = { st: null, sug: null, fl: null }, folderQ = "", folderSort = "size";
+    let unsubP = null, unsubS = null, setupMsg = "", recovery = null, genPass = null, acctPass = null, warned = null, busyLine = "", tab = "overview", cache = { st: null, sug: null, fl: null }, folderQ = "", folderSort = "size";
     const note = (t, tone) => h("div", { class: "stSub", style: tone === "warn" ? "color:var(--color-amber-700,#b45309)" : tone === "bad" ? "color:var(--color-red-700,#b91c1c)" : "", text: t });
     const copyText = (text) =>
       navigator.clipboard.writeText(text).then(
@@ -637,12 +637,95 @@ export function createSettingsPage(deps) {
         h("div", { class: "stControls" }, goBtn, cancel), msg);
     }
 
+    /**
+     * One press: Cloudflare opens, the person agrees there, and Kula does the rest. They only type something on a second
+     * computer (their Kula password) or if they want a password of their own (`own`).
+     */
+    function accountForm({ signIn = false, own = false } = {}) {
+      const wrap = h("div", { class: "stRow", style: "flex-direction:column;align-items:stretch;gap:8px" });
+      const clean = (e) => String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
+      const field = (ph, ac) => h("input", { type: "password", class: "stInput", placeholder: ph, autocomplete: ac, "aria-label": ph });
+      const title = (text) => h("div", { class: "stTitle", text });
+      let run = 0, poll = null;
+      const close = () => { run++; clearTimeout(poll); cv.accountCancel?.(); unsubS?.(); unsubS = null; render(true); };
+      const show = (...kids) => { clearTimeout(poll); wrap.replaceChildren(...kids.filter(Boolean)); };
+      const failed = (e) => show(title("That didn't work"), note(clean(e), "bad"), h("div", { class: "stControls" }, button("Try again", () => start({}), true), button("Close", close)));
+
+      function start(p) {
+        const mine = ++run;
+        if (p.apiToken || p.accountId) show(title("Checking with Cloudflare…"), h("div", { class: "stControls" }, button("Cancel", close)));
+        else if (signIn) show(title("Finish in your browser"), note("Cloudflare's page just opened. Sign in, or make a free account there, and press Authorize. Kula does the rest."), h("div", { class: "stControls" }, button("Cancel", close)));
+        else {
+          const tok = field("Or paste it here", "off");
+          tok.addEventListener("input", () => { const t = tok.value.trim(); if (t.length >= 40) start({ apiToken: t }); });
+          show(title("Finish in your browser"),
+            note("Cloudflare just opened with everything filled in. There, press Continue to summary, then Create Token, then Copy. Kula notices the copy and does the rest."),
+            note("New to Cloudflare? Make a free account in that tab first, then press Open it again."),
+            h("div", { class: "stControls" }, button("Open it again", () => start({})), button("Make a Cloudflare account", () => api.openExternalUrl?.("https://dash.cloudflare.com/sign-up")), button("Cancel", close)), tok);
+        }
+        cv.accountStart(p).then((r) => { if (mine === run) step(r); }, (e) => { if (mine === run) failed(e); });
+      }
+
+      async function finish(password, msg) {
+        const mine = run;
+        if (!msg) { msg = h("div", { class: "stSub", role: "status", text: "Starting…" }); show(title("Setting everything up"), msg, note("This takes a minute or two. You can leave this open.")); }
+        unsubS?.(); unsubS = cv.onSetupProgress?.((l) => { if (mine === run) msg.textContent = String(l || "").slice(0, 140); });
+        try {
+          const x = await cv.accountFinish({ password });
+          if (mine !== run) return null;
+          if (x.needs === "storage") { storage(); return null; }
+          recovery = x.recoveryKey || null; genPass = x.passphrase || null; acctPass = x.password || null; warned = x.warning || null;
+          deps.status("Connected. Your notes will sync on every device you connect.");
+          unsubS?.(); unsubS = null; render();
+          return null;
+        } catch (e) { unsubS?.(); unsubS = null; if (mine === run) return clean(e); return null; }
+      }
+      const auto = async () => { const bad = await finish(); if (bad) failed(bad); };
+
+      function storage() {
+        show(title("One more thing: switch on file storage"),
+          note("Cloudflare asks each person to switch this on themselves. The first 10 GB are free, and it may ask for a card. Kula checks every few seconds and carries on by itself."),
+          h("div", { class: "stControls" }, button("Open file storage page", () => api.openExternalUrl?.("https://dash.cloudflare.com/?to=/:account/r2/overview"), true), button("Cancel", close)));
+        poll = setTimeout(async () => { const mine = run; try { const x = await cv.accountFinish({}); if (mine !== run) return; if (x.needs) return storage(); recovery = x.recoveryKey || null; genPass = x.passphrase || null; acctPass = x.password || null; warned = x.warning || null; render(); } catch (e) { if (mine === run) failed(e); } }, 7000);
+      }
+
+      function step(r) {
+        if (r.next === "pick") return show(title("Which Cloudflare account?"), ...r.accounts.map((a) => h("div", { class: "stControls" }, button(a.name, () => start({ accountId: a.id })))), h("div", { class: "stControls" }, button("Cancel", close)));
+        if (r.next === "older") return show(title("Start on your other computer"), note("This Cloudflare account already has a Kula online copy, and only the computer that made it holds the keys. Update Kula there and connect Cloudflare in its settings. After that, this computer can join."), h("div", { class: "stControls" }, button("Close", close)));
+        if (r.next === "other") return show(title("That's a different Cloudflare account"), note("Kula on this computer already uses an online copy in another Cloudflare account. Nothing was changed. Try again with that account."), h("div", { class: "stControls" }, button("Try again", () => start({}), true), button("Close", close)));
+        const join = r.next === "join";
+        if (!join && !own) return auto();
+        const pw = field("Kula password", join ? "current-password" : "new-password"), pw2 = join ? null : field("Type it again", "new-password");
+        const msg = h("div", { class: "stSub", role: "status" });
+        const say = (t, bad) => { msg.textContent = t; msg.style.color = bad ? "var(--color-red-700,#b91c1c)" : ""; };
+        const go = button(join ? "Connect" : "Save", async () => {
+          if (!join && pw.value.length < 10) return say("Use at least 10 characters.", true);
+          if (!join && pw.value !== pw2.value) return say("Those two don't match.", true);
+          if (!pw.value) return;
+          go.disabled = true; say("Connecting…");
+          const bad = await finish(pw.value, msg);
+          if (bad) { go.disabled = false; if (/ran out/.test(bad)) failed(bad); else say(bad, true); }
+        }, true);
+        for (const i of [pw, pw2]) i?.addEventListener("keydown", (e) => { if (e.key === "Enter") go.click(); });
+        show(title(join ? "Type your Kula password" : "Choose your Kula password"),
+          note(join ? "Your account is already set up. In Kula on your first computer, this is under Settings, Online copy, Show password." : "You need it once on each new device. Devices already connected stay connected."),
+          pw, pw2, h("div", { class: "stControls" }, go, button("Cancel", close)), msg);
+        pw.focus();
+      }
+      start({});
+      return wrap;
+    }
+
     function recoveryCard() {
       const ok = h("input", { type: "checkbox" });
-      const done = button("Done", () => { recovery = null; genPass = null; render(); }, true);
+      const done = button("Done", () => { recovery = null; genPass = null; acctPass = null; warned = null; render(); }, true);
       done.disabled = true; ok.onchange = () => { done.disabled = !ok.checked; };
       return h("div", { class: "stRow", style: "flex-direction:column;align-items:stretch;gap:8px" },
-        h("div", { class: "stTitle", text: recovery ? "Save your recovery key" : "Save your sign-in passphrase" }),
+        h("div", { class: "stTitle", text: acctPass ? (recovery ? "You're set up. Save these" : "You're connected") : recovery ? "Save your recovery key" : genPass ? "Save your sign-in passphrase" : "Connected" }),
+        warned ? note(warned, "warn") : null,
+        acctPass ? note("Your Kula password. Type it once on each new device. You can see it again here in Settings.") : null,
+        acctPass ? h("code", { style: "user-select:all;font-size:1.25em;letter-spacing:.02em", text: acctPass }) : null,
+        acctPass ? h("div", { class: "stControls" }, copy(acctPass, "Copy password")) : null,
         genPass ? note("This passphrase is what you'll type when you connect Claude. It is shown only now. Put it in a password manager.", "warn") : null,
         genPass ? h("code", { style: "user-select:all;font-size:1.05em;word-break:break-all", text: genPass }) : null,
         genPass ? h("div", { class: "stControls" }, copy(genPass, "Copy passphrase")) : null,
@@ -664,15 +747,15 @@ export function createSettingsPage(deps) {
       }
       if (!layer) return;
       const kids = [];
-      if (recovery || genPass) { box.replaceChildren(recoveryCard()); return; }
+      if (recovery || genPass || acctPass || warned) { box.replaceChildren(recoveryCard()); return; }
       if (!st.configured) {
-        kids.push(row("Keep a private copy online", "Back up the folders you choose, encrypted so only you can open them, and let Claude read your notes from anywhere, even with this computer off. Free for up to about 10 GB.", button("Set up…", () => { kids.length = 0; box.replaceChildren(setupForm()); }, true)));
+        kids.push(row("Keep a private copy online", "Back up the folders you choose, encrypted so only you can open them, and let Claude read your notes from anywhere, even with this computer off. Free for up to about 10 GB.", button("Set up with Cloudflare", () => box.replaceChildren(accountForm({ signIn: st.canSignIn })), true)));
         if (!st.canSeal && st.canSeal !== undefined) kids.push(note("This computer's secure key storage isn't available, so this can't be set up yet.", "warn"));
         box.replaceChildren(...kids); return;
       }
       const on = st.enabled;
       const sw = h("input", { type: "checkbox", checked: on, onchange: async (e) => { await cv.setEnabled(e.target.checked); deps.status(e.target.checked ? "Online copy is on." : "Online copy is paused. What's already online stays there."); render(); } });
-      const tabs = h("div", { class: "stTabs", role: "tablist" }, ...[["overview", "Overview"], ["folders", "Folders"], ["connect", "Connect Claude"]].map(([id, label]) =>
+      const tabs = h("div", { class: "stTabs", role: "tablist" }, ...[["overview", "Overview"], ["folders", "Folders"], ["connect", "Connect AI"]].map(([id, label]) =>
         h("button", { type: "button", role: "tab", class: `stTab${tab === id ? " on" : ""}`, "aria-selected": tab === id ? "true" : "false", text: label, onclick: () => { tab = id; render(true); } })));
       kids.push(h("div", { class: "stRow stHead" }, h("div", { class: "stText" }, h("div", { class: "stTitle", text: "Private copy online" }), h("div", { class: "stSub", text: on ? "On. Chosen folders are backed up about every 10 minutes while Kula is open." : "Paused. Nothing new goes online." })), h("label", { class: "stSwitch" }, sw, h("span", { text: "On" }))), tabs);
 
@@ -687,11 +770,19 @@ export function createSettingsPage(deps) {
             top.length ? note("Taking the most space: " + top.map((t) => `${t.folder} ${bytes(t.bytes)}`).join(" · ")) : null,
             st.readable ? note(`Claude can read ${st.readable.total ?? st.readable.files ?? 0} notes and PDFs.`) : null));
         }
+        const connect = (own) => () => box.replaceChildren(accountForm({ signIn: st.canSignIn, own }));
+        if (!st.account) kids.push(row("Use this on your other devices", "Press once to connect your Cloudflare account. Then your notes stay the same on your phone and other computers, even when this computer is off.", button("Connect Cloudflare", connect(false), true)));
+        else {
+          const shown = h("code", { style: "user-select:all;font-size:1.1em" });
+          kids.push(row(`Connected to ${st.account.name}`, st.notesError ? st.notesError : st.notes?.at ? `Notes are the same on all your devices. Checked ${ago(st.notes.at)}.` : "Notes sync for the first time in a moment.",
+            shown, st.account.canShow ? button("Show password", async () => { shown.textContent = shown.textContent ? "" : await cv.accountPassword(); }) : null, button("Change password", connect(true))));
+        }
         const r = st.lastResult;
         if (st.syncing) kids.push(note(busyLine || "Backing up…"));
         else if (r?.errors?.length) kids.push(h("div", { class: "stCard" }, h("div", { class: "stTitle", text: "Files that couldn't go online" }), ...r.errors.slice(0, 8).map((x) => note(`${x.path}: ${String(x.error).slice(0, 140)}`)), r.errors.length > 8 ? note(`…and ${r.errors.length - 8} more.`) : null));
         if (!st.syncing) kids.push(row(st.lastSync ? `Last backed up ${ago(st.lastSync)}` : "Not backed up yet", r ? (r.errors?.length ? `${r.errors.length} file${r.errors.length === 1 ? "" : "s"} couldn't go online and will be tried again.` : r.storedNew ? `${r.storedNew} new or changed file${r.storedNew === 1 ? "" : "s"} went online.` : "Everything is up to date.") : "", button("Back up now", async () => { busyLine = "Backing up…"; unsubP?.(); unsubP = cv.onProgress?.((p) => { busyLine = p.phase === "files" ? `Backing up ${p.done} of ${p.total}… ${p.current ? p.current.split("/").pop() : ""}` : "Backing up…"; }); deps.status("Backing up…"); try { await cv.sync(); deps.status("Backup finished."); } catch (e) { deps.status(String(e?.message || e)); } unsubP?.(); render(); }, true)));
         kids.push(row("Update the online copy", "Only needed after a Kula update or if Claude can't connect. Backing up does not need this or a token. It re-sends Kula's online part to Cloudflare and asks for a Cloudflare token again (Kula doesn't keep it). Type the same passphrase you use for Claude, or Claude will need the new one.", button("Update…", () => { box.replaceChildren(setupForm(true)); })));
+        if (r?.readableWaiting) kids.push(note(`${r.readableWaiting} note${r.readableWaiting === 1 ? " is" : "s are"} waiting to reach the copy Claude searches. Cloudflare's free plan limits how much can change each day, so Kula spreads it out and carries on by itself, newest first.`));
         if (r?.pdfNeedsOcr?.length) kids.push(note(`${r.pdfNeedsOcr.length} PDF${r.pdfNeedsOcr.length === 1 ? " is" : "s are"} scanned pictures with no text, so Claude can't search ${r.pdfNeedsOcr.length === 1 ? "it" : "them"} yet. They're still backed up.`));
         let sug = [];
         if (cache.sug) sug = cache.sug; else { try { sug = await cv.suggestions(); } catch {} cache.sug = sug; }
@@ -790,10 +881,34 @@ export function createSettingsPage(deps) {
 
       if (tab === "connect") {
         const addr = `${st.url}/mcp`;
+        const agJson = JSON.stringify({ mcpServers: { "kula-online": { serverUrl: addr } } }, null, 2);
+        const agStatus = note("");
+        const agBtn = button("Add to Antigravity", async () => {
+          agBtn.disabled = true;
+          agStatus.textContent = "Adding…";
+          agStatus.style.color = "";
+          try {
+            const res = await cv.registerAntigravity();
+            agStatus.textContent = res.message || (res.ok ? "Added." : "Couldn't add it.");
+            agStatus.style.color = res.ok ? "var(--color-green-700,#15803d)" : "var(--color-red-700,#b91c1c)";
+          } catch (e) {
+            agStatus.textContent = String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
+            agStatus.style.color = "var(--color-red-700,#b91c1c)";
+          } finally {
+            agBtn.disabled = false;
+          }
+        }, true);
         kids.push(h("div", { class: "stCard" },
           h("div", { class: "stTitle", text: "Add Kula to Claude" }),
           note("In Claude, open Settings, Connectors, Add custom connector, and paste this address. When it asks you to sign in, type the passphrase you chose."),
           h("code", { style: "user-select:all;word-break:break-all", text: addr }), h("div", { class: "stControls" }, copy(addr, "Copy address"))));
+        kids.push(h("div", { class: "stCard" },
+          h("div", { class: "stTitle", text: "Add Kula to Antigravity (online)" }),
+          note("Writes kula-online into ~/.gemini/config/mcp_config.json (keeps your other servers, including local Kula). Then open Antigravity → Customizations → MCP Servers, click Authenticate on kula-online, and enter your Kula passphrase."),
+          note("After updating Kula, click Update… on Overview once so your online copy advertises OAuth discovery metadata for Antigravity."),
+          h("pre", { style: "user-select:all;white-space:pre-wrap;word-break:break-all;font-size:12px;margin:6px 0", text: agJson }),
+          h("div", { class: "stControls" }, cv.registerAntigravity ? agBtn : null, copy(agJson, "Copy config")),
+          agStatus));
         kids.push(row("Recovery key", "Needed to open your online copy on a new computer or phone.", button("Show…", async () => { try { recovery = await cv.recovery(); render(); } catch (e) { deps.status(String(e?.message || e)); } })));
       }
       box.replaceChildren(...kids);
@@ -852,7 +967,38 @@ export function createSettingsPage(deps) {
         }
       }, true),
     );
-    return [pair, h("div", { class: "stRow", style: "flex-direction:column;align-items:flex-start;gap:.25rem" }, files.el, online.el, live.el, left), ...fileRows];
+    const devicesBox = h("div", { class: "stRow", style: "flex-direction:column;align-items:flex-start;gap:.35rem" },
+      h("div", { class: "stTitle", text: "Your devices" }),
+      h("div", { class: "stSub", text: "Checking…" }),
+    );
+    const conflictsBox = h("div", { class: "stRow", style: "display:none;flex-direction:column;align-items:flex-start;gap:.25rem" });
+    void (async () => {
+      try {
+        const list = (await api?.devicesList?.()) || [];
+        const items = list.length
+          ? list.map((d) => {
+            const state = d.connected ? "ok" : "off";
+            const label = d.self ? `${d.name} (this device)` : d.name;
+            const meta = [d.app, d.kind, d.connected ? "connected" : "offline"].filter(Boolean).join(" · ");
+            return h("div", { class: "stSub", style: "display:flex;align-items:center" }, dot(state), h("strong", { text: `${label}: ` }), h("span", { text: meta }));
+          })
+          : [h("div", { class: "stSub", text: "No devices announced yet. Turn on sync or pair a device." })];
+        devicesBox.replaceChildren(h("div", { class: "stTitle", text: "Your devices" }), ...items);
+      } catch {
+        devicesBox.replaceChildren(h("div", { class: "stTitle", text: "Your devices" }), h("div", { class: "stSub", text: "Not available here." }));
+      }
+      try {
+        const conflicts = (await api?.conflictsList?.()) || [];
+        if (conflicts.length) {
+          conflictsBox.style.display = "flex";
+          conflictsBox.replaceChildren(
+            h("div", { class: "stTitle", text: `Sync conflicts (${conflicts.length})` }),
+            ...conflicts.slice(0, 8).map((c) => h("div", { class: "stSub", text: `${c.originalRel}${c.deviceHint ? ` (from ${c.deviceHint})` : ""}` })),
+          );
+        }
+      } catch {}
+    })();
+    return [pair, h("div", { class: "stRow", style: "flex-direction:column;align-items:flex-start;gap:.25rem" }, files.el, online.el, live.el, left), devicesBox, conflictsBox, ...fileRows];
   }
 
   function ensureHistoryPanel() {

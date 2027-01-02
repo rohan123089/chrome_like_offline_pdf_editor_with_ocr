@@ -1,6 +1,6 @@
 # Kula Satchel
 
-Pocket Kula for phone and tablet: get things in, check, read. One app, two layouts. Vault files only (Syncthing / online copy) — no local database, no own sync engine.
+Pocket Kula for phone and tablet: get things in, check, read, browse the vault, and sync directly with built-in Syncthing (shared `../tablet/syncthing` module). One app, two layouts. Vault files only — no local database.
 
 See `REUSE.md` for what was borrowed from `tablet/` and Shelf. Contracts match desktop Inbox / Keep / to-do.
 

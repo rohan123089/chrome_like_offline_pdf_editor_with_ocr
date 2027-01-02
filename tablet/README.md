@@ -1,4 +1,4 @@
-# Kula — native Android (Kotlin)
+# Kula Desk — native Android (Kotlin)
 
 Native tablet rewrite of the web/Electron editor in the parent folder (this is `tablet/` in the
 same repo). Goal: full feature parity, with native low-latency pen input as the reason for the rewrite.

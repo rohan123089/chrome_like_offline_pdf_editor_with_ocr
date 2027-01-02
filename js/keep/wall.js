@@ -13,7 +13,7 @@ import { h, icon } from "./dom.js";
 import { fetchPreview, hostOf } from "../capture/linkPreview.js";
 import { openSketch } from "./sketchPad.js";
 import { voiceSupported, startVoice } from "../capture/voiceCapture.js";
-import { BACKGROUNDS, SIZES, MIN_COL_BY_SIZE, PAGE_COLORS, pageRel } from "./wallStyle.js";
+import { SIZES, MIN_COL_BY_SIZE, PAGE_COLORS, pageRel } from "./wallStyle.js";
 
 const MIN_COL = MIN_COL_BY_SIZE.comfortable; // narrowest a column gets before the wall drops a column (the Style panel changes it)
 const DRAG_START = 4; // mouse: pixels moved before the card is pulled out
@@ -78,9 +78,8 @@ export function createWall(deps) {
   const searchBox = h("label", { class: "kpSearchBox" }, icon("search"), search);
   const closeBtn = h("button", { class: "kpBtn kpClose", type: "button", text: "Close" });
   const viewBar = h("div", { class: "kpViewBar", role: "toolbar", "aria-label": "Wall look" });
-  const pageBtn = h("button", { class: "kpBtn kpStyleBtn", type: "button", "aria-haspopup": "dialog", "aria-expanded": "false", hidden: true }, icon("style"), h("span", { text: "Page" }));
   const stylePanel = h("div", { class: "kpStylePanel", role: "dialog", "aria-label": "This page", hidden: true });
-  const bar = h("header", { class: "kpToolbar" }, compose, searchBox, viewBar, pageBtn, closeBtn, stylePanel);
+  const bar = h("header", { class: "kpToolbar" }, compose, searchBox, viewBar, closeBtn, stylePanel);
   const main = h("div", { class: "kpMain" }, bar, scroll);
   const layer = h("div", { class: "kpLayer", role: "dialog", "aria-label": "Keep" }, railEl, main, live);
 
@@ -135,10 +134,10 @@ export function createWall(deps) {
       h("div", { class: "kpRailHead", text: "Pages" }),
       ...store.pages().map((p) => {
         const n = [...store.entries.values()].filter((e) => !e.card.archived && !e.card.trashed && store.pageOfCard(e) === p.id).length;
-        return h("button", { class: "kpRailItem", type: "button", "aria-current": pageId === p.id ? "true" : "false", "data-page": p.id, onClick: () => setPage(p.id) }, h("span", { class: "kpPageDot", "data-c": p.color || "" }), h("span", { class: "t", text: p.name }), n ? h("span", { class: "n", text: String(n) }) : null);
+        return h("button", { class: "kpRailItem", type: "button", "aria-current": pageId === p.id ? "true" : "false", "data-page": p.id, onClick: () => setPage(p.id), onContextmenu: (ev) => { if (!p.id) return; ev.preventDefault(); setPage(p.id); setStyleOpen(true); } }, h("span", { class: "kpPageDot", "data-c": p.color || "" }), h("span", { class: "t", text: p.name }), n ? h("span", { class: "n", text: String(n) }) : null);
       }),
       pageBox(),
-      h("p", { class: "kpHint", text: "Drag a card onto a label or a page to file it there, or onto Archive or Trash. Nothing is deleted until you choose Delete forever in Trash." }),
+      h("p", { class: "kpHint", text: "Drag a card onto a label or a page to file it there, or onto Archive or Trash. Right-click a page to rename, recolour or delete it. Nothing is deleted until you choose Delete forever in Trash." }),
     );
     if (namingPage) railEl.querySelector(".kpPageIn")?.focus();
   }
@@ -602,14 +601,11 @@ export function createWall(deps) {
     addBox.style.height = `${Math.min(addBox.scrollHeight, 200)}px`;
   });
 
-  // ---- view: background always visible; zoom changes card size (saved on the page note) ----
+  // ---- view: zoom changes card size (saved on the page note) ----
   const SIZE_LABEL = { compact: "Small cards", comfortable: "Medium cards", large: "Large cards" };
-  const BG_ICON = { plain: "bgPlain", dots: "bgDots", grid: "bgGrid" };
-  const BG_LABEL = { plain: "Plain background", dots: "Dotted background", grid: "Grid background" };
 
   function applyStyle() {
     const st = store.getStyle(pageId);
-    layer.dataset.bg = st.background;
     layer.dataset.size = st.size;
     const next = MIN_COL_BY_SIZE[st.size] || MIN_COL;
     if (next !== minCol) {
@@ -617,13 +613,7 @@ export function createWall(deps) {
       if (els.size || shown.length) queueRelayout();
     }
     drawViewBar();
-    pageBtn.hidden = !pageId;
     if (!pageId) setStyleOpen(false);
-  }
-
-  async function setBackground(background) {
-    const r = await store.setStyle({ background }, pageId);
-    if (!r.ok) say(r.error || "Could not save the background.");
   }
 
   async function setSize(size, { quiet = false } = {}) {
@@ -652,18 +642,6 @@ export function createWall(deps) {
 
   function drawViewBar() {
     const st = store.getStyle(pageId);
-    const bgGroup = h("div", { class: "kpBgSeg", role: "group", "aria-label": "Background" });
-    for (const b of BACKGROUNDS) {
-      const btn = h("button", {
-        class: "kpIconBtn",
-        type: "button",
-        "aria-label": BG_LABEL[b],
-        title: BG_LABEL[b],
-        "aria-pressed": st.background === b ? "true" : "false",
-      }, icon(BG_ICON[b]));
-      btn.addEventListener("click", () => setBackground(b));
-      bgGroup.append(btn);
-    }
     const zoomOut = h("button", { class: "kpIconBtn", type: "button", "aria-label": "Smaller cards", title: "Smaller cards (Ctrl+-)" }, icon("zoomOut"));
     const zoomIn = h("button", { class: "kpIconBtn", type: "button", "aria-label": "Larger cards", title: "Larger cards (Ctrl+=)" }, icon("zoomIn"));
     zoomOut.disabled = st.size === "compact";
@@ -671,7 +649,7 @@ export function createWall(deps) {
     zoomOut.addEventListener("click", () => nudgeSize(-1));
     zoomIn.addEventListener("click", () => nudgeSize(1));
     const sizeHint = h("span", { class: "kpZoomLabel", text: SIZE_LABEL[st.size] || st.size, title: "Ctrl+scroll or Ctrl± to change card size" });
-    viewBar.replaceChildren(bgGroup, h("span", { class: "kpViewSep", "aria-hidden": "true" }), zoomOut, sizeHint, zoomIn);
+    viewBar.replaceChildren(zoomOut, sizeHint, zoomIn);
   }
 
   let confirmPageDelete = false;
@@ -711,19 +689,17 @@ export function createWall(deps) {
       h("div", { class: "kpStyleHead", text: "This page" }),
       h("div", { class: "kpSegGroup" }, h("div", { class: "kpSegLabel", text: "Name" }), name),
       h("div", { class: "kpSegGroup" }, h("div", { class: "kpSegLabel", text: "Colour" }), dots),
-      h("p", { class: "kpStyleNote", text: `Background and card size are in the toolbar. Saved in ${pageRel(pageId)}.` }),
+      h("p", { class: "kpStyleNote", text: `Card size is in the toolbar. Saved in ${pageRel(pageId)}.` }),
       del,
     );
   }
   function setStyleOpen(on) {
     stylePanel.hidden = !on;
     if (!on) confirmPageDelete = false;
-    pageBtn.setAttribute("aria-expanded", on ? "true" : "false");
     if (on) drawStylePanel();
   }
-  pageBtn.addEventListener("click", () => setStyleOpen(stylePanel.hidden));
   layer.addEventListener("pointerdown", (ev) => {
-    if (!stylePanel.hidden && !ev.target.closest?.(".kpStylePanel, .kpStyleBtn")) setStyleOpen(false);
+    if (!stylePanel.hidden && !ev.target.closest?.(".kpStylePanel, .kpRailItem[data-page]")) setStyleOpen(false);
   });
   scroll.addEventListener(
     "wheel",
@@ -833,7 +809,6 @@ export function createWall(deps) {
     if (ev.key === "Escape") {
       if (!stylePanel.hidden) {
         setStyleOpen(false);
-        pageBtn.focus();
         ev.stopPropagation();
         return;
       }

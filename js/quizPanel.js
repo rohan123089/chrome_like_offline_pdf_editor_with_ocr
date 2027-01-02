@@ -342,6 +342,13 @@ export function createQuizPanel(deps) {
     } else {
       for (const source of shownList) appendSourceChip(chips, source);
     }
+    // How many questions the picked notes hold: a button that opens the question list.
+    const countBtn = $("quizCountBtn");
+    if (countBtn) {
+      const total = reports.filter((r) => r.source.enabled && !r.error).reduce((n, r) => n + (r.count || 0), 0);
+      countBtn.hidden = !reports.some((r) => r.source.enabled);
+      countBtn.textContent = `${total} question${total === 1 ? "" : "s"}`;
+    }
     const msgs = [];
     for (const r of reports) {
       if (!r.source.enabled) continue;
@@ -822,7 +829,12 @@ export function createQuizPanel(deps) {
       else if (b.dataset.act === "pin") pinCurrent(id);
       else setSources(toggleSource(sources, id));
     });
-    $("quizChangeBtn")?.addEventListener("click", () => openPicker());
+    $("quizCountBtn")?.addEventListener("click", () => {
+      const list = $("quizListWrap");
+      if (!list) return;
+      list.open = true;
+      list.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+    });
     $("quizSourcesMsg")?.addEventListener("click", (e) => {
       const m = e.currentTarget;
       m.classList.toggle("open");

@@ -19,10 +19,13 @@ const {
   codexTomlBlock,
   upsertTomlTable,
   mergeCursorMcp,
+  mergeAntigravityMcp,
   redact,
   registerClaude,
   registerCodex,
   registerCursor,
+  registerAntigravity,
+  registerAntigravityOnline,
 } = requireCjs("../electron/mcpCli.cjs");
 const { test, finish, assert, assertEq } = createNodeHarness("mcp-cli");
 
@@ -195,6 +198,47 @@ await test("cursor mcp.json keeps other servers and replaces kula", async () => 
     });
     assert(ok.ok, ok.message);
     assertEq(JSON.parse(fs.readFileSync(configPath, "utf8")).mcpServers.kula.args[0], stdio.args[0]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("antigravity mcp_config.json keeps other servers, adds local kula and online kula-online separately", async () => {
+  const existing = JSON.stringify({ mcpServers: { other: { url: "https://example.com/mcp" } } }, null, 2);
+  const bad = mergeAntigravityMcp("{", stdio);
+  assert(bad.error && !bad.text, bad.error);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kula-ag-"));
+  const configPath = path.join(dir, "mcp_config.json");
+  const io = {
+    configPath,
+    readFile: (p) => fs.promises.readFile(p, "utf8"),
+    writeFile: async (p, text) => {
+      await fs.promises.mkdir(path.dirname(p), { recursive: true });
+      await fs.promises.writeFile(p, text, "utf8");
+    },
+  };
+  try {
+    fs.writeFileSync(configPath, "{ not json");
+    const refused = await registerAntigravity(stdio, io);
+    assert(!refused.ok, refused.message);
+    assertEq(fs.readFileSync(configPath, "utf8"), "{ not json");
+
+    fs.writeFileSync(configPath, existing);
+    const localOk = await registerAntigravity(stdio, io);
+    assert(localOk.ok, localOk.message);
+
+    const badUrl = await registerAntigravityOnline("http://insecure.example/mcp", io);
+    assert(!badUrl.ok, badUrl.message);
+
+    const onlineOk = await registerAntigravityOnline("https://kula-mcp-abc.example.workers.dev/mcp", io);
+    assert(onlineOk.ok, onlineOk.message);
+
+    const doc = JSON.parse(fs.readFileSync(configPath, "utf8"));
+    assertEq(doc.mcpServers.other.url, "https://example.com/mcp");
+    assertEq(doc.mcpServers.kula.command, stdio.command);
+    assertEq(doc.mcpServers.kula.env.OPE_SECRET, stdio.env.OPE_SECRET);
+    assertEq(doc.mcpServers["kula-online"].serverUrl, "https://kula-mcp-abc.example.workers.dev/mcp");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -10,7 +10,7 @@ const path = require("node:path");
 const { BrowserWindow } = require("electron");
 const { createClipChannel, createRing } = require("./clipChannel.cjs");
 
-function registerClipboardSync({ app, ipcMain, clipboardHost, getCreds }) {
+function registerClipboardSync({ app, ipcMain, clipboardHost, getCreds, onCards = () => {} }) {
   const dir = path.join(app.getPath("userData"), "clipboard-channel");
   const prefsFile = path.join(dir, "prefs.json");
   fs.mkdirSync(dir, { recursive: true });
@@ -49,7 +49,9 @@ function registerClipboardSync({ app, ipcMain, clipboardHost, getCreds }) {
       }
     },
     onChange: pushState,
+    onCards,
     onStatus: (s, d) => {
+      if (s === "live") onCards(); // fetch whatever was missed while offline
       status = s;
       detail = d || "";
       pushState();
@@ -118,7 +120,7 @@ function registerClipboardSync({ app, ipcMain, clipboardHost, getCreds }) {
     return { ok: true };
   });
   ipcMain.handle("clipsync-remove", (_e, { id } = {}) => {
-    ring.remove(String(id || ""));
+    channel.remove(String(id || ""));
     pushState();
     return { ok: true };
   });

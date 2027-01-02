@@ -735,7 +735,12 @@ require("./practiceIndex.cjs").registerPracticeIpc();
 registerTextFiles();
 registerBinaryWrite();
 registerFileSave(() => getEditorWindow());
-registerSyncHost();
+registerSyncHost({
+  getVaultRoots: () => {
+    const s = aiAccess?.host?.settings || {};
+    return [...(s.homeRoots || []), ...(s.extraRoots || [])].filter(Boolean);
+  },
+});
 registerWhisperModels();
 registerWhisperHost();
 registerWhisperGpu();
@@ -776,8 +781,14 @@ const syncKitHost = registerSyncKit({
     return [...(s.homeRoots || []), ...(s.extraRoots || [])].filter(Boolean);
   },
 });
-require("./cloudVaultHost.cjs").registerCloudVault({
-  app, ipcMain, safeStorage, BrowserWindow,
+const cloudVault = require("./cloudVaultHost.cjs").registerCloudVault({
+  app, ipcMain, safeStorage, BrowserWindow, openBrowser: (url) => shell.openExternal(url), clipboard: require("electron").clipboard,
+  live: { // the live-editing relay, which also tells devices about changes at once
+    ready: () => { return Boolean(syncKitHost.getSettings().relayUrl); },
+    use: ({ url, token }) => { syncKitHost.setRelayUrl(url); syncKitHost.setRelayToken(token); },
+    pairing: async () => { const p = await syncKitHost.personalLivePairingPayload(); return typeof p === "string" ? p : p?.payload || ""; },
+    accept: (text) => syncKitHost.acceptLivePairingPayload(text),
+  },
   getVaultRoots: () => {
     const s = aiAccess?.host?.settings || {};
     return [...(s.homeRoots || []), ...(s.extraRoots || [])];
@@ -809,12 +820,14 @@ const noteFiles = registerNoteFiles({
 });
 const { registerClipboardHost } = require("./clipboardHost.cjs");
 const clipboardHost = registerClipboardHost({ getMainWindow: () => getEditorWindow() });
-require("./clipboardSync.cjs").registerClipboardSync({
+const clipboardSync = require("./clipboardSync.cjs").registerClipboardSync({
   app,
   ipcMain,
   clipboardHost,
   getCreds: () => syncKitHost.personalCreds(),
+  onCards: () => { cloudVault.cardsSoon(50); cloudVault.notesSoon(500); },
 });
+cloudVault.onCardsPublished(() => clipboardSync.channel.nudgeCards());
 registerRecorderBridge({ getMainWindow: () => getEditorWindow(), getNoteWindows: () => noteFiles.windows });
 
 const { createSnipStage } = require("./snipStage.cjs");

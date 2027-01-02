@@ -34,6 +34,7 @@ const os = require("node:os");
 const path = require("node:path");
 const claudeHost = require("./claudeCodeHost.cjs");
 const mcpCli = require("./mcpCli.cjs");
+const layersLib = require("./answerLayers.cjs");
 
 const OLLAMA_LOCAL = "http://127.0.0.1:11434";
 const AGENT_CONNECTION_NAME = "Kula Agent";
@@ -961,6 +962,102 @@ function createAgentHost(deps = {}) {
 
   // ----- Ollama -----
 
+  async function modelLoaded(name) {
+    try {
+      const ps = await doFetch(`${ollamaUrl}/api/ps`, { signal: AbortSignal.timeout(1500) });
+      if (ps.ok) return ((await ps.json()).models || []).some((x) => (x.name || x.model) === name);
+    } catch {
+      /* unknown: assume loaded */
+    }
+    return true;
+  }
+
+  /** One short model call with no tools: streams the text as reply deltas. Resolves { text, stats }. */
+  async function writeWithModel({ system, user, chosen, ctx, signal, emit, maxTokens = 450 }) {
+    const split = makeThinkSplitter((t) => emit({ type: "delta", text: t }), (t) => emit({ type: "reasoning", text: t }));
+    const canThink = isThinkingModel(chosen);
+    const turn = await streamOllamaChat({
+      fetchImpl: doFetch,
+      baseUrl: ollamaUrl,
+      body: {
+        model: chosen,
+        messages: [{ role: "system", content: system }, { role: "user", content: canThink ? `${user}\n/no_think` : user }],
+        ...(canThink ? { think: false } : {}),
+        options: { num_ctx: ctx, num_predict: maxTokens },
+        keep_alive: WARM_KEEP_ALIVE,
+      },
+      signal,
+      onThought: (t) => emit({ type: "reasoning", text: t }),
+      onDelta: split,
+    });
+    return { text: turn.content.replace(/<think>[\s\S]*?(<\/think>|$)/g, "").trim(), stats: turn.stats };
+  }
+
+  /**
+   * Layered answers (see answerLayers.cjs): find things with code, let the model only write.
+   * Resolves a finished turn result, or null to let the normal tool loop take the question.
+   */
+  async function runAnswerLayers({ prompt, broker, chosen, ctx, signal, emit, t0, state }) {
+    const cls = layersLib.classify(prompt);
+    if (cls.intent === "other") return null;
+    const finish = (text, extra = {}) => {
+      emit({ type: "usage", durationMs: Date.now() - t0, model: chosen, numCtx: ctx, ...extra });
+      return { text, messages: [{ role: "user", content: prompt }, { role: "assistant", content: text }], model: chosen, steps: 0, layered: cls.intent, ...extra };
+    };
+    const card = (name, input, ok, summary) => {
+      const id = `${name}-${Math.random().toString(36).slice(2, 7)}`;
+      emit({ type: "tool", id, name, input });
+      emit({ type: "tool-result", id, ok, text: summary });
+    };
+    const topic = cls.topic;
+    if (cls.intent === "locate") {
+      emit({ type: "status", text: `Searching your vault for “${topic}”…` });
+      const r = await layersLib.retrieveFiles(broker, { topic, kind: cls.kind, recent: cls.recent });
+      card("md_find_files", { query: layersLib.searchTerms(topic).join(" "), kind: cls.kind }, true, r.files.length ? `${r.files.length} match${r.files.length === 1 ? "" : "es"}: ${r.files.slice(0, 3).map((f) => f.name).join(", ")}` : "No file or note matched.");
+      if (r.files.length) {
+        const text = layersLib.formatFiles({ files: r.files, topic, recent: cls.recent });
+        emit({ type: "delta", text });
+        if (cls.open) {
+          const f = r.files[0];
+          const opener = /\.pdf$/i.test(f.path) ? "pdf_open" : "md_open";
+          const res = await broker.invoke(opener, opener === "pdf_open" ? { path: f.path } : { path: f.path, beside: false }).catch((e) => ({ isError: true, text: e.message }));
+          card(opener, { path: f.path }, !res?.isError, res?.isError ? "Couldn't open it." : "Opened.");
+        }
+        return finish(text, { layer: "lookup, no model" });
+      }
+    }
+    emit({ type: "status", text: `Searching your notes for “${topic}”…` });
+    const r = await layersLib.retrievePassages(broker, { topic });
+    const notes = new Set(r.passages.map((p) => p.path)).size;
+    card("find_evidence", { query: r.terms.join(" ") }, true, r.passages.length ? `${r.passages.length} passage${r.passages.length === 1 ? "" : "s"} in ${notes} note${notes === 1 ? "" : "s"}` : "Nothing relevant in your vault.");
+    const totals = {};
+    const note = (res) => {
+      if (res.stats) {
+        totals.inputTokens = res.stats.promptTokens;
+        totals.outputTokens = res.stats.outTokens;
+        totals.loadMs = res.stats.loadMs;
+        totals.promptMs = res.stats.promptMs;
+        totals.outMs = res.stats.outMs;
+      }
+    };
+    if (r.passages.length) {
+      emit({ type: "status", text: `Found ${r.passages.length} passage${r.passages.length === 1 ? "" : "s"} in ${notes} note${notes === 1 ? "" : "s"}. ${state.loaded ? "Writing" : "Loading the model, then writing"} the answer from them…` });
+      const pr = layersLib.composePrompt({ question: prompt, passages: r.passages });
+      const res = await writeWithModel({ ...pr, chosen, ctx, signal, emit });
+      note(res);
+      const src = layersLib.sourcesLine(r.passages);
+      emit({ type: "delta", text: src });
+      return finish(res.text + src, { layer: "your notes + model", ...totals });
+    }
+    const lead = `Nothing in your vault on “${clip(topic, 80)}”.\n\nFrom the model's own knowledge, not your notes:\n\n`;
+    emit({ type: "delta", text: lead });
+    emit({ type: "status", text: `${state.loaded ? "Writing" : "Loading the model, then writing"} an answer from the model's own knowledge…` });
+    const pr = layersLib.ownKnowledgePrompt({ question: prompt });
+    const res = await writeWithModel({ ...pr, chosen, ctx, signal, emit });
+    note(res);
+    return finish(lead + res.text, { layer: "model's own knowledge", ...totals });
+  }
+
   /**
    * One user turn on Ollama with a tool loop. `tools` is { list, invoke } (see createHostTools);
    * without it the in-process MCP layer is used. Resolves { text, messages, model, steps }.
@@ -969,7 +1066,7 @@ function createAgentHost(deps = {}) {
    * the same num_ctx the warm-up used, and thinking off unless asked (`think: true`).
    * Emits { type: "reasoning" } for the model's own thoughts and { type: "timing" } / { type: "usage" } for honest numbers.
    */
-  async function runOllamaAgentTurn({ prompt, model = "", mode = "read", history = [], tools, system, signal, onEvent, maxSteps = 8, numCtx = 0, think = false, fullTools = false } = {}) {
+  async function runOllamaAgentTurn({ prompt, model = "", mode = "read", history = [], tools, system, signal, onEvent, maxSteps = 8, numCtx = 0, think = false, fullTools = false, layers = false } = {}) {
     const emit = (ev) => onEvent?.(ev);
     if (!String(prompt || "").trim()) throw new Error("Ask something first.");
     const m = normalMode(mode);
@@ -1013,6 +1110,10 @@ function createAgentHost(deps = {}) {
         }
         // A 4 GB card writes about 7-10 tokens a second, so every word costs a second: ask for short answers.
         sys = `${base}\n\n${modeNote(m)}\n\nKeep answers short: at most about 8 sentences unless the user asks for more. Think briefly.`.trim();
+      }
+      if (layers && m !== "talk") {
+        const done = await runAnswerLayers({ prompt: String(prompt), broker, chosen, ctx, signal, emit, t0, state: { loaded: await modelLoaded(chosen) } });
+        if (done) return done;
       }
       // Fit the history into what is left of the context window (about 3.3 characters per token).
       const reserve = think ? 1800 : 900;

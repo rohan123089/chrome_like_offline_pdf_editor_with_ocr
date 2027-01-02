@@ -11715,6 +11715,26 @@ $("libraryBtn")?.addEventListener("click", () => {
   void goHomeAsNewTab();
 });
 
+/* The floating Home button follows the document's own top-right corner, so a split view, side note or AI/Study panel on the right never ends up underneath it. */
+{
+  const viewer = $("viewer");
+  const home = $("libraryBtn");
+  if (viewer && home && typeof ResizeObserver !== "undefined") {
+    let raf = 0;
+    const place = () => {
+      raf = 0;
+      const r = viewer.getBoundingClientRect();
+      if (r.width < 80) return;
+      home.style.right = `${Math.max(12, Math.round(window.innerWidth - r.right + 34))}px`;
+    };
+    const queue = () => { if (!raf) raf = requestAnimationFrame(place); };
+    new ResizeObserver(queue).observe(viewer);
+    window.addEventListener("resize", queue);
+    new MutationObserver(queue).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+    queue();
+  }
+}
+
 /* Full-window HTML apps: one floating Back button (styled in the page CSS under #htmlTakeoverBar). */
 {
   const bar = document.createElement("div");
@@ -13190,6 +13210,53 @@ function syncRefsGeometry() {
   root.setProperty("--sf-left", `${Math.round(panel.right + 10)}px`);
 }
 const refsEl = $("studyRefs");
+const refsHandle = $("quizRefsResizer");
+if (refsEl && refsHandle) {
+  const setRefsWidth = (px, persist = false) => {
+    const panelRight = $("studyPanel")?.getBoundingClientRect().right || 0;
+    const w = studyFull.clampRefsWidth(px, window.innerWidth, panelRight + 10);
+    document.body.style.setProperty("--refs-w", `${w}px`);
+    if (persist) {
+      try { localStorage.setItem(studyFull.REFS_WIDTH_KEY, String(w)); } catch { /* private mode */ }
+    }
+  };
+  try {
+    const saved = Number(localStorage.getItem(studyFull.REFS_WIDTH_KEY));
+    if (saved) setRefsWidth(saved);
+  } catch { /* private mode */ }
+  let dragging = false;
+  refsHandle.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    refsHandle.setPointerCapture(event.pointerId);
+    dragging = true;
+    refsHandle.classList.add("resizing");
+  });
+  refsHandle.addEventListener("pointermove", (event) => {
+    if (dragging) setRefsWidth(window.innerWidth - 10 - event.clientX);
+  });
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    refsHandle.classList.remove("resizing");
+    setRefsWidth(refsEl.getBoundingClientRect().width, true);
+    scheduleViewerLayoutSync();
+  };
+  refsHandle.addEventListener("pointerup", endDrag);
+  refsHandle.addEventListener("pointercancel", endDrag);
+  refsHandle.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const w = refsEl.getBoundingClientRect().width;
+    setRefsWidth(w + (event.key === "ArrowLeft" ? 1 : -1) * (event.shiftKey ? 80 : 24), true);
+    scheduleViewerLayoutSync();
+  });
+  refsHandle.addEventListener("dblclick", () => {
+    document.body.style.removeProperty("--refs-w");
+    try { localStorage.removeItem(studyFull.REFS_WIDTH_KEY); } catch { /* private mode */ }
+    scheduleViewerLayoutSync();
+  });
+}
 if (refsEl) {
   const sync = () => {
     document.body.classList.toggle("refs-shown", !refsEl.hidden);

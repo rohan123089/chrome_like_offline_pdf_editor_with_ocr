@@ -20,7 +20,7 @@ const STYLE = `
 .cbClose{border:0;background:transparent;color:var(--muted);font-size:1.1rem;cursor:pointer;padding:6px 10px;border-radius:999px}
 .cbClose:hover{background:color-mix(in srgb,var(--ink) 6%,transparent);color:var(--ink)}
 .cbBody{flex:1;overflow:auto;padding:16px 22px 28px;display:flex;flex-direction:column;gap:10px}
-.cbRecent{display:flex;gap:10px;overflow-x:auto;padding-bottom:6px;scrollbar-width:thin}
+.cbRecent{display:flex;gap:10px;overflow-x:auto;padding-bottom:6px}
 .cbChip{flex:0 0 120px;min-height:100px;border:0;border-radius:20px;padding:12px;background:color-mix(in srgb,var(--accent, #c8441b) 8%, var(--bg));cursor:pointer;text-align:left;color:var(--ink);font:inherit;line-height:1.3;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ink) 6%,transparent)}
 .cbChip:hover{box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--accent, #c8441b) 45%,transparent)}
 .cbThumb{width:40px;height:40px;border-radius:50%;background:color-mix(in srgb,var(--ink) 12%, #e8d5c4);margin-bottom:8px;object-fit:cover}

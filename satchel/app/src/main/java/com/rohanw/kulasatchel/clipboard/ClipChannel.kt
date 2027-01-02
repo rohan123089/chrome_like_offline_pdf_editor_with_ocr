@@ -37,6 +37,8 @@ class ClipChannel(
     private val ctx: Context,
     private val store: ClipboardHistoryStore,
     private val live: LivePairing,
+    /** Another device says Keep, Inbox, Todo or Read changed. Also called on every (re)connect, to catch up. */
+    private val onCards: () -> Unit = {},
     /** Called on a worker thread for every clip that just arrived live (not catch-up). */
     private val onRemote: (ClipItem) -> Unit,
 ) {
@@ -106,6 +108,28 @@ class ClipChannel(
         }
     }
 
+    /** Pass on that a clip was deleted here ([ClipboardHistoryStore.remove] already ran). */
+    fun publishRemoval(id: String) {
+        if (!live.isPaired || id.isBlank()) return
+        io.execute {
+            val wire = JSONObject().put("id", id).put("t", System.currentTimeMillis()).put("kind", "text").put("text", "").put("device", "phone").put("gone", 1)
+            runCatching { if (!send(wire)) synchronized(outbox) { outbox.addLast(wire) } }
+            scheduleSnapshot()
+        }
+    }
+
+    /** Same message as nudgeCards() in electron/clipChannel.cjs: says that cards changed, not which. */
+    fun nudgeCards() {
+        if (!live.isPaired) return
+        io.execute {
+            runCatching {
+                val s = ws ?: return@runCatching
+                val b = box(JSONObject().put("cards", 1).put("at", System.currentTimeMillis()).toString().toByteArray())
+                s.send(JSONObject().put("t", "cards").put("nonceB64", b.getString("nonceB64")).put("cipherB64", b.getString("cipherB64")).toString())
+            }
+        }
+    }
+
     // ---- connection -------------------------------------------------------------------------
 
     private fun connect() {
@@ -121,6 +145,7 @@ class ClipChannel(
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 backoffMs = 1_000L
                 status = "live"
+                onCards()
                 io.execute {
                     pullSnapshot()
                     flushOutbox()
@@ -134,6 +159,10 @@ class ClipChannel(
                 io.execute {
                     runCatching {
                         val m = JSONObject(text)
+                        if (m.optString("t") == "cards") {
+                            if (JSONObject(String(decrypt(m.getString("nonceB64"), m.getString("cipherB64")))).optInt("cards") == 1) onCards()
+                            return@runCatching
+                        }
                         if (m.optString("t") != "clip") return@runCatching
                         ingest(JSONObject(String(decrypt(m.getString("nonceB64"), m.getString("cipherB64")))), announce = true)
                     }
@@ -169,7 +198,13 @@ class ClipChannel(
 
     private fun ingest(o: JSONObject, announce: Boolean) {
         val id = o.optString("id")
-        if (id.isBlank() || store.list().any { it.id == id }) return
+        if (id.isBlank() || store.isGone(id)) return
+        if (o.optInt("gone") == 1) {
+            store.remove(id)
+            announceHistory()
+            return
+        }
+        if (store.list().any { it.id == id }) return
         val t = o.optLong("t")
         if (t < System.currentTimeMillis() - ClipboardHistoryStore.WEEK_MS) return
         val kind = if (o.optString("kind") == "image") "image" else "text"
@@ -194,17 +229,25 @@ class ClipChannel(
             item = item.copy(localPath = dest.absolutePath, mime = "image/jpeg")
         }
         store.upsert(item)
-        ctx.sendBroadcast(
-            android.content.Intent(com.rohanw.kulasatchel.ime.SatchelClipboardImeService.ACTION_HISTORY_CHANGED)
-                .setPackage(ctx.packageName),
-        )
+        announceHistory()
         if (announce) onRemote(item)
     }
+
+    private fun announceHistory() = ctx.sendBroadcast(
+        android.content.Intent(com.rohanw.kulasatchel.ime.SatchelClipboardImeService.ACTION_HISTORY_CHANGED)
+            .setPackage(ctx.packageName),
+    )
 
     private fun pullSnapshot() {
         runCatching {
             val body = httpGet(ydocUrl(SNAP)) ?: return
             val doc = JSONObject(String(decrypt(body.getString("nonceB64"), body.getString("cipherB64"))))
+            val cut = System.currentTimeMillis() - ClipboardHistoryStore.WEEK_MS
+            var dropped = false
+            doc.optJSONObject("gone")?.let { g ->
+                for (id in g.keys()) if (g.optLong(id) >= cut && !store.isGone(id)) { store.remove(id, g.optLong(id)); dropped = true }
+            }
+            if (dropped) announceHistory()
             val arr = doc.optJSONArray("items") ?: return
             val list = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }.sortedBy { it.optLong("t") }
             for (o in list) ingest(o, announce = false) // catch-up never auto-overwrites the live clipboard
@@ -222,17 +265,22 @@ class ClipChannel(
 
     private fun pushSnapshot() {
         val byId = LinkedHashMap<String, JSONObject>()
+        val gone = HashMap<String, Long>()
         runCatching {
             val prev = httpGet(ydocUrl(SNAP))
             if (prev != null) {
-                val arr = JSONObject(String(decrypt(prev.getString("nonceB64"), prev.getString("cipherB64")))).optJSONArray("items")
+                val doc = JSONObject(String(decrypt(prev.getString("nonceB64"), prev.getString("cipherB64"))))
+                doc.optJSONObject("gone")?.let { g -> for (id in g.keys()) gone[id] = g.optLong(id) }
+                val arr = doc.optJSONArray("items")
                 if (arr != null) for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { byId[it.optString("id")] = it }
             }
         }
         for (it in store.list()) byId[it.id] = toWire(it)
         val cut = System.currentTimeMillis() - ClipboardHistoryStore.WEEK_MS
-        val merged = byId.values.filter { it.optLong("t") >= cut }.sortedByDescending { it.optLong("t") }.take(SNAP_MAX)
-        val doc = JSONObject().put("v", 1).put("items", JSONArray(merged))
+        gone.putAll(store.goneList())
+        gone.values.removeAll { it < cut }
+        val merged = byId.values.filter { it.optLong("t") >= cut && it.optString("id") !in gone }.sortedByDescending { it.optLong("t") }.take(SNAP_MAX)
+        val doc = JSONObject().put("v", 1).put("items", JSONArray(merged)).put("gone", JSONObject(gone as Map<*, *>))
         httpPut(ydocUrl(SNAP), box(doc.toString().toByteArray()))
     }
 

@@ -564,13 +564,19 @@ contextBridge.exposeInMainWorld("electronAPI", {
     setEnabled: (on) => ipcRenderer.invoke("cloud-vault-set-enabled", { on }),
     setup: (p) => ipcRenderer.invoke("cloud-vault-setup", p || {}),
     checkToken: (p) => ipcRenderer.invoke("cloud-vault-check-token", p || {}),
+    accountStart: (p) => ipcRenderer.invoke("cloud-vault-account-start", p || {}),
+    accountFinish: (p) => ipcRenderer.invoke("cloud-vault-account-finish", p || {}),
+    accountPassword: () => ipcRenderer.invoke("cloud-vault-account-password"),
+    accountCancel: () => ipcRenderer.invoke("cloud-vault-account-cancel"),
     sync: () => ipcRenderer.invoke("cloud-vault-sync"),
+    cardsNow: () => ipcRenderer.invoke("cloud-vault-cards-now"),
     recovery: () => ipcRenderer.invoke("cloud-vault-recovery"),
     pairingPayload: () => ipcRenderer.invoke("cloud-vault-pairing-payload"),
     useRecovery: (p) => ipcRenderer.invoke("cloud-vault-use-recovery", p || {}),
     suggestions: () => ipcRenderer.invoke("cloud-vault-suggestions"),
     decide: (id, apply) => ipcRenderer.invoke("cloud-vault-decide", { id, apply }),
     fileState: (path) => ipcRenderer.invoke("cloud-vault-file-state", { path }),
+    registerAntigravity: () => ipcRenderer.invoke("cloud-vault-register-antigravity"),
     onProgress(cb) { const h = (_e, v) => cb?.(v); ipcRenderer.on("cloud-vault-progress", h); return () => ipcRenderer.removeListener("cloud-vault-progress", h); },
     onSetupProgress(cb) { const h = (_e, v) => cb?.(v); ipcRenderer.on("cloud-vault-setup-progress", h); return () => ipcRenderer.removeListener("cloud-vault-setup-progress", h); },
   },
@@ -712,6 +718,12 @@ contextBridge.exposeInMainWorld("electronAPI", {
   },
   syncDefaultPaths() {
     return ipcRenderer.invoke("sync-default-paths");
+  },
+  devicesList() {
+    return ipcRenderer.invoke("devices-list");
+  },
+  conflictsList() {
+    return ipcRenderer.invoke("conflicts-list");
   },
   syncPrepareFolder(dir) {
     return ipcRenderer.invoke("sync-prepare-folder", dir);

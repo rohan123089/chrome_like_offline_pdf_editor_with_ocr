@@ -259,8 +259,11 @@ function bridgeScript(token) {
 })();</script>`;
 }
 
+/* Same slim scroll bars as Kula itself, for vault apps (injected first so an app's own CSS can override). */
+const SCROLLBAR_STYLE = `<style data-kula-scrollbars="1">*::-webkit-scrollbar{width:12px;height:12px;background:transparent}*::-webkit-scrollbar-track,*::-webkit-scrollbar-corner{background:transparent}*::-webkit-scrollbar-button{display:none;width:0;height:0}*::-webkit-scrollbar-thumb{background:color-mix(in srgb,CanvasText 24%,transparent);border:4px solid transparent;background-clip:padding-box;border-radius:999px;min-height:36px;min-width:36px}*::-webkit-scrollbar-thumb:hover{background-color:color-mix(in srgb,CanvasText 45%,transparent);border-width:3px}</style>`;
+
 function injectBridge(html, token) {
-  const snip = bridgeScript(token);
+  const snip = SCROLLBAR_STYLE + bridgeScript(token);
   if (/data-kula-bridge=/.test(html)) return html;
   if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (m) => m + snip);
   if (/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, (m) => m + snip);

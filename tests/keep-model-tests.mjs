@@ -314,7 +314,7 @@ await test("a note maps to a card in the contract format", () => {
   const c = mapNote(todo.note, { stem: "To do", slug: "to-do", rank: "m" });
   const card = parseCard(c.text);
   assertEq([card.kind, card.color, card.pinned, card.archived, card.labels, card.rank, card.title], ["list", "butter", true, false, ["Ideas"], "m", "To do"]);
-  assert(card.body.includes("- [ ] Email Dr. Sackett\n- [ ] Renew passport\n- [x] Book flights"), "open items first, done items after");
+  assert(card.body.includes("- [ ] Email Dr. Lee\n- [ ] Renew passport\n- [x] Book flights"), "open items first, done items after");
   assert(/^imported_from: keep:1700000001000000$/m.test(c.text));
   assert(/^source: import$/m.test(c.text));
   assertEq(c.relPath, "Keep/to-do.md");
@@ -366,7 +366,7 @@ await test("a to-do list answered yes gets its list id on every task", () => {
   const from = planImport(src, {}).cards.find((c) => c.relPath === "Keep/to-do.md").importedFrom;
   const p = planImport(src, { lists: { [from]: { keep: true, listId: "st" } } });
   const text = p.cards.find((c) => c.relPath === "Keep/to-do.md").text;
-  assert(text.includes("- [ ] Email Dr. Sackett [list:: st]") && text.includes("- [x] Book flights [list:: st]"));
+  assert(text.includes("- [ ] Email Dr. Lee [list:: st]") && text.includes("- [x] Book flights [list:: st]"));
   assert(!planImport(src, {}).cards[0].text.includes("[list::"), "no answer: stays a plain card");
   assertEq(parseTodoLists("lists:\n  - { id: st, name: Short term, color: sky }\n  - { id: lt, name: Long term, color: sage }\n"), [{ id: "st", name: "Short term" }, { id: "lt", name: "Long term" }]);
   assert(todo);

@@ -4,7 +4,7 @@ Decided 2026-12-02/03: Keep and the to-do list are one thing. Everything is a sm
 
 ## What exists now
 - **To-do list (desktop), built 2026-12-03.** Command palette: "Open to-do list". Finds every `- [ ]` line in notes Kula can reach (including `Inbox/`), groups them Overdue / Today / Next 7 days / Later / No day yet. Tick, change the day, or add one (new ones become Inbox notes). Ticking and re-dating go through the same journaled note editor Claude uses, so they show in History and can be undone. Code: `js/todo/todoModel.js`, `js/todo/todoPanel.js`, `electron/todoHost.cjs`, test `tests/todo-model-tests.mjs`.
-- **Task line format** (works with the Obsidian Tasks plugin): `- [ ] Email Dr. Sackett 📅 2026-12-05 ⏫ #research`. Done: `- [x] ... ✅ 2026-12-03`. Also reads `[due:: date]` and `⏳ date`.
+- **Task line format** (works with the Obsidian Tasks plugin): `- [ ] Email Dr. Lee 📅 2026-12-05 ⏫ #research`. Done: `- [x] ... ✅ 2026-12-03`. Also reads `[due:: date]` and `⏳ date`.
 - **Quick capture to `Inbox/`** (C1/C2, already in the app).
 
 ## Still to build

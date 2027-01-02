@@ -368,6 +368,8 @@ fun SatchelScaffold(vm: SatchelViewModel, windowSize: WindowSizeClass) {
     if (vm.storageOpen) StorageSheet(vm) { vm.storageOpen = false }
     if (vm.livePairOpen) LivePairSheet(vm) { vm.livePairOpen = false }
     if (vm.pairPasteOpen) PairPasteSheet(vm) { vm.pairPasteOpen = false }
+    if (vm.accountStep != null) AccountSheet(vm)
+    if (vm.conflictsOpen) ConflictsSheet(vm) { vm.conflictsOpen = false }
 }
 
 @Composable
@@ -664,6 +666,16 @@ private fun SettingsDialog(vm: SatchelViewModel, onClose: () -> Unit) {
                     onClose()
                     vm.storageOpen = true
                 }) { Text("On this phone") }
+                TextButton(onClick = {
+                    onClose()
+                    vm.openSync()
+                }) { Text("Sync & devices (built-in Syncthing)") }
+                if (vm.conflicts.isNotEmpty()) {
+                    TextButton(onClick = {
+                        onClose()
+                        vm.conflictsOpen = true
+                    }) { Text("Review ${vm.conflicts.size} sync conflict${if (vm.conflicts.size == 1) "" else "s"}") }
+                }
                 TextButton(onClick = {
                     onClose()
                     vm.livePairOpen = true

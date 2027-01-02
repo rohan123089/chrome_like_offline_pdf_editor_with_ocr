@@ -1,7 +1,8 @@
 /**
- * Register Kula with Claude Code, Codex, and Cursor from inside the app.
+ * Register Kula with Claude Code, Codex, Cursor, and Antigravity from inside the app.
  * Claude Code and Codex are added with their own CLIs (stdio, so they start Kula
- * when it is closed). Cursor has no add command, so its mcp.json is updated in place.
+ * when it is closed). Cursor and Antigravity have no add command, so their JSON configs
+ * are updated in place.
  * Electron-free so tests can call it with a fake CLI.
  */
 
@@ -11,6 +12,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const SERVER = "kula";
+const ONLINE_SERVER = "kula-online";
 const RUN_TIMEOUT_MS = 25000;
 
 function quoteArg(s) {
@@ -122,26 +124,51 @@ function cursorServer(stdio) {
   return { command: stdio.command, args: [...(stdio.args || [])], env };
 }
 
-/**
- * Merge Kula into a Cursor mcp.json document. Refuses to touch a file that is not valid JSON.
- * @returns {{ text: string, error: string }}
- */
-function mergeCursorMcp(text, stdio) {
+function antigravityServer(stdio) {
+  const env = stdioEnv(stdio);
+  return { command: stdio.command, args: [...(stdio.args || [])], env };
+}
+
+function antigravityOnlineServer(mcpUrl) {
+  return { serverUrl: String(mcpUrl || "").trim() };
+}
+
+function mergeJsonMcp(text, serverKey, entry, label, fileName) {
   const raw = String(text || "").replace(/^\uFEFF/, "").trim();
   let doc = {};
   if (raw) {
     try {
       doc = JSON.parse(raw);
     } catch {
-      return { text: "", error: "Cursor's mcp.json isn't valid JSON, so Kula left it alone. Fix that file, or rename it, then click Add again." };
+      return { text: "", error: `${label}'s ${fileName} isn't valid JSON, so Kula left it alone. Fix that file, or rename it, then click Add again.` };
     }
   }
   if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
-    return { text: "", error: "Cursor's mcp.json isn't a JSON object, so Kula left it alone." };
+    return { text: "", error: `${label}'s ${fileName} isn't a JSON object, so Kula left it alone.` };
   }
   if (!doc.mcpServers || typeof doc.mcpServers !== "object" || Array.isArray(doc.mcpServers)) doc.mcpServers = {};
-  doc.mcpServers[SERVER] = cursorServer(stdio);
+  doc.mcpServers[serverKey] = entry;
   return { text: `${JSON.stringify(doc, null, 2)}\n`, error: "" };
+}
+
+/**
+ * Merge Kula into a Cursor mcp.json document. Refuses to touch a file that is not valid JSON.
+ * @returns {{ text: string, error: string }}
+ */
+function mergeCursorMcp(text, stdio) {
+  return mergeJsonMcp(text, SERVER, cursorServer(stdio), "Cursor", "mcp.json");
+}
+
+/**
+ * Merge an entry into Antigravity's ~/.gemini/config/mcp_config.json. Refuses invalid JSON.
+ * @returns {{ text: string, error: string }}
+ */
+function mergeAntigravityMcp(text, entry, serverKey = SERVER) {
+  return mergeJsonMcp(text, serverKey, entry, "Antigravity", "mcp_config.json");
+}
+
+function antigravityConfigPath() {
+  return path.join(os.homedir(), ".gemini", "config", "mcp_config.json");
 }
 
 function cliCandidates(kind) {
@@ -296,15 +323,64 @@ async function registerCursor(stdio, opts = {}) {
   return { ok: true, message: "Added. Quit Cursor completely and open it again, then ask it what PDF you have open." };
 }
 
+async function writeAntigravityEntry(entry, serverKey, okMessage, opts = {}) {
+  const configPath = opts.configPath || antigravityConfigPath();
+  const readFile = opts.readFile || ((p) => fs.promises.readFile(p, "utf8"));
+  const writeFile = opts.writeFile || (async (p, text) => {
+    await fs.promises.mkdir(path.dirname(p), { recursive: true });
+    await fs.promises.writeFile(p, text, "utf8");
+  });
+  let existing = "";
+  try {
+    existing = await readFile(configPath);
+  } catch (error) {
+    if (error?.code !== "ENOENT") return { ok: false, message: `Couldn't read Antigravity's config: ${error.message}` };
+  }
+  const merged = mergeAntigravityMcp(existing, entry, serverKey);
+  if (merged.error) return { ok: false, message: merged.error };
+  await writeFile(configPath, merged.text);
+  return { ok: true, configPath, message: okMessage };
+}
+
+async function registerAntigravity(stdio, opts = {}) {
+  return writeAntigravityEntry(
+    antigravityServer(stdio),
+    SERVER,
+    "Added to Antigravity (~/.gemini/config/mcp_config.json). Refresh MCP Servers in Antigravity (or restart it), then ask what PDF you have open.",
+    opts,
+  );
+}
+
+async function registerAntigravityOnline(mcpUrl, opts = {}) {
+  const url = String(mcpUrl || "").trim();
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return { ok: false, message: "The online copy URL isn't valid yet. Set up your online copy first." };
+  }
+  if (parsed.protocol !== "https:") {
+    return { ok: false, message: "Antigravity requires an https:// URL for remote MCP servers." };
+  }
+  return writeAntigravityEntry(
+    antigravityOnlineServer(parsed.toString()),
+    ONLINE_SERVER,
+    "Added kula-online to Antigravity (~/.gemini/config/mcp_config.json). Open Antigravity → Customizations → MCP Servers, click Authenticate on kula-online, and enter your Kula passphrase.",
+    opts,
+  );
+}
+
 function registerAgent(target, stdio, opts) {
   if (target === "claude-cli") return registerClaude(stdio, opts);
   if (target === "codex-cli") return registerCodex(stdio, opts);
   if (target === "cursor-file") return registerCursor(stdio, opts);
+  if (target === "antigravity-file") return registerAntigravity(stdio, opts);
   return Promise.resolve({ ok: false, message: `Unknown setup "${target}".` });
 }
 
 module.exports = {
   SERVER,
+  ONLINE_SERVER,
   claudeAddArgs,
   claudeRemoveArgs,
   claudeCommandText,
@@ -313,12 +389,18 @@ module.exports = {
   codexTomlBlock,
   upsertTomlTable,
   mergeCursorMcp,
+  mergeAntigravityMcp,
   cursorServer,
+  antigravityServer,
+  antigravityOnlineServer,
+  antigravityConfigPath,
   findCli,
   redact,
   runCli,
   registerClaude,
   registerCodex,
   registerCursor,
+  registerAntigravity,
+  registerAntigravityOnline,
   registerAgent,
 };

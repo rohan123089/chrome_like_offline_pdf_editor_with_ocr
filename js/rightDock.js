@@ -9,8 +9,14 @@ const WIDTH_KEY = "pdfEditor.rightDockWidth";
 const DOCK_MIN = 300;
 const DOCK_DEFAULT = 400;
 
+/** The dock can grow until only a sliver of the document is left beside it. */
+function maxDockWidth() {
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1400;
+  return Math.max(DOCK_MIN, Math.round(vw - 320));
+}
+
 function applyDockWidth(px) {
-  const w = Math.round(Math.min(900, Math.max(DOCK_MIN, px)));
+  const w = Math.round(Math.min(maxDockWidth(), Math.max(DOCK_MIN, px)));
   const css = `${w}px`;
   for (const id of ["aiPanel", "studyPanel"]) {
     const el = typeof document !== "undefined" ? document.getElementById?.(id) : null;
@@ -34,7 +40,7 @@ function loadDockWidth() {
 function wireDockResizer(pane, handle) {
   if (!pane || !handle || handle.dataset.dockResize === "1") return;
   handle.dataset.dockResize = "1";
-  const max = () => Math.max(DOCK_MIN, Math.min(900, Math.round(window.innerWidth * 0.6)));
+  const max = () => maxDockWidth();
   let drag = null;
   handle.addEventListener("pointerdown", (event) => {
     if (event.button !== 0) return;

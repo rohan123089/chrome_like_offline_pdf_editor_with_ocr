@@ -90,7 +90,7 @@ function fakeVault(files = {}) {
 const NOW = new Date(2026, 11, 4, 10, 30, 0);
 const CAP = captureNoteText("Read the gut paper fri #research", { now: new Date(2026, 10, 20, 9, 0, 0), source: "add-panel", kind: "note", why: "for the GI block", labels: ["research"] });
 const LINK = captureNoteText("https://example.org/a", { now: new Date(2026, 11, 3, 9, 0, 0), source: "phone-pixel", kind: "link", url: "https://example.org/a" });
-const LIST = captureNoteText("- [ ] email Dr. Sackett tomorrow\n- [x] done already\n- [ ] book room dec 12 #boards", { now: new Date(2026, 11, 3, 9, 0, 0), kind: "list", labels: ["school"] });
+const LIST = captureNoteText("- [ ] email Dr. Lee tomorrow\n- [x] done already\n- [ ] book room dec 12 #boards", { now: new Date(2026, 11, 3, 9, 0, 0), kind: "list", labels: ["school"] });
 
 // ---------- Add box ----------
 await test("guessKind: link, checklist, note", () => {
@@ -116,7 +116,7 @@ await test("parseHints: jan 3 exam and 12 dec resolve via parseWhen", () => {
   assertEq(parseHints("poster due 12 dec", NOW, NO_LISTS).day, "2026-12-12");
   assertEq(parseHints("poster due dec 12", NOW, NO_LISTS).day, "2026-12-12");
   assertEq(parseHints("on 2026-12-20 do it", NOW, NO_LISTS).day, "2026-12-20");
-  assertEq(parseHints("email Dr. Sackett fri #research", NOW, NO_LISTS).day, "2026-12-11");
+  assertEq(parseHints("email Dr. Lee fri #research", NOW, NO_LISTS).day, "2026-12-11");
 });
 
 await test("parseHints: #short-term → listId only with live lists; other #tags in labels[]; title keeps them", () => {
@@ -131,9 +131,9 @@ await test("parseHints: #short-term → listId only with live lists; other #tags
   assertEq(JSON.stringify(withList.labels), '["research","short-term"]');
   assertEq(withList.title, "call mom #research", "list tag removed; other #tags stay in title");
 
-  const withDay = parseHints("email Dr. Sackett fri #research", NOW, STARTER_LISTS);
+  const withDay = parseHints("email Dr. Lee fri #research", NOW, STARTER_LISTS);
   assertEq(withDay.day, "2026-12-11");
-  assertEq(withDay.title, "email Dr. Sackett #research");
+  assertEq(withDay.title, "email Dr. Lee #research");
   assertEq(JSON.stringify(withDay.labels), '["research"]');
 });
 
@@ -334,7 +334,7 @@ await test("Add to a note: Undo refuses when the note changed since", async () =
 await test("todoLinesFor: unticked checklist lines, day words, labels, link back, list id", () => {
   const lines = todoLinesFor(LIST, "Inbox/l.md", { listId: "st", now: NOW });
   assertEq(lines.length, 2);
-  assertEq(lines[0], "- [ ] email Dr. Sackett ([[Inbox/l]]) 📅 2026-12-05 #school [list:: st]");
+  assertEq(lines[0], "- [ ] email Dr. Lee ([[Inbox/l]]) 📅 2026-12-05 #school [list:: st]");
   assert(lines[1].includes("📅 2026-12-12"), "dec 12");
   assert(lines[1].includes("book room") && !lines[1].includes("dec 12 #boards ([["), "day stripped from title");
   assert(lines[1].includes("#boards") && lines[1].includes("#school"), "tags");

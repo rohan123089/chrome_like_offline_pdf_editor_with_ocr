@@ -80,7 +80,7 @@ Differences vs Contracts: **none** on required fields. Extra body paragraph afte
 ### To-do line
 
 Contract example:
-`- [ ] Email Dr. Sackett 📅 2026-12-05 ⏫ #research [list:: st] [at:: 09:00] [cal:: kula-4f9a2c]`  
+`- [ ] Email Dr. Lee 📅 2026-12-05 ⏫ #research [list:: st] [at:: 09:00] [cal:: kula-4f9a2c]`  
 Done: `- [x] … ✅ 2026-12-03`. Also `[due::]` / `⏳`. Steps = indented checkboxes.
 
 | Field | Read | Write (Add / mutate) | Lost? |
@@ -97,8 +97,8 @@ Done: `- [x] … ✅ 2026-12-03`. Also `[due::]` / `⏳`. Steps = indented check
 | `✅` done stamp | yes | `tickedText` | no |
 | Steps (indent) | yes | tick step | no |
 
-`newTaskLine("Email Dr. Sackett #research", "2026-12-05", "st")` →  
-`- [ ] Email Dr. Sackett #research [list:: st] 📅 2026-12-05`  
+`newTaskLine("Email Dr. Lee #research", "2026-12-05", "st")` →  
+`- [ ] Email Dr. Lee #research [list:: st] 📅 2026-12-05`  
 — missing priority / at / cal vs contract example; field order differs (`[list::]` before date).
 
 Default add file uses `Todo/To-do.md` with `type: todo` frontmatter (not specified in Contracts; harmless extra).

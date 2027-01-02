@@ -64,7 +64,7 @@
       {
         "from": "relay/kula-mcp",
         "to": "kula-mcp-relay",
-        "filter": ["package.json", "wrangler.toml", "src/**/*"]
+        "filter": ["package.json", "wrangler.toml", "src/**/*", "bundle/**/*"]
       },
       {
         "from": "relay/cloudflare",

@@ -1,0 +1,857 @@
+{
+ "ctx": {
+  "today": "2026-12-27",
+  "cards": [
+   {
+    "title": "Groceries"
+   },
+   {
+    "title": "Books to read"
+   },
+   {
+    "title": "Packing list"
+   },
+   {
+    "title": "New Orleans food"
+   }
+  ],
+  "notes": [
+   {
+    "title": "Nephrotic syndrome"
+   },
+   {
+    "title": "Scoping review methods"
+   },
+   {
+    "title": "Calm Ports ideas"
+   }
+  ]
+ },
+ "rows": [
+  {
+   "memo": "remind me to email Dr. Lee friday",
+   "parts": [
+    {
+     "text": "remind me to email Dr. Lee friday",
+     "to": "todo",
+     "title": "Email Dr. Lee",
+     "due": "2027-01-01",
+     "at": "",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "To-do|Fri"
+   ],
+   "help": [
+    "draft"
+   ]
+  },
+  {
+   "memo": "call the pharmacy tomorrow at 9",
+   "parts": [
+    {
+     "text": "call the pharmacy tomorrow at 9",
+     "to": "todo",
+     "title": "Call the pharmacy",
+     "due": "2026-12-28",
+     "at": "09:00",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "To-do|Tomorrow 9 am"
+   ],
+   "help": [
+    ""
+   ]
+  },
+  {
+   "memo": "buy stamps",
+   "parts": [
+    {
+     "text": "buy stamps",
+     "to": "todo",
+     "title": "Buy stamps",
+     "due": "",
+     "at": "",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "To-do|"
+   ],
+   "help": [
+    ""
+   ]
+  },
+  {
+   "memo": "renew parking permit jan 4",
+   "parts": [
+    {
+     "text": "renew parking permit jan 4",
+     "to": "todo",
+     "title": "Renew parking permit",
+     "due": "2027-01-04",
+     "at": "",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "To-do|Jan 4"
+   ],
+   "help": [
+    ""
+   ]
+  },
+  {
+   "memo": "I need to finish the abstract by next friday",
+   "parts": [
+    {
+     "text": "I need to finish the abstract by next friday",
+     "to": "todo",
+     "title": "Finish the abstract",
+     "due": "2027-01-01",
+     "at": "",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "To-do|Fri"
+   ],
+   "help": [
+    ""
+   ]
+  },
+  {
+   "memo": "dinner with Sam friday at 7",
+   "parts": [
+    {
+     "text": "dinner with Sam friday at 7",
+     "to": "calendar",
+     "title": "Dinner with Sam",
+     "due": "2027-01-01",
+     "at": "19:00",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "Calendar|Fri 7 pm"
+   ],
+   "help": [
+    ""
+   ]
+  },
+  {
+   "memo": "Clinic shift Saturday 8:30am",
+   "parts": [
+    {
+     "text": "Clinic shift Saturday 8:30am",
+     "to": "calendar",
+     "title": "Clinic shift",
+     "due": "2027-01-02",
+     "at": "08:30",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "Calendar|Sat 8:30 am"
+   ],
+   "help": [
+    ""
+   ]
+  },
+  {
+   "memo": "add milk, eggs and coffee to my grocery list",
+   "parts": [
+    {
+     "text": "add milk, eggs and coffee to my grocery list",
+     "to": "keep",
+     "title": "Milk, eggs and coffee",
+     "due": "",
+     "at": "",
+     "target": "Groceries",
+     "isNew": false,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "Keep|Groceries"
+   ],
+   "help": [
+    ""
+   ]
+  },
+  {
+   "memo": "add to packing list: chargers and rain jacket",
+   "parts": [
+    {
+     "text": "add to packing list: chargers and rain jacket",
+     "to": "keep",
+     "title": "Chargers and rain jacket",
+     "due": "",
+     "at": "",
+     "target": "Packing list",
+     "isNew": false,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "Keep|Packing list"
+   ],
+   "help": [
+    ""
+   ]
+  },
+  {
+   "memo": "put the tower idea on my build ideas card",
+   "parts": [
+    {
+     "text": "put the tower idea on my build ideas card",
+     "to": "keep",
+     "title": "The tower idea",
+     "due": "",
+     "at": "",
+     "target": "Build ideas",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "Keep|Build ideas"
+   ],
+   "help": [
+    ""
+   ]
+  },
+  {
+   "memo": "add search strings to the scoping review methods note",
+   "parts": [
+    {
+     "text": "add search strings to the scoping review methods note",
+     "to": "note",
+     "title": "Search strings",
+     "due": "",
+     "at": "",
+     "target": "Scoping review methods",
+     "isNew": false,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "Note|Scoping review methods"
+   ],
+   "help": [
+    ""
+   ]
+  },
+  {
+   "memo": "https://www.example.org/gut-brain good one for GI",
+   "parts": [
+    {
+     "text": "https://www.example.org/gut-brain good one for GI",
+     "to": "read",
+     "title": "Good one for GI",
+     "due": "",
+     "at": "",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": "https://www.example.org/gut-brain"
+    }
+   ],
+   "tags": [
+    "To read|"
+   ],
+   "help": [
+    ""
+   ]
+  },
+  {
+   "memo": "have Claude compare the three relay options",
+   "parts": [
+    {
+     "text": "have Claude compare the three relay options",
+     "to": "agent",
+     "title": "Compare the three relay options",
+     "due": "",
+     "at": "",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "Claude",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "Claude|"
+   ],
+   "help": [
+    "answer"
+   ]
+  },
+  {
+   "memo": "text Maya that I'm running ten minutes late",
+   "parts": [
+    {
+     "text": "text Maya that I'm running ten minutes late",
+     "to": "message",
+     "title": "I'm running ten minutes late",
+     "due": "",
+     "at": "",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "Maya",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "Draft|Maya"
+   ],
+   "help": [
+    ""
+   ]
+  },
+  {
+   "memo": "email Dr. Lee about the shadowing form",
+   "parts": [
+    {
+     "text": "email Dr. Lee about the shadowing form",
+     "to": "todo",
+     "title": "Email Dr. Lee about the shadowing form",
+     "due": "",
+     "at": "",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "To-do|"
+   ],
+   "help": [
+    "draft"
+   ]
+  },
+  {
+   "memo": "Podocytes are what break in nephrotic syndrome, not the basement membrane",
+   "parts": [
+    {
+     "text": "Podocytes are what break in nephrotic syndrome, not the basement membrane",
+     "to": "note",
+     "title": "Podocytes are what break in nephrotic syndrome, not the…",
+     "due": "",
+     "at": "",
+     "target": "Nephrotic syndrome",
+     "isNew": false,
+     "ask": "Add to Nephrotic syndrome?",
+     "options": [
+      {
+       "label": "Add",
+       "to": "note",
+       "target": "Nephrotic syndrome"
+      },
+      {
+       "label": "New card",
+       "to": "keep",
+       "target": ""
+      }
+     ],
+     "who": "",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "Note|Nephrotic syndrome"
+   ],
+   "help": [
+    ""
+   ]
+  },
+  {
+   "memo": "The barista said the best po boy in New Orleans is the shrimp one, great food",
+   "parts": [
+    {
+     "text": "The barista said the best po boy in New Orleans is the shrimp one, great food",
+     "to": "keep",
+     "title": "The barista said the best po boy in New Orleans is the…",
+     "due": "",
+     "at": "",
+     "target": "New Orleans food",
+     "isNew": false,
+     "ask": "Add to New Orleans food?",
+     "options": [
+      {
+       "label": "Add",
+       "to": "keep",
+       "target": "New Orleans food"
+      },
+      {
+       "label": "New card",
+       "to": "keep",
+       "target": ""
+      }
+     ],
+     "who": "",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "Keep|New Orleans food"
+   ],
+   "help": [
+    ""
+   ]
+  },
+  {
+   "memo": "The door code at the pantry is on the back of the clipboard",
+   "parts": [
+    {
+     "text": "The door code at the pantry is on the back of the clipboard",
+     "to": "keep",
+     "title": "The door code at the pantry is on the back of the clipboard",
+     "due": "",
+     "at": "",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "Keep|"
+   ],
+   "help": [
+    ""
+   ]
+  },
+  {
+   "memo": "acid base",
+   "parts": [
+    {
+     "text": "acid base",
+     "to": "keep",
+     "title": "Acid base",
+     "due": "",
+     "at": "",
+     "target": "",
+     "isNew": true,
+     "ask": "What is this?",
+     "options": [
+      {
+       "label": "To-do",
+       "to": "todo",
+       "target": ""
+      },
+      {
+       "label": "Keep",
+       "to": "keep",
+       "target": ""
+      }
+     ],
+     "who": "",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "Keep|"
+   ],
+   "help": [
+    ""
+   ]
+  },
+  {
+   "memo": "I wonder if the hunt idea only works because it's new",
+   "parts": [
+    {
+     "text": "I wonder if the hunt idea only works because it's new",
+     "to": "memo",
+     "title": "I wonder if the hunt idea only works because it's new",
+     "due": "",
+     "at": "",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "Memo|"
+   ],
+   "help": [
+    ""
+   ]
+  },
+  {
+   "memo": "The thing about the clinic portal is that nobody actually wants another login. What they want is to know whether someone is coming on Saturday and what they still need. If the front desk could see that in one glance the rest of the features are noise, and I think we built the noise first because it was easier to show people.",
+   "parts": [
+    {
+     "text": "The thing about the clinic portal is that nobody actually wants another login. What they want is to know whether someone is coming on Saturday and what they still need. If the front desk could see that in one glance the rest of the features are noise, and I think we built the noise first because it was easier to show people.",
+     "to": "note",
+     "title": "The thing about the clinic portal is that nobody actually…",
+     "due": "",
+     "at": "",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "Note|"
+   ],
+   "help": [
+    ""
+   ]
+  },
+  {
+   "memo": "note: short but I want a note",
+   "parts": [
+    {
+     "text": "short but I want a note",
+     "to": "note",
+     "title": "Short but I want a note",
+     "due": "",
+     "at": "",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "Note|"
+   ],
+   "help": [
+    ""
+   ]
+  },
+  {
+   "memo": "keep: call it Harbor",
+   "parts": [
+    {
+     "text": "call it Harbor",
+     "to": "keep",
+     "title": "Call it Harbor",
+     "due": "",
+     "at": "",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "Keep|"
+   ],
+   "help": [
+    ""
+   ]
+  },
+  {
+   "memo": "todo: water the fern tomorrow",
+   "parts": [
+    {
+     "text": "todo: water the fern tomorrow",
+     "to": "todo",
+     "title": "Water the fern",
+     "due": "2026-12-28",
+     "at": "",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "To-do|Tomorrow"
+   ],
+   "help": [
+    ""
+   ]
+  },
+  {
+   "memo": "Remind me to pay rent friday and add oat milk to my grocery list and have Claude check the sync tests",
+   "parts": [
+    {
+     "text": "Remind me to pay rent friday",
+     "to": "todo",
+     "title": "Pay rent",
+     "due": "2027-01-01",
+     "at": "",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    },
+    {
+     "text": "and add oat milk to my grocery list",
+     "to": "keep",
+     "title": "Oat milk",
+     "due": "",
+     "at": "",
+     "target": "Groceries",
+     "isNew": false,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    },
+    {
+     "text": "and have Claude check the sync tests",
+     "to": "agent",
+     "title": "Check the sync tests",
+     "due": "",
+     "at": "",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "Claude",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "To-do|Fri",
+    "Keep|Groceries",
+    "Claude|"
+   ],
+   "help": [
+    "",
+    "",
+    "answer"
+   ]
+  },
+  {
+   "memo": "Buy tape\nCall the dentist wednesday\nDinner with Sam friday at 7",
+   "parts": [
+    {
+     "text": "Buy tape",
+     "to": "todo",
+     "title": "Buy tape",
+     "due": "",
+     "at": "",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    },
+    {
+     "text": "Call the dentist wednesday",
+     "to": "todo",
+     "title": "Call the dentist",
+     "due": "2026-12-30",
+     "at": "",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    },
+    {
+     "text": "Dinner with Sam friday at 7",
+     "to": "calendar",
+     "title": "Dinner with Sam",
+     "due": "2027-01-01",
+     "at": "19:00",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "To-do|",
+    "To-do|Wed",
+    "Calendar|Fri 7 pm"
+   ],
+   "help": [
+    "",
+    "",
+    ""
+   ]
+  },
+  {
+   "memo": "The thing about the clinic portal is that nobody actually wants another login. What they want is to know whether someone is coming on Saturday and what they still need. If the front desk could see that in one glance the rest of the features are noise, and I think we built the noise first because it was easier to show people. Remind me to ask Priya about it tuesday.",
+   "parts": [
+    {
+     "text": "The thing about the clinic portal is that nobody actually wants another login. What they want is to know whether someone is coming on Saturday and what they still need. If the front desk could see that in one glance the rest of the features are noise, and I think we built the noise first because it was easier to show people.",
+     "to": "note",
+     "title": "The thing about the clinic portal is that nobody actually…",
+     "due": "",
+     "at": "",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    },
+    {
+     "text": "Remind me to ask Priya about it tuesday.",
+     "to": "todo",
+     "title": "Ask Priya about it",
+     "due": "2026-12-29",
+     "at": "",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "Note|",
+    "To-do|Tue"
+   ],
+   "help": [
+    "",
+    ""
+   ]
+  },
+  {
+   "memo": "The talk was at noon in the big hall. Remind me to thank the speaker.",
+   "parts": [
+    {
+     "text": "The talk was at noon in the big hall.",
+     "to": "keep",
+     "title": "The talk was at noon in the big hall",
+     "due": "",
+     "at": "",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    },
+    {
+     "text": "Remind me to thank the speaker.",
+     "to": "todo",
+     "title": "Thank the speaker",
+     "due": "",
+     "at": "",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "Keep|",
+    "To-do|"
+   ],
+   "help": [
+    "",
+    ""
+   ]
+  },
+  {
+   "memo": "exam jan 11",
+   "parts": [
+    {
+     "text": "exam jan 11",
+     "to": "todo",
+     "title": "Exam",
+     "due": "2027-01-11",
+     "at": "",
+     "target": "",
+     "isNew": true,
+     "ask": "",
+     "options": [],
+     "who": "",
+     "url": ""
+    }
+   ],
+   "tags": [
+    "To-do|Jan 11"
+   ],
+   "help": [
+    ""
+   ]
+  },
+  {
+   "memo": "   ",
+   "parts": [],
+   "tags": [],
+   "help": []
+  }
+ ]
+}

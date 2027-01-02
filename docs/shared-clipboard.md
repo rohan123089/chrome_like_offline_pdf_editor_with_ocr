@@ -1,6 +1,6 @@
 # Shared clipboard (phone ↔ laptop)
 
-Updated 2026-12-11.
+Updated 2026-12-27.
 
 ## What it is
 
@@ -37,6 +37,8 @@ Interactive mock: [`docs/mocks/clipboard-bubble.html`](mocks/clipboard-bubble.ht
 
 Android 10+ only lets the **default IME** read clipboard changes in the background. Satchel’s IME is that license. Settings → **Clipboard keyboard** → set as default.
 
+Without it (updated 2026-12-27): copies **from the laptop** still land on the phone while Satchel is open or the floating bubble is on, because any app may write to the clipboard. Copies made **on the phone** in other apps are picked up and sent the next time Satchel comes to the front.
+
 ## How it travels (clipboard channel)
 
 The clipboard is its own constant, fast lane. It is **not** part of vault sync: no vault file, no Yjs, no Syncthing.
@@ -46,7 +48,9 @@ The clipboard is its own constant, fast lane. It is **not** part of vault sync: 
 - Photos: compressed JPEG, encrypted, stored as a relay blob `clip-<hash>`; the message just points at it.
 - **Auto-apply** (default on, per-device switch): a copy on the other device lands on this device's clipboard right away. Off = history only, tap to copy.
 - Desktop: `electron/clipChannel.cjs` (protocol) + `electron/clipboardSync.cjs` (always-on watcher, IPC). Runs from app start, not only while the Clipboard panel is open. Same code on Windows and macOS. History is stored in the app data folder, not the vault.
-- Phone: `clipboard/ClipChannel.kt`, owned by the clipboard keyboard service (the only thing Android lets hear background copies). Reconnects on network change.
+- Phone: `clipboard/ClipChannel.kt`, held by `ClipLane` while the Satchel screen, the bubble or the clipboard keyboard is running. Reconnects on network change.
+- Deleting a clip removes it on every device and from the snapshot (`gone` list, kept 7 days), so it does not come back on reconnect.
+- The same connection carries the "cards changed" signal, see `card-sync.md`.
 - Vault sync (Syncthing) and the online copy no longer carry the clipboard.
 - Test: `node tests/clip-channel-tests.mjs` (two devices over a real local relay).
 

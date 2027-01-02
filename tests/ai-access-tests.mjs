@@ -1065,9 +1065,15 @@ try {
     assert(!after.groups.some((x) => x.name === "Renal Physilogy"), "fixed names are gone from the report");
   });
 
-  await test("server: pdf_image_to_note mode extract saves the PNG and returns the embed without touching the note", async () => {
+  await test("server: pdf_image_to_note mode extract is temporary, and with keep saves the PNG; neither touches the note", async () => {
     const note = path.join(course, "Quiz.md");
-    const result = await call(40, "pdf_image_to_note", { note, page: 6, rect: { x: 10, y: 10, w: 100, h: 80 }, mode: "extract" });
+    const pick = { note, page: 6, rect: { x: 10, y: 10, w: 100, h: 80 }, mode: "extract" };
+    const looked = await call(39, "pdf_image_to_note", pick);
+    assert(!looked.isError, JSON.stringify(looked));
+    const temp = JSON.parse(looked.content[0].text);
+    assert(temp.tempPath && temp.tempId && !temp.embed && !temp.tempPath.startsWith(vault), "a temporary picture outside the vault: " + looked.content[0].text);
+    assert(!fs.existsSync(note), "note not created");
+    const result = await call(40, "pdf_image_to_note", { ...pick, keep: true });
     assert(!result.isError, JSON.stringify(result));
     const out = JSON.parse(result.content[0].text);
     assertEq(out.inserted, false);

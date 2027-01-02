@@ -74,6 +74,7 @@ function writeKeepContext(on) {
 
 const AGENT_ENGINES = ["ollama", "claude", "cursor", "codex"];
 const THINK_KEY = "kula.agent.think";
+const LAYERS_KEY = "kula.agent.layers";
 
 function readFlag(key, fallback) {
   try {
@@ -120,6 +121,7 @@ export function createAgentPanel(deps) {
   let keepContext = readKeepContext();
   let readOnly = false;
   let think = readFlag(THINK_KEY, false);
+  let layers = readFlag(LAYERS_KEY, true);
   const applying = new Set();
 
   // ---------- Tabs (side chat: chat vs settings; Tools lives in the quick bar) ----------
@@ -691,6 +693,7 @@ export function createAgentPanel(deps) {
     if (c.name === "access") return accessLabel(accessValue());
     if (c.name === "rules") return rules.length ? `${rules.filter((r) => r.active).length} of ${rules.length} on` : "";
     if (c.name === "think") return think ? "On" : "Off";
+    if (c.name === "lookups") return layers ? "On" : "Off";
     if (c.name === "context") return keepContext ? "On" : "Off";
     if (c.name === "goal") return goal ? "Set" : "";
     return "";
@@ -766,6 +769,11 @@ export function createAgentPanel(deps) {
 
   function toggleCommand(name) {
     if (name === "think") setThink(!think);
+    else if (name === "lookups") {
+      layers = !layers;
+      writeFlag(LAYERS_KEY, layers);
+      setAgentStatus(layers ? "Lookups first: files and “what is…” questions are answered from your notes before the AI writes anything." : "Lookups off: the AI handles every question itself.");
+    }
     else if (name === "context") setKeepContext(!keepContext, true);
   }
 
@@ -963,6 +971,7 @@ export function createAgentPanel(deps) {
         engine: currentEngine(),
         model: currentModel(),
         think,
+        layers,
         numCtx: agentNumCtx(),
         goal,
         keepContext,

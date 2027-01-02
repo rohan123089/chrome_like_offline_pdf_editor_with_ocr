@@ -46,6 +46,7 @@ import java.util.Locale
 import java.util.UUID
 
 enum class SatchelTab { Keep, Todo, Inbox, Read }
+enum class ReadMode { Saved, Vault }
 
 /** Counts shown on the setup screen after the vault folder is picked. */
 data class VaultCheck(val keep: Int, val todo: Int, val inbox: Int, val saved: Int)
@@ -159,6 +160,12 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     var saved by mutableStateOf<List<SavedRow>>(emptyList())
+    var readMode by mutableStateOf(ReadMode.Saved)
+    var vaultBrowserPath by mutableStateOf("")
+    var vaultEntries by mutableStateOf<List<VaultAccess.VaultEntry>>(emptyList())
+    var vaultLoading by mutableStateOf(false)
+    var conflicts by mutableStateOf<List<VaultAccess.ConflictEntry>>(emptyList())
+    var conflictsOpen by mutableStateOf(false)
     var shareDraft by mutableStateOf<ShareDraft?>(null)
     var plusOpen by mutableStateOf(false)
     var plusKind by mutableStateOf("note")
@@ -297,6 +304,17 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         val site: String = "",
     )
 
+    /** Pulls and pushes cards through the online copy (works when Syncthing is down), then reloads the screen. */
+    fun syncCardsOnline() {
+        if (!vault.hasVault()) return
+        viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) { com.rohanw.kulasatchel.cloud.CardSyncRunner.runOnce(getApplication()) }
+            val g = r.result
+            if (g != null && (g.downloaded > 0 || g.removed > 0 || g.conflicts > 0)) refresh()
+            com.rohanw.kulasatchel.cloud.CardSyncRunner.notesSoon(getApplication())
+        }
+    }
+
     fun refresh() {
         if (!vault.hasVault()) {
             keepCards = emptyList()
@@ -305,6 +323,8 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             todos = emptyList()
             inbox = emptyList()
             saved = emptyList()
+            vaultEntries = emptyList()
+            conflicts = emptyList()
             paneError = null
             return
         }
@@ -363,7 +383,8 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                     val inboxRows = vault.listMarkdown("Inbox").mapNotNull { f ->
                         val text = vault.readText(f.rel) ?: return@mapNotNull null
                         val item = CaptureFormat.parseCaptureItem(text, f.rel)
-                        if (item.status == "archived") return@mapNotNull null
+                        // Sent on already: Kula leaves a sorted card here too, and Calm Ports keeps it as the record of a memo.
+                        if (item.status == "archived" || item.status == "routed") return@mapNotNull null
                         InboxRow(
                             rel = f.rel,
                             title = item.title,
@@ -407,6 +428,8 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                         }
                         else -> emptyList()
                     }
+                    val foundConflicts = vault.listConflicts()
+                    val browserItems = if (readMode == ReadMode.Vault) vault.listDirectory(vaultBrowserPath) else vaultEntries
                     withContext(Dispatchers.Main) {
                         keepCards = active
                         keepArchived = archived
@@ -423,6 +446,8 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                         routeNoteRels = linkable
                         routeFolderRels = folders
                         saved = savedRows
+                        conflicts = foundConflicts
+                        if (readMode == ReadMode.Vault) vaultEntries = browserItems
                         starKeys = mergedStars
                         loading = false
                         rescheduleReminders(active)
@@ -1272,6 +1297,83 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun setReadTabMode(mode: ReadMode) {
+        readMode = mode
+        if (mode == ReadMode.Vault) loadVaultDir(vaultBrowserPath)
+    }
+
+    fun loadVaultDir(relDir: String) {
+        if (!vault.hasVault()) {
+            vaultEntries = emptyList()
+            return
+        }
+        vaultBrowserPath = relDir
+        vaultLoading = true
+        viewModelScope.launch {
+            val items = withContext(Dispatchers.IO) { vault.listDirectory(relDir) }
+            vaultEntries = items
+            vaultLoading = false
+        }
+    }
+
+    fun vaultNavigateUp() {
+        val parent = vaultBrowserPath.substringBeforeLast('/', "")
+        loadVaultDir(parent)
+    }
+
+    fun openVaultMarkdown(entry: VaultAccess.VaultEntry) {
+        viewModelScope.launch {
+            val text = withContext(Dispatchers.IO) { vault.readText(entry.rel) } ?: return@launch
+            val (_, body) = Frontmatter.split(text)
+            val title = runCatching { SavedFormat.parseTitle(text) }.getOrNull()
+                ?.takeIf { it.isNotBlank() } ?: entry.name.removeSuffix(".md").removeSuffix(".txt")
+            val url = runCatching { SavedFormat.parseUrl(text) }.getOrNull().orEmpty()
+            reader = ReaderSession(
+                rel = entry.rel,
+                title = title,
+                url = url,
+                body = body.trim(),
+                fullText = text,
+                snapshot = SafeEdit.Snapshot(text),
+            )
+        }
+    }
+
+    fun resolveConflictKeepMine(entry: VaultAccess.ConflictEntry) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) { vault.keepMineConflict(entry.conflictRel) }
+            message = if (ok) "Kept yours (other moved to _Quarantine/Conflicts)" else "Could not move conflict copy"
+            refresh()
+        }
+    }
+
+    fun resolveConflictUseOther(entry: VaultAccess.ConflictEntry) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) { vault.useOtherConflict(entry.originalRel, entry.conflictRel) }
+            message = if (ok) "Switched to other version (yours moved to _Quarantine/Conflicts)" else "Could not replace file"
+            refresh()
+        }
+    }
+
+    fun resolveConflictKeepBoth(entry: VaultAccess.ConflictEntry) {
+        viewModelScope.launch {
+            val path = withContext(Dispatchers.IO) { vault.keepBothConflict(entry.conflictRel) }
+            message = if (path != null) "Kept both as ${path.substringAfterLast('/')}" else "Could not rename conflict copy"
+            refresh()
+        }
+    }
+
+    fun openSync(deviceId: String = "", folderId: String = "", name: String = "") {
+        val app = getApplication<Application>()
+        val intent = android.content.Intent(app, com.rohanw.pdfeditor.syncthing.SyncActivity::class.java).apply {
+            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (deviceId.isNotBlank()) putExtra(com.rohanw.pdfeditor.syncthing.SyncActivity.EXTRA_PAIR_DEVICE_ID, deviceId)
+            if (folderId.isNotBlank()) putExtra(com.rohanw.pdfeditor.syncthing.SyncActivity.EXTRA_PAIR_FOLDER_ID, folderId)
+            if (name.isNotBlank()) putExtra(com.rohanw.pdfeditor.syncthing.SyncActivity.EXTRA_PAIR_NAME, name)
+        }
+        app.startActivity(intent)
+    }
+
     fun closeReader() {
         reader = null
         refresh()
@@ -1969,6 +2071,74 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---- Sign in with Cloudflare ----
+    /** What the account sheet shows; null = closed. */
+    sealed class AccountStep {
+        data object Browser : AccountStep()
+        data class Pick(val accounts: List<com.rohanw.kulasatchel.cloud.CloudflareSignIn.Account>) : AccountStep()
+        data class Password(val name: String, val busy: Boolean = false, val error: String? = null) : AccountStep()
+        data class Failed(val why: String) : AccountStep()
+    }
+    var accountStep by mutableStateOf<AccountStep?>(null)
+    private var accountJob: kotlinx.coroutines.Job? = null
+    private var accountFlow: com.rohanw.kulasatchel.cloud.CloudflareSignIn? = null
+    private var accountNote: String? = null
+
+    /** [open] shows Cloudflare's page in the browser. */
+    fun signInCloudflare(open: (String) -> Unit) {
+        closeAccount()
+        val flow = com.rohanw.kulasatchel.cloud.CloudflareSignIn()
+        accountFlow = flow
+        accountStep = AccountStep.Browser
+        accountJob = viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { flow.signIn { url -> viewModelScope.launch { open(url) } }; flow.accounts() } }
+            if (accountFlow !== flow) return@launch
+            r.onSuccess { list ->
+                when (list.size) {
+                    0 -> failAccount("That sign-in can't see a Cloudflare account. Try again, and choose your account on Cloudflare's page.")
+                    1 -> pickAccount(list[0])
+                    else -> accountStep = AccountStep.Pick(list)
+                }
+            }.onFailure { failAccount(it.message ?: "Couldn't sign in. Try again.") }
+        }
+    }
+
+    fun pickAccount(a: com.rohanw.kulasatchel.cloud.CloudflareSignIn.Account) {
+        val flow = accountFlow ?: return
+        accountJob = viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { flow.readNote(a.id) }.also { flow.close() } }
+            if (accountFlow !== flow) return@launch
+            r.onSuccess { note ->
+                if (note == null) failAccount("This Cloudflare account has no Kula in it yet. On your computer, open Kula, Settings, Online copy, and press Sign in with Cloudflare. Then sign in here.")
+                else { accountNote = note; accountStep = AccountStep.Password(a.name) }
+            }.onFailure { failAccount(it.message ?: "Couldn't read your account. Try again.") }
+        }
+    }
+
+    fun finishAccount(password: String) {
+        val step = accountStep as? AccountStep.Password ?: return
+        val note = accountNote ?: return
+        accountStep = step.copy(busy = true, error = null)
+        viewModelScope.launch {
+            val r = withContext(Dispatchers.Default) { runCatching { com.rohanw.kulasatchel.cloud.CloudAccount.unlock(note, password) } }
+            if (accountStep !is AccountStep.Password) return@launch
+            r.onSuccess { text ->
+                closeAccount()
+                pairFromScan(text)
+                com.rohanw.kulasatchel.cloud.CardSyncWorker.runNow(getApplication())
+            }.onFailure { accountStep = step.copy(busy = false, error = it.message) }
+        }
+    }
+
+    private fun failAccount(why: String) { accountStep = AccountStep.Failed(why) }
+
+    fun closeAccount() {
+        val flow = accountFlow
+        accountFlow = null; accountNote = null; accountStep = null
+        accountJob?.cancel(); accountJob = null
+        if (flow != null) Thread { flow.close() }.start()
+    }
+
     /**
      * One scan (or paste) from the laptop: online copy and/or live editing, whichever the code carries.
      * Parsing lives in the format module (PairingScan, tested on the JVM); this only applies the parts.
@@ -1993,7 +2163,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                                 cloud.pairFromPayload(part.text)
                                 backupPrefs.lastStatus =
                                     if (cloud.isPaired) "Paired — waiting for Wi‑Fi and charging" else "Online copy not set up"
-                                BackupWorker.schedule(getApplication())
+                                BackupWorker.schedule(getApplication()); com.rohanw.kulasatchel.cloud.CardSyncWorker.schedule(getApplication())
                             } else {
                                 live.pairFromPayload(part.text)
                             }
@@ -2002,7 +2172,8 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 pairTick++
-                val syncNote = if ("file sync" in done) " In Syncthing: Add device, paste the copied ID, then accept the “organized” folder." else ""
+                com.rohanw.kulasatchel.clipboard.ClipLane.reconnect()
+                val syncNote = if ("file sync" in done) " Tap Add device in Satchel Sync to finish connecting your vault." else ""
                 message = when {
                     failed.isEmpty() -> "Paired: " + done.joinToString(" and ") + "." + syncNote
                     done.isEmpty() -> failed.first()
@@ -2013,8 +2184,8 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * File sync stays in the separate Syncthing app. The code only carries the laptop's device id, so we
-     * copy it and open Syncthing: the user taps "Add device" and pastes. Then accepts the "organized" folder.
+     * File sync now uses Satchel's embedded Syncthing engine (shared `:syncthing` module).
+     * Save the hint and open SyncActivity with the laptop's device ID pre-filled for one-tap Add device.
      */
     private fun applySyncHint(text: String) {
         val hint = com.rohanw.kulasatchel.cloud.PairingScan.syncHint(text)
@@ -2024,10 +2195,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             .putString("device_id", hint.deviceId).putString("folder_id", hint.folderId).putString("name", hint.name).apply()
         val cm = app.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         cm.setPrimaryClip(android.content.ClipData.newPlainText("Syncthing device ID", hint.deviceId))
-        val pm = app.packageManager
-        val launch = listOf("com.github.catfriend1.syncthingandroid", "com.nutomic.syncthingandroid")
-            .firstNotNullOfOrNull { pm.getLaunchIntentForPackage(it) }
-        launch?.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)?.let { app.startActivity(it) }
+        openSync(hint.deviceId, hint.folderId, hint.name)
     }
 
     fun pairLive(payload: String) {
@@ -2035,6 +2203,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
             val err = withContext(Dispatchers.IO) {
                 runCatching { live.pairFromPayload(payload) }.exceptionOrNull()?.message
             }
+            if (err == null) com.rohanw.kulasatchel.clipboard.ClipLane.reconnect()
             message = err ?: "Paired for live editing"
         }
     }
@@ -2159,7 +2328,7 @@ class SatchelViewModel(app: Application) : AndroidViewModel(app) {
                     if (url.isNotBlank()) cloud.connectorUrl = url
                     if (token.isNotBlank()) cloud.connectorToken = token
                     backupPrefs.lastStatus = if (cloud.isPaired) "Paired — waiting for Wi‑Fi and charging" else "Online copy not set up"
-                    BackupWorker.schedule(getApplication())
+                    BackupWorker.schedule(getApplication()); com.rohanw.kulasatchel.cloud.CardSyncWorker.schedule(getApplication())
                     null
                 }.exceptionOrNull()?.message
             }

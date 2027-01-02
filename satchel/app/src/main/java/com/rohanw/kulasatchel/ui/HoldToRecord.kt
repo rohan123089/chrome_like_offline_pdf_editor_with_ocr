@@ -128,7 +128,7 @@ fun HoldPlusButton(hold: VoiceHold, size: Int, onTap: () -> Unit, onNeedMic: () 
                     var released = false
                     var moved = false
                     // Wait for a long press; a quick lift is a tap.
-                    val timedOut = kotlinx.coroutines.withTimeoutOrNull(lp) {
+                    val timedOut = withTimeoutOrNull(lp) {
                         while (true) {
                             val ev = awaitPointerEvent()
                             val c = ev.changes.firstOrNull { it.id == down.id }

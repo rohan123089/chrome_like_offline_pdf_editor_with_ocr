@@ -28,13 +28,12 @@ import com.rohanw.kulasatchel.R
 import com.rohanw.kulasatchel.clipboard.ClipItem
 import com.rohanw.kulasatchel.clipboard.ClipboardHistoryStore
 import com.rohanw.kulasatchel.clipboard.ClipboardRing
-import com.rohanw.kulasatchel.clipboard.MockClips
+import com.rohanw.kulasatchel.clipboard.ClipLane
 import com.rohanw.kulasatchel.ime.SatchelClipboardImeService
 
 /**
  * Floating orb + cute clipboard sheet (board 9).
  * Overlay is FLAG_NOT_FOCUSABLE so the page underneath keeps focus.
- * Mock clips until Live history + IME insert are wired.
  */
 class CaptureBubbleService : Service() {
     private var wm: WindowManager? = null
@@ -51,14 +50,11 @@ class CaptureBubbleService : Service() {
     override fun onCreate() {
         super.onCreate()
         history = ClipboardHistoryStore(applicationContext)
-        // Seed mock once so the sheet isn’t empty before the first real copy.
-        if (history.list().isEmpty()) {
-            history.replaceAll(MockClips.week())
-        }
         ensureChannel()
         startForeground(NOTIF_ID, buildNotification())
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         showCollapsed()
+        ClipLane.hold(this, "bubble")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -74,6 +70,7 @@ class CaptureBubbleService : Service() {
     }
 
     override fun onDestroy() {
+        ClipLane.release("bubble")
         removeAll()
         super.onDestroy()
     }
@@ -127,6 +124,10 @@ class CaptureBubbleService : Service() {
 
     private fun showClipboardSheet() {
         if (clipboardSheet != null) return
+        if (history.list().isEmpty()) {
+            toast("Nothing copied yet")
+            return
+        }
         removeOverlay(expanded)
         expanded = null
 
@@ -175,7 +176,7 @@ class CaptureBubbleService : Service() {
                     hideClipboardSheet()
                 },
                 onDelete = { clip ->
-                    history.remove(clip.id)
+                    ClipLane.remove(this, clip.id)
                     wheel?.replaceClips(history.list())
                         ?: run {
                             hideClipboardSheet()

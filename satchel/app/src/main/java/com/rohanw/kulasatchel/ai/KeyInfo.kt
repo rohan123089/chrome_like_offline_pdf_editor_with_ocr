@@ -9,7 +9,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
-import com.rohanw.kulasatchel.vault.KeepFormat
+import com.rohanw.kulasatchel.vault.LinkBacklog
 import com.rohanw.kulasatchel.vault.SocialExtract
 import com.rohanw.kulasatchel.vault.VaultAccess
 import java.util.concurrent.TimeUnit
@@ -82,7 +82,7 @@ object KeyInfo {
     /** Source line so the note says who posted it and links back to the original. */
     private fun withSource(md: String, p: SocialExtract.Post, url: String): String {
         val by = if (p.author.isNotBlank()) "${p.author} \u00B7 " else ""
-        return "$by[Open on ${platformName(p.platform)}]($url)\n\n$md"
+        return "$by[Open on ${platformName(p.platform)}]($url)\n\n${LinkBacklog.withMaps(md)}"
     }
 }
 
@@ -98,28 +98,11 @@ class KeyInfoWorker(app: Context, params: WorkerParameters) : CoroutineWorker(ap
         val vault = VaultAccess(app)
         if (!vault.hasVault()) return Result.success()
         val info = KeyInfo.extract(app, url, AiPrefs(app).apiKey)
+            // After this the backlog reader takes over, on later days.
             ?: return if (runAttemptCount < 2) Result.retry() else Result.success()
         val current = vault.readText(rel) ?: return Result.success()
-        if (current.contains(info.markdown.take(60))) return Result.success()
-
-        val card = KeepFormat.parseCard(current)
-        val rest = card.body.lines().dropWhile { it.isBlank() }.drop(1).joinToString("\n").trim()
-        val titleIsUrl = card.title.startsWith("http", ignoreCase = true) ||
-            Regex(""".+ on (Instagram|TikTok|X|Twitter):.*""").matches(card.title)
-        val titleLine = if (titleIsUrl && info.title.isNotBlank()) info.title else null
-        val body = buildString {
-            if (titleLine != null) {
-                append(titleLine)
-                if (rest.isNotEmpty() && rest != card.title) append("\n\n").append(rest)
-            } else {
-                append(card.body.trimEnd())
-            }
-            append("\n\n").append(info.markdown)
-        }
-        var next = KeepFormat.withMarkdownBody(current, body)
-        val labels = (card.labels + info.labels).distinct()
-        if (labels != card.labels) next = KeepFormat.withLabels(next, labels)
-        vault.writeExisting(rel, next, reason = "key info", before = current)
+        val next = LinkBacklog.withInfo(current, info.markdown, info.title, info.labels)
+        if (next != current) vault.writeExisting(rel, next, reason = "key info", before = current)
         return Result.success()
     }
 

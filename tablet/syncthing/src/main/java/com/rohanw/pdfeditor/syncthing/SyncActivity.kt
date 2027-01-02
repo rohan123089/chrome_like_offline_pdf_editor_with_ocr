@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
@@ -28,10 +29,18 @@ import kotlin.math.roundToInt
 
 /** Turn sync on, grant permissions, accept the PC and its folders. */
 class SyncActivity : Activity() {
+    companion object {
+        const val EXTRA_PAIR_DEVICE_ID = "com.rohanw.syncthing.PAIR_DEVICE_ID"
+        const val EXTRA_PAIR_FOLDER_ID = "com.rohanw.syncthing.PAIR_FOLDER_ID"
+        const val EXTRA_PAIR_NAME = "com.rohanw.syncthing.PAIR_NAME"
+    }
+
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private var loading = false
     private var autoAccepting = ""
+    @Volatile private var pairDeviceId: String = ""
+    @Volatile private var pairName: String = ""
 
     private lateinit var status: TextView
     private lateinit var toggle: Button
@@ -50,7 +59,7 @@ class SyncActivity : Activity() {
 
     private class FolderRow(val label: String, val path: String, val summary: String)
 
-    private class DeviceRow(val name: String, val connected: Boolean)
+    private class DeviceRow(val id: String, val name: String, val connected: Boolean, val detail: String = "")
 
     private class Snapshot(
         val pendingDevices: List<SyncthingApi.PendingDevice>,
@@ -73,8 +82,9 @@ class SyncActivity : Activity() {
             insets
         }
         setContentView(scroll)
+        readPairIntent(intent)
 
-        column.addView(heading("Sync with your PC", 22f))
+        column.addView(heading("${Syncthing.appLabel(this)} Sync", 22f))
         status = text("")
         column.addView(status)
         toggle = button("") { onToggle() }
@@ -84,7 +94,7 @@ class SyncActivity : Activity() {
         column.addView(text("On the PC: Settings, Sync & devices, Pair a device, Show QR code. Scan it here."))
         column.addView(button("Scan the PC's QR code") { scanPc() })
 
-        column.addView(heading("This tablet's ID"))
+        column.addView(heading("This device's ID"))
         deviceId = text("").apply {
             setTextIsSelectable(true)
             typeface = Typeface.MONOSPACE
@@ -103,10 +113,24 @@ class SyncActivity : Activity() {
 
         column.addView(
             text(
-                "After you scan, the PC asks you to accept this tablet (Settings, Files). Then the vault " +
+                "After you scan, the PC asks you to accept this device (Settings, Files). Then the vault " +
                     "folder arrives here by itself. Syncthing ${Syncthing.VERSION}.",
             ).apply { alpha = 0.7f },
         )
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        readPairIntent(intent)
+    }
+
+    private fun readPairIntent(intent: Intent?) {
+        val id = intent?.getStringExtra(EXTRA_PAIR_DEVICE_ID)?.trim().orEmpty()
+        if (id.isNotEmpty()) {
+            pairDeviceId = id
+            pairName = intent?.getStringExtra(EXTRA_PAIR_NAME)?.trim().orEmpty().ifEmpty { Syncthing.shortId(id) }
+        }
     }
 
     override fun onResume() {
@@ -176,7 +200,7 @@ class SyncActivity : Activity() {
                     requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
                 }
             }
-            permissionRow("All files access (saves synced folders on the tablet)", files) {
+            permissionRow("All files access (saves synced folders on this device)", files) {
                 val intent = Syncthing.allFilesAccessIntent(this)
                 if (intent != null) {
                     startActivity(intent)
@@ -205,15 +229,35 @@ class SyncActivity : Activity() {
         val names = HashMap<String, String>()
         val connections = api.connections()
         val configured = api.devices()
+        val configuredFolders = api.folders()
+        val registryByShortId = HashMap<String, DeviceRegistry.Record>()
+        for (i in 0 until configuredFolders.length()) {
+            val path = configuredFolders.getJSONObject(i).optString("path")
+            if (path.isNotBlank()) {
+                val dir = File(path)
+                if (dir.isDirectory) {
+                    DeviceRegistry.readAll(dir).forEach { rec ->
+                        val short = Syncthing.shortId(rec.syncthingId.ifEmpty { rec.id })
+                        val prev = registryByShortId[short]
+                        if (prev == null || rec.lastSeen > prev.lastSeen) registryByShortId[short] = rec
+                    }
+                    runCatching { Syncthing.announceDevice(this, dir, myId) }
+                }
+            }
+        }
         val deviceRows = (0 until configured.length()).map(configured::getJSONObject)
             .filter { it.getString("deviceID") != myId }
             .map { d ->
                 val id = d.getString("deviceID")
-                val name = d.optString("name").ifEmpty { Syncthing.shortId(id) }
+                val reg = registryByShortId[Syncthing.shortId(id)]
+                val name = d.optString("name").ifEmpty { reg?.name ?: Syncthing.shortId(id) }
                 names[id] = name
-                DeviceRow(name, connections.optJSONObject(id)?.optBoolean("connected") == true)
+                val detail = listOfNotNull(
+                    reg?.app?.takeIf { it.isNotBlank() },
+                    reg?.kind?.takeIf { it.isNotBlank() },
+                ).joinToString(" · ")
+                DeviceRow(id, name, connections.optJSONObject(id)?.optBoolean("connected") == true, detail)
             }
-        val configuredFolders = api.folders()
         val folderRows = (0 until configuredFolders.length()).map(configuredFolders::getJSONObject).map { f ->
             val id = f.getString("id")
             val st = runCatching { api.folderStatus(id) }.getOrNull()
@@ -246,12 +290,37 @@ class SyncActivity : Activity() {
 
     private fun render(s: Snapshot) {
         autoAcceptPairedFolder(s)
-        val requestKey = s.pendingDevices.joinToString { it.id } + "|" + s.pendingFolders.joinToString { it.first.id + it.first.offeredBy }
+        val pairedIds = s.devices.map { it.id }.toSet()
+        val showPairOffer = pairDeviceId.isNotEmpty() && pairDeviceId !in pairedIds
+        val requestKey = (if (showPairOffer) "pair:$pairDeviceId|" else "") +
+            s.pendingDevices.joinToString { it.id } + "|" +
+            s.pendingFolders.joinToString { it.first.id + it.first.offeredBy }
         fill(requests, requestKey) {
-            if (s.pendingDevices.isEmpty() && s.pendingFolders.isEmpty()) requests.addView(muted("Nothing right now."))
+            if (!showPairOffer && s.pendingDevices.isEmpty() && s.pendingFolders.isEmpty()) requests.addView(muted("Nothing right now."))
+            if (showPairOffer) {
+                val id = pairDeviceId
+                val name = pairName.ifEmpty { Syncthing.shortId(id) }
+                requests.addView(text("Scanned pairing code: add \"$name\" (${Syncthing.shortId(id)})?"))
+                requests.addView(
+                    buttons(
+                        "Add device" to {
+                            act {
+                                it.acceptDevice(id, name)
+                                pairDeviceId = ""
+                                pairName = ""
+                            }
+                        },
+                        "Dismiss" to {
+                            pairDeviceId = ""
+                            pairName = ""
+                            refresh()
+                        },
+                    ),
+                )
+            }
             for (d in s.pendingDevices) {
                 val name = d.name.ifEmpty { "A device" }
-                requests.addView(text("$name (${Syncthing.shortId(d.id)}) wants to pair with this tablet."))
+                requests.addView(text("$name (${Syncthing.shortId(d.id)}) wants to pair with this device."))
                 requests.addView(
                     buttons(
                         "Accept" to { act { it.acceptDevice(d.id, d.name.ifEmpty { Syncthing.shortId(d.id) }) } },
@@ -278,10 +347,13 @@ class SyncActivity : Activity() {
                 folders.addView(muted("${f.summary}\n${f.path}"))
             }
         }
-        val deviceKey = s.devices.joinToString { it.name + it.connected }
+        val deviceKey = s.devices.joinToString { it.id + it.name + it.connected + it.detail }
         fill(devices, deviceKey) {
             if (s.devices.isEmpty()) devices.addView(muted("Not paired with anything yet."))
-            for (d in s.devices) devices.addView(text("${d.name}: ${if (d.connected) "connected" else "not connected"}"))
+            for (d in s.devices) {
+                val suffix = if (d.detail.isNotEmpty()) " (${d.detail})" else ""
+                devices.addView(text("${d.name}$suffix: ${if (d.connected) "connected" else "not connected"}"))
+            }
         }
     }
 

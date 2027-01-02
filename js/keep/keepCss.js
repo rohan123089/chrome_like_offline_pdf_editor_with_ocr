@@ -146,12 +146,8 @@ export const KEEP_CSS = `
 .kpSwatch[aria-pressed="true"]{box-shadow:inset 0 0 0 2px var(--bg)}
 .kpToolbar{position:relative}
 .kpViewBar{display:flex;align-items:center;gap:4px;flex:none;margin-left:auto;padding:0 4px;min-height:42px}
-.kpBgSeg{display:flex;align-items:center;gap:2px;padding:2px;border:1px solid var(--line);border-radius:var(--radius-lg);background:var(--surface)}
-.kpBgSeg .kpIconBtn{margin:0;width:30px;height:30px}
 .kpViewBar .kpIconBtn{margin:0}
-.kpViewSep{width:1px;height:22px;margin:0 6px;background:var(--line)}
 .kpZoomLabel{font-size:var(--fs-label);color:var(--muted);min-width:7.5em;text-align:center;user-select:none}
-.kpStyleBtn{display:inline-flex;align-items:center;gap:8px;height:42px}
 .kpStylePanel{position:absolute;top:100%;right:16px;z-index:6;width:min(320px,calc(100% - 32px));margin-top:6px;padding:14px;border:1px solid var(--line);border-radius:calc(var(--radius-card) * 1.5);background:var(--surface);box-shadow:var(--shadow-lg);display:flex;flex-direction:column;gap:12px}
 .kpStylePanel[hidden]{display:none}
 .kpStyleHead{font-weight:600}
@@ -160,8 +156,6 @@ export const KEEP_CSS = `
 .kpSeg button{flex:1;font:inherit;color:inherit;padding:6px 8px;border:0;border-radius:var(--radius-lg);background:transparent;cursor:pointer}
 .kpSeg button[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink)}
 .kpStyleNote{margin:0;font-size:var(--fs-label);color:var(--muted)}
-.kpLayer[data-bg="dots"] .kpScroll{background-image:radial-gradient(color-mix(in srgb,var(--ink) 18%,transparent) 1.2px,transparent 1.4px);background-size:20px 20px}
-.kpLayer[data-bg="grid"] .kpScroll{background-image:linear-gradient(color-mix(in srgb,var(--ink) 9%,transparent) 1px,transparent 1px),linear-gradient(90deg,color-mix(in srgb,var(--ink) 9%,transparent) 1px,transparent 1px);background-size:24px 24px}
 .kpLayer[data-size="compact"]{--pad-card:10px;--gap-card:8px;font-size:13px}
 .kpLayer[data-size="large"]{--pad-card:18px;--gap-card:16px;font-size:15px}
 .kpBtn.kpDanger{color:var(--ink);border-color:var(--accent)}
