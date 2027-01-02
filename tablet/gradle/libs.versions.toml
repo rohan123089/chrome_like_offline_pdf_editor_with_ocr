@@ -13,6 +13,7 @@ motionPrediction = "1.0.0"
 pdfium = "2.0.3"
 pdfbox = "2.0.27.0"
 mlkitText = "16.0.1"
+codeScanner = "16.1.0"
 junit = "4.13.2"
 orgJson = "20250107"
 
@@ -38,6 +39,7 @@ androidx-input-motionprediction = { group = "androidx.input", name = "input-moti
 pdfium-android = { group = "io.legere", name = "pdfiumandroid", version.ref = "pdfium" }
 pdfbox-android = { group = "com.tom-roush", name = "pdfbox-android", version.ref = "pdfbox" }
 mlkit-text-recognition = { group = "com.google.mlkit", name = "text-recognition", version.ref = "mlkitText" }
+play-code-scanner = { group = "com.google.android.gms", name = "play-services-code-scanner", version.ref = "codeScanner" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 orgjson = { group = "org.json", name = "json", version.ref = "orgJson" }
 

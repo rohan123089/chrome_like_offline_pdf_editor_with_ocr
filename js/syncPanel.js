@@ -169,17 +169,11 @@ async function turnOn() {
 function renderPc({ status }) {
   paint("pc", { running: status.running, id: status.myID }, () => {
     if (!status.running) return null;
-    const qr = h("div", { class: "syncQr", "aria-label": "QR code of this PC's device ID" });
-    if (typeof QRCode !== "undefined") {
-      // eslint-disable-next-line no-new
-      new QRCode(qr, { text: status.myID, width: 132, height: 132, correctLevel: QRCode.CorrectLevel.M });
-    }
     return [
       h("h3", {}, "This PC"),
       h(
         "div",
         { class: "syncPc" },
-        qr,
         h(
           "div",
           {},
@@ -192,7 +186,7 @@ function renderPc({ status }) {
           h(
             "p",
             { class: "mini" },
-            "To pair the tablet: turn sync on in its PDF Sync screen, then add it below (it shows up under Nearby when both are on the same Wi-Fi), and accept this PC on the tablet.",
+            "To pair a phone or tablet, use Settings, Sync & devices, Pair a device: one QR sets up everything. Then accept the device below when it asks. (Adding by Nearby or ID still works.)",
           ),
         ),
       ),
