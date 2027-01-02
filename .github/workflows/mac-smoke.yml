@@ -61,7 +61,7 @@ jobs:
           lipo -archs "$APP/Contents/MacOS/Kula"
 
       - name: Launch, open a PDF, take screenshots
-        run: node tests/mac-smoke.cjs --app "$APP/Contents/MacOS/Kula" --out smoke-out
+        run: node tests/mac-smoke.cjs --show --app "$APP/Contents/MacOS/Kula" --out smoke-out
 
       - name: Upload screenshots
         if: always()
