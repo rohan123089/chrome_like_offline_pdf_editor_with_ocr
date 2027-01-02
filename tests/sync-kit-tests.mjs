@@ -497,6 +497,21 @@ try {
     assertEq(ytext.toString(), "Hi there!");
   });
 
+  await test("Relay: invite token is scoped to one workspace and matches the Worker's derivation", async () => {
+    const { deriveWorkspaceToken } = requireCjs("../electron/syncKit/crypto.cjs");
+    const worker = await import("../relay/cloudflare/src/index.js");
+    const a = deriveWorkspaceToken("pw", "ws-a");
+    assertEq(a, await worker.deriveWorkspaceToken("pw", "ws-a"));
+    assert(a !== deriveWorkspaceToken("pw", "ws-b"), "different workspace, different token");
+    assert(a !== "pw", "token is not the password");
+    const env = { RELAY_TOKEN: "pw", RELAY: { idFromName: (n) => n, get: () => ({ fetch: async () => new Response("ok") }) } };
+    const call = async (id, tok) => (await worker.default.fetch(new Request(`https://r.test/v1/workspaces/${id}/meta?token=${tok}`), env)).status;
+    assertEq(await call("ws-a", a), 200);
+    assertEq(await call("ws-b", a), 401);
+    assertEq(await call("ws-b", "pw"), 200);
+    assertEq(await call("ws-a", "nope"), 401);
+  });
+
   await test("W5: Cloudflare deploy helper finds relay project + parses workers URL", () => {
     const deploy = requireCjs("../electron/syncKit/deployCloudflare.cjs");
     assert(Boolean(deploy.findSourceRelayDir()), "relay/cloudflare present");
