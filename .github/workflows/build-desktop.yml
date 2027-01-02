@@ -3,28 +3,19 @@
 
 name: Build desktop app
 
+# Manual or release tag only, so merges never spend minutes (Rohan builds the Windows app
+# locally). Actions > Build desktop app > Run workflow, then pick windows, mac or all.
+# macOS minutes cost 10x, so pick "windows" unless a Mac build is actually needed.
 on:
   push:
-    branches: [main]
     tags: ["v*"]
-    paths:
-      - "*.html"
-      - "theme.css"
-      - "note.css"
-      - "sw.js"
-      - "manifest.webmanifest"
-      - "package.json"
-      - "package-lock.json"
-      - "js/**"
-      - "libs/**"
-      - "icons/**"
-      - "electron/**"
-      - "build/**"
-      - "scripts/fetch-syncthing.cjs"
-      - "relay/cloudflare/**"
-      - ".github/workflows/build-desktop.yml"
-  # Mac zips are built only for release tags or by hand (macOS minutes cost 10x).
   workflow_dispatch:
+    inputs:
+      target:
+        description: "What to build"
+        type: choice
+        options: [all, windows, mac]
+        default: all
 
 permissions:
   contents: write
@@ -35,6 +26,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name != 'workflow_dispatch' || inputs.target != 'mac'
     runs-on: windows-latest
     defaults:
       run:
@@ -99,7 +91,7 @@ jobs:
           gh release edit desktop-latest --title "Desktop app (Windows)" --notes-file notes.md
 
   build-mac:
-    if: github.event_name != 'push' || github.ref_type == 'tag'
+    if: github.event_name != 'workflow_dispatch' || inputs.target != 'windows'
     name: build-mac (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     strategy:
