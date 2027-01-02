@@ -71,6 +71,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
   saveOfficeBinary(payload) {
     return ipcRenderer.invoke("save-office-binary", payload);
   },
+  /** Settings > Updates (electron/appUpdate.cjs). */
+  kulaUpdateCheck: () => ipcRenderer.invoke("kula-update-check"),
+  kulaUpdateApply: () => ipcRenderer.invoke("kula-update-apply"),
   /** { mtimeMs, readOnly } of an Office file, read when an editor opens it. */
   officeRead(filePath) {
     return ipcRenderer.invoke("office-read", { filePath });

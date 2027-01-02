@@ -67,10 +67,12 @@ cd chrome_like_offline_pdf_editor_with_ocr
 
 Double-click **`Open Kula.bat`** — the only launcher. Each run it:
 
-1. `npm install` (first run only)
+1. `npm install` (first run, and when an update needs new packages)
 2. Rebuilds `dist\win-unpacked\Kula.exe` if any packaged source is newer than the build
 3. Points the Windows `.pdf` registration at that exe (so double-clicking a PDF opens the newest build)
 4. Launches the exe
+
+To get a newer version later, press **Settings > Updates > Update Kula**. It pulls `main` from GitHub, closes Kula, rebuilds and opens it again.
 
 ### Browser (no Electron)
 

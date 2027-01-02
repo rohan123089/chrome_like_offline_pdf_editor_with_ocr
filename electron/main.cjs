@@ -856,6 +856,7 @@ const aiAccess = registerAiAccess({
   ensureAgentSession: (opts) => agentSessions.ensureSession(opts || {}),
 });
 
+require("./appUpdate.cjs").registerAppUpdate({ app, ipcMain, shell });
 require("./onlineHost.cjs").registerOnline({
   app, ipcMain, dialog, shell, safeStorage, session, WebContentsView,
   getMainWindow: () => getEditorWindow(),

@@ -69,6 +69,7 @@ const NODE_SUITES = [
   { name: "open-kinds", file: "tests/open-kinds-tests.mjs" },
   { name: "xlsx-patch", file: "tests/xlsx-patch-tests.mjs" },
   { name: "chart-draw", file: "tests/chart-draw-tests.mjs" },
+  { name: "app-update", file: "tests/app-update-tests.cjs" },
   { name: "sheet-workbook", file: "tests/sheet-workbook-tests.mjs" },
   { name: "rename-detect", file: "tests/rename-detect-tests.mjs" },
   { name: "proof-dict", file: "tests/proof-dict-tests.mjs" },
